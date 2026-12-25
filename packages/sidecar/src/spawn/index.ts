@@ -2142,7 +2142,7 @@ export class SpawnHandler {
     const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
     this.#onDiagnostic(`Gemini start refused on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
     return this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
-      ? sentence : `${sentence} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
+      ? sentence : `${sentence.replace(/\.?$/u, ".")} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
       dispatch, undefined, { action: "agent.start", close: closeOutcome });
   }
 

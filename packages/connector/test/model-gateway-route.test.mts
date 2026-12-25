@@ -1082,7 +1082,8 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.equal(await launch.verify(), undefined);
   clean = false;
   restore.generationChanged(8);
-  assert.equal(await launch.verify(), "Herdr still restores agents itself.");
+  // Test contract corrected because: a failed Herdr check does not say Herdr restores agents.
+  assert.equal(await launch.verify(), "Herdr's restore setting could not be checked.");
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "gateway-key-unsafe" });
   chmodSync(paths.keyPath, 0o600);
@@ -1112,6 +1113,7 @@ async function geminiMachine(context: TestContext, machine: GeminiMachine) {
       : { kind: "read", key: KEY, identity: "fixture" },
     agyProblem: () => agyProblem(registered, paths.root, () => undefined),
     geminiRestoreGate: { report: () => undefined,
+      restoring: machine.restores === true,
       verify: () => Promise.resolve(machine.restores ? "herdr-native-restore-unverified" : undefined) } as never,
   });
   context.after(() => route.stop());
@@ -1134,6 +1136,25 @@ void test("each reason this machine refuses a Gemini gateway start has its own c
   }
   assert.equal(await (await geminiMachine(context, {})).geminiLocalRefusal(), undefined);
   assert.equal(await (await geminiMachine(context, { onboarding: "not json" })).geminiLocalRefusal(), undefined);
+});
+
+void test("Herdr is said to restore agents only when its config does", async context => {
+  for (const [name, restores, checks, backup, sentence] of [
+    ["restore on", true, true, false, "Herdr still restores agents itself."],
+    ["check failed", false, false, false, "Herdr's restore setting could not be checked."],
+    ["upgrade backup open", false, true, true, "Herdr's restore setting could not be checked."],
+  ] as const) {
+    const paths = scratch(context);
+    const configPath = join(paths.root, "herdr.toml");
+    writeFileSync(configPath, `[session]\nresume_agents_on_restore = ${String(restores)}\n`);
+    if (backup) writeFileSync(join(paths.root, "config.toml.cairn-member-restore.json"), "{}");
+    const gate = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
+      path => Promise.resolve({ path }), () => Promise.resolve(checks));
+    gate.generationChanged(1);
+    const route = new GatewayLaunchRoute({ platform: "linux", ports: { gemini: 18453 }, clientKeyPath: paths.keyPath,
+      routeDirectory: paths.routeDirectory, geminiRestoreGate: gate, readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+    assert.partialDeepStrictEqual(await route.geminiLocalRefusal(), { startCause: sentence }, name);
+  }
 });
 
 void test("an offline gateway does not hide that Herdr still restores agents", async context => {

@@ -259,7 +259,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const gate = this.gatewayOptions.geminiRestoreGate;
     if (gate === undefined) return this.refuseGemini("herdr-config-unverified");
     const restore = await gate.verify();
-    if (restore !== undefined) return this.refuseGemini(restore);
+    if (restore !== undefined) return this.refuseGemini(this.restoreRefusal(restore));
     await waitForPort?.();
     return this.geminiBaseUrl === undefined ? this.refuseGemini("port-not-ready") : undefined;
   }
@@ -281,7 +281,8 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (!writeFileDurably(settings, GEMINI_GATEWAY_SETTINGS, 0o600).written) return this.refuseGemini("route-target-unreadable");
     return { accepted: true, flags: ["--no-server", "--settings", settings], managedRoute: route, childEnv: geminiChildEnvironment(baseUrl),
       verify: async () => {
-        const problem = await gate.verify() ?? this.unusable("gemini") ?? this.geminiRouteProblem()
+        const restore = await gate.verify();
+        const problem = (restore === undefined ? undefined : this.restoreRefusal(restore)) ?? this.unusable("gemini") ?? this.geminiRouteProblem()
           ?? (baseUrl !== this.geminiBaseUrl ? "route-target-unreadable" : undefined);
         if (problem !== undefined) return this.refusedAtLaunch(problem);
         if (!sameManagedRoute(this.managedRoute("gemini"), route)) return this.refusedAtLaunch("route-changed");
@@ -292,6 +293,12 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
         } catch { /* A missing or replaced file cannot supply the provider setting. */ }
         return this.refusedAtLaunch("route-target-invalid");
       } };
+  }
+
+  /** The gate's own code also covers a check that could not be made, which a person must not read as restore being on. */
+  private restoreRefusal(reason: "herdr-config-unverified" | "herdr-native-restore-unverified") {
+    return reason === "herdr-native-restore-unverified" && this.gatewayOptions.geminiRestoreGate?.restoring !== true
+      ? "herdr-config-unverified" : reason;
   }
 
   private refusedAtLaunch(reason: GeminiGatewayRefusalReason): (typeof GEMINI_GATEWAY_REFUSALS)[GeminiGatewayRefusalReason] {
