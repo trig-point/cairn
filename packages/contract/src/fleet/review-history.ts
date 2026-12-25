@@ -93,7 +93,7 @@ const reviewRequestSchema = zod.union([
   zod.strictObject({ name: zod.literal("review_judge_round"), arguments: jsonObject, operationId: optionalOperationId }),
 ]);
 
-const operationNameSchema = zod.enum([...readTools, ...writeTools, "review_backfill", ...judgeReads, "judge.claim", "judge.preflight", ...judgeTransitions, HOST_REVIEWS]);
+const operationNameSchema = zod.enum([...readTools, ...writeTools, "review_backfill", ...judgeReads, "judge.claim", "judge.preflight", ...judgeTransitions]);
 
 const toolResultSchema = zod.object({
   content: zod.array(zod.object({ type: zod.string() }).catchall(zod.json())),
@@ -131,7 +131,8 @@ const serveSchema = zod.strictObject({ type: zod.literal("connector.review-histo
   judgeWriter: zod.literal(true).optional(),
   largeReply: zod.literal(true).optional() });
 const replySchema = zod.strictObject({ type: zod.literal("connector.review-history.reply"), ...replyFields });
-const dataReplySchema = zod.strictObject({ type: zod.literal("connector.review-history.serve.reply"), ...replyFields });
+const dataReplySchema = zod.strictObject({ type: zod.literal("connector.review-history.serve.reply"), ...replyFields,
+  name: zod.union([operationNameSchema, zod.literal(HOST_REVIEWS)]) });
 const fromConnectorSchema = zod.discriminatedUnion("type", [requestSchema, dataReplySchema]);
 const fromSidecarSchema = zod.discriminatedUnion("type", [serveSchema, replySchema]);
 
