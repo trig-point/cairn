@@ -185,6 +185,18 @@ void test("a lock reading that keeps failing is diagnosed once", async () => {
   assert.equal(state.diagnoses, 1);
 });
 
+void test("a listed conversation whose route could not be recorded is asked again", async () => {
+  const { state, sync, list } = pane();
+  state.routed = false;
+  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
+  state.routed = true;
+  sync.statusChanged("w1:p1");
+  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
+  sync.statusChanged("w1:p1");
+  assert.deepEqual(await list(), ["read"], "a recorded route is not asked again");
+  assert.equal(state.diagnoses, 1);
+});
+
 void test("a report Herdr ignored is sent again on the next list", async () => {
   const { state, list, cleared } = pane();
   await list();
