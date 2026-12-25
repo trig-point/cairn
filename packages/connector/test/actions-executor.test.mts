@@ -4549,7 +4549,6 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
     { label: "route missing", result: own, payload: { expectedRoute: managedRoute }, cause: "Gateway route missing." },
     { label: "unserved model", result: current, payload: { attempt, model: "gemini-2.5-pro", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
     { label: "unadmitted link", result: current, payload: { attempt }, admitted: false, cause: "Gemini gateway marked launch unavailable" },
-    { label: "win32", result: current, payload: { attempt }, platform: "win32" as const, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
     { label: "script", result: current, payload: { attempt }, executable: script, cause: "Gemini gateway agy resolved to a script" },
     { label: "restore changed", result: { ...current, verify: () => Promise.resolve("Herdr still restores agents itself." as const) },
@@ -4566,7 +4565,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
       let admitted = true;
       client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" } },
         afterAdmission: () => { admitted = row.admitted ?? true; } });
-      const world = actionWorld(client, { launchRoute: () => row.result, startAttempts: store, platform: row.platform ?? "darwin",
+      const world = actionWorld(client, { launchRoute: () => row.result, startAttempts: store, platform: "darwin",
         fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
         githubLane: { supportsStartRefusalCause: () => true },
         isAdmittedLink: () => admitted,
@@ -6032,7 +6031,8 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
 });
 
 /** A Windows pane whose typed line runs the real starter, with this Node standing in for agy. */
-function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false, instead?: () => void) {
+function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false, instead?: () => void,
+  protect: (path: string) => void = path => { mkdirSync(path, { recursive: true }); }) {
   const root = mkdtempSync(join(tmpdir(), "cairn-gemini-windows-"));
   const previous = process.env.CAIRN_AGY_PATH;
   process.env.CAIRN_AGY_PATH = process.execPath;
@@ -6090,7 +6090,7 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
       return () => {};
     },
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true),
-      makePrivateDirectory: path => { mkdirSync(path, { recursive: true }); return Promise.resolve(true); } },
+      makePrivateDirectory: path => { protect(path); return Promise.resolve(true); } },
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
     launchClock: { readLaunchProcessClockMs: () => Promise.resolve(1) },
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined),
@@ -6127,6 +6127,14 @@ void test("a Windows Gemini launch types the launcher's line and samples the pro
   assert.equal(typed.length, 1, JSON.stringify(reply));
   assert.match(typed[0]!, /^& '[^']*node\.exe' '[^']*gemini-starter\.ts' '[^']*\.args\.json'$/u);
   assert.ok(left().some(name => name.endsWith(".record.json.started")));
+});
+
+void test("a Windows Gemini launch whose files can't be prepared is refused by name", windowsStarts, async context => {
+  // The folder is reported protected and is not there, so the launch's files can be neither listed nor written.
+  const { typed, run } = windowsGeminiStart(context, "powershell.exe", false, undefined, () => {});
+  const reply = await run();
+  assert.equal(reply.reason?.cause, "Gemini gateway marked launch unavailable", JSON.stringify(reply));
+  assert.deepEqual(typed, []);
 });
 
 void test("a Windows pane whose shell can't be quoted gets a named refusal and nothing is typed", windowsStarts, async context => {

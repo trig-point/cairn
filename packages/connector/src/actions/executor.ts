@@ -4975,12 +4975,18 @@ export class ActionExecutor {
     const root = this.windowsPrivacy === undefined ? undefined
       : await protectGeminiLaunchRoot(dirname(attempts.launcherRoot), this.windowsPrivacy);
     if (root === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
-    await expireGeminiLaunches(root, STALE_GEMINI_LAUNCH_MS, this.wallClock().getTime(),
-      error => this.onDiagnostic("An old Gemini launch could not be swept", error));
     const variables = Object.entries(environment);
-    const launcher = prepareGeminiWindowsLauncher({ root, shell: shell.kind, executable, args, childEnv: route.childEnv,
-      variables: Object.fromEntries(variables.flatMap(([name, value]) => typeof value === "string" ? [[name, value] as const] : [])),
-      unset: variables.filter(([, value]) => value === undefined).map(([name]) => name) });
+    let launcher: ReturnType<typeof prepareGeminiWindowsLauncher>;
+    try {
+      await expireGeminiLaunches(root, STALE_GEMINI_LAUNCH_MS, this.wallClock().getTime(),
+        error => this.onDiagnostic("An old Gemini launch could not be swept", error));
+      launcher = prepareGeminiWindowsLauncher({ root, shell: shell.kind, executable, args, childEnv: route.childEnv,
+        variables: Object.fromEntries(variables.flatMap(([name, value]) => typeof value === "string" ? [[name, value] as const] : [])),
+        unset: variables.filter(([, value]) => value === undefined).map(([name]) => name) });
+    } catch (error: unknown) {
+      this.onDiagnostic("The files of a Gemini launch could not be prepared", error);
+      throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
+    }
     if (launcher === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"]);
     return { launcher, info };
   }
