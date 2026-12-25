@@ -1425,6 +1425,7 @@ export type AgentSpawnPlacementMessage = {
     groupingStatus?: "grouped" | "ungrouped" | undefined;
     groupingReason?: string | undefined;
     trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
+    route?: "gateway" | "own-login" | undefined;
     occurrenceId: string;
     cairnAgentId?: string | undefined;
     cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
@@ -2635,6 +2636,7 @@ export type AgentSpawnedMessage = {
   groupingStatus?: "grouped" | "ungrouped" | undefined;
   groupingReason?: string | undefined;
   trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
+  route?: "gateway" | "own-login" | undefined;
   occurrenceId: string;
   cairnAgentId?: string | undefined;
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;

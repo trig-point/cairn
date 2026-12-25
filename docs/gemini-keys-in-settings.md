@@ -18,3 +18,15 @@ Paste the key into Google API key and press Add key. The page reads "Added" once
 ## When there is no key field
 
 The row says why. "Add it on the gateway machine" means this page cannot send it: run `cairn model-gateway login gemini` there. That command also works whenever no Google account is signed in. With Node's debug output on at the gateway machine, the command refuses and names `NODE_DEBUG`: turn it off first.
+
+## Paid OpenAI key
+
+The Codex row adds an OpenAI API key, billed per use. It needs a gateway set up with Gemini, which keeps the key; without one the row reads "Needs the Gemini balancer". Set the spending limit at OpenAI: Cairn sets none.
+
+- Type a name (a-z, 0-9 and hyphens, up to 32), paste the key and press Add paid key.
+- A request reaches the key only as `paid-<name>/<model>`: `work` on the page is `paid-work` in a request. A model name without that prefix, and `auto`, never reach it.
+- Press Remove, then Confirm remove. Delete the key at OpenAI too.
+- "Name already used" means another prefix in the gateway is `paid-<name>`. "Already added" means the gateway holds this key.
+- "Not confirmed" means the list did not show the change. Check it before you try again.
+
+A paid key is not a Codex account, and usage leaves it out. Removing Gemini from the gateway, or uninstalling it, deletes the key and names it first.

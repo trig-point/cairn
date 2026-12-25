@@ -26,7 +26,7 @@ import {
   SPAWN_NODE_ID,
   SPAWN_REQUESTER,
   realFleetSpawnHarness,
-  spawnHarness,
+  spawnHarness, steppedTimers,
   type SpawnHarness,
 } from "./fleet-spawn-harness.mts";
 import { pinnedWorkspace } from "./pinned-workspace.mts";
@@ -1380,9 +1380,15 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     ["no write", { kind: "no-write", attemptId: "attempt-agy" }, "consumed", "Gemini start was not sent\\."],
     ["typed", undefined, "consumed", "Gemini start is unconfirmed"],
     ["no attempt to read", undefined, "unread", "Gemini start is unconfirmed"],
+    ["no route named", undefined, "machine", "Gemini start was not sent\\."],
+    ["link replaced after the send", undefined, "relinked", "Gemini start was not sent\\."],
+    ["start time spent", undefined, "late", "Gemini start was not sent\\."],
+    ["resume on a machine whose new starts use their own sign-in", undefined, "resumed", "Gemini start was not sent\\."],
   ] as const) {
-    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
-      managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }) });
+    const time = steppedTimers();
+    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, clock: time.clock,
+      managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }),
+      geminiRouteFor: () => start === "resumed" ? { route: "none" } : { route: "configured", label: "Gemini gateway" } });
     for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
     const reservation: LaneReservation = {
       id: "attempt-agy", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,
@@ -1391,14 +1397,21 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     };
     const route = { label: "Gemini gateway", revision: "fixture" } as const;
     const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
-      ...(start === "unread" ? {} : { reservation }), expectedRoute: { kind: "gemini", route } };
+      ...(start === "unread" ? {} : { reservation }), ...(start === "machine" || start === "resumed" ? {} : { expectedRoute: { kind: "gemini" as const, route } }) };
     const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
     harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "reply" } as never);
+    harness.dispatcher.onDispatch = (action) => {
+      if (action !== "agent.start") return;
+      if (start === "relinked") harness.replaceLeg();
+      if (start === "late") time.stepTo(TEST_HANG_CEILING_MILLISECONDS * 2);
+    };
     harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: {
-      kind: "bound", pane, start, ...(settlement === undefined ? {} : { settlement, refusal: "daemon-refused" }),
+      kind: "bound", pane, start: start === "machine" || start === "relinked" || start === "late" || start === "resumed" ? "revoked" : start, ...(settlement === undefined ? {} : { settlement, refusal: "daemon-refused" }),
     } });
     harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
-    await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [] },
+    await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [],
+      deadlineMs: TEST_HANG_CEILING_MILLISECONDS,
+      ...(start === "resumed" ? { resumeSessionId: "22222222-2222-4222-8222-222222222222" } : {}) },
       requester), { message: new RegExp(`^${line} `, "u") }, name);
     assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1, name);
     const readAt = harness.dispatcher.actions.indexOf("agent.start.attempt");
@@ -1602,6 +1615,63 @@ void test("a pane closes while another agent's lease is held, and not while its 
     if (closes) await close;
     else await assert.rejects(close, /not-authorized/u, held);
   }
+});
+
+void test("a Gemini start on a host with no placement policy is reserved and confirmed by the settlement", async context => {
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(() => pool.close());
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
+  for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+  const agy = idleClaude({ agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: READY_SESSION } });
+  harness.dispatcher.onDispatch = action => {
+    if (action !== "agent.start") return;
+    const { id } = (harness.dispatcher.payloads.at(-1) as { attempt?: { id: string } }).attempt ?? { id: "none" };
+    harness.dispatcher.queue("agent.start.attempt", ready({ attemptId: id }));
+    harness.records.emit(harness.observation(agy));
+  };
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, reservations: pool });
+  const requester: SpawnRequester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", profile: null, profileException: "gemini" };
+  const message = { ...spawnMessage(), name: "agent-one", kind: "gemini" as const, parentAgentId: null };
+  harness.dispatcher.queue("agent.start", { outcome: "ok", result: { paneId: READY_PANE.paneId, agentId: READY_PANE.terminalId, sessionId: READY_SESSION } });
+  const reply = await handler.handleClientMessage(message, requester);
+  assert.equal(reply.type, "agent.spawned", JSON.stringify(reply));
+  const claim = { nodeId: SPAWN_NODE_ID, name: "other" };
+  assert.equal(pool.claim({ ...claim, requestId: "claude", kind: "claude" }, requester), undefined);
+  assert.equal(pool.claim({ ...claim, requestId: "nameless", kind: "gemini" }, SPAWN_REQUESTER), undefined, "a caller with no identity starts as before");
+});
+
+void test("a gateway machine's Gemini route refuses no caller that names none, and no resume", async () => {
+  const gateway = { route: "configured", label: "Gemini gateway" } as const;
+  const unusable = { route: "unusable", reason: "Provider mode cannot be read." } as const;
+  for (const [name, route, resume, spawned] of [
+    ["gateway", gateway, false, true],
+    ["operator key route", { route: "configured", label: "gemini key" } as const, false, false],
+    ["unusable", unusable, false, false],
+    ["unusable resume", unusable, true, true],
+  ] as const) {
+    const harness = spawnHarness();
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+      directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+      launchRouteFor: () => route, resumeFor: () => true });
+    await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null,
+      ...(resume ? { resumeSessionId: "22222222-2222-4222-8222-222222222222" } : {}) },
+      { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
+    assert.equal(harness.dispatcher.actions.includes("agent.start"), spawned, name);
+  }
+});
+
+void test("a gateway Gemini start whose route changed says so in the table's sentence and sends nothing", async () => {
+  const route = { label: "Gemini gateway", revision: "fixture" } as const;
+  let current: { label: string; revision: string } = route;
+  const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => current });
+  const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
+    expectedRoute: { kind: "gemini", route } };
+  const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  current = { ...route, revision: "rotated" };
+  await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [] }, requester),
+    { message: /^Gemini gateway route changed /u });
+  assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
 });
 
 const CLOSING_SESSION = "0d64dda8-17ab-4b62-85d7-726fb7ad7261";
