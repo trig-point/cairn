@@ -64,6 +64,7 @@ const STEPS: Readonly<Record<string, string>> = {
 };
 
 const DONE_ALONE = delivery([], "o/r#7");
+const CLOSED_IN_DOUBT = noPull({ closed: "o/r#7", doubt: "pull-request-older-than-work" });
 const TWO_OPEN = { ...pull(null).pullRequests, open: [...pull(null).pullRequests.open, ...pull(null, { id: "o/r#8" }).pullRequests.open] };
 const RULES: readonly Row[] = [
   ["the ticket list could not be read", "tickets-not-read", { ticket: { doubt: "failed" } }],
@@ -88,7 +89,12 @@ const RULES: readonly Row[] = [
   ["a second pull request may be hidden", "pull-requests-not-read", { pullRequests: { ...pull(null).pullRequests, doubt: "pull-requests-too-old" } }],
   ["started, and its pull requests were not read", "pull-requests-not-read", { ...STARTED, ...noPull({ doubt: "pull-requests-failed" }) }],
   ["started, and its pull request was closed", "pull-request-closed", { ...STARTED, ...noPull({ closed: "o/r#7" }) }],
-  ["ready, and its closed pull request was read before the last work", "pull-requests-not-read", noPull({ closed: "o/r#7", doubt: "pull-request-older-than-work" })],
+  ["ready, and its closed pull request was read before the last work", "pull-requests-not-read", CLOSED_IN_DOUBT],
+  ["the same, and the plan holds it", "waits-for-event", { ...CLOSED_IN_DOUBT, ...plan({ hold: { event: "a release" } }) }],
+  ["the same, and a blocker is open", "waits-for-blocker", { ...CLOSED_IN_DOUBT, ...ticket({ blockedBy: ["CAI-9"] }) }],
+  ["the same, but not in the plan", "not-in-plan", { ...CLOSED_IN_DOUBT, ...plan() }],
+  ["the same, but Urgent and not in the plan, so no read follows", "pull-request-closed", { ...CLOSED_IN_DOUBT, ...ticket({ urgent: true }), ...plan() }],
+  ["the same, but in a project without a plan, so no read follows", "pull-request-closed", { ...CLOSED_IN_DOUBT, plan: read(null) }],
   ["an idle lane without a pull request", "lane-without-pull-request", { ...STARTED, ...IDLE }],
   ["started, and another machine is silent", "started-without-work", { ...STARTED, ...ELSEWHERE }],
   ["its lane was on a silent machine, findings open", "lane-not-visible", { ...pull(round("HOLD", "A", "high")), ...HIDDEN }],

@@ -171,7 +171,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     if (open !== undefined) return pullRequests.doubt === null ? openPullRequest(open, lane) : pullRequestsUnread();
     const started = ticket.value.category === "started";
     if ((lane !== undefined || started) && pullRequests.doubt !== null) return pullRequestsUnread();
-    if (pullRequests.closed !== null) return pullRequests.doubt !== null ? pullRequestsUnread() : stop("pull-request-closed", { pullRequest: pullRequests.closed });
+    if (pullRequests.closed !== null && pullRequests.doubt === null) return pullRequestClosed(pullRequests.closed);
     if (lane !== undefined) return stop("lane-without-pull-request", {}, { lane: laneRef(lane) });
     if (started) return stop("started-without-work", {}, { machines: lanes.silent });
     return notStarted(ticket.value, plan.value);
@@ -222,6 +222,10 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
 
   function pullRequestsUnread(): Judged {
     return stop("pull-requests-not-read", {}, { doubt: pullRequests.doubt });
+  }
+
+  function pullRequestClosed(pullRequest: string): Judged {
+    return stop("pull-request-closed", { pullRequest });
   }
 
   function openPullRequest(pullRequest: PullRequest, lane: Lane | undefined): Judged {
@@ -277,7 +281,8 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const byHand = tasks?.find(({ noPr }) => noPr);
     if (byHand !== undefined) return stop("no-pull-request-task", { task: byHand.task });
     if (category === "triage") return stop("not-covered", { category });
-    if (pullRequests.doubt !== null) return pullRequestsUnread();
+    // Only a planned ticket has its pull requests read again before it is started, so without a task the last read of a closed one stands.
+    if (pullRequests.doubt !== null) return pullRequests.closed !== null && !tasks?.length ? pullRequestClosed(pullRequests.closed) : pullRequestsUnread();
     if (classLabels === null) return stop("class-not-read");
     const planned = (tasks ?? []).flatMap(({ ticketClass }) => ticketClass ?? []);
     if (classLabels.length + planned.length === 0) return stop("no-class");

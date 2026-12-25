@@ -57,7 +57,8 @@ export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: s
 /**
  * What `boardStep` needs for each ticket of one project's plan, each open member, and each finished one with something
  * left. After a failed newest read the last good answer does not count, except a ticket's requirements while the ticket
- * is unchanged. Nor does a read from before the last work on the ticket, unless it found the merge of a finished one. It writes and sends nothing.
+ * is unchanged. Nor does a read of its links, pull requests or their reviews from before the last work on it, unless that
+ * read found the merge of a finished one. It writes and sends nothing.
  */
 export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardFacts {
   const { store, fleet, questions, now, startedAt } = sources;
