@@ -17,11 +17,13 @@ import {
   mergeSnapshotSchema,
   prStatusFields,
   registrationSchema,
+  reviewTokenCountsSchema,
   scopeKey,
   workflowCategorySchema,
   type EvidenceRole,
   type ExternalRef,
   type Observation,
+  type PullRequestReview,
   type RefreshScope,
   type ScopeFor,
 } from "./tracked-work.ts";
@@ -272,11 +274,30 @@ const classChangesSchema = zod.object({
 }).strict();
 export type PageClassChanges = zod.output<typeof classChangesSchema>;
 
+/** The words for a pull request's last review round, on the page and in the command. They hold no age, so a list's revision stays still. */
+export function reviewRoundText(review: PullRequestReview): string {
+  switch (review.state) {
+    case "not-read": return "Not read yet";
+    case "none": return "No review yet";
+    case "failed": return review.lastGood === null ? "Could not be read" : `${reviewRoundText(review.lastGood.review)} (could not be read again)`;
+    case "round": {
+      const { number, result } = review.round;
+      const judged = { "current-commit": "", "other-commit": ", not the current commit", "current-commit-unknown": ", current commit unknown" }[review.judged];
+      return `Round ${number}: ${result === "not-recorded" ? "result not recorded" : result}${judged}`;
+    }
+  }
+}
+/** Present only on an open pull request. */
+const reviewRound = label(100).optional();
+
 export const MAX_MEMBER_PULL_REQUESTS = 3;
 const memberPullRequestSchema = prStatusFields.extend({
   prRef: externalRefSchema,
   name: label(200),
   url: webLink.nullable(),
+  reviewRound,
+  /** `#12`, with the repository's name in front when it is not the plan's. Beside `reviewRound` only. */
+  shortName: label(120).optional(),
 }).strict();
 
 const memberSchema = zod.object({
@@ -373,7 +394,7 @@ const pullRequestSchema = zod.object({
   title: label(1000).optional(),
   url: webLink.nullable(),
   merge: zod.union([mergeSnapshotSchema, zod.object({ state: zod.literal("missing") }).strict()]).nullable(),
-  review: zod.object({ round: zod.number().int().positive(), url: webLink }).strict().nullable(),
+  reviewRound,
 }).strict();
 
 /**
@@ -453,8 +474,80 @@ const openToMergeSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.enum(["too-few", "none-merged", "not-read"]), ...openToMergeFields }).strict(),
 ]);
 export type OpenToMerge = zod.output<typeof openToMergeSchema>;
+
+const tokenMedianSchema = zod.object({ median: count, atLeast: zod.boolean() }).strict();
+/** `measured` of `total` merged pull requests have all three counts; the five gaps add up to the rest. `runs` are the seat runs of them all. */
+const reviewTokensFields = {
+  measured: count, total: count, repositoryNotKnown: count, noRound: count, noCounts: count, noPool: count, notRead: count,
+  runsCounted: count, runs: count, unnamedRounds: count,
+  /** Linked pull requests that may have merged, but whose merge is not known, by reason; they are not in `total`. */
+  mergeNoAccess: count, mergeNotRead: count, incomplete: zod.boolean(), readAt: timestamp.nullable(),
+};
+const reviewTokensSchema = zod.discriminatedUnion("state", [
+  zod.object({ state: zod.literal("measured"), newInput: tokenMedianSchema, cachedInput: tokenMedianSchema, output: tokenMedianSchema, ...reviewTokensFields }).strict(),
+  zod.object({ state: zod.enum(["too-few", "none-merged", "not-read"]), ...reviewTokensFields }).strict(),
+]);
+export type ReviewTokens = zod.output<typeof reviewTokensSchema>;
+
+export const REVIEW_TOKEN_GAPS = ["repository-not-known", "no-round", "no-counts", "no-pool", "not-read"] as const;
+export type ReviewTokenGap = (typeof REVIEW_TOKEN_GAPS)[number];
+export const REVIEW_TOKENS_MAX_ROWS = 200;
+/** Asks for the merged pull requests behind the review tokens, over every project. It goes the way of a project's longer lists. */
+export const reviewTokensListRequestSchema = zod.object({ list: zod.literal("review-tokens") }).strict();
+const reviewTokensListSchema = zod.object({
+  readAt: timestamp,
+  /** Newest merge first; one whose merge time is not known comes last. */
+  rows: zod.array(reviewTokenCountsSchema.extend({ mergedAt: timestamp.nullable(), gap: zod.enum(REVIEW_TOKEN_GAPS).nullable() })).max(REVIEW_TOKENS_MAX_ROWS),
+  leftOut: count,
+  /** True when linked pull requests may have merged without being seen, so an empty list does not mean that nothing merged. */
+  mergesNotRead: zod.boolean(),
+}).strict();
+export type ReviewTokensList = zod.output<typeof reviewTokensListSchema>;
+export type ReviewTokenRow = ReviewTokensList["rows"][number];
+
+/** One decimal at most: "812", "60k", "8.4M". */
+function tokenText(tokens: number): string {
+  if (tokens < 1_000) return String(tokens);
+  return tokens < 999_950 ? `${Number((tokens / 1_000).toFixed(1))}k` : `${Number((tokens / 1_000_000).toFixed(1))}M`;
+}
+
+const atLeastText = (tokens: number | null, atLeast: boolean): string => tokens === null ? "unknown" : `${atLeast ? "at least " : ""}${tokenText(tokens)}`;
+
+const GAP_WORDS: Readonly<Record<ReviewTokenGap, string>> = {
+  "repository-not-known": "in a repository the review store does not know", "no-round": "with no review round",
+  "no-counts": "with no token counts", "no-pool": "with new input not known", "not-read": "not read",
+};
+
+/** One merged pull request of the list, in the words of the line above the projects. */
+export function reviewTokenRowText(row: ReviewTokenRow): string {
+  const name = `${row.repository}#${row.number}`;
+  if (row.gap !== null && row.gap !== "no-pool") return `${name}  ${GAP_WORDS[row.gap].replace(/^with /u, "")}`;
+  return `${name}  ${atLeastText(row.newInput, row.uncounted + row.withoutPool > 0)} new, ${atLeastText(row.cachedInput, row.uncounted > 0)} cached, ` +
+    `${atLeastText(row.output, row.uncounted > 0)} out (${row.counted} of ${row.counted + row.uncounted} seat runs)`;
+}
+
+function reviewTokensText(number: ReviewTokens, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+  const coverage = ` (${number.measured} of ${number.total}${number.incomplete ? ", incomplete" : ""})`;
+  // New input is a lower bound whenever one of the others is, so the word stands once, before it.
+  const value = number.state === "measured"
+    ? `, median: ${atLeastText(number.newInput.median, number.newInput.atLeast)} new, ${tokenText(number.cachedInput.median)} cached, ${tokenText(number.output.median)} out${coverage}`
+    : number.state === "too-few" ? `: too few to tell${coverage}` : number.state === "none-merged" ? ": none merged" : ": not read";
+  const counts = { "repository-not-known": number.repositoryNotKnown, "no-round": number.noRound, "no-counts": number.noCounts, "no-pool": number.noPool, "not-read": number.notRead };
+  const rest = REVIEW_TOKEN_GAPS.flatMap((gap) => counts[gap] === 0 ? [] : [`${counts[gap]} ${GAP_WORDS[gap]}`]);
+  const unknown = ([[number.mergeNoAccess, "in a repository without access"], [number.mergeNotRead, "not read"]] as const).flatMap(([left, reason]) => left === 0 ? [] : [`${left} ${reason}`]);
+  return { line: `Review tokens${value}`, detail: [
+    `Last ${NUMBERS_WINDOW_DAYS} days, merged pull requests linked to a ticket`,
+    ...(rest.length === 0 ? [] : [`Left out: ${rest.join(", ")}`]),
+    ...(unknown.length === 0 ? [] : [`Merge not known: ${unknown.join(", ")}`]),
+    `Counted ${number.runsCounted} of ${number.runs} seat runs`,
+    ...(number.unnamedRounds === 0 ? [] : [`Rounds that name no pull request: ${number.unnamedRounds}`]),
+    "Not counted: the judge, Claude's cache writes, seats without a meter, builds",
+    ...(number.incomplete ? ["Some reads are missing or old"] : []),
+    ...(number.readAt === null ? [] : [`Read ${formatTime(number.readAt)}`]),
+  ].join(". ") };
+}
 /** The numbers above the projects, over every tracked project. One optional key for each; a number with no source has none. */
-const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional() }).strict();
+const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional(), reviewTokens: reviewTokensSchema.optional() }).strict();
 export type BoardNumbers = zod.output<typeof boardNumbersSchema>;
 
 /** One decimal at most: "48 min", "3 h", "2.5 d". */
@@ -481,7 +574,8 @@ function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) =>
 
 /** One line for each number, in the words the page and the command share; `detail` is what the page shows when the line is opened, and the command's second line. */
 export const boardNumberLines = (numbers: BoardNumbers | undefined, formatTime: (timestamp: string) => string): readonly Readonly<{ line: string; detail: string }>[] =>
-  numbers?.openToMerge === undefined ? [] : [openToMergeText(numbers.openToMerge, formatTime)];
+  [...(numbers?.openToMerge === undefined ? [] : [openToMergeText(numbers.openToMerge, formatTime)]),
+    ...(numbers?.reviewTokens === undefined ? [] : [reviewTokensText(numbers.reviewTokens, formatTime)])];
 
 const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   request: trackedWorkPageRequestSchema,
@@ -525,6 +619,8 @@ const listSchema = zod.object({ rows: count, revision: revisionSchema }).strict(
  */
 export const summaryDetailSchema = projectDetailSchema.omit({ members: true, keelNotes: true, pullRequests: true, notes: true }).extend({
   members: zod.array(memberSchema).nullable(),
+  /** The open pull requests of finished tickets, each once, which the summary's lists otherwise leave to the slices. Absent when there are none. */
+  openPullRequests: zod.array(zod.object({ name: label(200), reviewRound }).strict()).optional(),
   /** Null exactly when members is null. `count` is done keel tasks plus `list.rows`, the completed members outside the keel. */
   completed: zod.object({
     count,
@@ -576,7 +672,7 @@ export type TrackedWorkSlice = zod.output<typeof trackedWorkSliceSchema>;
 
 const refKey = (ref: ExternalRef) => JSON.stringify([ref.connectionId, ref.externalId]);
 
-type PageRole = Exclude<EvidenceRole, "deploy" | "open-links" | "pr-status" | "reviews">;
+type PageRole = Exclude<EvidenceRole, "deploy" | "open-links" | "pr-status" | "reviews" | "review-tokens">;
 type StoredRow<Role extends EvidenceRole> = Exclude<Observation<Role>, { outcome: "unread" }>;
 /** One stored scope row and the subject it was read for. */
 export type SubjectRow<Role extends EvidenceRole> = Readonly<{ subject: ExternalRef; observation: StoredRow<Role> }>;
@@ -792,7 +888,11 @@ export const decodeTrackedWorkSummaryTolerant = (json: string) => decodeWith(tra
 export const decodeTrackedWorkSliceTolerant = (json: string) => decodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);
 export const encodeTrackedWorkSlice = (slice: unknown) => encodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, slice);
 export const decodeTrackedWorkSlice = (json: string) => decodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, json);
+const anySliceRequestSchema = zod.union([trackedWorkSliceRequestSchema, reviewTokensListRequestSchema]);
 export const encodeTrackedWorkSliceRequest = (request: unknown) =>
-  encodeWith(trackedWorkSliceRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, request);
+  encodeWith(anySliceRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, request);
 export const decodeTrackedWorkSliceRequest = (json: string) =>
-  decodeWith(trackedWorkSliceRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, json);
+  decodeWith(anySliceRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, json);
+/** The answer to the list request, in the slice's frame and under its caps. */
+export const encodeReviewTokensList = (list: unknown) => encodeWith(reviewTokensListSchema, TRACKED_WORK_SLICE_MAX_BYTES, list);
+export const decodeReviewTokensListTolerant = (json: string) => decodeWith(reviewTokensListSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);

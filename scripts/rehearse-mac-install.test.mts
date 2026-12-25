@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 import { test } from "node:test";
 
 import {
-  CLEAN_COMMAND, DEFAULT_BASE, DOWNLOADS_URL, guardedTart, isRehearsalName, main, parseInventory, pickBase, RefusedNameError, TartMissingError,
+  CLEAN_COMMAND, DEFAULT_BASE, guardedTart, isRehearsalName, main, parseInventory, pickBase, RefusedNameError, TartMissingError,
   type CaptureResult, type RehearsalDeps, type RehearsalSignal, type TartRow,
 } from "./rehearse-mac-install.mts";
 
@@ -141,7 +142,7 @@ void test("with a cached base the run clones it, prints the installer URL first,
   const runIndex = fake.calls.findIndex(args => args[0] === "run");
   assert.deepEqual(fake.calls[runIndex], ["run", VM]);
   assert.ok(fake.calls.some(args => args.join(" ") === `clone ${DEFAULT_BASE} ${VM}`));
-  const installerIndex = fake.log.indexOf(`print Installer: ${DOWNLOADS_URL}`);
+  const installerIndex = fake.log.indexOf(`print Installer: ${GITHUB_WEB_ORIGIN}/trig-point/cairn/releases/latest`);
   assert.ok(installerIndex >= 0 && installerIndex < fake.log.indexOf(`attach run ${VM}`));
   assert.deepEqual(mutating(fake.calls.slice(runIndex + 1)).at(-1), ["delete", VM]);
   assert.deepEqual(fake.rows, [...FLEET_ROWS, SEQUOIA]);

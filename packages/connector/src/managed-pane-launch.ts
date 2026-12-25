@@ -14,7 +14,9 @@ import { quoteForPosixShell } from "./environment-probe.ts";
 import { agentProcessId, harnessArgv } from "./launch-readback.ts";
 import { syncDirectory } from "./sqlite-durability.ts";
 
-export type LaunchMarker = Readonly<{ link: string; script: string; argvDigest: string; childEnv?: GeminiChildEnvironment }>;
+export type LaunchMarker = Readonly<{ link: string; script: string; argvDigest: string; childEnv?: GeminiChildEnvironment;
+  /** Windows: where the starter writes its `GeminiStarterRecord`. */
+  record?: string }>;
 export type LaunchSample = ProcessIdentity & Readonly<{ launchIdentity: "verified" }>;
 const MAX_RETAINED_LAUNCHERS = 1_024;
 /** Herdr 0.9.1 promotes a managed agent to interactive_ready only after this settle delay. */

@@ -97,33 +97,16 @@
     ]
   ],
   ["docs/wiki/install/protect-default-branch.md", [{"className": "hostname", "values": ["docs\u002egithub\u002ecom"], "reason": "The branch protection guide links to GitHub's code owners and ruleset documentation."}]],
-  [
-    "docs/wiki/install/macos.md",
-    [
-      {
-        "className": "hostname",
-        "values": ["cairn-downloads\u002epages\u002edev"],
-        "reason": "The install page links to the public Cairn download page."
-      }
-    ]
-  ],
-  [
-    "docs/wiki/install/windows.md",
-    [
-      {
-        "className": "hostname",
-        "values": ["cairn-downloads\u002epages\u002edev"],
-        "reason": "The install page links to the public Cairn download page."
-      }
-    ]
-  ],
+  ["docs/wiki/install/macos.md", [{"className": "hostname", "values": ["github\u002ecom", "install\u002esh"], "reason": "The install guide links to the Cairn release that holds the installer files."}]],
+  ["docs/wiki/install/windows.md", [{"className": "hostname", "values": ["github\u002ecom"], "reason": "The install guide links to the Cairn release that holds the installer files."}]],
+  ["docs/install-with-an-agent.md", [{"className": "hostname", "values": ["github\u002ecom", "tar\u002egz", "tar\u002egz\u002esha256"], "reason": "The install guide links to the Cairn release that holds the installer files."}]],
   [
     "docs/wiki/install/reference.md",
     [
       {
         "className": "hostname",
-        "values": ["cairn-downloads\u002epages\u002edev", "install\u002esh"],
-        "reason": "The reference links to the public Cairn download page and names the installer script."
+        "values": ["github\u002ecom", "install\u002esh"],
+        "reason": "The reference links to the Cairn release download and names the installer script."
       }
     ]
   ],
@@ -1959,11 +1942,13 @@
       {
         "className": "hostname",
         "values": [
-          "cairn-downloads\u002epages\u002edev",
+          "github\u002ecom",
+          "tar\u002egz",
+          "tar\u002egz\u002esha256",
           "install\u002esh",
           "install\u002eps1"
         ],
-        "reason": "The install steps link to the public Cairn download page and name the installer scripts\u002e"
+        "reason": "The install steps link to the Cairn release and name the installer scripts\u002e"
       }
     ]
   ],
@@ -2045,7 +2030,7 @@
   ["packages/critic-harness/test/seat-launcher\u002etest\u002emts", [{"className": "hostname", "values": ["console\u002elog", "JSON\u002estringify", "item\u002ecompleted"], "reason": "The fake Codex CLI script the test embeds as a string calls console.log and JSON.stringify and prints the item.completed event"}]],
   ["packages/cli/test/tracked-work-items\u002etest\u002emts", [{"className": "hostname", "values": ["tracked-work\u002esummary\u002esnapshot"], "reason": "The fake plane replies with the tracked-work summary wire message type, a dotted protocol name and not a host"}]],
   ["packages/host-service/test/fixtures/headless-herdr/definitions\u002ejson", [{"className": "hostname", "values": ["schemas\u002emicrosoft\u002ecom", "cairn\u002eherdr", "cairn\u002eherdr\u002eps1"], "reason": "The golden Herdr task XML carries Task Scheduler's namespace, the task's name and its launcher file name, none of them a host"}]],
-  ["scripts\u002frehearse-mac-install\u002emts", [{"className": "hostname", "values": ["cairn-downloads\u002epages\u002edev", "ghcr\u002eio"], "reason": "The rehearsal clones the public Cirrus Labs macOS base and prints the public installer page\u002e"}]],
+  ["scripts\u002frehearse-mac-install\u002emts", [{"className": "hostname", "values": ["ghcr\u002eio"], "reason": "The rehearsal clones the public Cirrus Labs macOS base\u002e"}]],
   ["packages/sidecar/src/glossary/index\u002ets", [{"className": "hostname", "values": ["www\u002egoogle\u002ecom"], "reason": "The glossary's search-only reply links to a web search, as the CAI-6314 link rule requires"}]],
   ["packages/sidecar/test/glossary-codex-model\u002etest\u002emts", [{"className": "hostname", "values": ["www\u002egoogle\u002ecom"], "reason": "Sample model replies and links exercise the glossary link rule"}]],
   ["packages/sidecar/test/glossary\u002etest\u002emts", [{"className": "hostname", "values": ["www\u002egoogle\u002ecom", "man7\u002eorg", "nodejs\u002eorg", "glossary\u002edefinition"], "reason": "Sample model replies and links exercise the glossary link rule; glossary\u002edefinition is a message type the guard reads as a hostname on a line that names a URL\u002e"}]],

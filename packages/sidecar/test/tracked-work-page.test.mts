@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { EvidenceRole, ExternalRef, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
-import { encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type NotReportingReason, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, plannedTickets, readyTickets, type ConnectionPolicy, type PageInput } from "../src/tracked-work-page.ts";
+import { encodeReviewTokensList, encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type NotReportingReason, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, plannedTickets, readyTickets, type ConnectionPolicy, type PageInput } from "../src/tracked-work-page.ts";
+import { reviewTokensList } from "../src/tracked-work-review-tokens.ts";
 import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
 import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
@@ -503,6 +504,65 @@ void test("open PRs rank ahead of closed PRs at the started member's row cap", (
   const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: item("a"), evidence: evidence([active]) }],
     policyFor: () => policy, neglectWindowMs: new Map(), claims: [], startedPrReads: new Map([[JSON.stringify(["linear", "CAI-1"]), reads]]) });
   assert.deepEqual(detail(built).members?.[0]?.pullRequests?.map(({ state }) => state), ["open", "closed", "closed"]);
+});
+
+const HEAD = "a".repeat(40);
+const reviewsScope = { role: "reviews" } as const;
+const lastRound = (number: number, commit = HEAD) => ({ repository: "trig-point/cairn", number: 1, round: { number, result: "SHIP" as const, commit, at: iso(0), worst: "none" as const, touches: [] } });
+const reviews = (...pullRequests: StoredSnapshot<"reviews">["pullRequests"]) => row(reviewsScope, { pullRequests, tickets: [] });
+const lastReadFailed = (stored: StoredObservation<"reviews">): StoredObservation<"reviews"> => ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure: "offline" } });
+const prRef = ref("trig-point/cairn#1", "github");
+const prStatus = (state: "open" | "merged") => row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"), state, draft: false, checks: "none", headOid: HEAD });
+/** CAI-1 is started and CAI-2 finished, and both link the one pull request. */
+const reviewInput = (stored?: StoredObservation<"reviews">, state: "open" | "merged" = "open", evaluatedAt = T0) => ({
+  request: ALL, evaluatedAt, policyFor: () => policy, neglectWindowMs: new Map<string, number>(), claims: [], reviews: stored,
+  items: [{ item: item("a"), evidence: evidence([member("CAI-1", "doing"), member("CAI-2", "done")], [["CAI-2", [prRef.externalId]]],
+    [[prRef.externalId, { state, repositoryRef: ref("trig-point/cairn", "github"), ...state === "merged" ? { deliveredRevision: HEAD } : {} } as StoredSnapshot<"merge">]]) }],
+  startedPrReads: new Map([[JSON.stringify(["linear", "CAI-1"]), [{ prRef, row: prStatus(state) }]]]),
+});
+const rounds = (input: ReturnType<typeof reviewInput>) => {
+  const built = detail(buildTrackedWorkPage(input));
+  return [built.members?.[0]?.pullRequests?.[0]?.reviewRound, built.pullRequests[0]?.reviewRound];
+};
+
+void test("a started ticket's open pull request is judged against its head, a finished one's against none", () => {
+  assert.deepEqual(rounds(reviewInput(reviews(lastRound(2)))), ["Round 2: SHIP", "Round 2: SHIP, current commit unknown"]);
+  assert.deepEqual(rounds(reviewInput(reviews(lastRound(2, "b".repeat(40))))), ["Round 2: SHIP, not the current commit", "Round 2: SHIP, current commit unknown"]);
+  assert.deepEqual(rounds(reviewInput()), ["Not read yet", "Not read yet"]);
+  assert.deepEqual(rounds(reviewInput(reviews(lastRound(2)), "merged")), [undefined, undefined]);
+  assert.deepEqual(detail(buildTrackedWorkPage(reviewInput(reviews(lastRound(2))))).members?.[0]?.pullRequests?.[0]?.shortName, "cairn#1");
+  const summary = buildTrackedWorkSummary(reviewInput(reviews(lastRound(2))));
+  assert.equal(encodeTrackedWorkSummary(summary).ok, true);
+  assert.deepEqual(summary.selection.kind === "project" && summary.selection.detail.openPullRequests,
+    [{ name: "trig-point/cairn#1", reviewRound: "Round 2: SHIP, current commit unknown" }]);
+});
+
+void test("a status read past its age limit no longer says which commit is current", () => {
+  const stored = reviews(lastRound(2));
+  const startedAt = (age: number) => rounds(reviewInput(stored, "open", T0 + age))[0];
+  assert.deepEqual([startedAt(PR_STATUS_MAX_AGE_MS), startedAt(PR_STATUS_MAX_AGE_MS + 1)], ["Round 2: SHIP", "Round 2: SHIP, current commit unknown"]);
+});
+
+void test("a finished row shows no round for a pull request the status read saw merged", () => {
+  const input = { ...reviewInput(reviews(lastRound(2))), startedPrReads: new Map() };
+  assert.equal(rounds({ ...input, prStatusOf: () => prStatus("merged") })[1], undefined);
+});
+
+void test("a list opened after its summary is not stale when the clock moved and the last review read failed", () => {
+  const stored = lastReadFailed(reviews(lastRound(2)));
+  const summary = buildTrackedWorkSummary(reviewInput(stored));
+  const listed = summary.selection.kind === "project" ? summary.selection.detail.pullRequests!.list : assert.fail("no project");
+  const later = reviewInput(stored, "open", T0 + 3_600_000);
+  const slice = buildTrackedWorkSlice({ request: { directors: ALL.directors, project: "a", list: "pull-requests", revision: listed.revision },
+    evaluatedAt: later.evaluatedAt, found: later.items[0], reviews: stored }).slice(1);
+  assert.deepEqual(slice.result.kind === "pull-requests" && slice.result.rows.map(({ reviewRound }) => reviewRound),
+    ["Round 2: SHIP, current commit unknown (could not be read again)"]);
+});
+
+void test("Review rounds leaves Not set up only once a good answer is stored", () => {
+  const notSetUp = (stored?: StoredObservation<"reviews">) => buildTrackedWorkPage(reviewInput(stored)).notSetUp?.includes("reviewRounds");
+  const neverRead: StoredObservation<"reviews"> = { ...lastReadFailed(reviews()), confirmed: null, lastGood: null };
+  assert.deepEqual([notSetUp(), notSetUp(neverRead), notSetUp(reviews()), notSetUp(lastReadFailed(reviews()))], [true, true, false, false]);
 });
 
 void test("a confirmed draft PR counts as work for the keel warning", () => {
@@ -1125,5 +1185,51 @@ void test("a stored opening time never enters the page's merge object", () => {
     assert.deepEqual(detail(built).pullRequests[0]?.merge, { repositoryRef: cairnRepo, state: "merged", deliveredRevision: "r1" });
     const encoded = encodeTrackedWorkPage(built);
     assert.equal(encoded.ok, true, encoded.ok ? "" : encoded.detail);
+  }
+});
+
+void test("the review tokens are the medians of the merged pull requests with known counts, and name every gap", () => {
+  const merged = (many: number, more: readonly DonePull[] = []) => [delivered("a", [...pulls(many), ...more])];
+  type Counts = StoredSnapshot<"review-tokens">["pullRequests"][number];
+  // The cached counts do not rise with the rows, so a median of unsorted counts is wrong.
+  const counts = (number: number, change: Partial<Counts> = {}): Counts => ({ repository: "Trig-Point/cairn", number, rounds: 1, counted: 2, uncounted: 0, withoutPool: 0, newInput: 100 * number, cachedInput: 10 * ([5, 2, 3, 4, 1][number - 1] ?? number), output: number, ...change });
+  const all = (many: number) => Array.from({ length: many }, (_slot, index) => counts(index + 1));
+  const read = (pullRequests: Counts[], failure?: string) => row<"review-tokens">({ role: "review-tokens" }, { pullRequests, unnamedRounds: [{ repository: "trig-point/cairn", rounds: 2 }], ...failure === undefined ? {} : { failure } });
+  const failed = aged(read(all(10)), 0, { at: 0, failure: "timeout" });
+  const nothing = { counted: 0, newInput: null, cachedInput: null, output: null };
+  const medians = (atLeastNew = false, atLeast = false) => ({ state: "measured", newInput: { median: 550, atLeast: atLeastNew }, cachedInput: { median: 55, atLeast }, output: { median: 6, atLeast } });
+  const cases: readonly [string, PageInput["items"], StoredObservation<"review-tokens">, object][] = [
+    ["ten known", merged(10), read(all(10)), { ...medians(), measured: 10, total: 10, runsCounted: 20, runs: 20, unnamedRounds: 2, incomplete: false, readAt: iso(0) }],
+    ["a run without counts", merged(10), read([...all(9), counts(10, { uncounted: 1 })]), { ...medians(true, true), runsCounted: 20, runs: 21 }],
+    ["a run without a pool", merged(10), read([...all(9), counts(10, { withoutPool: 1 })]), medians(true)],
+    ["one of each gap", merged(15), read([...all(10), counts(11, { ...nothing, rounds: null }), counts(12, { ...nothing, rounds: 0 }), counts(13, { ...nothing, uncounted: 1 }), counts(14, { newInput: null, withoutPool: 2 })]),
+      { ...medians(), measured: 10, total: 15, repositoryNotKnown: 1, noRound: 1, noCounts: 1, noPool: 1, notRead: 1, incomplete: true }],
+    ["under ten", merged(9), read(all(9)), { state: "too-few", measured: 9, total: 9, incomplete: false }],
+    ["a part of the read failed", merged(10), read(all(10), "timeout"), { ...medians(), incomplete: true }],
+    ["the whole read failed", merged(10), failed, { ...medians(), incomplete: true }],
+    ["read more than two hours ago", merged(10), aged(read(all(10)), -121, { at: -121 }), { ...medians(), incomplete: true, readAt: iso(-121) }],
+    ["none merged", merged(0), read([]), { state: "none-merged", total: 0, incomplete: false }],
+    ["none merged since the last read", merged(0), read(all(10)), { state: "none-merged", total: 0, unnamedRounds: 0, readAt: null }],
+    ["only merged ones that the last read does not cover", merged(10), read([]), { state: "not-read", total: 10, unnamedRounds: 0, readAt: null }],
+    ["two whose merge is not known", [...merged(10), doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "no-access" }]), delivered("b", [], [member("open-1", "doing")])], read(all(10)), { ...medians(), total: 10, mergeNoAccess: 1, mergeNotRead: 1, incomplete: true }],
+    ["never read well", merged(10), aged(read([]), null, { at: 0, failure: "timeout" }), { state: "not-read", total: 10, notRead: 10, incomplete: true, readAt: null }],
+  ];
+  const input = { request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], mergeReader: true };
+  for (const [name, items, reviewTokens, expected] of cases) {
+    const openTicketReads: PageInput["openTicketReads"] = () => ({ ready: false, links: row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref("trig-point/cairn#90", "github") }] }) });
+    const built = buildTrackedWorkSummary({ ...input, items, reviewTokens, openTicketReads });
+    assert.partialDeepStrictEqual(built.numbers?.reviewTokens, expected, name);
+    assert.equal(encodeTrackedWorkSummary(built).ok, true, name);
+  }
+  assert.equal(buildTrackedWorkSummary({ ...input, items: merged(10) }).numbers?.reviewTokens, undefined, "the review store was never asked");
+  const many = [delivered("a", [...pulls(201).map((pull, index) => ({ ...pull, merged: -index - 1 })), { pr: "Trig-Point/Cairn#201", merged: -1 }].reverse())];
+  const list = reviewTokensList(read(all(1)), mergedInWindow({ ...input, items: many }), T0);
+  assert.deepEqual([list.mergesNotRead, list.rows.length, list.leftOut, list.rows.slice(0, 2).map(({ number, gap, mergedAt }) => [number, gap, mergedAt])], [false, 200, 1, [[1, null, iso(-1)], [2, "not-read", iso(-2)]]]);
+  assert.equal(encodeReviewTokensList(list).ok, true);
+  const refused = doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "no-access" }]);
+  const window = (items: PageInput["items"]) => mergedInWindow({ ...input, items });
+  for (const [name, missing, expected] of [["nothing merged", window(merged(0)), false], ["a repository without access", window([refused]), true],
+    ["a merge not read", { ...window(merged(0)), notRead: 1 }, true], ["an incomplete read beside a merged one", { ...window(merged(1)), incomplete: true }, true]] as const) {
+    assert.equal(reviewTokensList(read(all(1)), missing, T0).mergesNotRead, expected, name);
   }
 });

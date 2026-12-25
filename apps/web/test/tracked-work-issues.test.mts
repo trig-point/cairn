@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { GITHUB_HOST } from "@cairn/contract/config";
 import type { Page } from "playwright";
 import { decodeTrackedWorkSummary, type PageMember, type ProjectDetail, type RowState, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
@@ -58,7 +59,7 @@ void test("each chip opens its verified target and stays plain without one", () 
   // External targets are compared by path, after checking they leave the app over https.
   const expected: [string, string, string | undefined][] = [
     ["CAI-2029", "needs-you", "/operator-asks/ask_W1A"],
-    ["CAI-2026", "in-review", "https:/trig-point/cairn/pull/1912"],
+    ["CAI-2026", "in-review", undefined],
     ["CAI-1925", "blocked", "https:/cairn-tracked-work-sample/issue/CAI-5126"],
     ["CAI-2024", "working", "/agents/session-lane-a?node=m5&amp;occurrence=occurrence-lane-a"],
     ["CAI-2042", "blocked", "https:/cairn-tracked-work-sample/issue/CAI-2024"],
@@ -69,8 +70,16 @@ void test("each chip opens its verified target and stays plain without one", () 
     const found = chip(row(html, ticket));
     assert.deepEqual([found?.[2], found?.[1]?.replace(/^https:\/\/[^/]+/u, "https:")], [state, href], ticket);
   }
-  const noReview = render({ ...selected(webV1WorstCasePage), pullRequests: [] });
-  assert.equal(chip(row(noReview, "CAI-2026"))?.[1], undefined);
+});
+
+void test("a started ticket's row shows one line for each open pull request's last review round", () => {
+  const detail = selected(webV1WorstCasePage);
+  const base = { prRef: { connectionId: "github", externalId: "trig-point/cairn#12" }, name: "trig-point/cairn#12", url: `https://${GITHUB_HOST}/trig-point/cairn/pull/12`, draft: false, checks: "none" } as const;
+  const pulls = [{ ...base, state: "open", shortName: "#12", reviewRound: "Round 2: SHIP" }, { ...base, state: "merged", prRef: { connectionId: "github", externalId: "trig-point/cairn#13" } }] as const;
+  const members = detail.members!.map((member) => (member.identifier === "CAI-2024" ? { ...member, pullRequests: [...pulls] } : member));
+  const lines = [...row(render({ ...detail, members }), "CAI-2024").matchAll(/class="tracked-issues__review[^"]*" title="([^"]*)"><a [^>]*href="([^"]*)"[^>]*>([^<]*)/gu)];
+  assert.deepEqual(lines.map(([, title, href, shown]) => [title, href, shown]), [["#12 Round 2: SHIP", `https://${GITHUB_HOST}/trig-point/cairn/pull/12`, "#12 Round 2: SHIP"]]);
+  assert.doesNotMatch(row(render(detail), "CAI-2024"), /tracked-issues__review/u);
 });
 
 void test("a task title opens its keel task and an outside ticket opens itself", () => {

@@ -673,7 +673,7 @@ foreach($name in $names){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskNa
 [pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
 
 // Stopped, never disabled: install treats a disabled task as changed and refuses it. The copy is guarded by the sidecar
-// locks `tracked-work backup` and `restore` hold, so if a task restarts, they refuse rather than copy a live store.
+// locks `tracked-work backup` and `restore` hold, so if a task restarts this release's sidecar, they refuse rather than copy a live store.
 const TASKS_STOP_SCRIPT = String.raw`Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class CairnRunnerTaskJob{[DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]static extern IntPtr OpenJobObject(uint access,bool inherit,string name);[DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);public static bool Exists(string name){IntPtr job=OpenJobObject(4,false,name);if(job==IntPtr.Zero){return Marshal.GetLastWin32Error()!=2;}CloseHandle(job);return true;}}'
 $names=$env:CAIRN_RUNNER_STOP -split ','
 foreach($name in $names){ Stop-ScheduledTask -TaskPath '\' -TaskName $name }

@@ -397,6 +397,8 @@ const spawnLaunchFields = {
   permissionMode: { ...permissionModeField, optional: true },
   // The past conversation to continue; absent starts a new one (CAI-2460).
   resumeSessionId: { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source, optional: true },
+  // The host closes the lane once its completion report reached its parent; absent is an ordinary lane.
+  oneShot: { kind: "boolean", optional: true },
 } as const;
 const launchRouteField = {
   kind: "union",
@@ -602,6 +604,7 @@ const actionCapabilitiesField = {
       "agent.parent.set",
       "agent.ticket.set",
       "agent.sessions.list",
+      "agent.sessions.tokens",
       "agent.restarts",
       "agent.settings.read",
       "agent.command.proof",
@@ -2695,6 +2698,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       // The open pull request of the lane's ticket, from the host's tracked-work reads. Absent when none is known.
       reviewPullRequest: { kind: "integer", min: 1, optional: true },
+      // The lane's saved start is one-shot. Stamped by the host; absent for every other row.
+      oneShot: { kind: "boolean", optional: true },
       changedAt: { ...nonEmptyStringField, optional: true },
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },

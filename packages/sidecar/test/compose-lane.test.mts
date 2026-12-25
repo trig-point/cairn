@@ -1279,6 +1279,15 @@ void test("only a matching one-shot row arms, and the parent hears why a one-sho
   }
 });
 
+void test("a lane's row says one-shot only when its saved start was", async (context) => {
+  for (const oneShot of [true, undefined]) await context.test(String(oneShot), async sub => {
+    const rig = await autoCloseWorld(sub, { savedLanes: [savedCompletingLane({ oneShot })] });
+    await waitFor(() => rig.sender() !== undefined, "the lane's row arrives");
+    const row = rig.sender();
+    assert.equal(row?.type === "agent.state" ? row.oneShot : "no row", oneShot);
+  });
+});
+
 void test("a renamed one-shot lane still closes", async (context) => {
   const rig = await autoCloseWorld(context, { savedLanes: [savedCompletingLane({
     request: { requestId: defaultIdentity.requestId, nodeId: LANE_NODE_ID, name: "name-at-start", kind: "codex" } })] });
