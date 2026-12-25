@@ -61,7 +61,7 @@ function signInNotice(op: Start["op"], result: ProviderAccountsResult | undefine
 export type Open = Readonly<{ handle: string; op: ProviderAccountsWrite["op"] }>;
 
 export function AccountActions({ balancer, account, name, open, pending, starting, onOpen, onWrite, onSignIn }: Readonly<{
-  balancer: "claude" | "codex"; account: ProviderAccount; name: string; open: Open | undefined; pending: boolean; starting: boolean;
+  balancer: "claude" | "codex" | "gemini"; account: ProviderAccount; name: string; open: Open | undefined; pending: boolean; starting: boolean;
   onOpen: (open: Open | undefined) => void; onWrite: (request: ProviderAccountsWrite) => void; onSignIn: () => void;
 }>): React.JSX.Element {
   const { handle } = account;
@@ -71,7 +71,7 @@ export function AccountActions({ balancer, account, name, open, pending, startin
       const value = new FormData(event.currentTarget).get("label");
       const label = typeof value === "string" ? value.trim() : "";
       if (label === account.displayLabel) return onOpen(undefined);
-      if (label !== "") onWrite({ balancer, op: "rename", handle, label });
+      if (label !== "" && balancer !== "gemini") onWrite({ balancer, op: "rename", handle, label });
     };
     return (
       <form className="grid gap-2" onSubmit={rename}>
@@ -84,11 +84,11 @@ export function AccountActions({ balancer, account, name, open, pending, startin
   return (
     <>
       {confirming ? <p className="m-0 break-words">Remove {name}?</p> : null}
-      {account.accountState === "sign-in-required" && !confirming ? (
+      {(account.accountState === "sign-in-required" || (balancer === "gemini" && account.accountState === "unknown")) && !confirming ? (
         <Button type="button" variant="outline" className="w-fit" disabled={pending || starting} onClick={onSignIn}>Sign in again</Button>
       ) : null}
       <RowActions confirming={confirming} pending={pending || starting} replaceLabel="Rename"
-        onReplace={() => onOpen({ handle, op: "rename" })} onRemove={() => onOpen({ handle, op: "remove" })}
+        onReplace={balancer === "gemini" ? undefined : () => onOpen({ handle, op: "rename" })} onRemove={() => onOpen({ handle, op: "remove" })}
         onConfirm={() => onWrite({ balancer, op: "remove", handle })} onCancel={() => onOpen(undefined)} />
     </>
   );

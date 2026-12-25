@@ -734,3 +734,111 @@ void test("paid keys are listed apart, added by name and key, and removed after 
   assert.deepEqual(sent, [{ balancer: "claude", op: "add", name: "spare", key: madeUp }, { balancer: "claude", op: "remove", handle }]);
   assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
 });
+
+void test("the Gemini row shows each Google account state, keeps a key beside it, and hides nothing it cannot read", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const window = { status: "unavailable" } as const;
+  const row = (letter: string, accountState: string) => ({ handle: letter.repeat(43), accountState, displayLabel: "Google account", fiveHour: window, weekly: window });
+  let accounts: object = { status: "available", observedAt, accounts: [row("a", "active"), row("b", "sign-in-required"), row("c", "refused"), row("d", "unknown")] };
+  let fingerprints: string[] = [];
+  await page.route("**/settings/provider-accounts", (route) => route.fulfill({ json: accounts }));
+  await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "available", fingerprints } }));
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  const mount = async () => {
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiRow(container: Element): void };
+      const container = document.createElement("div");
+      document.body.replaceChildren(container);
+      harness.mountGeminiRow(container);
+    }, sharedWebTestServerUrl());
+  };
+  await mount();
+  const rows = page.getByRole("list", { name: "Gemini accounts" }).getByRole("listitem");
+  await rows.first().waitFor();
+  assert.deepEqual(await rows.locator("p").allInnerTexts(), ["Running", "Needs sign-in", "Google blocked it", "State unknown"]);
+  assert.deepEqual(await Promise.all([0, 1, 2, 3].map((index) => rows.nth(index).getByRole("button", { name: "Sign in again" }).count())), [0, 1, 0, 1]);
+  assert.equal(await page.getByRole("button", { name: "Rename" }).count(), 0);
+  assert.equal(await page.getByLabel("Google API key").count(), 0);
+  assert.equal(await page.getByText(/No keys|5-hour|Weekly|not configured/iu).count(), 0);
+  fingerprints = ["a".repeat(64)];
+  await mount();
+  await page.getByText("a".repeat(64), { exact: true }).waitFor();
+  await rows.first().waitFor();
+  await page.getByLabel("Google API key").waitFor({ state: "detached" });
+  accounts = { status: "unavailable", reason: "read-failed" };
+  await mount();
+  await page.getByText("Account list unavailable: read failed", { exact: true }).waitFor();
+  await page.getByText("a".repeat(64), { exact: true }).waitFor();
+  assert.equal(await page.getByText("No accounts").count(), 0);
+});
+
+void test("a Google sign-in sends the pasted address once, reads the list before offering another, and removal of the last account says what stops", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const window = { status: "unavailable" } as const;
+  const account = { handle: "a".repeat(43), accountState: "active", displayLabel: "Google account", fiveHour: window, weekly: window };
+  const address = "http://localhost:51121/oauth-callback?state=made-up&code=made-up-Zq9vKx";
+  const link = { status: "link", attemptId: "1".repeat(22), wrongAccount: false,
+    url: `https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=${encodeURIComponent("http://localhost:51121/oauth-callback")}&state=made-up` };
+  let listed: object[] = [];
+  let held: (() => void) | undefined;
+  let hold = false;
+  const sent: { op: string; code?: string }[] = [];
+  const answers: object[] = [{ status: "unavailable", reason: "sign-in-expired" }, { status: "done", handle: account.handle }];
+  await page.route("**/settings/provider-accounts", async (route) => {
+    const request = route.request().postDataJSON() as { op: string; code?: string };
+    if (request.op === "list") {
+      if (hold) await new Promise<void>((release) => { held = release; });
+      return route.fulfill({ json: { status: "available", observedAt, accounts: listed } });
+    }
+    sent.push(request);
+    if (request.op === "add") return route.fulfill({ json: link });
+    if (request.op === "remove") listed = [];
+    if (request.op === "remove") return route.fulfill({ json: { status: "done" } });
+    const answer = answers.shift()!;
+    hold = answers.length === 1;
+    if (answers.length === 0) listed = [account];
+    return route.fulfill({ json: answer });
+  });
+  await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "available", fingerprints: [] } }));
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiRow(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountGeminiRow(container);
+  }, sharedWebTestServerUrl());
+  const add = page.getByRole("button", { name: "Add account" });
+  const field = page.getByLabel("Address");
+  const paste = async () => {
+    await add.click();
+    await page.getByRole("button", { name: "Show link" }).click();
+    await field.fill(`  ${address}  `);
+    await page.getByRole("button", { name: "Send address" }).click();
+  };
+  await paste();
+  await page.getByText("Link expired", { exact: true }).waitFor();
+  assert.equal(await add.isDisabled(), true, "no new sign-in before the list is read");
+  hold = false;
+  held!();
+  await page.getByRole("button", { name: "Add account", disabled: false }).waitFor();
+  await paste();
+  await page.getByText("Added", { exact: true }).waitFor();
+  assert.equal(await field.count(), 0);
+  assert.deepEqual(sent.filter((request) => request.op === "sign-in-code").map((request) => request.code), [address, address]);
+  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByText("Gemini stops on every machine", { exact: true }).waitFor();
+  assert.equal(sent.some((request) => request.op === "remove"), false, "asking sends nothing");
+  await page.getByRole("button", { name: "Confirm removal" }).click();
+  await page.getByText("Removed", { exact: true }).waitFor();
+  await page.getByText("No accounts", { exact: true }).waitFor();
+  await page.getByLabel("Google API key").waitFor();
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
+});

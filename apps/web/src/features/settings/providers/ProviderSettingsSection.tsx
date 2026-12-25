@@ -7,7 +7,7 @@ import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome } from "../saveOutc
 import { ClaudeAccounts } from "./ClaudeAccounts.tsx";
 import { CodexAccounts } from "./CodexAccounts.tsx";
 import { GatewayEndpoints } from "./GatewayEndpoints.tsx";
-import { GeminiKeys } from "./GeminiKeys.tsx";
+import { GeminiRow } from "./GoogleAccounts.tsx";
 
 const queryKey = ["settings", "providers"] as const;
 const providerNames: Record<ProviderModeChange["provider"], string> = {
@@ -90,7 +90,7 @@ export function ProviderSettingsSection({ accessToken, accessSession = false, us
           })}
         </ul>
       )}
-      <GeminiKeys operator={accessSession} />
+      <GeminiRow operator={accessSession} />
       <GatewayEndpoints operator={accessSession} />
       {reading.kind === "ready" ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{usageStatusText(reading, fleetLive)}</p>}
       {error === undefined ? null : <p role="alert" className="m-0 text-caution">{error}</p>}
