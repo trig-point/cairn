@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
 import { launchArgsWith, SubscriptionRoute as GatewayLaunchRoute } from "./support/subscription-launch.mts";
@@ -1874,6 +1874,46 @@ void test("a paid lane's port names its key only while its marker is there, also
   assert.equal(upstream.heads.length, 4);
   resumed.release?.();
   assert.equal(existsSync(join(`${paths.routeDirectory}.ran`, basename(resumed.flags[1] ?? ""))), false);
+});
+
+void test("the feed marks a Claude as paid from its pane's open port and its recorded session, and no other", async (context) => {
+  const paths = scratch(context);
+  const open = paidRoute(context, paths, 18456);
+  let route = open();
+  const paid = await route.launchArgs("work", "claude", "w1:p1");
+  assert.ok(paid.accepted);
+  assert.ok((await route.launchArgs(null, "claude", "w1:p2")).accepted);
+  const marker = join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? ""));
+  const recorded = "11111111-1111-4111-8111-111111111111";
+  mkdirSync(paidConversationsPath(paths.root), { recursive: true });
+  writeFileSync(join(paidConversationsPath(paths.root), recorded), "work");
+  const marks = () => {
+    const rows = [["w1:p1", recorded], ["w1:p1", "22222222-2222-4222-8222-222222222222"], ["w1:p2", recorded]] as const;
+    const listed: RawFeedEvent = { event: "agent.list", agents: rows.map(([pane, value]) =>
+      ({ ...agentIn(pane), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value } })) };
+    let carried: (string | undefined)[] = [];
+    route.tapFeed({ nodeId: "node-a", subscribe: (listener) => { listener(listed); return () => undefined; } }).subscribe((event) => {
+      if (event.event === "agent.list") carried = event.agents.map((agent) => agent.paid_key);
+    }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
+    return carried;
+  };
+  assert.deepEqual(marks(), [undefined, undefined, undefined], "a closed port bills nothing");
+  mkdirSync(dirname(marker), { recursive: true });
+  writeFileSync(marker, "");
+  assert.deepEqual(marks(), ["work", undefined, undefined]);
+
+  paid.settle?.();
+  for (const [held, expected] of [[true, undefined], [false, "work"]] as const) {
+    route.stop();
+    const holder = createServer().listen(portOf(paid.flags), "127.0.0.1");
+    await once(holder, "listening");
+    if (!held) await new Promise((done) => holder.close(done));
+    route = open();
+    route.recover();
+    await route.prepare();
+    assert.deepEqual(marks(), [expected, undefined, undefined], held ? "a port that cannot reopen bills nothing" : "reopened");
+    if (held) await new Promise((done) => holder.close(done));
+  }
 });
 
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {

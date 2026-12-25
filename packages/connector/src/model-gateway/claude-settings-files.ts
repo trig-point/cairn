@@ -123,7 +123,7 @@ export class ClaudeSettingsFiles {
       ...(source.refresh === undefined ? {} : { refresh: source.refresh.bind(source) }),
       subscribe: (listener, lifecycle) => source.subscribe((event) => {
         this.observe(event);
-        listener(event);
+        listener(this.marked(event));
       }, lifecycle),
     };
   }
@@ -160,6 +160,15 @@ export class ClaudeSettingsFiles {
 
   /** Subclass policy for a recovered file: remove it now, or the cleanup to run when it is removed. */
   protected adopt?(path: string): "retire" | ((removed?: boolean) => void) | undefined;
+
+  protected filePanes(): readonly (readonly [name: string, paneId: string])[] {
+    return [...this.settingsFiles].map(([name, file]) => [name, file.paneId] as const);
+  }
+
+  /** Subclass policy: the event as the feed carries it on. */
+  protected marked(event: RawFeedEvent): RawFeedEvent {
+    return event;
+  }
 
   public observe(event: RawFeedEvent): void {
     if (event.event === "pane.closed" || event.event === "pane.exited") {
