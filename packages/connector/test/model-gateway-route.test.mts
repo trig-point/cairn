@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { paidAccount, paidConversationsPath, readPaidConversations, recordPaidConversation } from "../src/paid-conversations.ts";
+import { paidAccount, paidConversationsPath, readPaidConversations } from "../src/paid-conversations.ts";
 import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
