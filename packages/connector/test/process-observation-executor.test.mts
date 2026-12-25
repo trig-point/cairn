@@ -405,8 +405,7 @@ void test("a second conversation is recorded as a gateway one only inside a veri
   assert.equal(await check(ownLogin), "unrouted-agy");
   marked = false;
   assert.equal(await check(unverified), "unrouted-agy");
-  attempts.settleStart("gateway", { paneId: current.paneId, agentId: current.terminalId, sessionId: null } as unknown as
-    Parameters<StartAttempts["settleStart"]>[1]);
+  attempts.settleStart("gateway", { paneId: current.paneId, agentId: current.terminalId, sessionId: null });
   assert.deepEqual([first, second, unverified, ownLogin].map(id => attempts.geminiConversationRoute(id, "w2:p2")),
     ["gateway", "gateway", "own-login", "own-login"]);
   assert.equal(attempts.geminiGatewayLane({ ...current, terminalId: "restored" }, "daemon", second)?.id, "gateway");

@@ -3806,8 +3806,7 @@ export class ActionExecutor {
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
     const needsGateway = this.resumeNeedsGateway(local, kind);
-    const folder = kind === "gemini" && request.payload.resumeSessionId !== undefined && request.payload.workingDirectory === undefined
-      ? await this.geminiPaneFolder(entry, paneId) : request.payload.workingDirectory;
+    const folder = await this.geminiResumeFolder(entry, request.payload);
     const asksGateway = this.asksGeminiGateway(request.payload, folder);
     const resolveRoute = () => this.resolveStartRoute(entry, request.payload, needsGateway, asksGateway);
     const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway, resolveRoute);
@@ -3926,6 +3925,12 @@ export class ActionExecutor {
     const reply = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", deadline, { readOnly: true });
     const cwd = asOptionalRecord(reply.pane)?.cwd;
     return typeof cwd === "string" ? cwd : undefined;
+  }
+
+  private async geminiResumeFolder(entry: PendingAction,
+    { kind, paneId, resumeSessionId, workingDirectory }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]) {
+    if (kind !== "gemini" || resumeSessionId === undefined || workingDirectory !== undefined) return workingDirectory;
+    return await this.geminiPaneFolder(entry, paneId);
   }
 
   private async capturedGeminiConversation(entry: PendingAction, paneId: string, sessionId: string) {
