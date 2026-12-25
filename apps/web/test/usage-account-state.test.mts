@@ -542,7 +542,7 @@ void test("a pasted Gemini key is sent once, leaves the field, and the page clai
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const canary = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
-  const answers: (number | object)[] = [500, 403, { status: "added", fingerprint: "a".repeat(64) }];
+  const answers: (number | object)[] = [401, 403, { status: "added", fingerprint: "a".repeat(64) }];
   const sent: string[] = [];
   let fingerprints: string[] = [];
   let debugOn = true;

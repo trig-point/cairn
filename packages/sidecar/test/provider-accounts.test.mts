@@ -1,4 +1,4 @@
-import { PROVIDER_KEYS_PATH, requestProviderKeys } from "@cairn/contract";
+import { PROVIDER_KEYS_PATH } from "@cairn/contract";
 import { createProviderKeysDispatch, createProviderKeysHandler } from "../src/provider-keys.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -244,9 +244,8 @@ void test("a session that ends during a key write is not answered as turned away
     undefined, createProviderKeysHandler as never, PROVIDER_KEYS_PATH);
   const status = await call({ origin }, "POST", JSON.stringify(add));
   assert.deepEqual(reached, [add]);
-  context.mock.method(globalThis, "fetch", () => Promise.resolve(new Response("{}", { status })));
-  // The page shows a request that rejects as "Not confirmed".
-  await assert.rejects(requestProviderKeys(add), /\(401\)/u);
+  // The page reads 400 and 403 as "Not added". The key was sent, so the answer is neither.
+  assert.equal(status, 401);
 });
 
 void test("a Gemini key list that reads leaves no log line, and one that fails does", async (context) => {
