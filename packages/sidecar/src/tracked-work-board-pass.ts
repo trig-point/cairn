@@ -1,12 +1,14 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { REVIEWS_SUBJECT, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
 import { loadBoardFacts, type BoardFacts, type BoardSources } from "./tracked-work-board-facts.ts";
-import { sameAnswer, type BoardFinding, type BoardPass, type BoardSubject } from "./tracked-work-board-record.ts";
+import { sameAnswer, type BoardEnd, type BoardFinding, type BoardPass, type BoardSubject, type ReadyOrder } from "./tracked-work-board-record.ts";
 import { BOARD_RULES_VERSION, BOARD_STOPS, boardStep, endsWithTicket, groupAndAction, isStopGone, RETURNING_STOPS, type BoardInput, type BoardSettings } from "./tracked-work-board-step.ts";
 import { BOARD_PASS_MISSED_AFTER_MS, BOARD_STOP_COUNTS_AFTER_MS } from "./tracked-work-limits.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
+import { readyOrderOf } from "./tracked-work-page.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
-import { newestConfirmed, refKey } from "./tracked-work-state.ts";
+import { ReadyWaits } from "./tracked-work-ready-waits.ts";
+import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the host hands in. Every source is read-only. */
@@ -14,17 +16,18 @@ export type BoardPassReaders = Pick<BoardSources, "sessions" | "starts"> & Reado
 type BoardPassOptions = BoardPassReaders & Readonly<{ store: TrackedWorkStore; now?: () => number; diagnostics?: (message: unknown) => void }>;
 
 type Answer = BoardFinding["answer"];
-type Open = BoardFinding & Readonly<{ rulesVersion: number }>;
+/** `givenIn` is the last pass that gave the answer again, none since the host started when it is left out. */
+type Open = BoardFinding & Readonly<{ rulesVersion: number; givenIn?: number }>;
 /** An answer that does not count yet, with its first pass and its last one. */
 type Pending = Readonly<{ answer: Answer; firstSeenMs: number; firstPass: number; lastPass: number }>;
 /** `uncleared` gives, for each subject, the causes of its ended stops with the version of the rules that last gave each. */
 type Memory = Readonly<{ open: Map<string, Open>; uncleared: Map<string, Map<string, number>>; clearedCauses: Set<string>; damaged: BoardSubject[] }>;
 /** `counted` are the answers that go on, given out only once the change is written. */
-type Change = Readonly<{ answers: BoardFinding[]; ended: BoardSubject[]; cleared: string[]; counted: BoardFinding[] }>;
-type Facts = BoardFacts & Readonly<{ isReviewed: boolean }>;
-/** One pass over all listed projects. `held` are the tickets that a project still has, `judged` those that one has answered or may still have, which stay as they are. */
+type Change = Readonly<{ answers: BoardFinding[]; ended: BoardEnd[]; afterGap: BoardSubject[]; cleared: string[]; counted: BoardFinding[] }>;
+type Facts = BoardFacts & Readonly<{ isReviewed: boolean; order: ReadyOrder }>;
+/** One pass over all listed projects. `held` are the tickets that a project still has, `judged` those that one has answered or may still have, which stay as they are, and `finished` those that ended. */
 type Run = { readonly setting: number; readonly settings: Omit<BoardSettings, "clearedCauses">; readonly mayClear: boolean; readonly held: Set<string>; readonly judged: Set<string>;
-  readonly nothingLeft: Set<string>; readonly counted: BoardFinding[]; complete: boolean; saved: boolean };
+  readonly nothingLeft: Set<string>; readonly finished: Set<string>; readonly counted: BoardFinding[]; complete: boolean; saved: boolean };
 
 type StopName = keyof typeof BOARD_STOPS;
 /** These say the same of every ticket; the other doubts about lanes are about one. */
@@ -42,8 +45,9 @@ export class BoardPasses {
   readonly #now: () => number;
   readonly #startedAt: number;
   readonly #pending = new Map<string, Pending>();
-  /** The last pass that wrote each project. */
-  readonly #recorded = new Map<string, number>();
+  /** The last pass that wrote each project, and the first of those that went on one from the other up to it. */
+  readonly #recorded = new Map<string, Readonly<{ last: number; from: number }>>();
+  readonly #waits: ReadyWaits;
   #memory: Memory | undefined;
   #counted: readonly BoardFinding[] = [];
   /** After a missed pass one number is left out, so nothing goes on from the pass before it. */
@@ -54,6 +58,8 @@ export class BoardPasses {
     this.#options = options;
     this.#now = options.now ?? Date.now;
     this.#startedAt = this.#now();
+    // It only answers here, as for the page. The pass itself reports lanes that could not be read.
+    this.#waits = new ReadyWaits({ store: options.store, fleet: options.fleet, now: this.#now });
   }
 
   /** The answers that count and that the last pass gave again and wrote, none once a pass was missed. An answer is no permission to act on it. */
@@ -75,7 +81,7 @@ export class BoardPasses {
     const listed = setting.projects.flatMap((itemId) => store.item(itemId) ?? []).filter(({ abandonment }) => abandonment === null)
       .sort((left, right) => refKey(left.projectRef) < refKey(right.projectRef) ? -1 : 1);
     const run: Run = { setting: setting.sequence ?? 0, settings: { operatorFromRound: setting.operatorFromRound, operatorSteps: new Set() }, mayClear: !setting.unreadable.includes("operatorFromRound"),
-      held: new Set(), judged: new Set(), nothingLeft: new Set(), counted: [], complete: true, saved: false };
+      held: new Set(), judged: new Set(), nothingLeft: new Set(), finished: new Set(), counted: [], complete: true, saved: false };
     for (const item of listed) {
       await yieldToEventLoop();
       if (signal.aborted) return;
@@ -113,10 +119,10 @@ export class BoardPasses {
   #passProject(item: TrackedItem, facts: Facts, memory: Memory, run: Run): boolean {
     const { projectRef } = item;
     const now = this.#now();
-    const change: Change = { answers: [], ended: [], cleared: [], counted: [] };
+    const change: Change = { answers: [], ended: [], afterGap: [], cleared: [], counted: [] };
     this.#judgeProject(projectRef, facts, now, memory, run, change);
     for (const [issue, left] of facts.finished) {
-      if (left === "not-read") run.held.add(issue);
+      (left === "not-read" ? run.held : run.finished).add(issue);
       if (left === "nothing-left") run.nothingLeft.add(issue);
     }
     for (const input of facts.inputs) {
@@ -135,8 +141,11 @@ export class BoardPasses {
     }
     if (facts.incomplete !== null) this.#keepTickets(item, memory, run, facts.finished);
     const name = refKey(projectRef);
-    if (!this.#save(change, { project: projectRef, continues: this.#recorded.get(name) === this.#number - 1 }, now, memory, run)) return false;
-    this.#recorded.set(name, this.#number);
+    const before = this.#recorded.get(name);
+    const continues = before?.last === this.#number - 1;
+    const commits = facts.inputs.flatMap(({ pullRequests }) => pullRequests.open.map(({ id, head, readAt }) => ({ pullRequest: id, head, readMs: Date.parse(readAt) })));
+    if (!this.#save(change, { project: projectRef, continues, order: facts.order, commits }, now, memory, run)) return false;
+    this.#recorded.set(name, { last: this.#number, from: continues ? before.from : this.#number });
     return facts.incomplete === null;
   }
 
@@ -149,9 +158,22 @@ export class BoardPasses {
       return;
     }
     this.#pending.delete(keyOf(subject));
-    if (memory.open.has(keyOf(subject))) change.ended.push(subject);
+    const open = memory.open.get(keyOf(subject));
+    if (open !== undefined) this.#end(open, "no-answer", change);
     // A project without a ticket to look at says nothing about its lanes and questions.
     this.#clear(subject, () => facts.inputs.length > 0, memory, run, change);
+  }
+
+  #end(open: Open, reason: BoardEnd["reason"], { ended, afterGap }: Change): void {
+    ended.push({ subject: open.subject, reason });
+    if (this.#isAfterGap(open, open.projects)) afterGap.push(open.subject);
+  }
+
+  /** Whether a gap lies between the last pass that gave the answer and this one, in the project looked at last of those that had it. */
+  #isAfterGap({ givenIn = 0 }: Open, projects: readonly ExternalRef[]): boolean {
+    const runs = projects.flatMap((project) => this.#recorded.get(refKey(project)) ?? []);
+    const newest = Math.max(...runs.map(({ last }) => last));
+    return newest < this.#number - 1 || runs.some(({ last, from }) => last === newest && from > givenIn);
   }
 
   /** Undefined until the project's tickets were read since the host started. */
@@ -163,9 +185,18 @@ export class BoardPasses {
     if (!isSinceStart(newestConfirmed(own.membership))) return undefined;
     const reviews = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
     const isReviewed = "latest" in reviews && isSinceStart(reviews.latest);
-    const facts = loadBoardFacts(item, { store, sessions, starts, evidenceOf: (tracked) => tracked.itemId === item.itemId ? own : loadItemEvidence(store, tracked),
-      fleet: this.#read("lanes", this.#options.fleet), questions: this.#read("questions", this.#options.questions), staleAfterMs: (connectionId) => staleAfterMs(connectionId) ?? null, now: this.#now(), startedAt: this.#startedAt });
-    return { ...facts, isReviewed, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };
+    const loaded = new Map([[item.itemId, own]]);
+    const evidenceOf = (tracked: TrackedItem): ItemEvidence => {
+      const evidence = loaded.get(tracked.itemId) ?? loadItemEvidence(store, tracked);
+      loaded.set(tracked.itemId, evidence);
+      return evidence;
+    };
+    const staleOrNull = (connectionId: string) => staleAfterMs(connectionId) ?? null;
+    const [fleet, now] = [this.#read("lanes", this.#options.fleet), this.#now()];
+    const facts = loadBoardFacts(item, { store, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), staleAfterMs: staleOrNull, now, startedAt: this.#startedAt });
+    const order = readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
+      policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: (connectionId) => store.outsideTickets(connectionId) }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf));
+    return { ...facts, isReviewed, order, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };
   }
 
   #read<Value>(what: string, read: () => Value): Value | undefined {
@@ -178,13 +209,13 @@ export class BoardPasses {
   }
 
   /** Adds the answer to the change when it counts: a stop after five minutes in a row, a step or a stop of normal work on its second pass. */
-  #judge(found: Omit<BoardFinding, "firstSeenMs">, now: number, memory: Memory, { answers, counted }: Change): void {
+  #judge(found: Omit<BoardFinding, "firstSeenMs">, now: number, memory: Memory, { answers, afterGap, counted }: Change): void {
     const { answer } = found;
     const key = keyOf(found.subject);
     const open = memory.open.get(key);
     if (open !== undefined && sameAnswer(open.answer, answer)) {
       this.#pending.delete(key);
-      memory.open.set(key, { ...open, rulesVersion: BOARD_RULES_VERSION });
+      memory.open.set(key, { ...open, rulesVersion: BOARD_RULES_VERSION, givenIn: this.#number });
       if (!isIn(open.projects, found.projects[0]!)) answers.push({ ...found, firstSeenMs: open.firstSeenMs });
       counted.push({ ...found, firstSeenMs: open.firstSeenMs });
       return;
@@ -198,7 +229,9 @@ export class BoardPasses {
     const { firstSeenMs, firstPass } = goesOn ? before : { firstSeenMs: now, firstPass: this.#number };
     this.#pending.set(key, { answer, firstSeenMs, firstPass, lastPass: this.#number });
     const isSlow = answer.kind === "stop" && !RETURNING_STOPS.has(answer.type);
-    if (isSlow ? now - firstSeenMs >= BOARD_STOP_COUNTS_AFTER_MS : firstPass < this.#number) answers.push({ ...found, firstSeenMs });
+    if (!(isSlow ? now - firstSeenMs >= BOARD_STOP_COUNTS_AFTER_MS : firstPass < this.#number)) return;
+    answers.push({ ...found, firstSeenMs });
+    if (open !== undefined && this.#isAfterGap(open, found.projects)) afterGap.push(found.subject);
   }
 
   /** Adds each earlier stop of the subject whose condition is gone, except one that stays its open entry: the store refuses that. */
@@ -206,7 +239,7 @@ export class BoardPasses {
     if (!mayClear) return;
     const key = keyOf(subject);
     const open = memory.open.get(key);
-    const next = answers.find((finding) => keyOf(finding.subject) === key) ?? (ended.some((other) => keyOf(other) === key) ? undefined : open);
+    const next = answers.find((finding) => keyOf(finding.subject) === key) ?? (ended.some((other) => keyOf(other.subject) === key) ? undefined : open);
     const causes = new Map(memory.uncleared.get(key));
     if (open?.answer.kind === "stop") causes.set(open.answer.cause, open.rulesVersion);
     for (const [cause, rulesVersion] of causes) {
@@ -224,7 +257,7 @@ export class BoardPasses {
     }
     run.saved = true;
     run.counted.push(...counted);
-    for (const subject of change.ended) endOpen(memory, keyOf(subject));
+    for (const { subject } of change.ended) endOpen(memory, keyOf(subject));
     for (const finding of change.answers) {
       const key = keyOf(finding.subject);
       const open = memory.open.get(key);
@@ -233,7 +266,7 @@ export class BoardPasses {
         continue;
       }
       endOpen(memory, key);
-      memory.open.set(key, { ...finding, rulesVersion: BOARD_RULES_VERSION });
+      memory.open.set(key, { ...finding, rulesVersion: BOARD_RULES_VERSION, givenIn: this.#number });
       this.#pending.delete(key);
       run.counted.push(finding);
     }
@@ -249,14 +282,15 @@ export class BoardPasses {
    * done with, else only when every listed one was read whole. `listed` is undefined when the list is in doubt. The write also deletes old entries, so it runs when no other did.
    */
   #endLeft(memory: Memory, run: Run, listed: readonly ExternalRef[] | undefined): void {
-    const change: Change = { answers: [], ended: [], cleared: [], counted: [] };
+    const change: Change = { answers: [], ended: [], afterGap: [], cleared: [], counted: [] };
     const mayBeHeld = (issue: string) => run.held.has(issue) || run.judged.has(issue);
     if (listed !== undefined) {
-      for (const { subject, projects } of memory.open.values()) {
+      for (const open of memory.open.values()) {
+        const { subject, projects } = open;
         const isListed = projects.some((project) => isIn(listed, project));
         const issue = refKey(subject.ref);
         const isLeft = subject.kind === "project" ? !isListed : !mayBeHeld(issue) && (run.complete || !isListed || run.nothingLeft.has(issue));
-        if (isLeft) change.ended.push(subject);
+        if (isLeft) this.#end(open, run.finished.has(issue) ? "ticket-ended" : isListed ? "ticket-left" : "project-not-listed", change);
       }
     }
     for (const [key, { lastPass }] of this.#pending) if (lastPass < this.#number) this.#pending.delete(key);
@@ -267,7 +301,7 @@ export class BoardPasses {
   /** Each on its own, so one that the store refuses keeps back no other. False while the store is busy: a later end could hit a newer entry. */
   #endDamaged({ damaged }: Memory): boolean {
     for (let subject = damaged[0]; subject !== undefined; subject = damaged[0]) {
-      const ended = this.#options.store.saveBoardPass({ atMs: this.#now(), recorded: null, rulesVersion: BOARD_RULES_VERSION, setting: 0, answers: [], ended: [subject], cleared: [] });
+      const ended = this.#options.store.saveBoardPass({ atMs: this.#now(), recorded: null, rulesVersion: BOARD_RULES_VERSION, setting: 0, answers: [], ended: [{ subject, reason: "damaged" }], afterGap: [subject], cleared: [] });
       this.#report(`the damaged entry of ${keyOf(subject)} was ${ended.kind === "saved" ? "ended" : `not ended: ${ended.kind}`}`);
       if (ended.kind === "busy") return false;
       damaged.shift();

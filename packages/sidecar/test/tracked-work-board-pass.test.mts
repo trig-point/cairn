@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { WorkflowCategory } from "@cairn/contract/tracked-work";
 import { BoardPasses, type BoardPassReaders } from "../src/tracked-work-board-pass.ts";
+import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
+import { loadItemEvidence } from "../src/tracked-work-read.ts";
+import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { TrackerDriverRegistry } from "../src/tracked-work-drivers.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
-import { fleetOf, host, issue, laneOn, MINUTE, OTHER, PROJECT, START } from "./support/tracked-work-board-host.mts";
+import { fleetOf, host, issue, laneOn, LINEAR, MINUTE, OTHER, PROJECT, pull, START } from "./support/tracked-work-board-host.mts";
 
 type Members = Record<string, WorkflowCategory>;
 const STALE_MS = 60 * MINUTE;
@@ -354,6 +357,152 @@ void test("a damaged open entry is ended once, and the answer that follows gets 
   await it.pass(6);
   assert.deepEqual(it.entries(), ["CAI-1  1-7", "CAI-1 started-without-work 7- again 1"]);
   assert.equal(it.reported.length, 1);
+});
+
+/** Each entry as its ticket or project, the minute it counted, why it ended, and whether that was in a gap. */
+function ends(it: Board): string[] {
+  const names = it.entries().map((entry) => entry.split(" ")[0]);
+  return it.run.store.boardEvidence().entries.map(({ entryId, countedMs, endReason, endedAfterGap }) =>
+    [names[entryId - 1], (countedMs! - START) / MINUTE, endReason ?? "open", ...endedAfterGap === true ? ["gap"] : []].join(" "));
+}
+const ask = (it: Board) => { it.questions = [{ id: "ask-1", ticket: "CAI-1" }]; };
+
+void test("an entry keeps the pass that made it count and the one reason why it ended", async (context) => {
+  const rows: Readonly<Record<string, readonly [expected: readonly string[], end: (it: Board, members: Members) => void]>> = {
+    "another answer, which counts on its second pass": [["CAI-1 6 another-answer", "CAI-1 8 open"], ask],
+    "the ticket ended": [["CAI-1 6 ticket-ended"], (it, members) => { members["CAI-1"] = "completed"; it.reads = () => { it.run.poll(); it.run.merged("CAI-1", 7, "merged"); }; }],
+    "the ticket left the project": [["CAI-1 6 ticket-left"], (_, members) => { delete members["CAI-1"]; }],
+    "the project left the setting": [["CAI-1 6 project-not-listed"], (it) => it.list()],
+    "damaged, which only a restart finds": [["CAI-1 6 damaged gap"], (it) => { it.raw.exec("UPDATE board_entries SET answer = '{}'"); it.restart(); }],
+  };
+  for (const [name, [expected, end]] of Object.entries(rows)) await context.test(name, async (inner) => {
+    const members: Members = { "CAI-1": "started" };
+    const it = board(inner, members, []);
+    await it.pass(6);
+    end(it, members);
+    await it.pass(2);
+    assert.deepEqual(ends(it), expected);
+  });
+  const it = board(context);
+  it.questions = undefined;
+  await it.pass(6);
+  it.questions = [];
+  await it.pass();
+  assert.deepEqual(ends(it), ["board 6 no-answer"], "a doubt about the project that is over");
+});
+
+void test("an entry that ended while the project's passes did not go on says so, also when the new answer comes later", async (context) => {
+  const off = (it: Board) => { it.run.now += MINUTE; it.restart(); };
+  const rows: Readonly<Record<string, readonly [expected: string, change: (it: Board, members: Members) => Promise<void> | void]>> = {
+    "a restart": ["CAI-1 6 another-answer gap", (it) => { off(it); ask(it); }],
+    "a missed pass": ["CAI-1 6 another-answer gap", (it) => { it.run.now += 3 * MINUTE; ask(it); }],
+    "a restart, and the ticket is gone": ["CAI-1 6 ticket-left gap", (it, members) => { off(it); delete members["CAI-1"]; }],
+    "a restart, and the project is off the setting": ["CAI-1 6 project-not-listed gap", (it) => { off(it); it.list(); }],
+    "a restart, and the first review is read later": ["CAI-1 6 another-answer gap", async (it) => {
+      off(it);
+      it.reads = () => { it.run.poll(); it.run.links("CAI-1", 7); it.run.status(7); };
+      await it.pass(3);
+      it.reads = () => { it.run.poll(); it.run.status(7); it.run.reviews(7); };
+    }],
+    "a restart, and the old answer came again before the new one": ["CAI-1 6 another-answer", async (it) => { off(it); await it.pass(); ask(it); }],
+  };
+  for (const [name, [expected, change]] of Object.entries(rows)) await context.test(name, async (inner) => {
+    const members: Members = { "CAI-1": "started" };
+    const it = board(inner, members, []);
+    await it.pass(6);
+    await change(it, members);
+    await it.pass(2);
+    assert.equal(ends(it)[0], expected);
+  });
+});
+
+/** A board whose ready tickets are kept as the host keeps them, with the page's next step for the same facts. */
+function readyBoard(context: TestContext) {
+  const it = board(context, { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-3": "unstarted" });
+  const waits = new ReadyWaits({ store: it.run.store, fleet: () => it.run.fleet!, now: () => it.run.now });
+  const plan = { tasks: ["CAI-1", "CAI-2", "CAI-3"], after: () => {} };
+  it.reads = () => {
+    it.run.poll(PROJECT, undefined, plan.tasks);
+    for (const key of ["CAI-1", "CAI-2", "CAI-3"]) it.run.links(key);
+    waits.evaluate(it.run.store.listItems()[0]!, STALE_MS);
+    plan.after();
+  };
+  const orders = () => it.run.store.boardEvidence().orders.map(({ atMs, order }) =>
+    `${(atMs - START) / MINUTE} ${typeof order === "string" ? order : order.map(({ ticket, issue: judged }) => judged === null ? `${ticket}?` : ticket).join(" ")}`);
+  const onPage = () => {
+    const items = it.run.store.listItems().map((item) => ({ item, evidence: loadItemEvidence(it.run.store, item) }));
+    const { selection } = buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: items[0]!.item.itemId }, evaluatedAt: it.run.now, items, fleet: it.run.fleet, claims: [], neglectWindowMs: new Map(),
+      policyFor: () => ({ derive: { refreshIntervalMs: { project: STALE_MS, membership: STALE_MS }, reviewStates: new Map() }, staleAfterMs: STALE_MS }), readyWaits: new Map([[items[0]!.item.itemId, waits.answer(items[0]!.item, STALE_MS)]]) });
+    return selection.kind === "project" ? selection.detail.nextStep?.identifier ?? selection.detail.noNextStep?.state : assert.fail(selection.kind);
+  };
+  return Object.assign(it, { plan, orders, onPage });
+}
+
+void test("the order of the ready tickets starts with the page's next step and is stored only when it or the setting changes, or after a gap", async (context) => {
+  const it = readyBoard(context);
+  await it.pass(3);
+  assert.deepEqual([it.orders(), it.onPage()], [["1 CAI-1 CAI-2 CAI-3"], "CAI-1"]);
+  it.plan.tasks = ["CAI-3", "CAI-1", "CAI-2"];
+  await it.pass(2);
+  assert.deepEqual([it.orders().slice(1), it.onPage()], [["4 CAI-3 CAI-1 CAI-2"], "CAI-3"]);
+  it.plan.after = () => it.run.fail(issue("CAI-1"), { role: "open-links" });
+  await it.pass(2);
+  assert.deepEqual([it.orders().slice(2), it.onPage()], [["6 CAI-3 CAI-1? CAI-2"], "CAI-3"], "one ticket that could not be judged");
+  it.plan.after = () => {};
+  assert.equal(it.run.store.changeBoardSetting({ operatorFromRound: 5 }, DIRECTOR).kind, "saved");
+  await it.pass(2);
+  it.run.now += MINUTE;
+  it.restart();
+  await it.pass(2);
+  assert.deepEqual(it.orders().slice(3), ["8 CAI-3 CAI-1 CAI-2", "11 CAI-3 CAI-1 CAI-2"], "another setting, then a restart");
+  const settings = it.run.store.boardEvidence().orders.map(({ setting }) => setting);
+  assert.deepEqual(settings.map((setting) => setting - settings[0]!), [0, 0, 0, 1, 1]);
+});
+
+void test("an order that could not be judged and a project without a plan are stored as that, not as no ready ticket", async (context) => {
+  const it = readyBoard(context);
+  it.plan.after = () => it.run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
+  await it.pass(2);
+  assert.equal(it.onPage(), "not-read");
+  it.plan.after = () => it.run.commit(PROJECT, { role: "project" }, { snapshot: { name: "board", url: `${LINEAR}/cai/project/board`, keelSource: null } });
+  await it.pass(2);
+  it.plan.after = () => {};
+  it.plan.tasks = [];
+  await it.pass(2);
+  assert.deepEqual(it.orders(), ["1 not-judged", "3 no-plan", "5 "]);
+});
+
+void test("each last commit of an open pull request is stored once, with the first read that showed it", async (context) => {
+  const it = board(context);
+  const show = (head: string) => { it.reads = () => { it.run.poll(); it.run.links("CAI-1", 7);
+    it.run.commit(pull(7), { role: "pr-status" }, { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state: "open", draft: false, checks: "passed", headOid: head } }); }; };
+  const [first, second] = ["a".repeat(40), "b".repeat(40)];
+  show(first);
+  await it.pass(2);
+  show(second);
+  await it.pass(2);
+  it.run.now += MINUTE;
+  it.restart();
+  show(first);
+  await it.pass(2);
+  assert.deepEqual(it.run.store.boardEvidence().commits, [{ pullRequest: "o/r#7", head: first, readMs: START + MINUTE }, { pullRequest: "o/r#7", head: second, readMs: START + 3 * MINUTE }]);
+});
+
+void test("what a busy store kept out is written by the next pass, all of it once", async (context) => {
+  const it = readyBoard(context);
+  const kept = () => { const { entries, orders, commits } = it.run.store.boardEvidence(); return [entries.length, orders.length, commits.length]; };
+  await it.pass();
+  it.plan.tasks = ["CAI-3", "CAI-1", "CAI-2"];
+  it.plan.after = () => { it.run.links("CAI-1", 7); it.run.status(7); it.raw.exec("BEGIN IMMEDIATE"); };
+  await it.pass();
+  it.raw.exec("ROLLBACK");
+  assert.deepEqual(kept(), [0, 1, 0]);
+  it.plan.after = () => { it.run.links("CAI-1", 7); it.run.status(7); };
+  await it.pass();
+  const written = kept();
+  assert.deepEqual([written, it.orders()], [[2, 2, 1], ["1 CAI-1 CAI-2 CAI-3", "3 CAI-3 CAI-2"]]);
+  await it.pass();
+  assert.deepEqual(kept(), written);
 });
 
 /** Every method called on it goes into `calls`. */

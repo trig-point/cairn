@@ -1018,6 +1018,38 @@ An answer that ends with nothing in its place SHALL end. A ticket SHALL keep its
 - **WHEN** a project with a stop is taken off the setting and put back later
 - **THEN** the stop's entry ends without being cleared, and the stop that comes back names it
 
+### Requirement: The host keeps what happened to a ticket after the board named its next step
+
+The host SHALL keep what a later read needs to compare a recorded step with what then happened, and that would otherwise be lost. It SHALL judge none of it, and SHALL start, send and merge nothing.
+
+An entry that ends SHALL keep one reason: another answer, no answer in its place, the ticket ended, the ticket left the named projects, the project left the setting, or damaged. An entry that ended before the host kept reasons SHALL read as unknown. An entry SHALL also keep whether it ended in a gap, which is when the project's passes did not go on without a break since the answer was last given, because nobody knows when in the gap it ended. Beside the time an answer was first seen, its entry SHALL keep the time of the pass that made it count.
+
+For each named project the host SHALL keep the whole order of the tickets that are ready to start, with the number of the board setting and the time. The tickets and their order SHALL come from the rule that gives the page's next step. A ticket in the order that could not be judged SHALL be marked. An order that could not be judged SHALL be kept as that, and a project without a plan as that, never as an empty order. A row SHALL be added only when the order or the setting changed or when the pass does not go on from the project's last one.
+
+For each open pull request that a pass looked at, the host SHALL keep each last commit once, with the time of the read that first showed it.
+
+All of it SHALL be written in the same write as the project's pass, or not at all. The orders and commits SHALL be kept apart from the entries, so a damaged one makes no entry unreadable and stops no pass, and the read that meets it SHALL name it. They SHALL be deleted after 90 days with the entries, except the order in force when the 90 days begin and a commit that the passes still see. A backup SHALL hold them, and a restore that refuses changed stores SHALL leave them out of that comparison.
+
+#### Scenario: The answer changed while the host was off
+
+- **WHEN** the host restarts and the ticket has another answer than before
+- **THEN** the old entry ends with the reason another answer, and it says that it ended in a gap
+
+#### Scenario: The same order in three passes
+
+- **WHEN** three passes in a row find the same ready tickets in the same order, and a fourth finds another order
+- **THEN** there are two rows, and the first ticket of each is the next step that the page showed at that time
+
+#### Scenario: The plan cannot be read
+
+- **WHEN** the read of a project's plan fails
+- **THEN** the host keeps that the order could not be judged, not that no ticket was ready
+
+#### Scenario: A pull request gets a second commit
+
+- **WHEN** a pass sees a second commit, the host restarts, and a pass sees the first one again
+- **THEN** there are two rows, each with the time of the read that first showed its commit
+
 ### Requirement: A live setting names the projects for which the board works out next steps
 
 The host SHALL keep one board setting: the projects for which it works out next steps, in order, the highest number of them, and the review round from which every further round goes to the operator. The first values SHALL be no project, a limit of 1 and round 4. The host SHALL read the setting each time it uses it. The setting is never permission to start, send or merge anything: an action needs its own permission, which only the operator can give.
