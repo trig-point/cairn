@@ -4683,10 +4683,16 @@ void test("a managed Gemini start passes its admitted route to ACP session creat
 
 // Test contract corrected because: a gateway start must never tell anyone to sign in to Google.
 void test("an agy authentication error asks for a Google sign-in only off the gateway", async context => {
-  for (const [rpcCode, gateway, reason] of [
-    [-32000, true, { code: "launch-precondition-failed", cause: "Gateway refused the Gemini start." }],
+  const refused = { code: "launch-precondition-failed", cause: "Gateway refused the Gemini start." } as const;
+  // Test contract corrected because: every gateway start that is not made says why in a table sentence.
+  for (const [rpcCode, gateway, reason, failure, expectedRevision] of [
+    [-32000, true, refused],
     [-32000, false, { code: "gemini-signed-out" }],
-    [-32603, true, { code: "internal" }],
+    [-32603, true, refused],
+    [undefined, true, refused, new MuseSessionError("eof", "agy ended")],
+    [undefined, true, refused, new MuseSessionError("malformed-reply", "no conversation id")],
+    [-32603, false, { code: "internal" }],
+    [undefined, true, { code: "launch-precondition-failed", cause: "Gemini gateway route changed" }, undefined, "earlier"],
   ] as const) {
   const root = mkdtempSync(join(tmpdir(), "cairn-gateway-acp-"));
   const store = new StartAttempts(root, NODE_ID);
@@ -4713,11 +4719,11 @@ void test("an agy authentication error asks for a Google sign-in only off the ga
       herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
       record: unexpected, relaunch: unexpected, forget: unexpected, newClaudeSessionId: unexpected,
       openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected,
-      openGeminiSession: () => Promise.reject(new MuseSessionError("rpc-error", "agy refused the request", rpcCode)),
+      openGeminiSession: () => Promise.reject(failure ?? new MuseSessionError("rpc-error", "agy refused the request", rpcCode)),
     },
   });
   world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: pane.pane_id,
-    args: [], attempt, workingDirectory: root, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-acp"), world.link);
+    args: [], attempt, ...(expectedRevision === undefined ? {} : { expectedRoute: { label: "Gemini gateway", revision: expectedRevision } }), workingDirectory: root, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-acp"), world.link);
   await until(() => replies(world.link).length > 0);
   assert.partialDeepStrictEqual(refusalReason(world.link), reason, String(rpcCode));
   assert.deepEqual(client.calls.map(call => call.method), ["pane.get"], String(rpcCode));

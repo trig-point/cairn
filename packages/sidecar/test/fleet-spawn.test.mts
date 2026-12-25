@@ -1358,13 +1358,15 @@ void test("a bound Node version refusal reaches the spawn caller without an orph
 void test("every Gemini gateway refusal reaches the spawn caller as its sentence alone", async () => {
   for (const [reason, sentence] of Object.entries(GEMINI_GATEWAY_REFUSALS)) {
     const harness = spawnHarness();
+    const neverOpened = reason === "agy-never-opened";
     harness.dispatcher.queue("agent.start", { outcome: "refused",
-      reason: { code: "gateway-unreachable", cause: sentence as StartRefusalCause } });
+      reason: { code: neverOpened ? "gemini-never-opened" : "gateway-unreachable", cause: sentence as StartRefusalCause } });
     const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
       directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
     const response = await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null },
       { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
-    assert.equal(response.type === "error" ? response.message : response.type, sentence, reason);
+    assert.equal(response.type === "error" ? response.message : response.type,
+      neverOpened ? `agy was never opened on ${SPAWN_NODE_ID}; run agy once (request=spawn-request-3)` : sentence, reason);
     assert.equal(harness.dispatcher.actions.at(-1), "pane.close", reason);
   }
 });

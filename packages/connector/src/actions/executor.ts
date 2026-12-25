@@ -667,7 +667,7 @@ class ManagedLaunchObservationError extends Error {
 }
 
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
-const GATEWAY_CONFIGURATION_CAUSE = "Gateway route missing.";
+const GATEWAY_CONFIGURATION_CAUSE = GEMINI_GATEWAY_REFUSALS["route-missing"];
 const GATEWAY_UNAVAILABLE_CAUSE = "Model gateway unreachable.";
 
 class NodeVersionRefusalError extends ActionRefusalError {
@@ -5552,7 +5552,7 @@ export class ActionExecutor {
       openMuseSession: async (workingDirectory) => await this.openServeSession(entry, identities, workingDirectory, "muse"),
       museSessionRefusal: (error) => {
         if (route.childEnv !== undefined && error instanceof MuseSessionError) {
-          this.onDiagnostic(`Gemini gateway session refused: ${error.reason} ${error.rpcCode ?? ""} ${withoutKeys(error.message)}`);
+          this.onDiagnostic(`Gemini gateway session refused: ${error.reason} ${error.rpcCode ?? ""}`.trimEnd());
         }
         return museSessionRefusal(error, kind === "gemini" ? "gemini" : "muse", route.childEnv !== undefined);
       },
@@ -7252,11 +7252,6 @@ function resumeReadinessTimeoutMs(remainingMs: number): number {
   return Math.min(300_000, timeoutMs);
 }
 
-/** agy's own words can carry a sign-in address or a key. */
-function withoutKeys(message: string): string {
-  return message.replace(/https?:\/\/\S+/gu, "<url>").replace(/[\w+/=.-]{20,}/gu, "<redacted>");
-}
-
 function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
   return new ActionRefusalError("launch-precondition-failed", reason, reason);
 }
@@ -7276,6 +7271,7 @@ function launchRouteRefusal(route: Extract<LaunchRouteOutcome, { accepted: false
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined): void {
   if (expected !== undefined && !sameManagedRoute(selected, expected)) {
+    if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }
 }
@@ -7459,10 +7455,10 @@ function museSessionRefusal(error: unknown, kind: "muse" | "gemini" = "muse", ga
     return error;
   }
   if (error instanceof GeminiGatewayAcpRefusal) return geminiLaunchRefused(error.refusal);
+  // On the gateway there is no Google sign-in to fix, and no failure leaves without its sentence.
+  if (gateway) return geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["start-refused"]);
   // agy has no status command; its "Authentication required" reply to session/new is the signed-out answer.
   if (kind === "gemini" && error instanceof MuseSessionError && error.rpcCode === -32000) {
-    // On the gateway there is no Google sign-in to fix.
-    if (gateway) return geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["start-refused"]);
     return new ActionRefusalError("gemini-signed-out", "gemini is not signed in");
   }
   const reason = error instanceof MuseSessionError ? error.reason : "malformed-reply";
