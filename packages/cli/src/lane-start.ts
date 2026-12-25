@@ -731,7 +731,8 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
     } });
     if (positionals.length === 1) target = parseLocalResume({
       type: "session.resume", kind: supportedAgentKindFor(values.kind) ?? values.kind, name: positionals[0], paneId: values.pane, terminalId: values.terminal,
-      cwd: values.cwd === undefined ? process.cwd() : undoGitBashPathConversion(values.cwd, options.environment), sessionId: values.session,
+      sessionId: values.session,
+      ...(values.cwd === undefined ? {} : { cwd: undoGitBashPathConversion(values.cwd, options.environment) }),
       ...(values["permission-mode"] === undefined ? {} : { permissionMode: values["permission-mode"] }),
     });
   } catch { target = undefined; }

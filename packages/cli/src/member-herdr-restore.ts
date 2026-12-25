@@ -17,7 +17,7 @@ import type { ResolvedMemberContext } from "./member-install-types.ts";
 import type { HerdrResumeIssue, MemberHerdrRead } from "./install-shared-types.ts";
 import { quotePowerShell, shellCommandLine } from "./setup-tool-platform.ts";
 
-type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>>;
+type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>> & Readonly<{ cwd: string }>;
 type RestoreContext = Pick<ResolvedMemberContext, "clock" | "environment" | "herdrRead" | "phases" | "platform" | "print" | "progress" | "signal" | "writeOperations">;
 type RestorePaths = Pick<MemberPaths, "home" | "herdr" | "configPath">;
 const HERDR_READ_MILLISECONDS = 2_000;
@@ -59,8 +59,9 @@ function targetFrom(agent: RawAgentSnapshot, platform: NodeJS.Platform): Restore
     || session?.agent !== agent.agent || session.kind !== "id" || session.source !== herdrSessionSourceFor(kind)
     || agent.name == null || !isValidAgentName(agent.name) || agent.cwd == null
     || !(platform === "win32" ? win32.isAbsolute(agent.cwd) : isAbsolute(agent.cwd))) return;
-  return parseLocalResume({ type: "session.resume", name: agent.name, kind, paneId: agent.pane_id,
+  const target = parseLocalResume({ type: "session.resume", name: agent.name, kind, paneId: agent.pane_id,
     terminalId: agent.terminal_id, cwd: agent.cwd, sessionId: session.value, duringUpgrade: true });
+  return target && { ...target, cwd: agent.cwd };
 }
 
 function agentLabel(agent: RawAgentSnapshot): string {

@@ -1699,27 +1699,27 @@ void test("a permission switch the gateway has no account for leaves the running
   }
 });
 
-void test("a switch that could not start the agent raises one ask with the resume command, withdrawn once the session is listed again", (context) => {
+void test("a switch that could not start the agent raises one ask with the resume command, withdrawn once the session is listed again", async (context) => {
   const directory = mkdtempSync(join(tmpdir(), "cairn-failed-switch-"));
   const asks = operatorAskDisposition(join(directory, "asks"), undefined, true, undefined, undefined, () => true);
   context.after(() => { asks.close(); rmSync(directory, { recursive: true, force: true }); });
   const errors: string[] = [];
   let listener: FeedMessageListener | undefined;
   const watch = () => new FailedSwitchAsks({ feed: { subscribe: (next) => { listener = next; return () => undefined; } }, asks,
-    owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
+    rootFolder: () => Promise.resolve("/work"), owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
   const failed = { nodeId: NODE_ID, paneId: PANE, terminalId: TERMINAL, occurrenceId: "occurrence-1", cwd: "/work/scratch",
-    name: "scratch-lane", kind: "claude", sessionId: SESSION_ID, permissionMode: "bypass", reason: "unsupported", requestId: "switch-1" } as const;
+    name: "scratch-lane", kind: "claude", sessionId: SESSION_ID, permissionMode: "bypass", reason: "unsupported" } as const;
   const listed = (occurrenceId: string, sessionId = SESSION_ID) => listener!({ nodeId: NODE_ID,
     message: { type: "agent.state", nodeId: NODE_ID, occurrenceId, sessionId } } as unknown as Parameters<FeedMessageListener>[0]);
   const open = () => asks.openAskIds();
   const stored = () => asks.openDatabase()!.prepare("SELECT record FROM asks").all().map((row) => JSON.parse(String(row.record)) as
     { status: string; title: string; command: { nodeId: string; folder: string; text: string } });
-  watch().post(failed);
+  await watch().post(failed);
   listed("occurrence-1");
   listed("occurrence-9", "another-session");
   assert.equal(open().length, 1);
   assert.deepEqual(stored().map((ask) => [ask.status, ask.title, ask.command]), [["open", "scratch-lane did not restart", {
-    nodeId: NODE_ID, folder: "/work/scratch",
+    nodeId: NODE_ID, folder: "/work",
     text: `cairn lane resume scratch-lane --kind claude --pane ${PANE} --terminal ${TERMINAL} --session ${SESSION_ID} --permission-mode bypass`,
   }]]);
   // A restarted host reads the open asks again.
@@ -1729,11 +1729,23 @@ void test("a switch that could not start the agent raises one ask with the resum
   // Failed again, twice: each failure is its own ask with no earlier run, and only the newest stays open.
   const first = asks.openDatabase()!.prepare("SELECT id FROM asks").get()!.id;
   const restarted = watch();
-  restarted.post({ ...failed, occurrenceId: "occurrence-2", requestId: "switch-2" });
+  await restarted.post({ ...failed, occurrenceId: "occurrence-2" });
   const second = open();
-  restarted.post({ ...failed, occurrenceId: "occurrence-2", requestId: "switch-3" });
+  // The very same failure again: the page numbers its requests from 1 on every load, so nothing of it names the ask.
+  await restarted.post({ ...failed, occurrenceId: "occurrence-2" });
   assert.deepEqual([second.length, open().length, second.includes(String(first)), open()[0] === second[0], stored().filter((ask) => ask.status === "open").length, errors],
     [1, 1, false, false, 1, []]);
   // The earlier failures stay in the history, each as an entry of its own.
   assert.deepEqual(stored().map((ask) => ask.status).sort(), ["open", "withdrawn", "withdrawn"]);
+  // Back on another machine is back too.
+  listener!({ nodeId: OTHER_NODE, message: { type: "agent.state", nodeId: OTHER_NODE, occurrenceId: "elsewhere", sessionId: SESSION_ID } } as unknown as Parameters<FeedMessageListener>[0]);
+  assert.deepEqual(open(), []);
+  // A withdrawal that fails does not stop the new ask, and a name that is not a name builds no command.
+  const stuck = new FailedSwitchAsks({ feed: { subscribe: () => () => undefined }, rootFolder: () => Promise.resolve(undefined),
+    asks: { openAskIds: () => asks.openAskIds(), postCommandAsk: (post) => asks.postCommandAsk(post), withdrawCommandAsk: () => { throw new Error("disk full"); } },
+    owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
+  await stuck.post(failed);
+  await stuck.post({ ...failed, name: "a; rm -rf ~" });
+  const unnamed = stored().at(-1) ?? assert.fail("no ask");
+  assert.deepEqual([open().length, stored().filter((ask) => ask.command === undefined).length, errors], [2, 1, ["Restart ask not withdrawn: disk full"]], unnamed.title);
 });

@@ -12,7 +12,8 @@ export type LocalResume = Readonly<{
   name: string;
   paneId: string;
   terminalId: string;
-  cwd: string;
+  /** Absent: the folder the pane is in. */
+  cwd?: string;
   sessionId: string;
   duringUpgrade?: true;
   priorTerminalId?: string;
@@ -50,7 +51,7 @@ export const LOCAL_RESUME_READY = "session.resume.ready";
 export function parseLocalResume(value: unknown): LocalResume | undefined {
   if (typeof value !== "object" || value === null || !("type" in value) || value.type !== "session.resume") return undefined;
   const { kind, name, paneId, terminalId, cwd, sessionId, duringUpgrade, priorTerminalId, legacySettings, priorProcess, permissionMode } = value as Partial<LocalResume>;
-  if (Object.keys(value).length !== (7 + Number(duringUpgrade === true) + Number(priorTerminalId !== undefined) + Number(legacySettings !== undefined) + Number(priorProcess !== undefined) + Number(permissionMode !== undefined))
+  if (Object.keys(value).length !== (6 + Number(cwd !== undefined) + Number(duringUpgrade === true) + Number(priorTerminalId !== undefined) + Number(legacySettings !== undefined) + Number(priorProcess !== undefined) + Number(permissionMode !== undefined))
     || (permissionMode !== undefined && permissionMode !== "default" && permissionMode !== "bypass")
     || (priorProcess !== undefined && priorTerminalId === undefined)
     || (legacySettings !== undefined && priorTerminalId === undefined)
@@ -59,12 +60,12 @@ export function parseLocalResume(value: unknown): LocalResume | undefined {
     || (duringUpgrade !== undefined && duringUpgrade !== true) || (kind !== "claude" && kind !== "codex" && kind !== "gemini")
     || typeof name !== "string" || !isValidAgentName(name)
     || typeof paneId !== "string" || paneId.length === 0 || typeof terminalId !== "string" || terminalId.length === 0
-    || typeof cwd !== "string" || !isAbsolute(cwd) || !isResumeSessionId(sessionId)) {
+    || (cwd === undefined ? duringUpgrade === true : typeof cwd !== "string" || !isAbsolute(cwd)) || !isResumeSessionId(sessionId)) {
     throw new Error("Invalid session resume request.");
   }
   const settings = parseSavedLaunchSettings(legacySettings, kind);
   const process = parseProcessIdentity(priorProcess);
-  return { type: "session.resume", kind, name, paneId, terminalId, cwd, sessionId,
+  return { type: "session.resume", kind, name, paneId, terminalId, ...(cwd === undefined ? {} : { cwd }), sessionId,
     ...(duringUpgrade === true ? { duringUpgrade } : {}), ...(priorTerminalId === undefined ? {} : { priorTerminalId }),
     ...(settings === undefined ? {} : { legacySettings: settings }), ...(process === undefined ? {} : { priorProcess: process }), ...(permissionMode === undefined ? {} : { permissionMode }) };
 }

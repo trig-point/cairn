@@ -36,7 +36,7 @@ export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<Operato
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
   startup: NonNullable<OperatorAsk["startup"]> }>;
-export type CommandAskPost = Omit<StartupAskPost, "startup"> & Readonly<{ command: NonNullable<OperatorAsk["command"]> }>;
+export type CommandAskPost = Omit<StartupAskPost, "startup"> & Readonly<{ command?: NonNullable<OperatorAsk["command"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
 const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
 const storedAnswerSchema = answerSchema.extend({ owner: answerSchema.shape.machine, postHash: storedAskSchema.shape.postHash });
@@ -546,7 +546,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
 
   function postCommandAsk(post: CommandAskPost): string | undefined {
     if (closed) return "Operator asks unavailable";
-    return commandRefusal(post.command, knowsMachine) ?? insertHostAsk(store(), post, { command: post.command });
+    return commandRefusal(post.command, knowsMachine) ?? insertHostAsk(store(), post, post.command === undefined ? {} : { command: post.command });
   }
 
   function openAskIds(): string[] {
@@ -630,7 +630,7 @@ function changeCommandAsk(db: DatabaseSync, id: string): void {
     const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(id);
     if (row === undefined) return;
     const ask = readAsk(row.record);
-    if (ask.command === undefined || ask.status !== "open") return;
+    if (ask.startup !== undefined || ask.status !== "open") return;
     saveAsk(db, { ...ask, status: "withdrawn", updatedAt: nextAskUpdate(ask.updatedAt) }, row.position, "open");
   });
 }
@@ -642,7 +642,7 @@ function insertHostAsk(db: DatabaseSync, { id, machine, owner, crew, title, body
     const now = new Date().toISOString();
     const label = askSchema.shape.crew.safeParse(crew);
     const ask = storedAskSchema.parse({ id, machine, owner: owner ?? "sidecar", title, body, ...subject,
-      postHash: createHash("sha256").update(JSON.stringify(subject.startup ?? subject.command)).digest("hex"),
+      postHash: createHash("sha256").update(JSON.stringify(subject.startup ?? subject.command ?? body)).digest("hex"),
       crew: label.success ? label.data : UNNAMED_CREW, options: [], status: "open", createdAt: now, updatedAt: now, answer: null });
     saveAsk(db, ask, undefined, undefined);
     return undefined;

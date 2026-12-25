@@ -133,7 +133,7 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.equal((await callCli([...chosen, "plan"], [])).exit, 2);
       assert.equal((await runCli([...chosen, "bypass"], [])).exit, 0);
       const { cwd, permissionMode } = resumes.at(-1) as { cwd: string; permissionMode: string };
-      assert.deepEqual([cwd, permissionMode], [process.cwd(), "bypass"], "the folder defaults to where the command runs");
+      assert.deepEqual([cwd, permissionMode], [undefined, "bypass"], "with no folder named, the connector takes the pane's");
     });
     await context.test("a resume with no recorded settings says so", async () => {
       hooks.resumeNotice = "launch-settings-unavailable";

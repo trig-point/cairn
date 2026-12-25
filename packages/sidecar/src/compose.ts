@@ -1497,7 +1497,7 @@ async function composeStartedSidecar(
   const failedSwitchAsks: { current?: FailedSwitchAsks } = {};
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
-    onStartFailed: failed => failedSwitchAsks.current?.post(failed),
+    onStartFailed: failed => { void failedSwitchAsks.current?.post(failed); },
     ...bulkMoves?.restartAdmission(leases),
     feed: consumer,
     leases,
@@ -1684,6 +1684,10 @@ async function composeStartedSidecar(
   machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId, action) => paneProtection.writeAllowed(nodeId, paneId, ownerId, action));
   consumer.onPaneEnded(event => { void paneProtection.reconcile(event.nodeId); });
   const folders = createSpawnDirectoryResolver({ directoryResolver: directoryResolverPort });
+  const rootFolder = async (nodeId: string): Promise<string | undefined> => {
+    const root = await folders.resolve(nodeId, ".", { ownerId: "terminal" });
+    return "absolutePath" in root ? root.absolutePath : undefined;
+  };
   const terminalOperator = createTerminalOperator({
     record: terminalRecord, protection: paneProtection, authority: machineAuthority,
     resolveFolder: (nodeId, path, requestId) => folders.resolve(nodeId, path, { ownerId: "terminal", requestId }),
@@ -1732,7 +1736,7 @@ async function composeStartedSidecar(
       || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
     onError: error => diagnostics(error.message),
   });
-  failedSwitchAsks.current = new FailedSwitchAsks({ feed: consumer, asks, owner: currentAskOwner,
+  failedSwitchAsks.current = new FailedSwitchAsks({ feed: consumer, asks, rootFolder, owner: currentAskOwner,
     crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     onError: error => diagnostics(error.message) });
   const railGroups = createRailGroupsDisposition(asks.openDatabase, consumer,

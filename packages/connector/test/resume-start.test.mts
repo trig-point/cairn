@@ -1940,6 +1940,13 @@ void test("a resume given a mode starts in it instead of the recorded one, and b
   assert.equal(refused.daemon.starts.length, 0);
 });
 
+void test("a resume that names no folder runs in the pane's", async (context) => {
+  const harness = await paneWithRecord(context, { gatewayMember: "configured", allowBypass: true }, paneSettings);
+  await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude",
+    paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION }, 0);
+  assert.equal(harness.daemon.starts.length, 1, harness.diagnostics.join("\n"));
+});
+
 /** Changes the stored record after the resume read it for its settings, before the launch writes it. */
 function changeAtFirstPaneRead(harness: Awaited<ReturnType<typeof world>>, change: () => Promise<void>): void {
   const request = harness.daemon.request.bind(harness.daemon);
