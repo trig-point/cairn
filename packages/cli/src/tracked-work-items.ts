@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type MayStartAnswer } from "@cairn/contract";
+import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
-  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, KEEL_NOT_READ_WORDS, readyTicketText, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
-  type NamedOrchestrator, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
+  boardNumberLines, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  type NamedOrchestrator, type PageCodecResult, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
@@ -13,6 +13,7 @@ import { loadLanePlaneEndpoint, openPlaneConnection, openPlaneConnectionWithRetr
 export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work list [--json]",
   "  cairn tracked-work show <item id> [--json]",
+  "  cairn tracked-work review-tokens [--json]",
   "  cairn tracked-work may-start <ticket key> [--json]",
 ].join("\n");
 
@@ -42,24 +43,25 @@ function loadEndpoint(environment: NodeJS.ProcessEnv, signal: AbortSignal, maxRe
   return loadLanePlaneEndpoint(environment, signal, maxReplyBytes).catch(() => { throw new Error("Could not load the Cairn connection"); });
 }
 
-async function fetchSummary(context: ItemsContext, project: string | null): Promise<TrackedWorkSummary> {
+function fetchSummary(context: ItemsContext, project: string | null): Promise<TrackedWorkSummary> {
   const request = encodeTrackedWorkPageRequest({ directors: { scope: "all" }, project });
   if (!request.ok) throw new Error("Invalid item id");
+  return fetchBoard(context, { type: "tracked-work.summary.get", requestId: randomUUID(), version: "1", request: request.value }, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+    (reply) => reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummaryTolerant(reply.summary) : undefined);
+}
+
+async function fetchBoard<Answer>(context: ItemsContext, request: ClientMessage & { requestId: string }, maxReplyBytes: number, decode: (reply: ServerMessage) => PageCodecResult<Answer> | undefined): Promise<Answer> {
   const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
-  const plane = await openPlaneConnection(await loadEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES), signal);
+  const plane = await openPlaneConnection(await loadEndpoint(context.environment, signal, maxReplyBytes), signal);
   try {
     const ack = plane.history().find(message => message.type === "hello.ack");
     if (ack?.type !== "hello.ack" || !ack.capabilities.includes(TRACKED_WORK_SLICES_CAPABILITY)) throw new Error("Host does not support tracked work reads");
-    const requestId = randomUUID();
-    const fromIndex = plane.history().length;
-    plane.send({ type: "tracked-work.summary.get", requestId, version: "1", request: request.value });
-    const reply = await plane.waitFor(message => ("requestId" in message && message.requestId === requestId
-      && (message.type === "error" || message.type === "tracked-work.summary.snapshot") ? message : undefined), signal, fromIndex);
+    const reply = await sendAndWait(plane, request, signal);
     if (reply.type === "error") throw new Error(reply.code === "too-soon" ? "Busy, try again shortly" : reply.message);
-    if (reply.type !== "tracked-work.summary.snapshot") throw new Error("The host sent an unexpected reply");
-    const summary = decodeTrackedWorkSummaryTolerant(reply.summary);
-    if (!summary.ok) throw new Error("The host sent tracked work this cairn cannot read");
-    return summary.value;
+    const answer = decode(reply);
+    if (answer === undefined) throw new Error("The host sent an unexpected reply");
+    if (!answer.ok) throw new Error("The host sent tracked work this cairn cannot read");
+    return answer.value;
   } finally { plane.close("terminate"); }
 }
 
@@ -118,19 +120,27 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     ...(state === "not-read" || state === "not-found" ? [`Task ${printable(task)}  ${ticket ? `${printable(ticket.identifier)}  ` : ""}${state === "not-found" ? "Not found" : "Not read"}${notRead === undefined ? "" : `: ${KEEL_NOT_READ_WORDS[notRead]}`}`] : []),
     ...(afterUnread === undefined ? [] : [`Task ${printable(task)}  After ${afterUnread.map(before => `${printable(before.ticket)} (${before.state.replace("-", " ")})`).join(", ")}`]),
   ]);
+  const started = (detail.members ?? []).flatMap(member => member.pullRequests ?? []);
+  const startedNames = new Set(started.map(({ name }) => name));
+  // A pull request both kinds of ticket link reads as the started row does, which knows its head.
+  const rounds = new Map([...started, ...(detail.openPullRequests ?? []).filter(({ name }) => !startedNames.has(name))]
+    .flatMap(({ name, reviewRound }) => reviewRound === undefined ? [] : [[name, `${printable(name)}  ${printable(reviewRound)}`] as const]));
   return [
     `${entry.itemId}  ${statusText(entry.status)}`,
     `${nameOf(entry)} (${printable(entry.tier)})`,
     `Linear: ${sourceText(summary.sources.linear)}. GitHub: ${sourceText(summary.sources.github)}.`,
     ...(detail.noAccess ?? []).map(owner => `No access to ${printable(owner)} on GitHub`),
     `Orchestrator: ${orchestratorText(entry)}`,
-    ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
+    ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}${detail.nextStep.why === undefined ? "" : ` (${nextStepText(detail.nextStep.why)})`}`]),
+    ...(detail.noNextStep === undefined ? [] : [printable(detail.noNextStep.state === "not-read" ? `Next step: ${noNextStepText(detail.noNextStep)}` : noNextStepText(detail.noNextStep))]),
     ...waits,
     ...unread,
     ...readyLines(entry, detail),
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
     ...(detail.completed === null ? [] : [`Completed: ${detail.completed.count}`]),
     ...(detail.pullRequests === null ? [] : [`Pull requests: ${detail.pullRequests.distinct}`]),
+    ...rounds.values(),
+    ...boardNumberLines(summary.numbers, formatEastern).flatMap(({ line, detail: rest }) => [line, `  ${rest}`]),
   ];
 }
 
@@ -148,8 +158,21 @@ async function showItem(context: ItemsContext, itemId: string, json: boolean): P
   if (entry === undefined || summary.selection.kind === "missing" || summary.selection.kind === "none") throw new Error(`No tracked item ${printable(itemId)}`);
   if (summary.selection.kind === "too-large") throw new Error(`Item ${printable(itemId)} is too large to show`);
   const { detail } = summary.selection;
-  if (json) context.print(escapeUnprintable(JSON.stringify({ item: entry, sources: summary.sources, detail })));
+  if (json) context.print(escapeUnprintable(JSON.stringify({ item: entry, sources: summary.sources, numbers: summary.numbers, detail })));
   else for (const line of showLines(entry, summary, detail)) context.print(line);
+  return 0;
+}
+
+async function showReviewTokens(context: ItemsContext, json: boolean): Promise<number> {
+  const request = encodeTrackedWorkSliceRequest({ list: "review-tokens" });
+  if (!request.ok) throw new Error(request.detail);
+  const list = await waiting(context, "Reading tracked work", () => fetchBoard(context, { type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value },
+    TRACKED_WORK_SLICE_FRAME_MAX_BYTES, (reply) => reply.type === "tracked-work.slice.snapshot" ? decodeReviewTokensListTolerant(reply.slice) : undefined));
+  if (json) context.print(escapeUnprintable(JSON.stringify(list)));
+  else if (list.rows.length === 0) context.print(`No merged pull request seen in the last ${NUMBERS_WINDOW_DAYS} days.`);
+  else for (const row of list.rows) context.print(printable(`${row.mergedAt === null ? "Merge time not known" : formatEastern(row.mergedAt)}  ${reviewTokenRowText(row)}`));
+  if (!json && list.leftOut > 0) context.print(`${list.leftOut} more left out`);
+  if (!json && list.mergesNotRead) context.print("Some merges could not be read");
   return 0;
 }
 
@@ -170,6 +193,7 @@ async function readMayStart({ environment, warn }: ItemsContext, key: string, cl
 
 function mayStartText(answer: MayStartAnswer): string {
   switch (answer.kind) {
+    case "ready": return answer.first === undefined ? "ready" : `ready, but ${answer.first.ticket} comes first (${answer.first.title})`;
     case "waits-for-task": return `waits for ${answer.ticket ?? `task ${answer.task}`} (${answer.title})`;
     case "waits-for-event": return `waits for: ${answer.event}`;
     case "not-in-plan": return `not in the plan: ${answer.repository} ${answer.file} on ${answer.ref ?? "the default branch"}`;
@@ -187,22 +211,23 @@ async function printMayStart(context: ItemsContext, key: string, json: boolean, 
   return answer.kind === "not-read" ? MAY_START_NOT_READ_EXIT : 0;
 }
 
-/** Runs list, show or may-start, or points register at the web form; undefined means the arguments are not one of them. */
+/** Runs list, show, review-tokens or may-start, or points register at the web form; undefined means the arguments are not one of them. */
 export async function runTrackedWorkItems(args: readonly string[], context: ItemsContext, clock: MayStartClock = mayStartClock): Promise<number | undefined> {
   const [verb, ...rest] = args;
   if (verb === "register") {
     context.warn(REGISTER_LINE);
     return 1;
   }
-  if (verb !== "list" && verb !== "show" && verb !== "may-start") return undefined;
+  if (verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start") return undefined;
   const json = rest.includes("--json");
   const operands = rest.filter(argument => argument !== "--json");
-  if (rest.length - operands.length > 1 || operands.length !== (verb === "list" ? 0 : 1) || operands.some(operand => operand.startsWith("-"))) return undefined;
+  if (rest.length - operands.length > 1 || operands.length !== (verb === "list" || verb === "review-tokens" ? 0 : 1) || operands.some(operand => operand.startsWith("-"))) return undefined;
   if (verb === "may-start") {
     const key = normalizeTicketKey(operands[0]!);
     return key === undefined ? undefined : printMayStart(context, key, json, clock);
   }
   try {
+    if (verb === "review-tokens") return await showReviewTokens(context, json);
     return verb === "list" ? await listItems(context, json) : await showItem(context, operands[0]!, json);
   } catch (error) {
     context.warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : "Cannot reach the host")}`);

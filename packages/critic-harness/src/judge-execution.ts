@@ -1,7 +1,8 @@
 import { JudgeSeatFailure, judgeSeatFailureFor } from "./judge-seat-supervisor.ts";
-import { nativeJudgeIdentity, withNativeSubscriptionSeat, withSubscriptionFixture, type NativeJudgeLauncher } from "./judge-subscription-seat.ts";
+import { nativeJudgeIdentity, withNativePooledSeat, withNativeSubscriptionSeat, withSubscriptionFixture,
+  type NativeJudgeLauncher, type PooledJudgeLauncher } from "./judge-subscription-seat.ts";
 import { codexJudgeIdentity, withNativeCodexSeat, type NativeCodexLauncher } from "./judge-codex-seat.ts";
-import type { CodexGatewayRoute } from "./seat-cli-profile.ts";
+import type { ClaudeGatewayRoute, CodexGatewayRoute } from "./seat-cli-profile.ts";
 import type { PaidReviewPermit } from "./review-admission/paid-admission.ts";
 import { isAbsolute } from "node:path";
 import type { JudgeExecutionFailureCode, JudgeRecordedRound } from "@cairn/contract/judge-history";
@@ -27,6 +28,7 @@ export interface JudgeExecutionOptions extends Pick<EvidenceRequest, "signal" | 
   readonly checkout?: typeof withEvidenceCheckout;
   readonly openTransport?: JudgeScorerOptions["openTransport"];
   readonly route?: JudgeScorerOptions["route"];
+  readonly deadline?: JudgeScorerOptions["deadline"];
 }
 
 export const zeroJudgeCost: JudgeRoundCost = { costUsd: 0, ratedCostUsd: 0, costUnavailable: null };
@@ -120,7 +122,7 @@ export async function executeRecordedJudgeRound(
   try {
     const findings: JudgeFinding[] = round.findings.map(finding =>
       ({ ...finding, reviewRevision: revision, claimPolarity: "other" }));
-    scorer = openJudgeScorer(tier, { environment, signal, gate, unverifiedDrain, route: options.route,
+    scorer = openJudgeScorer(tier, { environment, signal, gate, unverifiedDrain, route: options.route, deadline: options.deadline,
       ...(options.openTransport ? { openTransport: options.openTransport } : {}) });
     const decision = await judgeFindings(findings, prepared, scorer.scorer, tier.identity, now);
     signal.throwIfAborted();
@@ -157,7 +159,7 @@ type FixtureWork = Parameters<typeof withSubscriptionFixture>[0];
 type NativeWork = Omit<Parameters<typeof withNativeSubscriptionSeat>[0], "gate" | "unverifiedDrain" | "executionFinished">;
 export type SubscriptionRound = (round: JudgeRecordedRound, repoRoot: string, now: () => string) => Promise<ExecutionResult>;
 
-export type { NativeJudgeLauncher };
+export type { NativeJudgeLauncher, PooledJudgeLauncher, ClaudeGatewayRoute };
 export { codexJudgeIdentity, nativeJudgeIdentity, type CodexGatewayRoute, type NativeCodexLauncher };
 
 type OpenedSeat<Result> = (work: Parameters<typeof withNativeSubscriptionSeat>[0],
@@ -178,6 +180,13 @@ export function withQualifiedSubscriptionJudge<Result>(permit: PaidReviewPermit,
   launcher: NativeJudgeLauncher, findingCount: number, run: (execute: SubscriptionRound) => Promise<Result>): Promise<Result> {
   return withPermittedSeat(permit, work, nativeJudgeIdentity.judgeVersion, findingCount,
     (permitted, score) => withNativeSubscriptionSeat(permitted, launcher, findingCount, score), run);
+}
+
+export function withQualifiedPooledJudge<Result>(permit: PaidReviewPermit, work: NativeWork, launcher: PooledJudgeLauncher,
+  route: ClaudeGatewayRoute, findingCount: number, run: (execute: SubscriptionRound) => Promise<Result>,
+  seat = withNativePooledSeat<Result>): Promise<Result> {
+  return withPermittedSeat(permit, work, nativeJudgeIdentity.judgeVersion, findingCount,
+    (permitted, score) => seat(permitted, launcher, route, findingCount, score), run);
 }
 
 export function withQualifiedCodexJudge<Result>(permit: PaidReviewPermit, work: NativeWork, launcher: NativeCodexLauncher,

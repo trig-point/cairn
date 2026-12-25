@@ -55,7 +55,8 @@ import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
 import type { FleetHealthReader, OperatorAskClient, TrackedWorkReader } from "../../features/transport/index.ts";
 import { OperatorAskProvider } from "../operator-asks.tsx";
 import { AuthProvider } from "../auth.js";
-import { StuckStartsProvider } from "../../features/fleet/index.ts";
+import { AgentRestartsProvider, StuckStartsProvider } from "../../features/fleet/index.ts";
+import type { AgentRestartsClient } from "../../shared/fleet/agent-restarts.ts";
 import type { StuckStartsClient } from "../../shared/fleet/stuck-starts.ts";
 
 export interface PageStoryOptions {
@@ -64,6 +65,7 @@ export interface PageStoryOptions {
   readonly trackedWork?: TrackedWorkReader;
   readonly operatorAsks?: OperatorAskClient;
   readonly stuckStarts?: StuckStartsClient;
+  readonly agentRestarts?: AgentRestartsClient;
   readonly killTransport?: KillTransportContextValue;
   readonly forgetTransport?: ForgetTransportContextValue;
   readonly renameTransport?: RenameTransportContextValue;
@@ -220,10 +222,12 @@ export function createPageStory(
                           <FleetSourceProvider source={source}>
                             <OperatorAskProvider client={options.operatorAsks}>
                               <StuckStartsProvider value={options.stuckStarts}>
+                              <AgentRestartsProvider value={options.agentRestarts}>
                                 <RouterProvider
                                   router={storyRouter}
                                   context={{ auth, fleetHealth: options.fleetHealth, trackedWork: options.trackedWork }}
                                 />
+                              </AgentRestartsProvider>
                               </StuckStartsProvider>
                             </OperatorAskProvider>
                           </FleetSourceProvider>

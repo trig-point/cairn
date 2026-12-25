@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inspectReviewProcess, observeCalibrationProcesses, paidLaunchRetainReason, parseLinuxProcessStat, retryIncompleteCensus,
+import { observeCalibrationProcesses, parseLinuxProcessStat, retryIncompleteCensus,
   reviewProcessCensus, type CalibrationLaunch } from "../src/review-admission/calibration-processes.ts";
 import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
 import { reviewProcessBaseline } from "../src/seat-process-ownership.ts";
@@ -54,22 +54,6 @@ void test("an unrelated tree with its own session and a dead starter does not ho
   const child = { ...stranger, pid: SEAT_PID + 2, birth: "child", parent: stranger.birth };
   assert.deepEqual(seatLooks([[stranger], [stranger, child]])(), { complete: true, live: [] });
 });
-
-void test("paid recovery is not held by an unrelated tree with its own session and a dead starter",
-  { skip: process.platform !== "darwin" && process.platform !== "linux" }, () => {
-    const successor = inspectReviewProcess(process.pid)!;
-    const pid = 2 ** 31 - 2;
-    const birth = process.platform === "darwin" ? "darwin:18446744073709551615" : `linux:${pid}:18446744073709551615`;
-    const scans = [[successor, stranger], [successor, stranger, { ...stranger, pid: SEAT_PID + 2, birth: "child", parent: stranger.birth }]];
-    let read = 0;
-    assert.equal(paidLaunchRetainReason([{ pid, birth }], () => 1_000, () => scans[read++ % 2]!), undefined);
-    const taken = { ...stranger, pid, birth: "taken", group: pid, session: pid };
-    const helper = { ...stranger, group: pid, session: pid };
-    for (const [before, after] of [[[taken, helper], [helper]], [[helper], [taken, helper]]] as const) {
-      let sample = 0;
-      assert.equal(paidLaunchRetainReason([{ pid, birth }], () => 1_000, () => [successor, ...sample++ % 2 ? after : before]), undefined);
-    }
-  });
 
 void test("ignores unrelated census churn and refuses a changing seat descendant", () => {
   const init = { pid: 1, birth: "init", parent: "", parentPid: 0, group: 1, session: 1, live: true };

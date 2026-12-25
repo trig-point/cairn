@@ -134,12 +134,12 @@ void test("CAI-5413: an ask opens through the app's ask link, not a page load", 
 void test("CAI-5413: each PR row shows its merge state and review round, Not found for a missing PR and Not read yet before a merge read", () => {
   const tracker = selected(trackedWorkSamplePage("tracker"));
   const small = text(sections.PullRequests, { detail: tracker });
-  assert.match(small, /cairn #2650 CAI-5410 Open Round 1 cairn #2650 CAI-5411 Open None cairn #2651 No link CAI-5411 Not found None/u);
+  assert.match(small, /cairn #2650 CAI-5410 Open Round 1: SHIP, current commit unknown cairn #2650 CAI-5411 Open Round 1: SHIP, current commit unknown cairn #2651 No link CAI-5411 Not found/u);
   assert.match(small, /^ Pull requests 2 PRs /u, "#2650 links two tickets and counts once");
   const [first, ...rest] = tracker.pullRequests;
   assert.ok(first);
   const unread = text(sections.PullRequests, { detail: { ...tracker, pullRequests: [{ ...first, merge: null }, ...rest] } });
-  assert.match(unread, /cairn #2650 CAI-5410 Not read yet Round 1 /u);
+  assert.match(unread, /cairn #2650 CAI-5410 Not read yet Round 1: SHIP, current commit unknown /u);
   assert.match(text(sections.PullRequests, { detail: selected(trackedWorkSamplePage("muse")) }), /^ Pull requests Not read yet $/u, "no confirmed membership");
   assert.match(text(sections.PullRequests, { detail: { ...tracker, pullRequests: [] } }), /^ Pull requests 0 PRs No pull requests $/u, "a confirmed empty list");
 });
@@ -157,7 +157,7 @@ void test("CAI-5554: while merge state is not set up, the Merge column is left o
   const tracker = selected(trackedWorkSamplePage("tracker"));
   const unread = { ...tracker, pullRequests: tracker.pullRequests.map((row) => ({ ...row, merge: null })) };
   const shown = text(sections.PullRequests, { detail: unread, notSetUp: new Set(["merge"]) });
-  assert.match(shown, /^ Pull requests 2 PRs Pull request Task or ticket Review cairn #2650 CAI-5410 Round 1 /u);
+  assert.match(shown, /^ Pull requests 2 PRs Pull request Task or ticket Review cairn #2650 CAI-5410 Round 1: SHIP, current commit unknown /u);
   assert.doesNotMatch(shown, /Merge|Not read yet/u);
 });
 

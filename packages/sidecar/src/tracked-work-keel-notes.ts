@@ -1,6 +1,6 @@
 import { earlierTasks } from "@cairn/contract/keel";
 import { scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
-import { isOpen, keelSourceOf, newestConfirmed, type ItemEvidence } from "./tracked-work-state.ts";
+import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, type ItemEvidence } from "./tracked-work-state.ts";
 
 type KeelEvidence = Pick<ItemEvidence, "project" | "keel">;
 
@@ -133,3 +133,9 @@ function compare(tasks: readonly KeelTask[], present: readonly Present[], input:
 function stateDisagrees(task: KeelTask, member: Present): boolean {
   return member.category === "canceled" || task.checked !== (member.category === "completed");
 }
+
+/** A project has a plan once it points at one, whether or not the plan has been read. */
+export const hasPlan = (item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "keel">): boolean => {
+  const project = newestConfirmed(evidence.project);
+  return Boolean(keelSourceOf(item, project)) || keelLinkUnreadable(item, project) || keelSnapshot(item, evidence) !== null;
+};

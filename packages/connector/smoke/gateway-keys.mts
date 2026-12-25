@@ -4,7 +4,10 @@
  * creates `cairn-gw-smoke-*` TeamClaude and codex-lb containers and volumes, labelled with this
  * run's id, on random loopback ports, then drives BalancerKeyAdmin directly:
  *
- *   node packages/connector/smoke/gateway-keys.mts [--capture <fixture.json>]
+ *   node packages/connector/smoke/gateway-keys.mts [--capture <fixture.json>] [--paid-only]
+ *
+ * It then checks a paid Anthropic key (CAI-6926) on one TeamClaude container, counted at a stand-in
+ * for Anthropic on this machine; `--paid-only` runs that part alone.
  *
  * It probes every key through the published ports, the path a client's traffic takes, never
  * container loopback, which TeamClaude exempts. Nothing it starts outlives it: containers and
@@ -14,11 +17,14 @@
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { MODEL_GATEWAY_IMAGES, gatewayKeyName } from "@cairn/contract/fleet";
 import { systemClock } from "@cairn/model-relay";
 import { codexLbVerdict, teamClaudeVerdict } from "../src/model-gateway/acceptance.ts";
 import { BalancerKeyAdmin } from "../src/model-gateway/balancer-keys.ts";
 import { systemDockerRunner, type DockerRunner } from "../src/model-gateway/docker-exec.ts";
+import { createClaudeAccounts } from "../src/uplink/claude-accounts.ts";
 
 type Exchange = { argv: readonly string[]; input?: string; exitCode: number; stdout: string };
 type Ports = Readonly<{ claude: number; codex: number }>;
@@ -166,9 +172,143 @@ async function issued(admin: BalancerKeyAdmin, nodeId: string): Promise<string> 
   return outcome.value;
 }
 
+/**
+ * Whether anything reaches a paid key. Every credential is made up, and TeamClaude's upstream is a stand-in here that
+ * counts what arrives with the paid key and answers 429 for the subscriptions when they are to read as full.
+ */
+async function paidKeyCheck(): Promise<void> {
+  const madeUp = ["sk", "ant", "made", "up", randomBytes(16).toString("hex")].join("-");
+  const clientKey = `fixture-key:paid:${randomBytes(12).toString("hex")}`;
+  const name = `${prefix}-paid`;
+  const volume = `${name}-data`;
+  let full = false;
+  let paid = 0;
+  let subscription = 0;
+  const standIn = createServer((request, response) => {
+    request.resume();
+    if (request.headers["x-api-key"] === madeUp) paid += 1;
+    else subscription += 1;
+    if (request.headers["x-api-key"] !== madeUp && full) {
+      response.writeHead(429, { "content-type": "application/json", "retry-after": "3600", "anthropic-ratelimit-unified-status": "rejected" });
+      response.end('{"type":"error","error":{"type":"rate_limit_error","message":"made up"}}');
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end('{"id":"msg_made_up","type":"message","role":"assistant","content":[],"model":"made-up","usage":{"input_tokens":1,"output_tokens":1}}');
+  });
+  // Docker Desktop reaches this host's loopback; a Linux engine reaches it only through its bridge.
+  await new Promise<void>((done) => standIn.listen(0, process.platform === "linux" ? "0.0.0.0" : LOOPBACK, done));
+  const upstream = `http://host.docker.internal:${String((standIn.address() as AddressInfo).port)}`;
+  const subscriptions = ["one", "two"].map((who) => ({ name: `smoke-${who}`, type: "oauth", accessToken: `made-up-token-${who}`,
+    refreshToken: `made-up-refresh-${who}`, expiresAt: Date.now() + 86_400_000 }));
+  const configure = async (update: string): Promise<void> => {
+    await must(["run", "--rm", "--user", "1000:1000", "--label", label, "--entrypoint", "node", "-i", "--volume", `${volume}:/data`,
+      MODEL_GATEWAY_IMAGES.claude.reference, "--input-type=module", "-"],
+    `import { atomicConfigUpdate } from "/app/src/config.js";
+await atomicConfigUpdate((config) => { ${update} });`);
+  };
+  let port = 0;
+  const up = async (image: string): Promise<void> => {
+    await must(["run", "--detach", "--name", name, "--label", label, "--restart", "no", "--add-host", "host.docker.internal:host-gateway",
+      "--publish", [LOOPBACK, "", "3456"].join(":"), "--volume", `${volume}:/data`, image, "server", "--headless"]);
+    await answering();
+  };
+  const answering = async (): Promise<void> => {
+    port = await hostPort(name, 3456);
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      if (await teamClaudeAnswers(port)) return;
+      await new Promise((wake) => setTimeout(wake, 1_000));
+    }
+    throw new Error("the throwaway TeamClaude did not come up within 60 s");
+  };
+  // With every subscription full TeamClaude holds a request until one resets, so an unanswered one is given up, not failed.
+  const ask = async (path: string): Promise<number | "held"> => {
+    try {
+      return (await fetch(`http://127.0.0.1:${String(port)}${path}`, {
+        method: "POST", headers: { "content-type": "application/json", "x-api-key": clientKey, "anthropic-version": "2023-06-01" },
+        body: '{"model":"claude-made-up","max_tokens":1,"messages":[{"role":"user","content":"made up"}]}', signal: AbortSignal.timeout(5_000),
+      })).status;
+    } catch (error) {
+      if (error instanceof Error && error.name === "TimeoutError") return "held";
+      throw error;
+    }
+  };
+  /** Eight unnamed requests, none of which may reach the paid key, then one that names it. */
+  const probe = async (when: string): Promise<void> => {
+    const before = paid;
+    const statuses = [];
+    for (let count = 0; count < 8; count += 1) statuses.push(await ask("/v1/messages"));
+    check(paid === before, `${when}: no unnamed request reaches the paid key (statuses ${[...new Set(statuses)].join()})`);
+    const named = await ask("/tc-acct/paid-smoke/v1/messages");
+    check(paid === before + 1, `${when}: a request that names the paid key reaches it (status ${String(named)})`);
+  };
+  // The real port names the installed container, so its calls are turned to the throwaway.
+  const accounts = createClaudeAccounts({ onDiagnostic: () => undefined, docker: async (argumentsList, input, limit, signal) =>
+    await docker(argumentsList.map((argument) => argument === "teamclaude" ? name : argument), input, limit, signal) });
+  const within = () => AbortSignal.timeout(60_000);
+  const rowsNow = async () => {
+    const listed = await accounts.list(within());
+    if (listed.status !== "available") throw new Error("the accounts could not be read");
+    return listed.accounts;
+  };
+  try {
+    await must(["volume", "create", "--label", label, volume]);
+    await configure(`config.accounts = ${JSON.stringify(subscriptions)}; config.upstream = ${JSON.stringify(upstream)}; config.proxy.apiKey = ${JSON.stringify(clientKey)}; config.quotaProbeSeconds = 0;`);
+    await up(MODEL_GATEWAY_IMAGES.claude.reference);
+    const added = await accounts.keys.add(madeUp, within(), "smoke");
+    check(added.status === "added", `the paid key is added on the running server (${added.status})`);
+    await probe("subscriptions fine");
+    check(subscription > 0, "control: the subscriptions were reached at the stand-in");
+    full = true;
+    await probe("every subscription full");
+    await must(["restart", name]);
+    await answering();
+    await probe("after a restart, every subscription full");
+    await configure(`config.accounts = config.accounts.filter((account) => account.type === "apikey");`);
+    await must(["restart", name]);
+    await answering();
+    await probe("no subscription left, after a restart");
+    for (const [when, image] of [["on the earlier pin", MODEL_GATEWAY_IMAGES.claude.earlier[0]!.reference], ["back on the pin", MODEL_GATEWAY_IMAGES.claude.reference]] as const) {
+      await must(["rm", "-f", name]);
+      await up(image);
+      await probe(`container replaced on the same volume, ${when}`);
+    }
+    await configure(`config.accounts.find((account) => account.name === "paid-smoke").disabled = false;`);
+    await must(["restart", name]);
+    await answering();
+    const before = paid;
+    await ask("/v1/messages");
+    check(paid === before + 1, "control: the same row switched on is reached by an unnamed request");
+    await configure(`config.accounts.find((account) => account.name === "paid-smoke").disabled = true;`);
+    await must(["restart", name]);
+    await answering();
+    const row = (await rowsNow()).find((account) => account.displayLabel === "paid-smoke");
+    const removed = await accounts.write({ balancer: "claude", op: "remove", handle: row!.handle }, within());
+    check(removed.status === "done", `the last paid key is removed, leaving the placeholder (${removed.status})`);
+    const after = paid;
+    await ask("/v1/messages");
+    await ask("/tc-acct/paid-smoke/v1/messages");
+    check(paid === after, "after the removal no request reaches the key");
+    const logs = await docker(["logs", name], undefined, 60_000);
+    check(logs.exitCode === 0 && !logs.stdout.includes(madeUp), "the container's output does not hold the paid key");
+  } finally {
+    standIn.closeAllConnections();
+    standIn.close();
+  }
+}
+
 const captureIndex = process.argv.indexOf("--capture");
 const capturePath = captureIndex >= 0 ? process.argv[captureIndex + 1] : undefined;
 if (captureIndex >= 0 && capturePath === undefined) throw new Error("--capture needs a path");
+if (process.argv.includes("--paid-only")) {
+  try {
+    await paidKeyCheck();
+    console.log(process.exitCode === 1 ? "FAIL" : "PASS");
+  } finally {
+    await cleanUp();
+  }
+  process.exit();
+}
 try {
   let ports = await start();
   const admin = new BalancerKeyAdmin({ docker: recording, ports, clock: systemClock, containers: names, generateKey: mintKey });
@@ -264,6 +404,8 @@ try {
   await codexLbCachePoll();
   check(await bothRefuse(ports, codexFresh), "once a key is issued again, the old key is refused by both balancers");
   await credentialMatrix(ports, "after the reset and one issue", reissued);
+  await cleanUp();
+  await paidKeyCheck();
   console.log(process.exitCode === 1 ? "FAIL" : "PASS");
 } finally {
   await cleanUp();

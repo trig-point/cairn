@@ -153,7 +153,7 @@ void test("the durable registry answers every secret exactly as the in-memory mo
           runIndex += 1;
           const statePath = join(root, `run-${runIndex}`, "fleet-revocation.json");
           const durable = sideBackedBy(
-            () => new DurableRevocationStore({ statePath, lockPath: `${statePath}.lock` }),
+            () => new DurableRevocationStore({ statePath }),
             true,
           );
           const model = sideBackedBy(() => new MemoryRevocationStore(), true);

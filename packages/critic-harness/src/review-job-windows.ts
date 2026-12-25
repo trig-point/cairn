@@ -1,6 +1,7 @@
 import { basename, extname } from "node:path";
 import { finished } from "node:stream/promises";
-import { startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
+import { AtomicSessionError, startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
+import type { SeatLaunchRecord } from "./seat-launch-record.ts";
 
 type ReviewJob = {
   command: string;
@@ -10,13 +11,31 @@ type ReviewJob = {
   input?: string | undefined;
   deadline: number;
   now?: () => number;
-  record(pid: number | undefined): void;
+  record: SeatLaunchRecord;
   checkLaunch?: (() => void) | undefined;
   onStarted?: (() => void) | undefined;
   capture(streams: Pick<WindowsJobTool, "stdout" | "stderr">, fail: (error: unknown) => void): void;
 };
 
-type ReviewJobResult = { code: number | null; started: boolean; drained: boolean; failure: unknown };
+type ReviewJobResult = { code: number | null; started: boolean; failure: unknown } &
+  ({ drained: true } | { drained: false; unverified: string });
+
+// Our own words and yes or no only: these reach seat reasons, so no error text may pass through.
+function unverified(words: string): { drained: false; unverified: string } {
+  process.stderr.write(`Review job exit unverified: ${words}\n`);
+  return { drained: false, unverified: words };
+}
+
+function receiptWords(failure: unknown, ownTimeOver: boolean): string {
+  const said = (value: boolean | undefined) => value === undefined ? "not checked" : value ? "yes" : "no";
+  const unproven = failure instanceof AtomicSessionError ? failure.unproven : undefined;
+  if (unproven === undefined) return `outcome no receipt; ownTimeOver ${said(ownTimeOver)}`;
+  const { ended, guardian, folderRemoved, seen } = unproven;
+  return [`outcome ${ended}; guardian ${guardian}`, `folderRemoved ${said(folderRemoved)}`,
+    `guardianExitedClean ${said(seen.guardianExitedClean)}`, `streamsDrained ${said(seen.streamsDrained)}`,
+    `pathAbsentBeforeAck ${said(seen.pathAbsentBeforeAck)}`, `pathAbsentAfterExit ${said(seen.pathAbsentAfterExit)}`,
+    `terminalAcknowledged ${said(seen.terminalAcknowledged)}`, `ownTimeOver ${said(ownTimeOver)}`].join(", ");
+}
 
 function reviewTarget(command: string, args: readonly string[]) {
   if (extname(command).toLowerCase() === ".exe") return { executable: command, args };
@@ -32,7 +51,7 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
       options.record(undefined);
       return { code: null, started: false, drained: true, failure };
     } catch (cause) {
-      return { code: null, started: false, drained: false, failure: cause };
+      return { code: null, started: false, failure: cause, ...unverified("outcome record failed") };
     }
   }
   let tool: WindowsJobTool;
@@ -74,10 +93,15 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
     return true;
   }, () => false);
   const [exit, resumed] = await Promise.all([tool.exited, started, output]);
-  if (!recorded) return refused(exit.failure);
+  const words = () => receiptWords(exit.failure, (options.now ?? Date.now)() >= options.deadline);
+  if (!recorded) {
+    // Nothing was recorded, so nothing is held, but an unproven job is still worth its line.
+    if (!exit.cleanup) unverified(words());
+    return refused(exit.failure);
+  }
   const workerFailed = exit.cleanup && exit.receipt !== undefined && exit.failure instanceof Error
     && "evidence" in exit.failure && exit.failure.evidence === exit.receipt
     && "outcome" in exit.failure && exit.failure.outcome === "worker-failed";
-  return { code: resumed ? exit.workerExit ?? null : null, started: resumed, drained: exit.cleanup === true,
+  return { code: resumed ? exit.workerExit ?? null : null, started: resumed, ...(exit.cleanup === true ? { drained: true } : unverified(words())),
     failure: failure ?? (workerFailed ? undefined : (exit.workerExit === 0 ? undefined : inputFailure) ?? exit.failure) };
 }

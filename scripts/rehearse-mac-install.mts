@@ -3,11 +3,13 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 
+import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
+import { REPOSITORY } from "./archive-names.mts";
 import { isMainModule } from "./main-module.mts";
 
 const REHEARSAL_PREFIX = "cairn-rehearsal-";
 export const DEFAULT_BASE = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
-export const DOWNLOADS_URL = "https://cairn-downloads.pages.dev";
+const DOWNLOADS_URL = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/releases/latest`;
 export const CLEAN_COMMAND = "node scripts/rehearse-mac-install.mts clean";
 const USAGE = "Usage: node scripts/rehearse-mac-install.mts [--base <image>] [--pull] [--keep] [--vnc | --vnc-experimental] | clean";
 const REHEARSAL_NAME = /^cairn-rehearsal-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$/u;

@@ -21,9 +21,9 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 2.1 CAI-6650 A finished host update publishes its GitHub release again
   - Every update since the repository became public ends with this failed step.
-- [ ] 2.2 CAI-5676 The host update drops the watchdog's broken way back and refuses to start without a live watchdog (depends on: 2.3)
+- [x] 2.2 CAI-5676 The host update drops the watchdog's broken way back and refuses to start without a live watchdog (depends on: 2.3)
   - Its way back needs files that the update tool no longer writes: `launch-host-rollback.ps1` and `go-read-task.ps1` go away with it.
-- [ ] 2.3 CAI-6258 The deploy watchdog lives in the repository, only alerts, and alerts at once
+- [x] 2.3 CAI-6258 The deploy watchdog lives in the repository, only alerts, and alerts at once
   - The way back by hand is `docs/wiki/install/go-back.md`.
 - [ ] 2.4 CAI-5963 The deploy watchdog runs on a fleet machine that is always on, not on a VM that is updated itself (depends on: 2.3)
   - Decided on Dec 22: a Mac that is always on, after it has shown that it stays awake by itself (CAI-6613).
@@ -41,13 +41,20 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.11 CAI-6723 An installed release says which build is newer, so the fleet page reads behind or ahead
 - [ ] 2.12 CAI-6763 The deploy watchdog puts the previous release back by itself (depends on: 2.3)
   - Waits for a host that stayed broken because nobody could go back.
-- [ ] 2.13 CAI-6844 After a restart, the Windows sidecar starts although another program has the process ID in its old lock file
+- [x] 2.13 CAI-6844 After a restart, the Windows sidecar starts although another program has the process ID in its old lock file
   - Seen on Dec 24 on the Windows test machine: Cairn stayed down until the lock file was deleted.
 - [x] 2.14 CAI-6845 Copying the build to the host has its own time limit, instead of stopping after 2 minutes with no reason
   - Seen on Dec 24: the update stopped with 219.6 of 222.1 MB copied.
 - [x] 2.15 CAI-5889 Herdr's service is not restarted by a change to a neighbouring Windows task or to an agent's CLI
   - Confirmed on three Macs on Dec 24: the same Herdr process before and after an update.
 - [x] 2.16 CAI-6864 A deploy with public downloads off no longer ends with a failure line
+- [ ] 2.17 CAI-6948 A setup that refuses because of an older Herdr leaves no new PATH line in the login profile
+- [ ] 2.18 CAI-6947 An update keeps a Herdr that Cairn manages running when the release wants another Herdr version, and finishes (depends on: 2.17)
+- [x] 2.19 CAI-6951 A Mac update keeps Herdr running when only a start script now comes before the same Claude or Codex
+- [ ] 2.20 CAI-6959 With --restart-herdr, an update moves a Herdr that Cairn manages to the version the release wants, and its agents come back (depends on: 2.18)
+- [ ] 2.21 CAI-6972 The Windows guide says how to set up Docker in WSL for a gateway, and setup names what is missing there instead of only Docker Desktop
+- [ ] 2.22 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there (depends on: 2.23)
+- [ ] 2.23 CAI-6993 A connected machine reports its operating system, and the host remembers it together with the machine's last Cairn build
 
 ## 3. Setup and install say what is wrong
 
@@ -84,7 +91,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 5.10 CAI-6869 OPS (no PR): the Herdr take-over runs once on the macOS test machine, with a Claude and a Codex session that come back
 - [ ] 5.11 CAI-6866 A successful take-over clears the external Herdr from the record that a stopped uninstall saved
 - [ ] 5.12 CAI-6873 `cairn setup --adopt-connector` started through its own launcher no longer refuses because of itself
-- [ ] 5.3 CAI-4907 OPS (no PR): Cairn manages Herdr on the last fleet Mac that still runs its own (depends on: 5.2, 5.10)
+- [x] 5.3 CAI-4907 OPS (no PR): Cairn manages Herdr on the last fleet Mac that still runs its own (depends on: 5.2, 5.10)
 - [ ] 5.4 CAI-4832 The Enroll machine form stores a pasted 1Password token on that machine
 - [ ] 5.5 CAI-5757 OPS (no PR): enrol one more fleet Mac in the fleet vault (depends on: 5.4)
 - [ ] 5.6 CAI-5348 OPS (no PR): a fleet VM starts its connector and Herdr by itself after a restart
@@ -94,6 +101,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 5.9 CAI-6594 OPS (no PR): Codex's sandbox accounts are removed from the remaining places in a fleet machine's user folder
   - The places that mattered were cleaned on Dec 22.
 - [ ] 5.13 CAI-6900 A fleet machine whose disk is nearly full sends one phone alert and shows it on Fleet Health (depends on: 2.3)
+- [ ] 5.14 CAI-6925 OPS (no PR): find out whether deploys or agent work caused two graphics crashes on one fleet machine
+  - First findings are in: no deploy caused them. A small log runs until Jan 15 in case it happens again.
 
 ## 6. Install tests that wait
 
@@ -147,18 +156,21 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
   - The case already waits for its child processes, so they are not the holder.
 - [ ] 7.19 CAI-6818 `cairn tracked-work restore` refuses a backup file that holds no Cairn data
   - Seen on Dec 23 on scratch stores: an empty file replaced a live store, and the command ended with 0.
+- [ ] 7.21 CAI-6920 Flake: the Windows host install test starts PowerShell once more than it may, although every case passes
 
 ## 8. Features that wait
 
 Each waits for the trigger on its ticket.
 
 - [x] 8.1 CAI-6163 When a person chose Claude or Codex in setup and later cannot sign in to it, setup lets them drop that agent and continue, instead of failing the run and leaving a manual uninstall; canceled in Linear, replaced by 10.7
-- [ ] 8.2 CAI-6034 Retire per-commit Build sha GitHub pre-releases once deploy and install fetch tarballs from the R2 downloads host
+- [ ] 8.2 CAI-6034 The Releases page shows only real releases: builds of single commits move into one shared "Builds" pre-release (depends on: 8.9)
 - [ ] 8.3 CAI-4294 Spec: a planned host restart holds fleet work and resumes it afterwards
 - [ ] 8.4 CAI-4221 Move the host role to another machine in an existing fleet
 - [ ] 8.5 CAI-3200 cairn uninstall on a Linux member removes its systemd user units and the state the member install wrote
 - [ ] 8.6 CAI-2498 `cairn install --role host` runs on Linux, so a Linux machine can host a fleet
 - [ ] 8.7 CAI-2441 A machine flagged as drifted can be brought up to date from the web
+- [ ] 8.8 CAI-7009 Builds are read only from the shared "Builds" pre-release, and the old "Build <sha>" entries and tags are gone (depends on: 8.2)
+- [ ] 8.9 CAI-7013 The bootstrap downloads a build named with `--ref` without a GitHub sign-in
 
 ## 9. Tickets of the AWS install route
 
@@ -182,14 +194,16 @@ The nightly install runs moved to test machines at home. These tickets are cance
 
 Setup asks which model gateways to run; accounts are added in Settings afterwards.
 
-- [ ] 10.1 CAI-6877 SPIKE (no PR): plan for setup without the Claude and Codex sign-in, which moves to Settings
+- [x] 10.1 CAI-6877 SPIKE (no PR): plan for setup without the Claude and Codex sign-in, which moves to Settings
 - [x] 10.2 CAI-6881 agent-config: the test machines' sign-in check counts only switched-on Claude accounts
 - [ ] 10.3 CAI-6882 `cairn model-gateway update` moves a TeamClaude that has no account
 - [ ] 10.4 CAI-6883 A new codex-lb gets Cairn's own logins at install, so nobody has to open its dashboard first (depends on: 10.10)
 - [ ] 10.5 CAI-6884 A new TeamClaude starts without an account (depends on: 10.2, 10.3)
 - [ ] 10.6 CAI-6885 The host install writes the settings that let Settings show and add Codex accounts (depends on: 10.4)
-- [ ] 10.7 CAI-6886 Setup and the host install ask for no Claude or Codex sign-in; the last line names Settings (depends on: 10.5, 10.6)
-- [ ] 10.8 CAI-6887 A gateway on a second machine is set up without a sign-in, and `cairn model-gateway login` works there (depends on: 10.7)
+- [ ] 10.7 CAI-6886 The gateway installer asks for a Claude or Codex sign-in only when its caller says so, and a plain host install does not (depends on: 10.5, 10.6)
+- [ ] 10.13 CAI-6940 Setup never asks for a Claude or Codex sign-in, checks that the gateways work, and its last line names Settings (depends on: 10.7)
+- [ ] 10.8 CAI-6887 A gateway on a second machine is set up without a sign-in, and `cairn model-gateway login` works there (depends on: 10.13)
+- [ ] 10.14 CAI-6954 Setup writes the settings that let Settings on the host show and add Codex accounts of a gateway on a second machine (depends on: 10.8)
 - [ ] 10.9 CAI-6888 Setup asks one question for the model gateways, Gemini included (depends on: 10.8)
 - [x] 10.10 CAI-6898 On Windows, the text of a private file reaches the shared PowerShell session as data, not as script
 
@@ -207,13 +221,13 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "1.6", "ticket": "CAI-4997", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-6650", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-5676", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.3", "ticket": "CAI-6258", "noPr": null, "dependsOn": [], "waitsFor": "One alert, marked as a test, reaches the operator's phone, and the new watchdog does cycles where the old one runs.", "complexity": "standard", "gate": "none" },
+    { "task": "2.3", "ticket": "CAI-6258", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.4", "ticket": "CAI-5963", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "2.5", "ticket": "CAI-5964", "noPr": null, "dependsOn": ["2.4"], "complexity": null, "gate": "none" },
     { "task": "2.6", "ticket": "CAI-5999", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.7", "ticket": "CAI-3167", "noPr": "OPS", "dependsOn": [], "waitsFor": "The next update of the live host.", "complexity": "standard", "gate": "none" },
     { "task": "2.8", "ticket": "CAI-3845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.9", "ticket": "CAI-5232", "noPr": null, "dependsOn": ["2.11"], "waitsFor": "A good install night; then the two test machines run once as a pair.", "complexity": "judgment", "gate": "none" },
+    { "task": "2.9", "ticket": "CAI-5232", "noPr": null, "dependsOn": ["2.11"], "waitsFor": "The real run of CAI-6982 on a Mac and on a Windows member.", "complexity": "judgment", "gate": "none" },
     { "task": "2.10", "ticket": "CAI-6702", "noPr": null, "dependsOn": ["2.8"], "waitsFor": "A Mac keeps more than two release folders after an upgrade, or a running process has lost its release folder.", "complexity": "standard", "gate": "none" },
     { "task": "2.11", "ticket": "CAI-6723", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.12", "ticket": "CAI-6763", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
@@ -221,6 +235,13 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.14", "ticket": "CAI-6845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.15", "ticket": "CAI-5889", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.16", "ticket": "CAI-6864", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.17", "ticket": "CAI-6948", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
+    { "task": "2.18", "ticket": "CAI-6947", "noPr": null, "dependsOn": ["2.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.19", "ticket": "CAI-6951", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.20", "ticket": "CAI-6959", "noPr": null, "dependsOn": ["2.18"], "waitsFor": "A release is to bring a Herdr version other than 0.9.5.", "complexity": "judgment", "gate": "none" },
+    { "task": "2.21", "ticket": "CAI-6972", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
+    { "task": "2.22", "ticket": "CAI-6982", "noPr": null, "dependsOn": ["2.23"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.23", "ticket": "CAI-6993", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -240,7 +261,8 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "5.11", "ticket": "CAI-6866", "noPr": null, "dependsOn": [], "waitsFor": "A real machine shows the wrong message, or a Mac member is uninstalled after a take-over.", "complexity": "standard", "gate": "none" },
     { "task": "5.12", "ticket": "CAI-6873", "noPr": null, "dependsOn": [], "waitsFor": "The next machine that has to be adopted.", "complexity": "standard", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6900", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The setup work of section 10 is done.", "complexity": "standard", "gate": "none" },
-    { "task": "5.3", "ticket": "CAI-4907", "noPr": "OPS", "dependsOn": ["5.2", "5.10"], "waitsFor": "The next fleet update, then a time from the operator.", "complexity": "standard", "gate": "none" },
+    { "task": "5.14", "ticket": "CAI-6925", "noPr": "OPS", "dependsOn": [], "waitsFor": "Another graphics crash, or Jan 15, 2027.", "complexity": "standard", "gate": "none" },
+    { "task": "5.3", "ticket": "CAI-4907", "noPr": "OPS", "dependsOn": ["5.2", "5.10"], "complexity": "standard", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-4832", "noPr": null, "dependsOn": [], "waitsFor": "A decision on how a key that several machines share is replaced on all of them.", "complexity": "judgment", "gate": "none" },
     { "task": "5.5", "ticket": "CAI-5757", "noPr": "OPS", "dependsOn": ["5.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-5348", "noPr": "OPS", "dependsOn": [], "waitsFor": "The next planned restart of that VM (CAI-5324).", "complexity": "standard", "gate": "none" },
@@ -258,7 +280,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "6.9", "ticket": "CAI-4099", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "An install run touches the Cairn in use on the Mac test host.", "complexity": "judgment", "gate": "none" },
     { "task": "6.10", "ticket": "CAI-4157", "noPr": "OPS", "dependsOn": [], "waitsFor": "An install run touches the Cairn in use on the Mac test host, or its runner stays offline after a restart.", "complexity": "standard", "gate": "none" },
     { "task": "6.11", "ticket": "CAI-4313", "noPr": null, "dependsOn": [], "waitsFor": "A person's sign-in with an emailed code fails while the install checks pass.", "complexity": "standard", "gate": "none" },
-    { "task": "6.12", "ticket": "CAI-4541", "noPr": null, "dependsOn": [], "waitsFor": "Task 10.7, which removes this case.", "complexity": "standard", "gate": "none" },
+    { "task": "6.12", "ticket": "CAI-4541", "noPr": null, "dependsOn": [], "waitsFor": "Task 10.13, which removes this case.", "complexity": "standard", "gate": "none" },
     { "task": "6.13", "ticket": "CAI-4596", "noPr": null, "dependsOn": [], "waitsFor": "A test guest is found still installed or held after a cancelled run.", "complexity": null, "gate": "none" },
     { "task": "6.14", "ticket": "CAI-3730", "noPr": null, "dependsOn": [], "waitsFor": "The status accepts a sign-in and calls with it then fail.", "complexity": "judgment", "gate": "none" },
     { "task": "6.15", "ticket": "CAI-3826", "noPr": null, "dependsOn": [], "waitsFor": "The two windows without a known owner in the install run are explained.", "complexity": "standard", "gate": "none" },
@@ -284,13 +306,16 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "7.17", "ticket": "CAI-6380", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.18", "ticket": "CAI-6427", "noPr": null, "dependsOn": [], "waitsFor": "The next EBUSY failure of this test, with the name of the process that holds the folder.", "complexity": "standard", "gate": "none" },
     { "task": "7.19", "ticket": "CAI-6818", "noPr": null, "dependsOn": [], "waitsFor": "A killed backup leaves an empty or cut-short file, or CAI-6763 starts.", "complexity": "standard", "gate": "none" },
+    { "task": "7.21", "ticket": "CAI-6920", "noPr": null, "dependsOn": [], "waitsFor": "The next red run, whose log now names the test case that asked for each start.", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "waitsFor": "The deploy and the installer read their downloads from the downloads host.", "complexity": "standard", "gate": "none" },
+    { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": ["8.9"], "complexity": "judgment", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for it, or a planned restart of the host loses work again.", "complexity": "judgment", "gate": "none" },
     { "task": "8.4", "ticket": "CAI-4221", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants to move the host to another machine.", "complexity": "judgment", "gate": "none" },
     { "task": "8.5", "ticket": "CAI-3200", "noPr": null, "dependsOn": [], "waitsFor": "The operator adds a Linux machine to the fleet.", "complexity": null, "gate": "none" },
     { "task": "8.6", "ticket": "CAI-2498", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants a Linux host.", "complexity": "standard", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-2441", "noPr": null, "dependsOn": [], "waitsFor": "An old Claude Code or Codex on a fleet machine causes trouble and is updated by hand.", "complexity": "judgment", "gate": "none" },
+    { "task": "8.8", "ticket": "CAI-7009", "noPr": null, "dependsOn": ["8.2"], "waitsFor": "Every fleet machine runs a build that contains CAI-6034, and an install run has passed on such a build.", "complexity": "standard", "gate": "none" },
+    { "task": "8.9", "ticket": "CAI-7013", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-4735", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-4742", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4739", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
@@ -304,14 +329,16 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "9.11", "ticket": "CAI-4459", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.12", "ticket": "CAI-4091", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "standard", "gate": "none" },
     { "task": "9.13", "ticket": "CAI-4090", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "standard", "gate": "none" },
-    { "task": "10.1", "ticket": "CAI-6877", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The operator's word on when the installer half may merge.", "complexity": "judgment", "gate": "none" },
+    { "task": "10.1", "ticket": "CAI-6877", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.2", "ticket": "CAI-6881", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "10.3", "ticket": "CAI-6882", "noPr": null, "dependsOn": [], "waitsFor": "CAI-5014 is in main.", "complexity": "standard", "gate": "none" },
-    { "task": "10.4", "ticket": "CAI-6883", "noPr": null, "dependsOn": ["10.10"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.3", "ticket": "CAI-6882", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
+    { "task": "10.4", "ticket": "CAI-6883", "noPr": null, "dependsOn": ["10.10"], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "judgment", "gate": "none" },
     { "task": "10.5", "ticket": "CAI-6884", "noPr": null, "dependsOn": ["10.2", "10.3"], "complexity": "judgment", "gate": "none" },
     { "task": "10.6", "ticket": "CAI-6885", "noPr": null, "dependsOn": ["10.4"], "complexity": "standard", "gate": "none" },
-    { "task": "10.7", "ticket": "CAI-6886", "noPr": null, "dependsOn": ["10.5", "10.6"], "waitsFor": "CAI-5014, CAI-6879 and CAI-6880 are in main.", "complexity": "judgment", "gate": "none" },
-    { "task": "10.8", "ticket": "CAI-6887", "noPr": null, "dependsOn": ["10.7"], "complexity": "standard", "gate": "none" },
+    { "task": "10.7", "ticket": "CAI-6886", "noPr": null, "dependsOn": ["10.5", "10.6"], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "judgment", "gate": "none" },
+    { "task": "10.13", "ticket": "CAI-6940", "noPr": null, "dependsOn": ["10.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.8", "ticket": "CAI-6887", "noPr": null, "dependsOn": ["10.13"], "complexity": "standard", "gate": "none" },
+    { "task": "10.14", "ticket": "CAI-6954", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" },
     { "task": "10.9", "ticket": "CAI-6888", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" },
     { "task": "10.10", "ticket": "CAI-6898", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]

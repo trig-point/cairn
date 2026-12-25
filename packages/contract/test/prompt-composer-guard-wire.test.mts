@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  parseConnectorFrame,
   parseSidecarFrame,
   serializeFrame,
   type ConnectorActionRequestFrame,
@@ -36,4 +37,13 @@ void test("a composerGuard that is present but not true is refused at parse", ()
   for (const value of [false, "true", 1, null]) {
     assert.throws(() => parsedPayload({ paneId: "w1:p1", text: "REPORT", composerGuard: value }), String(value));
   }
+});
+
+void test("a required idle empty composer names its Claude session and the reply keeps the transcript mark", () => {
+  const prompt = { paneId: "w1:p1", text: "/mcp reconnect cairn-corpus", requireIdleEmpty: { claudeSessionId: "session" } };
+  assert.deepEqual(parsedPayload(prompt), prompt);
+  for (const value of [true, {}, { claudeSessionId: "" }]) assert.throws(() => parsedPayload({ ...prompt, requireIdleEmpty: value }), JSON.stringify(value));
+  const reply = parseConnectorFrame(JSON.stringify({ type: "connector.action.reply", requestId: "typed", action: "agent.prompt",
+    outcome: "ok", result: { accepted: true, transcriptMark: 7 } }));
+  assert.deepEqual(reply.type === "connector.action.reply" && reply.outcome === "ok" ? reply.result : reply, { accepted: true, transcriptMark: 7 });
 });

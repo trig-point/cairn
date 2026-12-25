@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { holdsFirstBrief, latestTextTurn, promptBaseline, readComposer, readPromptScreen, readTextPromptScreen, type ClaudeImagePrompt } from "../src/actions/claude-prompt-input.ts";
+import { readIdleEmptyComposer, holdsFirstBrief, latestTextTurn, promptBaseline, readComposer, readPromptScreen, readTextPromptScreen, type ClaudeImagePrompt } from "../src/actions/claude-prompt-input.ts";
 
 // Visible pane reads of a real Claude Code 2.1.293 agent from the CAI-2506 repro, and the sidecar's
 // captured question screen. Hand-built screens below change only the lines they name.
@@ -187,4 +187,30 @@ void test("a placeholder that is not exactly this brief's is unclear", () => {
   ];
   assert.deepEqual(changed.map((other) => holdsFirstBrief(other, brief)), changed.map(() => "unclear"));
   assert.equal(holdsFirstBrief(visible.replace(box, ""), ""), "unclear");
+});
+
+void test("only an empty or suggested composer with no turn on screen reads as ready for a command", () => {
+  const captured = (name: string) => readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8");
+  const rule = "─".repeat(60);
+  const framed = (box: string, above = "⏺ done") => [above, "", rule, box, rule, "  cwd"].join("\n");
+  for (const [screen, reading] of [
+    [captured("idle-suggestion-ansi"), "ready"],
+    [framed("❯"), "ready"],
+    [captured("idle-draft-ansi"), "draft"],
+    [framed('❯\u00a0Try "refactor <filepath>"'), "draft"],
+    [captured("turn-running-ansi"), "busy"],
+    [framed("❯", "✶ Imagining… (4s · ↓ 82 tokens)"), "busy"],
+    [captured("queued-while-busy"), "busy"],
+    [framed("❯\u00a0Press up to edit queued messages"), "queued"],
+    // Claude paints that row dim, as it paints a suggestion.
+    [framed("❯\u00a0\u001B[2mPress up to edit queued messages\u001B[0m"), "queued"],
+    // A draft of line breaks alone.
+    [framed("❯\u00a0\n  "), "draft"],
+    [captured("bash-permission-prompt"), "menu"],
+    [captured("slash-autocomplete"), "menu"],
+    ["Claude Code is starting", "unconfirmed"],
+    [`${framed("❯")}\n\u001B[38;`, "unconfirmed"],
+  ] as const) {
+    assert.equal(readIdleEmptyComposer(screen), reading, screen.slice(-200));
+  }
 });

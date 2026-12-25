@@ -14,7 +14,7 @@ import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { configuredPublicBrowserOrigin } from "@cairn/contract/config";
-import { askOwner, openAsks, openTicketAsks, operatorAskDisposition, type AskDelivery } from "../src/operator-asks.ts";
+import { askOwner, openAsks, openTicketAsks, operatorAskDisposition, ticketAskStates, type AskDelivery } from "../src/operator-asks.ts";
 import { memberReviewRoundPort, sendReviewReceipt } from "../src/operator-review-round.ts";
 import { createRailGroupsDisposition } from "../src/rail-groups.ts";
 import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
@@ -1233,6 +1233,11 @@ void test("CAI-5714: a ticketed post keeps untagged hashes, never hashes like a 
   assert.deepEqual(openTicketAsks(database).map(({ id, ticket }) => [id, ticket]), [[tagged, "CAI-7"]], "a stored ask without a ticket is skipped");
   assert.equal(await send({ action: "withdraw", id: tagged }, lane(version)), "CAI-7");
   assert.deepEqual(openTicketAsks(database), [], "a withdrawn ask is not open");
+  const settledAt = String(database.prepare("SELECT json_extract(record, '$.updatedAt') AS time FROM asks WHERE id = ?").get(tagged)?.time);
+  assert.deepEqual(ticketAskStates(database, "2020-01-01T00:00:00.000Z"), [{ ticket: "CAI-7", settledAt }], "a settled ask has its time");
+  assert.deepEqual(ticketAskStates(database, settledAt), [], "one settled before the time asked for is left out");
+  await send(post(randomUUID(), { ticket: "CAI-8" }), lane(version));
+  assert.deepEqual(ticketAskStates(database, "9999-01-01T00:00:00.000Z"), [{ ticket: "CAI-8", settledAt: null }], "an open ask is always there");
 });
 
 void test("CAI-5886: a member reads an ask posted on the host, but not another member's ask, and cannot change a host ask", async context => {
