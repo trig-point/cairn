@@ -173,7 +173,7 @@ export async function recoverInterruptedTakeOver(request: MemberInstallRequest, 
   const old = retirement(calm, external, undefined);
   if (!await old.disabled() && !await externalHerdrStopped(calm.manager, external)) return undefined;
   try {
-    // Settled before the old Herdr starts: with the switch written its restore stays off, and Cairn restarts agents.
+    // Herdr's own restore setting goes back first, so the old Herdr restores its agents itself.
     await recoverMemberHerdrConfig(plan.paths, calm.platform, calm.writeOperations);
     await settleRestartPair(plan.paths, calm);
     await restartOldHerdr(calm, external, old);
