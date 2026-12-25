@@ -166,9 +166,9 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   lanes keep their machine's own login. Setup doesn't ask about it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
+- A paid key lane runs your hooks even if you switched them off.
 - An operator can add an Anthropic API key, billed per use and off until a request names it,
   [in Settings](../claude-accounts-in-settings.md#paid-keys).
-- A paid key lane runs your hooks even if you switched them off.
 
 ## Keel wave map
 

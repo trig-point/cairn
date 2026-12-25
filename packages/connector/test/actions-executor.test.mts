@@ -313,7 +313,7 @@ function actionWorld(
     githubLane?: Pick<ActionExecutorOptions, "githubLaneCommands" | "githubLaneReady" | "processTable" | "supportsStartRefusalCause"> | undefined;
     verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
     claudeResume?: ActionExecutorOptions["claudeResume"];
-    paidConversationsPath?: string;
+    records?: Pick<ActionExecutorOptions, "paidConversationsPath">;
     workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust">;
     authorizeSpawnProfile?: ActionExecutorOptions["authorizeSpawnProfile"];
     codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
@@ -346,7 +346,7 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
-    ...(options.paidConversationsPath === undefined ? {} : { paidConversationsPath: options.paidConversationsPath }),
+    ...options.records,
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,
     maxOutstandingActions: options.maxOutstandingActions ?? MAX_OUTSTANDING_ACTIONS,
@@ -2102,6 +2102,15 @@ async function seedClaudeIdentity(identitiesPath: string, githubRepo: string, se
   assert.equal(outcome.kind, "recorded");
 }
 
+function seedPaidRecord(stateRoot: string, sessionId: string, paidKey: string | undefined): string {
+  const records = paidConversationsPath(stateRoot);
+  if (paidKey !== undefined) {
+    mkdirSync(records);
+    writeFileSync(join(records, sessionId), paidKey);
+  }
+  return records;
+}
+
 async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
   launch: Readonly<{ model?: string; effort?: "high" }> = {}, paidKey?: string) {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-claude-windows-path-"));
@@ -2111,11 +2120,7 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
   const sessionId = "11111111-1111-4111-8111-111111111111";
   const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
   const identitiesPath = resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json"));
-  const records = paidConversationsPath(cwd);
-  if (paidKey !== undefined) {
-    mkdirSync(records);
-    writeFileSync(join(records, sessionId), paidKey);
-  }
+  const records = seedPaidRecord(cwd, sessionId, paidKey);
   if (savedRepo !== undefined) {
     await gitHubFixture(cwd, context.signal);
     mkdirSync(laneBin, { recursive: true });
@@ -2139,7 +2144,7 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
   const diagnostics: string[] = [];
   const paths: Array<string | undefined> = [];
   const placements: Array<readonly (string | undefined)[]> = [];
-  const world = actionWorld(client, { platform: "win32", diagnostics, paidConversationsPath: records, githubLane: { githubLaneCommands: laneBin,
+  const world = actionWorld(client, { platform: "win32", diagnostics, records: { paidConversationsPath: records }, githubLane: { githubLaneCommands: laneBin,
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4 * 1024 * 1024,
       read: () => Promise.resolve({ kind: "ok", durationMs: 0, rows: [
         { kind: "valid", pid: shell.shell_pid, parentPid: 100, basename: "powershell.exe", startedAtMs: 1, state: undefined },
