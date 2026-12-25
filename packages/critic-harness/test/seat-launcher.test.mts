@@ -335,7 +335,7 @@ void test("API approach seats read the repository view through the harness and n
     assert.deepEqual(bodies.map(body => JSON.parse(body) as unknown), [{ model: seat.model, messages: [
       { role: "system", content: "You are the qwen3.8 seat on a pre-start approach panel. Review the brief. Follow the brief's terminal verdict format exactly." },
       { role: "user", content: brief },
-    ], stream: true, stream_options: { include_usage: true }, max_completion_tokens: 32_000 }]);
+    ], stream: true, stream_options: { include_usage: true }, max_completion_tokens: 131_072 }]);
   });
 
   await context.test("a direct seat hands the view root to the harness and ends unavailable when it cannot be read", async () => {
