@@ -1,4 +1,4 @@
-import { AGENT_COMMANDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, resolveFleetParentRef, type AgentCommandName,
+import { AGENT_COMMANDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, resolveFleetParentRef, roleForAgentName, type AgentCommandName,
   type AgentCommandRequestMessage, type AgentCommandResultMessage, type ErrorMessage, type PromptSender } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
@@ -23,7 +23,7 @@ const NOTHING_TYPED: ReadonlySet<ErrorMessage["code"]> = new Set(["operator-sess
 
 export type AgentCommandOptions = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "rosterTargets">;
-  identities: Pick<SenderIdentityStore, "resolvePromptSender" | "resolvePaneIdentity" | "effectiveRoleForAgent" | "readAgentCommand" | "beginAgentCommand" | "finishAgentCommand">;
+  identities: Pick<SenderIdentityStore, "resolvePromptSender" | "resolvePaneIdentity" | "readAgentCommand" | "beginAgentCommand" | "finishAgentCommand">;
   asks: Parameters<typeof checkNamedDirector>[2]["asks"] & Readonly<{ readDirectedCrews(): string[] }>;
   leases: Pick<LeaseRegistry, "claim" | "release">;
   holderOf: MachineAuthorityRegistry["holderOf"];
@@ -40,32 +40,47 @@ type Target = Readonly<{ nodeId: string; occurrenceId: string; sessionId: string
 
 const refused = (reason: string): AgentCommandOutcome => ({ outcome: "refused", reason });
 
+type RosterEntry = ReturnType<FeedConsumer["getRoster"]>[number];
+
+const herdrName = ({ message }: RosterEntry) => message.agentName ?? message.restoredName;
+/** The feed carries only a saved role. Orchestrators mostly have none and are known by their name, as `cairn lane` reads it. */
+const roleOf = (entry: RosterEntry) => entry.message.role ?? roleForAgentName(herdrName(entry) ?? "");
+
 /**
- * Who may send: an orchestrator to its own lanes, or the named director to a crew the operator ticked and the
+ * Who may send: an orchestrator to the agents under it, or the named director to a crew the operator ticked and the
  * agents under it. Read again before the keys go, since either can end while the request waits.
  */
 function mayCommand(options: AgentCommandOptions, context: RouterHandlerContext, message: AgentCommandRequestMessage, target: Target): boolean {
+  if (message.senderRef.kind !== "pane") return false;
+  const roster = options.feed.getRoster({ completedOnly: true });
+  const agents = roster.map(toGroupable);
+  const caller = roster.findIndex((entry) => entry.nodeId === context.laneNodeId && entry.message.paneId === message.senderRef.value);
+  const at = roster.findIndex((entry) => entry.nodeId === target.nodeId && entry.message.occurrenceId === target.occurrenceId);
+  // The target first, then each parent above it.
+  const chain: number[] = [];
+  for (let index = at; index >= 0 && !chain.includes(index);) {
+    chain.push(index);
+    const { parentRef } = agents[index]!;
+    const parent = parentRef === undefined ? undefined : resolveFleetParentRef(agents, parentRef);
+    index = parent === undefined ? -1 : agents.indexOf(parent);
+  }
+  if (caller >= 0 && roleOf(roster[caller]!) === "orchestrator" && chain.indexOf(caller) > 0) return true;
+  if ("refused" in checkNamedDirector(context, message.senderRef.value, options)) return false;
+  // The asks page lists a crew by its orchestrator's Herdr name, as Tracked work does (`findOrchestrator`).
+  const crews = new Set(options.asks.readDirectedCrews().flatMap((name) => {
+    const named = roster.flatMap((entry, index) => (herdrName(entry) === name ? [index] : []));
+    return named.length === 1 && roleOf(roster[named[0]!]!) === "orchestrator" ? named : [];
+  }));
+  return chain.some((index) => crews.has(index));
+}
+
+/** The record of who sent: the resolved name and machine, with the role the permission was read from. */
+function senderOf(options: AgentCommandOptions, context: RouterHandlerContext, message: AgentCommandRequestMessage, target: Target): PromptSender | undefined {
   const roster = options.feed.getRoster({ completedOnly: true });
   const sender = options.identities.resolvePromptSender({ isOperator: false, laneNodeId: context.laneNodeId!,
     senderRef: message.senderRef, targetNodeId: target.nodeId, targetSessionId: target.sessionId, targetOccurrenceId: target.occurrenceId }, roster);
-  // For the main director "your" is true of any agent with no director above it, so the role is asked too.
-  if (sender?.kind === "orchestrator" && sender.relation === "your") return true;
-  if (message.senderRef.kind !== "pane" || "refused" in checkNamedDirector(context, message.senderRef.value, options)) return false;
-  const agents = roster.map(toGroupable);
-  // The asks page lists a crew by its orchestrator's Herdr name, as Tracked work does (`findOrchestrator`).
-  const crews = new Set(options.asks.readDirectedCrews().flatMap((name) => {
-    const named = agents.filter((_, index) => (roster[index]!.message.agentName ?? roster[index]!.message.restoredName) === name);
-    return named.length === 1 && options.identities.effectiveRoleForAgent(named[0]!) === "orchestrator" ? [named[0]!] : [];
-  }));
-  const seen = new Set<unknown>();
-  const at = roster.findIndex((entry) => entry.nodeId === target.nodeId && entry.message.occurrenceId === target.occurrenceId);
-  for (let agent = agents[at];
-    agent !== undefined && !seen.has(agent);
-    agent = agent.parentRef === undefined ? undefined : resolveFleetParentRef(agents, agent.parentRef)) {
-    if (crews.has(agent)) return true;
-    seen.add(agent);
-  }
-  return false;
+  const caller = roster.find((entry) => entry.nodeId === context.laneNodeId && entry.message.paneId === message.senderRef.value);
+  return sender === undefined || caller === undefined ? undefined : { ...sender, kind: roleOf(caller), relation: "your" };
 }
 
 function findTarget(options: AgentCommandOptions, { nodeId, occurrenceId }: AgentCommandRequestMessage): Target | string {
@@ -154,8 +169,7 @@ export function agentCommandDisposition(options: AgentCommandOptions): RouterDis
     }
     const target = findTarget(options, message);
     if (typeof target === "string") return refused(target);
-    const sender = options.identities.resolvePromptSender({ isOperator: false, laneNodeId: context.laneNodeId, senderRef,
-      targetNodeId: nodeId, targetSessionId: target.sessionId, targetOccurrenceId: occurrenceId }, roster);
+    const sender = senderOf(options, context, message, target);
     if (sender === undefined || !mayCommand(options, context, message, target)) return refused(NOT_DIRECTED);
     if (!options.isConnected(nodeId)) return refused("that machine is not connected");
     if (!options.capabilitiesFor(nodeId).includes("agent.command.proof")) return refused("update Cairn on that machine");

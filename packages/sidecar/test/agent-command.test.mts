@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { AgentStateMessage, ServerMessage } from "@cairn/contract";
 
@@ -10,15 +11,18 @@ import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 
 const NODE = "laptop";
-const agent = (name: string, parent?: string) => ({ nodeId: NODE, message: {
+const agent = (name: string, parent?: string, role?: "orchestrator") => ({ nodeId: NODE, message: {
   type: "agent.state", nodeId: NODE, agentId: `agent-${name}`, occurrenceId: `occurrence-${name}`, name: `pane label of ${name}`, agentName: name, paneId: `pane-${name}`,
   agentKind: name === "codex-lane" ? "codex" : "claude", sessionId: `session-${name}`,
+  ...(role === undefined ? {} : { role }),
   ...(parent === undefined ? {} : { parentRef: { kind: "session", node: NODE, value: JSON.stringify(["claude", `session-${parent}`]) } }),
 } as unknown as AgentStateMessage });
-const ROSTER = [agent("director"), agent("orch"), agent("lane", "orch"), agent("codex-lane", "orch"), agent("other-orch"),
-  agent("other-lane", "other-orch"), agent("stray")];
+// Named as ours are, with no saved role: an orchestrator is known by its name. "lead" alone has a saved one.
+const ROSTER = [agent("cairn-director"), agent("lanes-orch"), agent("lor-x-m1", "lanes-orch"), agent("codex-lane", "lanes-orch"), agent("cai-orch"),
+  agent("lor-z-m1", "cai-orch"), agent("x-orch"), agent("lor-y-m1"), agent("lor-y2-m1", "lor-y-m1"),
+  agent("lead", undefined, "orchestrator"), agent("lor-w-m1", "lead")];
 const ref = (name: string) => ({ kind: "session", node: NODE, value: JSON.stringify(["claude", `session-${name}`]) }) as const;
-const DIRECTOR_REF = ref("director");
+const DIRECTOR_REF = ref("cairn-director");
 
 /** The stores open on each database. Windows refuses to remove a folder while one still holds its file. */
 const openStores = new Map<string, SenderIdentityStore[]>();
@@ -47,7 +51,6 @@ async function host(context: test.TestContext, setup: Setup = {}) {
   }
   const identities = new SenderIdentityStore({ path, readDesignatedDirector: () => ({ ref: DIRECTOR_REF, label: "director" }) });
   openStores.get(path)!.push(identities);
-  for (const name of ["orch", "other-orch"]) identities.setRole(ref(name), "orchestrator");
   const typed: unknown[] = [];
   const leases: string[] = [];
   const diagnosed: string[] = [];
@@ -98,54 +101,60 @@ async function host(context: test.TestContext, setup: Setup = {}) {
 const NOT_DIRECTED = "refused: you do not direct this agent";
 
 void test("an orchestrator commands its own lane, and the host writes the text and pins the terminal", async context => {
-  const { send, typed, leases } = await host(context);
-  assert.equal(await send("orch", "lane"), "done");
-  assert.deepEqual(typed, [{ terminal: "terminal-lane", message: { type: "session.prompt", requestId: "send-1", nodeId: NODE,
-    sessionId: "session-lane", occurrenceId: "occurrence-lane", epoch: 4, prompt: "/mcp reconnect cairn-corpus" } }]);
+  const { send, typed, leases, path } = await host(context);
+  assert.equal(await send("lanes-orch", "lor-x-m1"), "done");
+  assert.deepEqual(typed, [{ terminal: "terminal-lor-x-m1", message: { type: "session.prompt", requestId: "send-1", nodeId: NODE,
+    sessionId: "session-lor-x-m1", occurrenceId: "occurrence-lor-x-m1", epoch: 4, prompt: "/mcp reconnect cairn-corpus" } }]);
   assert.deepEqual(leases, ["claimed", "released"]);
+  assert.equal(await send("lead", "lor-w-m1", "send-2"), "done", "a saved role on an agent whose name says nothing");
+  const db = new DatabaseSync(path, { readOnly: true });
+  const saved = (JSON.parse(String(db.prepare("SELECT sender_json FROM agent_commands WHERE request_id = 'send-1'").get()!.sender_json)) as { sender: unknown }).sender;
+  db.close();
+  assert.deepEqual(saved, { kind: "orchestrator", relation: "your", name: "lanes-orch", machine: NODE });
 });
 
 void test("an agent the sender does not direct is refused with one line and nothing is typed", async context => {
   for (const [from, to, crews] of [
-    ["orch", "other-lane", []],
-    ["lane", "stray", []],
-    ["director", "lane", []],
-    ["director", "stray", ["orch"]],
-    ["director", "other-lane", ["orch"]],
-    ["director", "lane", ["stray"]],
+    ["lanes-orch", "lor-z-m1", []],
+    ["x-orch", "lor-x-m1", []],
+    ["lor-y-m1", "lor-y2-m1", []],
+    ["lor-x-m1", "x-orch", []],
+    ["cairn-director", "lor-x-m1", []],
+    ["cairn-director", "lor-y2-m1", ["lor-y-m1"]],
+    ["cairn-director", "lor-z-m1", ["lanes-orch"]],
   ] as const) {
     const { send, typed } = await host(context, { crews: [...crews] });
     assert.equal(await send(from, to), NOT_DIRECTED, `${from} to ${to}`);
     assert.deepEqual(typed, []);
   }
   const { send, typed } = await host(context);
-  assert.equal(await send("orch", "lane", "send-1", "pane-elsewhere"), "refused: your pane does not hold exactly one agent");
-  assert.equal(await send("orch", "codex-lane"), "refused: codex has no reconnect command; start a new session");
+  assert.equal(await send("lanes-orch", "lor-x-m1", "send-1", "pane-elsewhere"), "refused: your pane does not hold exactly one agent");
+  assert.equal(await send("lanes-orch", "codex-lane"), "refused: codex has no reconnect command; start a new session");
   assert.deepEqual(typed, []);
 });
 
 void test("the director commands a ticked crew's orchestrator and the agents under it", async context => {
-  const { send } = await host(context, { crews: ["orch"] });
-  assert.equal(await send("director", "orch", "send-1"), "done");
-  assert.equal(await send("director", "lane", "send-2"), "done");
+  const { send } = await host(context, { crews: ["lanes-orch"] });
+  assert.equal(await send("cairn-director", "lanes-orch", "send-1"), "done");
+  assert.equal(await send("cairn-director", "lor-x-m1", "send-2"), "done");
 });
 
 void test("permission is asked again at dispatch, and a sender who lost it is refused by name", async context => {
-  const crews = ["orch"];
+  const crews = ["lanes-orch"];
   const { send } = await host(context, { crews, reply: dispatch => {
     crews.length = 0;
     return dispatch() ? { type: "error", requestId: "send-1", code: "internal", message: "typed" }
       : { type: "error", requestId: "send-1", code: "operator-session-required", message: "unknown input state" };
   } });
-  assert.equal(await send("director", "lane"), NOT_DIRECTED);
+  assert.equal(await send("cairn-director", "lor-x-m1"), NOT_DIRECTED);
 });
 
 void test("a lease another sender holds refuses at once, and only the operator's web view is moved aside", async context => {
   const held = await host(context, { holder: { ownerId: "report", epoch: 2 } });
-  assert.equal(await held.send("orch", "lane"), "refused: another sender is typing to this agent");
+  assert.equal(await held.send("lanes-orch", "lor-x-m1"), "refused: another sender is typing to this agent");
   assert.deepEqual(held.typed, []);
   const viewed = await host(context, { holder: { ownerId: "web-view", epoch: 2 } });
-  assert.equal(await viewed.send("orch", "lane"), "done");
+  assert.equal(await viewed.send("lanes-orch", "lor-x-m1"), "done");
   assert.deepEqual(viewed.leases, ["taken over", "released"]);
 });
 
@@ -161,32 +170,32 @@ void test("only an answer given before any key reads as refused; a lost one and 
     [{ proof: { outcome: "ok", result: { state: "not-confirmed", reason: "Couldn't reconnect to cairn-corpus" } } }, "not-confirmed: Couldn't reconnect to cairn-corpus"],
   ] as const) {
     const { send, leases, diagnosed } = await host(context, setup);
-    assert.equal(await send("orch", "lane"), answer);
+    assert.equal(await send("lanes-orch", "lor-x-m1"), answer);
     assert.deepEqual(diagnosed, "proof" in setup && setup.proof.outcome !== "ok" ? ["Agent command proof failed"] : []);
     assert.deepEqual(leases, ["claimed", "released"]);
   }
 });
 
 void test("a repeated send ID types nothing and gives the first answer, whatever has changed since", async context => {
-  const crews = ["orch"];
+  const crews = ["lanes-orch"];
   const first = await host(context, { crews });
-  assert.equal(await first.send("director", "lane"), "done");
+  assert.equal(await first.send("cairn-director", "lor-x-m1"), "done");
   crews.length = 0;
-  assert.equal(await first.send("director", "lane"), "done", "the crew was unticked");
+  assert.equal(await first.send("cairn-director", "lor-x-m1"), "done", "the crew was unticked");
   assert.equal(first.typed.length, 1);
   const moved = ROSTER.map(entry => ({ ...entry, message: { ...entry.message, occurrenceId: `${entry.message.occurrenceId}-again`,
-    agentName: entry.message.agentName === "director" ? "renamed" : entry.message.agentName } }));
+    agentName: entry.message.agentName === "cairn-director" ? "renamed" : entry.message.agentName } }));
   for (const [change, setup] of [["a host restart", {}], ["new occurrences and a renamed caller", { roster: moved }],
     ["an empty roster", { roster: [] }], ["a machine that left", { offline: true }]] as const) {
     const later = await host(context, { path: first.path, ...setup });
-    assert.equal(await later.send("director", "lane"), "done", change);
-    assert.equal(await later.send("director", "lane", "send-1", "pane-elsewhere"), "not-confirmed: this send ID was sent from another pane", change);
+    assert.equal(await later.send("cairn-director", "lor-x-m1"), "done", change);
+    assert.equal(await later.send("cairn-director", "lor-x-m1", "send-1", "pane-elsewhere"), "not-confirmed: this send ID was sent from another pane", change);
     assert.deepEqual(later.typed, []);
   }
   const offline = await host(context, { path: first.path, offline: true });
-  assert.equal(await offline.send("orch", "lane", "send-2"), "refused: that machine is not connected");
+  assert.equal(await offline.send("lanes-orch", "lor-x-m1", "send-2"), "refused: that machine is not connected");
   offline.identities.beginAgentCommand({ requestId: "send-3", command: "reconnect-tools", nodeId: NODE, occurrenceId: "gone",
-    caller: { nodeId: NODE, paneId: "pane-orch", sender: { kind: "orchestrator" } } });
-  assert.equal(await offline.send("orch", "lane", "send-3"), "not-confirmed: no answer was recorded for this send");
+    caller: { nodeId: NODE, paneId: "pane-lanes-orch", sender: { kind: "orchestrator" } } });
+  assert.equal(await offline.send("lanes-orch", "lor-x-m1", "send-3"), "not-confirmed: no answer was recorded for this send");
   assert.deepEqual(offline.typed, []);
 });
