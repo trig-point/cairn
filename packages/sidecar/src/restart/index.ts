@@ -365,6 +365,13 @@ export class AgentRestartHandler {
     return errorMessage(message.requestId, "internal", "Restart evidence unavailable");
   }
 
+  // A paid conversation needs its key, which is asked for before the stop, and no subscription.
+  #routeRefusal(nodeId: string, snapshot: RawAgentSnapshot, kind: RestartableKind): string | undefined {
+    if (snapshot.gemini_route === "gateway") return GEMINI_GATEWAY_REFUSAL;
+    const paid = snapshot.paid_key !== undefined || snapshot.paid_record !== undefined;
+    return paid ? undefined : this.#options.accountRefusalFor(nodeId, kind);
+  }
+
   #prepare(message: AgentRestartMessage, ownerId: string, operatorCurrent: () => boolean): Readonly<{ kind: "ready"; target: Switch }> | Extract<PhaseEnd, { kind: "reply" }> {
     const reply = (response: ServerMessage): Extract<PhaseEnd, { kind: "reply" }> => ({ kind: "reply", reply: response });
     const record = this.#options.feed.lookupKillTarget(message.nodeId, message.agentId);
@@ -413,8 +420,7 @@ export class AgentRestartHandler {
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
-    const routeRefusal = (snapshot.gemini_route === "gateway" ? GEMINI_GATEWAY_REFUSAL : undefined)
-      ?? (snapshot.paid_key === undefined && snapshot.paid_record === undefined ? this.#options.accountRefusalFor(message.nodeId, kind) : undefined);
+    const routeRefusal = this.#routeRefusal(message.nodeId, snapshot, kind);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
     return {
       kind: "ready",
