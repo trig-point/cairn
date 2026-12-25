@@ -748,7 +748,7 @@ async function assertQuestionAboveKeyboard(name: keyof typeof QUESTIONS, kind: "
   await keyRow.waitFor({ state: "hidden" });
   await page.evaluate(() => window.terminalPage.ask(null));
   await partsBack();
-  assert.equal(await page.getByText("More above").isVisible(), false, where);
+  await page.getByText("More above").waitFor({ state: "hidden" });
   // A question that arrives under an open keyboard is read from its start too.
   await page.evaluate(() => window.terminalPage.ask("question-2"));
   await page.getByText("More above").waitFor();
