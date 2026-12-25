@@ -1,5 +1,7 @@
 import type { AgentSpawnedMessage, AgentSpawnMessage, AgentStateMessage, ErrorMessage, ServerMessage, SessionPromptMessage, OccurrenceKeysMessage } from "@cairn/contract";
 import assert from "node:assert/strict";
+import { MAX_SESSION_KEYS_BYTES } from "../src/input/index.ts";
+import { prependPromptSenderLine } from "@cairn/contract";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -56,8 +58,12 @@ void test("relay uses leg identity, stamps the source parent and prompts only it
   assert.deepEqual([leases.heldLeases(), listeners.size], [[], 0]);
 });
 
-void test("only a Windows lane is told where its helper files go, and the byte count covers the line", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+void test("only a Windows lane is told where its helper files go, when the brief has room, with the sender from before the wait", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const laneLine = "Put helper files in %LOCALAPPDATA%\\Temp\\agent-lane (WSL: /var/tmp/agent-lane) and label Docker objects cairn-lane=lane. Remove all of it before your final report.";
+  const parent = "No parent orchestrator";
+  const sender = { kind: "lane", name: "at start" } as const;
+  const deliveryId = "0".repeat(12);
+  const fullBrief = "x".repeat(MAX_SESSION_KEYS_BYTES + 1 - Buffer.byteLength(`${prependPromptSenderLine(`x\n${parent}`, sender, deliveryId)}\r`));
   const rows = [
     { folder: "C:\\work", told: true },
     { folder: ".", cwd: "E:\\repo\\lane", told: true },
@@ -65,17 +71,24 @@ void test("only a Windows lane is told where its helper files go, and the byte c
     { folder: "/work", told: false },
     { folder: ".", told: false },
     { folder: "C:\\work", name: "..\\lane", told: false },
+    { folder: "C:\\work", brief: fullBrief, told: false },
   ];
-  for (const { folder, cwd, name = "lane", told } of rows) {
-    const { options, calls, requesters } = harness();
+  for (const { folder, cwd, name = "lane", brief = frame.firstPrompt, told } of rows) {
+    const { options, calls } = harness();
     const { subscribe } = options.feed;
-    options.feed.subscribe = listener => subscribe(event => listener(cwd === undefined || event.message.type !== "agent.state" ? event : { ...event, message: { ...event.message, cwd } }));
-    await new SpawnRelay(options).relay("source", { ...frame, name, workingDirectory: folder }, new AbortController().signal);
-    const { prompt } = calls[1]!.message as SessionPromptMessage;
-    assert.equal(prompt, [frame.firstPrompt, ...(told ? [laneLine] : []), "No parent orchestrator"].join("\n"), folder);
-    const counted = requesters[0]!.kickoffBytes!({ kind: "standalone" });
-    assert.ok(counted >= Buffer.byteLength(`${prompt}\r`), folder);
-    if (folder === "/work") assert.equal(counted, Buffer.byteLength(`${prompt}\r`));
+    let moment: string = sender.name;
+    options.feed.subscribe = listener => {
+      moment = "after the wait";
+      return subscribe(event => listener(cwd === undefined || event.message.type !== "agent.state" ? event : { ...event, message: { ...event.message, cwd } }));
+    };
+    options.senders = { deliveryIdLength: deliveryId.length, agentInPane: () => () => ({ ...sender, name: moment }), bindStart: () => undefined };
+    let delivered: unknown;
+    const { input } = options;
+    const relay = new SpawnRelay({ ...options, input: { ...input, handleClientMessage: (...args) => { delivered = args[9]; return input.handleClientMessage(...args); } } });
+    const reply = await relay.relay("source", { ...frame, name, firstPrompt: brief, workingDirectory: folder, senderPane: "pane" }, new AbortController().signal);
+    assert.partialDeepStrictEqual(reply, { outcome: "started" }, folder);
+    assert.equal((calls[1]!.message as SessionPromptMessage).prompt, [brief, ...(told ? [laneLine] : []), parent].join("\n"), folder);
+    assert.partialDeepStrictEqual(delivered, { sender }, folder);
   }
 });
 
