@@ -848,24 +848,31 @@ When a machine that is not connected last had a lane of the ticket that was not 
 - **WHEN** a cancelled ticket's pull requests were last read too long ago
 - **THEN** it is named among the finished tickets that nobody reads again, not among those that a later read will answer
 
-### Requirement: A stop is cleared only when its condition is gone
+### Requirement: A stop is cleared only when its own fact was read and says so
 
-For each type of stop the rules SHALL say which facts can hide it and which reads it depends on, and a type without this SHALL not compile. A stop SHALL be cleared only when it is not the answer with every such fact taken away and the ticket's lanes kept but idle, and when the ticket, its plan and every read it depends on are not in doubt. A pull request, question or blocker that the stop named SHALL keep it while it is still there, except that a stop for two open pull requests is gone when only one is left. A type that the rules no longer know SHALL never be cleared.
+For each type of stop the rules SHALL ask one question about the one thing its cause names, from the ticket's facts alone, and a type without its question SHALL not compile. A stop SHALL be cleared only when that fact was read and says that the stop is over. A fact that is missing, old or could not be read SHALL clear nothing, and neither SHALL another answer in the stop's place. A stop for a read that failed SHALL be cleared by a good read of the same thing. Where the facts cannot answer the question, the stop SHALL stay until its ticket ends.
 
-#### Scenario: A question is asked while a plan holds the ticket
+A ticket that was read as finished, with its pull requests read and none open and with no lane left, SHALL clear its stops too, except those about a lane, a lane start, a question, a merge that is missing, or a read of the plan, the questions or the lanes. A stop about an approach check SHALL be cleared without a read of that check once the ticket's labels and its plan were read, name a class, and none of them is judgment. A type that the rules no longer know SHALL never be cleared.
 
-- **WHEN** a ticket waits for another task of the plan, and a question for the operator becomes its answer
-- **THEN** the stop that waits for the task is not cleared, and it is cleared once that task no longer holds the ticket
+#### Scenario: Another task holds the ticket now
 
-#### Scenario: A lane takes one more turn
+- **WHEN** a ticket waits for a task of the plan, and later another task or an event holds it, or the earlier task cannot be read
+- **THEN** the stop is not cleared, and it is cleared once the plan was read and nothing in it holds the ticket
 
-- **WHEN** a ticket's idle lane has no pull request, and the lane works again without opening one
-- **THEN** the stop is not cleared
+#### Scenario: A lane that asked is in an unknown state
 
-#### Scenario: The read that a stop depends on fails
+- **WHEN** a ticket's lane asked a question and its state is unknown now, or the lane is no longer seen
+- **THEN** the stop is not cleared, and it is cleared once the lane is seen in a known state in which it neither asks nor is blocked
 
-- **WHEN** a pull request has no checks, and its checks cannot be read afterwards
-- **THEN** the stop is not cleared
+#### Scenario: One of two open pull requests is replaced
+
+- **WHEN** a ticket had the pull requests 7 and 8 open, and later has 8 and 9 open
+- **THEN** the stop for two pull requests is not cleared, and it is cleared once at most one is open
+
+#### Scenario: Nobody reads the blockers of a ticket
+
+- **WHEN** a ticket waited for a blocker and is in no tracked project any more
+- **THEN** the stop is not cleared, because its blockers were not read
 
 ### Requirement: The board's next steps have a record that survives a restart
 
