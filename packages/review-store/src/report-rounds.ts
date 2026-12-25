@@ -191,17 +191,18 @@ const inOrder = (left: ReportRound, right: ReportRound) => left.at - right.at ||
 const commitOf = (target: string) => /@([0-9a-f]{40})$/u.exec(target)?.[1] ?? target;
 
 /** Each asked pull request's last round. Its number counts the rounds no later record replaced, in the order they started. */
-export function queryLastRounds(database: DatabaseSync, { pullRequests }: ReviewsInput): SourceSnapshot<"reviews"> {
+export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"]): SourceSnapshot<"reviews">["pullRequests"] {
+  if (pullRequests.length === 0) return [];
   const spellings = new Map([...new Set(pullRequests.map(({ repository }) => repository))].map((repository) => [repository, selectRepo(database, repository)]));
   const display = repoDisplaySpellings(storedRepoCounts(database));
   const keyOf = (repo: string | undefined, pr: number | null) => JSON.stringify([repo, pr]);
   const rounds = Map.groupBy(readRounds(database, seatTimes(database), [...new Set([...spellings.values()].flat())])
     .sort(inOrder), (round) => keyOf(round.repo, round.pr));
-  return { pullRequests: pullRequests.map(({ repository, number }) => {
+  return pullRequests.map(({ repository, number }) => {
     const [stored] = spellings.get(repository) ?? [];
     const own = stored === undefined ? [] : rounds.get(keyOf(display.get(stored), number)) ?? [];
     const last = own.at(-1);
     return { repository, number, round: last === undefined ? null
       : { number: own.length, result: last.result ?? "not-recorded", commit: commitOf(last.commit), at: new Date(last.at).toISOString() } };
-  }) };
+  });
 }

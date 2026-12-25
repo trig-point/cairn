@@ -159,7 +159,7 @@ export type SpawnRequester = Readonly<{
   codexResumeSessionId?: string;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
   ticket?: string;
-  keepOpen?: boolean;
+  oneShot?: boolean;
   readApprovedProfile?: () => Promise<AgentProfileIdentity | null | "unavailable">;
   onPaneCreated?: (pane: CreatedPane) => void;
   onFencedLaunchClosed?: () => void;

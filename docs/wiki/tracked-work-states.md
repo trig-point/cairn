@@ -36,7 +36,7 @@ Tickets in Todo, Backlog or triage that no lane claims get no row in the lane se
 A keel task whose row has `waitsFor` waits for something that is not a ticket. While its ticket is open and not started, the task is **Waiting**, even when its prerequisites are done; a ticket with no known status makes it **Not read** or **Not found** instead (`planKeel`, `packages/contract/src/keel-plan.ts`).
 
 - **What the page shows.** `Waits for: <event>`, on the task's row, in its panel, on its Map card, in its box under **All sections and waves** and in the list of unlinked tasks. The waiting list under "Blocked by" also shows the open prerequisites (`BlockedBy`, `IssuesBottom.tsx`). `cairn tracked-work show` prints one line for each task that has an event and is not in flight.
-- **Next step.** With a plan, the next step is a ready ticket with nobody on it, so it never names a task that still waits. With none ready it reads "Nothing ready: 6.51 waits for: three green nights" or names the open earlier tasks, and "Next step: not read" when it could not check (`planNextStep`, `packages/sidecar/src/tracked-work-ready-view.ts`).
+- **Next step.** With a plan, the next step is a ready ticket with nobody on it, so it never names a task that still waits. A ticket that the plan names and no tracked project holds can be next too. With none ready it reads "Nothing ready: 6.51 waits for: three green nights" or names the open earlier tasks, and "Next step: not read" when it could not check (`planNextStep`, `packages/sidecar/src/tracked-work-ready-view.ts`).
 - **Started or finished work wins.** A started ticket's task is in flight and still shows the event. A finished task is done and does not.
 - **How to clear it.** Remove `waitsFor` from the row. The next accepted keel read makes the task ready when its prerequisites are done. Cairn never clears it by itself.
 
@@ -107,7 +107,7 @@ The message about tickets outside the plan also names the ready tickets that wai
 
 | `kind` with `--json` | Meaning |
 |---|---|
-| `ready` | Every earlier task is finished. |
+| `ready` | Every earlier task is finished. `first`, with `ticket` and `title`, is there when the page's next step for the project is another ticket. |
 | `already-started`, `finished` | The ticket's own Linear status. The plan is not read. |
 | `waits-for-task` | The first open earlier task in plan order: `task`, `title`, and `ticket`, which is null when the task has none. |
 | `waits-for-event` | Every earlier task that could be read is finished, and the task waits for an outside `event`. |

@@ -125,6 +125,12 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   activeRun: { compared: true, changed: { label: "lint", startedAt: "2026-12-17T12:10:04.512Z" } },
   // A replay is the only way a later subscriber learns the launch replaced (CAI-2219).
   replaces: { compared: true, changed: { occurrenceId: "occurrence-other", sessionId: "session-replaced" } },
+  // Test contract corrected because: CAI-6962 adds reviewPullRequest, which no mapped row holds.
+  reviewPullRequest: {
+    compared: false,
+    why: "added at delivery, and setReviewPullRequests re-sends the rows it changes",
+    changed: 798,
+  },
   state: { compared: true, changed: "waiting" },
 };
 

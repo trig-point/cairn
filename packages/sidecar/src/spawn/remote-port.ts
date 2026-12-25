@@ -281,7 +281,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
                   if (target === null || (target?.management && (store === undefined || record === undefined))) {
                     throw new ReservationRefused("Launch storage unavailable");
                   }
-                  reservation?.beforeCreate(requester.replyFields, workingDirectory, requester.keepOpen,
+                  reservation?.beforeCreate(requester.replyFields, workingDirectory, requester.oneShot,
                     target === undefined || record === undefined ? undefined : { target, record });
                   if (target !== undefined && record !== undefined && store !== undefined) {
                     const key = reservation === undefined ? store.beginLaunch(target, record) : { id: reservation.id, ...target };

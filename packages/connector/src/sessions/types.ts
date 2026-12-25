@@ -37,15 +37,13 @@ export type SessionListRequest = Readonly<{
 
 export type SessionFindRequest = SessionListRequest & Readonly<{
   sessionId: string;
-  /** A local Claude resume may also find a conversation Claude moved under its worktree's project key. */
-  movedClaude?: true;
   gatewayRoute: GeminiGatewayLaunchRoute | undefined;
 }>;
 
 export type SessionLister = Readonly<{
   list(request: SessionListRequest): Promise<SessionListResult>;
   /**
-   * Whether that conversation is held for that folder; throws SessionListRefusal when the store cannot be read.
+   * Whether that conversation can be resumed (Claude: from any folder; the others: in that one); throws SessionListRefusal when the store cannot be read.
    * A Codex thread recorded in another folder throws CodexSessionElsewhere: callers start on any truthy answer.
    */
   find(request: SessionFindRequest): Promise<boolean>;
@@ -58,6 +56,12 @@ export class SessionListRefusal extends Error {
   public constructor(message: string) {
     super(message);
     this.name = "SessionListRefusal";
+  }
+}
+
+export class SessionSavedTwice extends SessionListRefusal {
+  public constructor() {
+    super("Claude conversation is saved more than once");
   }
 }
 

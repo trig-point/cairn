@@ -53,8 +53,10 @@ export function openLaneStartJournal(stateRoot: string, source: string, request:
     if (value !== null) throw new Error("lane-start-state-unavailable");
     return null;
   };
-  // The validated request keeps the original journal key readable during upgrades.
-  const intent = createHash("sha256").update(JSON.stringify([source, { ...request, placement, profile: undefined, ticket: undefined }])).digest("hex");
+  // The validated request keeps the original journal key readable during upgrades; `oneShot: false` was saved as `keepOpen: false`.
+  const keyed = Object.fromEntries(Object.entries({ ...request, placement, profile: undefined, ticket: undefined })
+    .map(([field, value]) => [field === "oneShot" && value === false ? "keepOpen" : field, value]));
+  const intent = createHash("sha256").update(JSON.stringify([source, keyed])).digest("hex");
   const database = new DatabaseSync(join(stateRoot, "lane-starts.sqlite"));
   try {
     database.exec("PRAGMA busy_timeout = 500; PRAGMA synchronous = FULL;");

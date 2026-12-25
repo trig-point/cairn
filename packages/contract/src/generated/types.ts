@@ -842,6 +842,10 @@ export type TrackedWorkMayStartResultMessage = {
   requestId: string;
   answer: ({
     kind: "ready";
+    first?: {
+      ticket: string;
+      title: string;
+    } | undefined;
   } | {
     kind: "already-started";
   } | {
@@ -2113,6 +2117,7 @@ export type AgentStateMessage = {
   questionAcceptsText?: boolean | undefined;
   questionNeedsOpen?: boolean | undefined;
   occurrenceId: string;
+  reviewPullRequest?: number | undefined;
   changedAt?: string | undefined;
   sidecarNow?: string | undefined;
   nativeRows?: number | undefined;
@@ -2994,7 +2999,7 @@ export type AgentRestartResultMessage = {
   agentId: string;
   occurrenceId: string;
   permissionMode: "default" | "bypass";
-  outcome: "restarted" | "unsent-text" | "same-mode" | "no-conversation" | "bypass-not-allowed" | "unsupported" | "no-name" | "not-read-yet" | "profile-pinned" | "home-folder" | "exit-not-entered" | "in-progress" | "wrap-up-timeout" | "stop-timeout" | "start-failed" | "start-unconfirmed";
+  outcome: "restarted" | "unsent-text" | "same-mode" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "bypass-not-allowed" | "unsupported" | "no-name" | "not-read-yet" | "profile-pinned" | "home-folder" | "exit-not-entered" | "in-progress" | "wrap-up-timeout" | "stop-timeout" | "start-failed" | "start-unconfirmed";
   sessionId?: string | undefined;
   startCode?: string | undefined;
   droppedFlags?: Array<string> | undefined;

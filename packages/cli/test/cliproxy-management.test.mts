@@ -345,3 +345,12 @@ void test("CLIProxyAPI refuses credential I/O with Node stream or child process 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+void test("Gemini pool refuses a key of another provider on add and rotate, before any request", async () => {
+  const { manage, requests } = fakeGateway("darwin");
+  const pool = createCliproxyGeminiPool(manage);
+  const key = ["sk", "ant", "made", "up", "0123456789"].join("-");
+  await assert.rejects(pool.change({ action: "add", key }), /This is not a Google key/u);
+  await assert.rejects(pool.change({ action: "rotate", fingerprint: fingerprint("made-up-google-value-0123"), key }), /This is not a Google key/u);
+  assert.equal(requests.length, 0);
+});

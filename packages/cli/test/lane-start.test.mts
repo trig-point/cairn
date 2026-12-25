@@ -74,7 +74,7 @@ for (const kind of ["claude", "codex"] as const) void test(`lane options preserv
   const sessionId = "11111111-1111-4111-8111-111111111111";
   assert.deepEqual(parseLaneStartArguments([...flags.map(value => value === "codex" ? kind : value), "--parent", "crew-orch", "--bypass", "--resume", sessionId]), {
     name: "worker", nodeId: "member", kind, workingDirectory: "C:\\work", briefPath: "brief.md",
-    parentName: "crew-orch", ...pins, permissionMode: "bypass", resumeSessionId: sessionId, keepOpen: false,
+    parentName: "crew-orch", ...pins, permissionMode: "bypass", resumeSessionId: sessionId, oneShot: false,
   });
 });
 
@@ -102,11 +102,20 @@ void test("--ticket takes a key from any Linear team with --parent, and --manage
   }
 });
 
-void test("lane start --keep-open sets keepOpen, and its absence sends false", () => {
-  assert.equal(parseLaneStartArguments([...flags, "--keep-open"]).keepOpen, true);
-  assert.equal(parseLaneStartArguments(flags).keepOpen, false);
-  assert.throws(() => parseLaneStartArguments([...flags, "--keep-open", "--keep-open"]), /lane-start-usage/u);
-  assert.throws(() => parseLaneStartArguments([...flags, "--keep-open=false"]));
+void test("lane start --one-shot sets oneShot, and its absence sends false", () => {
+  assert.equal(parseLaneStartArguments([...flags, "--one-shot"]).oneShot, true);
+  assert.equal(parseLaneStartArguments(flags).oneShot, false);
+  assert.throws(() => parseLaneStartArguments([...flags, "--one-shot", "--one-shot"]), /lane-start-usage/u);
+  assert.throws(() => parseLaneStartArguments([...flags, "--one-shot=false"]));
+});
+
+void test("lane start --one-shot is refused where the lane could never be closed", () => {
+  const oneShot = (...changed: string[]) => () => parseLaneStartArguments([...changed, "--one-shot"]);
+  const muse = ["start", "worker", "--machine", "member", "--kind", "muse", "--cwd", "/work", "--brief", "brief.md", "--parent", "crew-orch"];
+  assert.throws(oneShot(...muse), { message: "Muse lanes cannot be one-shot" });
+  assert.throws(oneShot(...flags, "--managed", "--ticket", "CAI-4200", "--parent", "crew-orch"), { message: "Managed lanes cannot be one-shot" });
+  assert.throws(oneShot(...muse.slice(0, -2).map(value => value === "muse" ? "codex" : value), "--model", "gpt-6.3", "--effort", "high", "--standalone"),
+    { message: "One-shot needs a parent" });
 });
 
 void test("a POSIX --cwd that Git Bash rewrote under its install root is mapped back", () => {
@@ -148,7 +157,7 @@ void test("the command dispatches one authenticated request and reports confirme
     assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch", "--bypass"], inPane), 0);
     hooks.reply = usualReply;
     assert.deepEqual(requests[0], { relay: 1, nodeId: "member", name: "worker", kind: "codex", workingDirectory: "C:\\work",
-      firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", keepOpen: false, senderPane: "w1:p7" });
+      firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", oneShot: false, senderPane: "w1:p7" });
     await context.test("confirmed start names its explicit parent", () => { assert.deepEqual(output, ["started worker on member in w1:p1 under crew-orch", "Cairn agent ID cairn-agent", "workspace trust: unreported", "model gpt-saved, effort machine default", "brief submitted"]); });
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
     await context.test("a parent link that was not stored prints the not-grouped line with the reason and exits 1", async () => {
@@ -167,6 +176,13 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.equal(await runLaneStartCommand(args, options), 0);
       assert.deepEqual([output[0], output.at(-1), warnings], ["started worker on member in w1:p1 standalone", "No parent orchestrator", [noSender]]);
       hooks.reply = groupedReply;
+    });
+    await context.test("a one-shot start that finds no parent sends nothing", async () => {
+      const sent = requests.length;
+      warnings.length = 0;
+      assert.equal(await runLaneStartCommand([...args, "--one-shot"], options), 2);
+      assert.deepEqual([requests.length - sent, warnings], [0, ["cairn: One-shot needs a parent"]]);
+      warnings.length = 0;
     });
     const pane = { HERDR_PANE_ID: "w1:p7" };
     for (const [unconfirmed, brief, caller, refused, why] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered", {}, undefined, CALLER_PANE_REFUSALS["no-pane-id"]],
@@ -206,7 +222,7 @@ void test("the command dispatches one authenticated request and reports confirme
       hooks.reply = { relay: 1, outcome: "refused", code: "muse-cli-missing", message: "Muse is not installed" };
       assert.match((await callCli([], muse)).stderr, /Muse is not installed/u);
       assert.deepEqual(requests.at(-1), { relay: 1, kind: "muse", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
-        profile: null, firstPrompt: brief, ...pins, keepOpen: false });
+        profile: null, firstPrompt: brief, ...pins, oneShot: false });
       hooks.reply = { ...facts, nodeId: "host", outcome: "started" };
       assert.match((await callCli([], muse.filter(value => value !== "--machine" && value !== "member"))).stdout, /started worker on host/u);
       assert.partialDeepStrictEqual(requests.at(-1), { nodeId: "host" });
@@ -219,14 +235,14 @@ void test("the command dispatches one authenticated request and reports confirme
         assert.equal(started.exit, 0, started.stderr);
         assert.deepEqual(requests.at(-1), {
           relay: 1, kind: "gemini", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
-          profile: null, firstPrompt: brief, keepOpen: false, permissionMode: "bypass", model: "gemini-4-neon", effort: "high",
+          profile: null, firstPrompt: brief, oneShot: false, permissionMode: "bypass", model: "gemini-4-neon", effort: "high",
         });
         const resumeId = "0dbb7b98-54b0-45fc-a3d5-eafc3deca51d";
         const resumed = await callCli(["--resume", resumeId], geminiArgs);
         assert.equal(resumed.exit, 0, resumed.stderr);
         assert.deepEqual(requests.at(-1), {
           relay: 1, kind: "gemini", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
-          profile: null, firstPrompt: brief, keepOpen: false, model: "gemini-4-neon", effort: "high", resumeSessionId: resumeId,
+          profile: null, firstPrompt: brief, oneShot: false, model: "gemini-4-neon", effort: "high", resumeSessionId: resumeId,
         });
       }
       const agyResume = await callCli([], ["resume", "worker", "--kind", "agy", "--pane", "w1:p1", "--terminal", "t1", "--cwd", root, "--session", "0dbb7b98-54b0-45fc-a3d5-eafc3deca51d"]);
@@ -324,7 +340,7 @@ void test("the command dispatches one authenticated request and reports confirme
       const result = await runCli(ticketed);
       assert.equal(result.exit, 0, result.stderr);
       assert.deepEqual(requests.slice(before), [{ relay: 1, nodeId: facts.nodeId, name: "worker", kind: "codex",
-        workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "CAI-4200", keepOpen: false }]);
+        workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "CAI-4200", oneShot: false }]);
       const longName = "w".repeat(30);
       environment.CAIRN_TEST_APPROVAL = "WAR-205 approved\n";
       environment.CAIRN_TEST_APPROVAL_ARGV = join(root, "approval-argv.json");
@@ -333,7 +349,7 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.equal(warStart.exit, 0, warStart.stderr);
       assert.deepEqual(JSON.parse(await readFile(join(root, "approval-argv.json"), "utf8")), ["lane-ticket-check.mts", "--ticket", "WAR-205", "--name", longName, "--kind", "codex", "--model", pins.model, "--effort", pins.effort]);
       assert.deepEqual(requests.at(-1), { relay: 1, nodeId: facts.nodeId, name: longName, kind: "codex",
-        workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "WAR-205", keepOpen: false });
+        workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "WAR-205", oneShot: false });
       plane.handshakeHeaders.length = 0;
     });
     await context.test("a start that may have left a lane running ends with one do-not-retry line, and a refused one with none", async () => {
@@ -600,7 +616,7 @@ void test("lane canary prints one JSON receipt without creating a journal or ros
     const unsupported = await fixture.callCli([], args);
     assert.equal(unsupported.exit, 1);
     assert.partialDeepStrictEqual(JSON.parse(unsupported.stdout), { code: "start-only-unsupported", dispatch: "not dispatched" });
-    const fields = ["keepOpen", "kind", "name", "nodeId", "relay", "requestId", "startOnly", "workingDirectory"];
+    const fields = ["kind", "name", "nodeId", "oneShot", "relay", "requestId", "startOnly", "workingDirectory"];
     assert.deepEqual(fixture.requests.map(value => Object.keys(value).sort()), [fields, fields, ["deadlineAt", ...fields]]);
     const deadlineRequest = fixture.requests[2];
     assert.equal(Number.isSafeInteger(deadlineRequest?.startOnly === true ? deadlineRequest.deadlineAt : undefined), true);

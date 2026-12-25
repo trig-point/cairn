@@ -58,7 +58,7 @@ function store(context: TestContext) {
     const reader = openReviewHistory({ databasePath, environment: {} });
     try {
       const store: ReviewToolStore = { ...reader, write: () => assert.fail("a read writes nothing") };
-      const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { pullRequests: pullRequests.map(([repository, number]) => ({ repository, number })) } }, store);
+      const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { pullRequests: pullRequests.map(([repository, number]) => ({ repository, number })), tickets: [] } }, store);
       const text = reply.outcome === "tool-result" ? reply.result.content[0]?.text : assert.fail(reply.outcome);
       return JSON.parse(typeof text === "string" ? text : "{}") as { code?: string; pullRequests: { round: unknown }[] };
     } finally {

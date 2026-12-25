@@ -38,7 +38,7 @@ const payloadSchema = agentSpawnSchema.omit({ type: true, requestId: true, paren
   parentName: identifier.optional(),
   parentNode: identifier.refine(value => value.trim().length > 0).optional(),
   ticket: schema.string().refine(isLaneTicketKey).optional(),
-  keepOpen: schema.boolean(),
+  oneShot: schema.boolean(),
   profile: spawnProfileSchema.optional(),
   /** The pane the start was run in, on the requesting machine. An unusable value is dropped, never refused. */
   senderPane: identifier.optional().catch(undefined),
@@ -110,7 +110,7 @@ const startOnlyPayloadSchema = schema.strictObject({
   ...agentSpawnSchema.pick({ nodeId: true, name: true, workingDirectory: true }).shape,
   startOnly: schema.literal(true),
   kind: payloadSchema.shape.kind,
-  keepOpen: schema.literal(false),
+  oneShot: schema.literal(false),
   deadlineAt: schema.number().int().positive().optional(),
 });
 const startOnlyRelaySchema = startOnlyPayloadSchema.extend({ ...relayFields, requestId: identifier });

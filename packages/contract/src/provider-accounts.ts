@@ -18,6 +18,8 @@ const account = z.strictObject({
   displayLabel: z.string().max(160).nullable(),
   fiveHour: window,
   weekly: window,
+  /** Present on an API key billed per use, which only a request that names it reaches while switched off. */
+  paidKey: z.strictObject({ switchedOn: z.boolean() }).optional(),
 });
 const reason = z.enum([
   "not-configured", "no-login", "wrong-machine", "port-mismatch", "login-file-unusable", "authentication-failed",

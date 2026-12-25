@@ -2355,7 +2355,7 @@ void test("a pinned Claude resume seeds the policy's configured trust file", asy
   assert.equal(await readFile(defaultTrust, "utf8"), "{}");
 });
 
-void test("createTrustSeeder trusts Muse launches strictly inside spawnRoot without writing a receipt", async context => {
+void test("createTrustSeeder trusts Muse and Gemini launches strictly inside spawnRoot without writing a receipt", async context => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-muse-trust-bin-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -2381,6 +2381,8 @@ void test("createTrustSeeder trusts Muse launches strictly inside spawnRoot with
     assert.equal(await seed({ kind: "muse", workingDirectory: spawnRoot }), "outside-spawn-root");
     assert.equal(await seed({ kind: "muse", workingDirectory: outside }), "outside-spawn-root");
     assert.equal(await seed({ kind: "muse", workingDirectory: home }), "not-applicable");
+    assert.equal(await seed({ kind: "gemini", workingDirectory: workspace }), "seeded");
+    await assert.rejects(readdir(join(home, ".gemini")), { code: "ENOENT" });
     const stateEntries = await readdir(stateHome);
     assert.deepEqual(stateEntries, []);
   } finally {

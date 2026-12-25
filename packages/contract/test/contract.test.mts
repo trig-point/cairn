@@ -24,6 +24,7 @@ import {
   type RefinementCondition,
 } from "../src/index.ts";
 import { claudeSignInUrl, providerAccountsRequestSchema } from "../src/provider-accounts.ts";
+import { otherProvidersKey } from "../src/provider-keys.ts";
 import { LANE_TICKET_PATTERN } from "../src/fleet/lane-ticket.ts";
 
 function captureParseError(parseMessage: () => unknown): ZodError {
@@ -1037,4 +1038,15 @@ void test("a Claude sign-in link goes only to Anthropic with its own fields, and
   const refused = providerAccountsRequestSchema.safeParse({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made up code" });
   assert.equal(refused.success, false);
   assert.doesNotMatch(refused.error.message, /made up code/u);
+});
+
+void test("each key field refuses the other provider's key", () => {
+  const made = (...parts: string[]) => [...parts, "made", "up", "0123456789"].join("-");
+  for (const [shape, key, claude, gemini] of [
+    ["Anthropic", made("sk", "ant"), undefined, "not-google-key"],
+    ["another provider", made("sk"), "not-anthropic-key", "not-google-key"],
+    ["neither", made("google"), "not-anthropic-key", undefined],
+  ] as const) {
+    assert.deepEqual([otherProvidersKey("claude", key), otherProvidersKey("gemini", key)], [claude, gemini], shape);
+  }
 });
