@@ -1096,7 +1096,7 @@ void test("a may-start question charges a lane only for the host's own work, and
 });
 
 void test("a ready may-start answer names the ticket the page's next step puts first, and says nothing when it cannot tell", async (context) => {
-  const lanes: FleetReading = { roster: [], stamping: new Set(["m5"]), notReporting: new Map() };
+  const lanes: FleetReading = { roster: [], stamping: new Set(["studio"]), notReporting: new Map() };
   const neverSetUp: FleetReading = { roster: [], stamping: new Set(), notReporting: new Map() };
   const waiting = (id: string, planKey = id) => ({ issueRef: { connectionId: "linear", externalId: id }, planKey, since: at(0) });
   const both = [waiting("CAI-1"), waiting("CAI-2")];
