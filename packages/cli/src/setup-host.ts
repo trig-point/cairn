@@ -39,7 +39,7 @@ export function setupHostRequest(answers: SetupAnswers, argumentsList: readonly 
       ...(answers.cloudflare.webhookHostname === undefined ? {} : { webhookHostname: answers.cloudflare.webhookHostname }) }),
     ...(answers.destination.modelGatewayMachine === null ? {} : {
       modelGatewayMachine: answers.destination.modelGatewayMachine, relayHostname: answers.cloudflare.relayHostname!,
-      modelGatewayKinds: answers.gatewayKinds,
+      modelGatewayKinds: answers.gatewayKinds, dropGatewayKinds: true,
       ...(answers.gatewayClientPorts === undefined ? {} : { gatewayClientPorts: answers.gatewayClientPorts }),
     }),
   };

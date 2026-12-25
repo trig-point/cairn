@@ -9,7 +9,7 @@ import { systemPowerShell } from "../packages/host-service/src/windows-powershel
 import { readWindowsFileDescriptor } from "../packages/host-service/src/windows-key-acl.ts";
 import { planPrivateDirectory } from "../packages/host-service/src/private-directory.ts";
 
-import { askSetupSelection, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
+import { askSetupSelection, keepInstalledGateways, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
 import { readJoinDestination } from "../packages/contract/src/fleet/join-details.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../packages/cli/src/outside-command-limits.ts";
 import { missingPrerequisites, requirePrerequisites } from "../packages/cli/src/setup-prerequisites.ts";
@@ -433,9 +433,10 @@ export async function bootstrapSelection(argumentsList: string[], signal: AbortS
   const join = given === undefined ? undefined : await resolveSetupJoin(given, readJoin, signal);
   const terminal = prompt === undefined ? terminalQuestions(signal) : undefined;
   try {
-    const previous = await readSavedSetupSelection(environment, say);
+    const installed = await readInstalledGateways(environment);
+    const previous = keepInstalledGateways(await readSavedSetupSelection(environment, say), installed);
     const selection = requireLegacySelection(legacy, await askSetupSelection(prompt ?? terminal!.prompt, hostname().split(".")[0]!, terminal?.signal ?? signal,
-      join === undefined ? undefined : selectionJoinDestination(join), previous, join, say, readJoin));
+      join === undefined ? undefined : selectionJoinDestination(join), previous, join, say, readJoin, installed));
     await validateBootstrapCorpus(environment, legacy);
     return selection;
   } finally { terminal?.close(); }

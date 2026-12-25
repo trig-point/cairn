@@ -735,6 +735,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     writeOperations: context.writeOperations,
     record,
     ...(request.modelGatewayKinds === undefined ? {} : { balancers: request.modelGatewayKinds }),
+    removeGemini: request.overwrite,
     persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations).catch((cause: unknown) => {
       if (!(cause instanceof ConfigPublicationError)) throw cause;
       const message = cause.outcome === "confirmed-refused" ? "Model gateway setup incomplete (confirmed-refused), prior record kept at "

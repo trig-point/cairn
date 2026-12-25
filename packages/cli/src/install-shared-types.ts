@@ -58,6 +58,8 @@ export type HostInstallRequest = Readonly<{
   /** The fleet machine that runs the balancers; with it, the whole fleet reaches models through the gateway. */
   modelGatewayMachine?: string;
   modelGatewayKinds?: readonly ModelBalancerId[];
+  /** Setup sets it: leaving a kind out of `modelGatewayKinds` takes it out of the fleet without `overwrite`; its container and data stay. */
+  dropGatewayKinds?: true;
   gatewayClientPorts?: GatewayClientPorts;
   relayHostname?: string;
   /** Served by the loopback webhook listener, with no Access login. */

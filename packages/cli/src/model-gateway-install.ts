@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { chmod, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
@@ -71,6 +72,8 @@ type ModelGatewayResourceInputs = Readonly<{
   askForSignIn: boolean;
   /** The sign-in command works on every kind; an install leaves the running ones alone while it adds or finishes another. */
   everyKind?: boolean;
+  /** `--overwrite`: without `gemini` in `balancers`, delete its container and keys. Otherwise a deselected Gemini stays. */
+  removeGemini?: boolean;
   signal?: AbortSignal;
   balancers?: readonly ModelBalancerId[];
   sidecarPort?: number;
@@ -398,6 +401,8 @@ export async function installModelGateway(inputs: Readonly<{
   askForSignIn: boolean;
   /** The sign-in command works on every kind; an install leaves the running ones alone while it adds or finishes another. */
   everyKind?: boolean;
+  /** `--overwrite`: without `gemini` in `balancers`, delete its container and keys. Otherwise a deselected Gemini stays. */
+  removeGemini?: boolean;
   signal?: AbortSignal;
   balancers?: readonly ModelBalancerId[];
   sidecarPort?: number;
@@ -462,6 +467,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   const unpinned = buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort);
   if (unpinned === undefined) return "Model gateway settings are invalid; nothing was changed.";
   let plan: ModelGatewayPlan = unpinned;
+  const removing = await beginGeminiRemoval(inputs, unpinned);
   const preflight = await installWait(inputs, "checking gateway Docker resources", inputs.clock ?? admissionClock, async () => {
     await adoptUnrecordedContainers(inputs, unpinned);
     plan = await resolvePlanPins(inputs, unpinned);
@@ -470,15 +476,20 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   if ("reason" in preflight) return preflight.reason;
   printEarlierPins(inputs, plan);
   for (const resource of inputs.record.modelGateway?.resources ?? []) {
-    if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => kind !== "gemini" && !balancers.includes(kind)
+    if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => !(removing && kind === "gemini") && !balancers.includes(kind)
       && findGatewayPin(kind, resource.image) !== undefined)) inputs.print(`Left Docker container ${resource.name} unchanged.`);
   }
   for (const container of selectedContainers(plan)) {
     if (!preflight.plan.balancers.includes(BALANCER_OF[container.kind])) inputs.print(`Left Docker container ${container.name} unchanged.`);
   }
   const persist = inputs.persist;
+  const geminiChosen = inputs.balancers?.includes("gemini") === true;
   inputs = { ...inputs, balancers, persist: async () => {
-    if (inputs.record.modelGateway !== undefined) inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
+    if (inputs.record.modelGateway !== undefined) {
+      const gateway = { ...inputs.record.modelGateway, balancers };
+      if (geminiChosen) delete gateway.removingGemini;
+      inputs.record.modelGateway = gateway;
+    }
     await persist();
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
@@ -488,7 +499,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
     await inputs.persist();
   }
-  const removalProblem = problem ?? await removeDeselectedGemini(inputs, plan);
+  const removalProblem = problem ?? await removeDeselectedGemini(inputs, plan, removing);
   if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
   if (removalProblem === undefined) (inputs.askForSignIn ? printSignInOutcome : printGatewaysRunning)(inputs, plan, preflight);
   return removalProblem;
@@ -583,11 +594,22 @@ function recordedGemini(record: InstallRecord, plan: ModelGatewayPlan) {
   };
 }
 
-export function recordHoldsGemini(record: InstallRecord, stateDirectory: string, override: ModelGatewayPlanOverride | undefined): boolean {
-  const plan = buildPlan(stateDirectory, override, ["gemini"]);
-  if (plan === undefined) return false;
-  const named = recordedGemini(record, plan);
-  return named.container !== undefined || named.volume !== undefined;
+/** Whether this run deletes Gemini. The order is saved first, so a removal stopped anywhere needs no second `--overwrite`. */
+async function beginGeminiRemoval(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<boolean> {
+  const gateway = inputs.record.modelGateway;
+  if (gateway === undefined || plan.balancers.includes("gemini")) return false;
+  if (gateway.removingGemini === true) return true;
+  const named = recordedGemini(inputs.record, plan);
+  if (inputs.removeGemini !== true || named.container === undefined && named.volume === undefined) return false;
+  inputs.record.modelGateway = { ...gateway, removingGemini: true };
+  await inputs.persist();
+  return true;
+}
+
+function withoutGemini(gateway: ModelGatewayInstallRecord): ModelGatewayInstallRecord {
+  const rest = { ...withMissingImage(withoutUnfinished(gateway, "gemini"), "gemini") };
+  delete rest.removingGemini;
+  return rest;
 }
 
 /** `done-and-ours` only when the record names every kind's container and Docker shows it; health is the gateway check's. */
@@ -618,16 +640,18 @@ export async function inspectGatewayContainers(inputs: Readonly<{ adapter: Model
 type RemovalStop = Readonly<{ what: string; byHand?: Readonly<{ look: string; remove: readonly string[] }> }>;
 
 /** Runs after the record without Gemini is saved, so an interrupted removal leaves the entries for the next run to finish. */
-async function removeDeselectedGemini(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<string | undefined> {
+async function removeDeselectedGemini(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, removing: boolean): Promise<string | undefined> {
   const named = recordedGemini(inputs.record, plan);
-  if (plan.balancers.includes("gemini")) return undefined;
+  const gateway = inputs.record.modelGateway;
+  if (gateway === undefined || plan.balancers.includes("gemini")) return undefined;
   if (named.container === undefined && named.volume === undefined) {
-    const gateway = inputs.record.modelGateway;
-    if (gateway?.missingImages?.gemini !== undefined) inputs.record.modelGateway = withMissingImage(withoutUnfinished(gateway, "gemini"), "gemini");
-    if (inputs.record.modelGateway === gateway) await recordFinished(inputs, "gemini");
-    else await inputs.persist();
+    const rest = withoutGemini(gateway);
+    if (isDeepStrictEqual(rest, gateway)) return undefined;
+    inputs.record.modelGateway = rest;
+    await inputs.persist();
     return undefined;
   }
+  if (!removing) return undefined;
   const stop = await installWait(inputs, "removing Gemini gateway", inputs.clock ?? admissionClock, async (endLine) => {
     // A lost create reply leaves a container that only the volume entry points to.
     if (named.container === undefined) await adoptUnrecordedContainers(inputs, { ...plan, balancers: ["gemini"] });
@@ -696,7 +720,7 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
   if (state.volumeExists) await removeVolume(inputs.adapter, plan.cliproxy.volume, print, problems);
   if (problems[0] !== undefined) return volumeRemovalStop(inputs.adapter, plan.cliproxy.volume, problems[0]);
   const gateway = inputs.record.modelGateway!;
-  inputs.record.modelGateway = { ...withMissingImage(withoutUnfinished(gateway, "gemini"), "gemini"), resources: gateway.resources.filter((entry) => entry !== container && entry !== volume) };
+  inputs.record.modelGateway = { ...withoutGemini(gateway), resources: gateway.resources.filter((entry) => entry !== container && entry !== volume) };
   await inputs.persist();
   return undefined;
 }

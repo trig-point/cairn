@@ -286,15 +286,18 @@ await test("gateway failure ends with the next step after the Cloudflare token n
   assert.ok(lines.includes("Create a new cairn-setup token before rerunning install.sh."));
 });
 
-for (const { args, last } of [
-  { args: [], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings" },
-  { args: ["connect"], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings" },
-  { args: ["install"], last: "Gateways installed. Next: cairn setup connect" },
-]) for (const machine of ["host", "gateway-member"]) await test(`CAI-6940 setup ${args[0] ?? "(every part)"} with the gateway on ${machine} ${machine === "host" || args[0] !== "install" ? "ends with the next step for accounts" : "says nothing about accounts"}`, async context => {
+const closingRows: { args: string[]; kinds: SetupAnswers["gatewayKinds"]; last: string; key?: string }[] = [
+  { args: [], kinds: ["claude"], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings" },
+  { args: ["connect"], kinds: ["claude"], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings" },
+  { args: ["install"], kinds: ["claude"], last: "Gateways installed. Next: cairn setup connect" },
+  { args: [], kinds: ["claude", "gemini"], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings", key: "Add a Gemini key on {machine}: cairn model-gateway login gemini" },
+  { args: [], kinds: ["gemini"], last: "Gateways ready.", key: "Add a Gemini key on {machine}: cairn model-gateway login gemini" },
+];
+for (const { args, kinds, last, key } of closingRows) for (const machine of ["host", "gateway-member"]) await test(`CAI-6940 setup ${args[0] ?? "(every part)"} with ${kinds.join(" and ")} on ${machine} ${machine === "host" || args[0] !== "install" ? "ends with the next step for accounts" : "says nothing about accounts"}`, async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-gateway-last-line-"));
   context.after(() => { stepResult = { exitCode: 0 }; documents.clear(); return rm(root, { recursive: true, force: true }); });
   const base = hostAnswers(), environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: machine === "host" }) };
-  const answers: SetupAnswers = { ...base, gatewayKinds: ["claude"], destination: { ...base.destination, modelGatewayMachine: machine }, cloudflare: { ...base.cloudflare!, relayHostname: `relay.${recorded.zone.name}` } };
+  const answers: SetupAnswers = { ...base, gatewayKinds: kinds, destination: { ...base.destination, modelGatewayMachine: machine }, cloudflare: { ...base.cloudflare!, relayHostname: `relay.${recorded.zone.name}` } };
   const file = join(root, "answers.json"), lines: string[] = [];
   // Reading a real answers file starts PowerShell on Windows, and a test file may start it only so often.
   documents.set(file, { answers, confirmed: true });
@@ -302,9 +305,10 @@ for (const { args, last } of [
   if (args[0] === "connect") await writeFile(setupPartsPath(environment), JSON.stringify({ version: 1, parts: { install: { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" } } }), { mode: 0o600 });
   const run = () => runSetupCommand([...args, "--answers", file], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, isTTY: false, print: line => lines.push(line) });
   assert.equal(await run(), 0, lines.join("\n"));
-  const about = lines.filter(line => line.startsWith("Gateways "));
-  assert.deepEqual(about, machine === "host" || args[0] !== "install" ? [last.replace("{browser}", answers.cloudflare!.browserHostname)] : []);
-  if (about.length > 0) assert.equal(lines.at(-1), about[0]);
+  const about = lines.filter(line => /^Gateways |Gemini key/u.test(line));
+  const expected = [last.replace("{browser}", answers.cloudflare!.browserHostname), ...(key === undefined ? [] : [key.replace("{machine}", machine)])];
+  assert.deepEqual(about, machine === "host" || args[0] !== "install" ? expected : []);
+  if (about.length > 0) assert.deepEqual(lines.slice(-about.length), about);
   lines.length = 0;
   stepResult = { exitCode: 1, stepId: "host-gateway", reason: "The gateways have no key yet." };
   assert.equal(await run(), 1);

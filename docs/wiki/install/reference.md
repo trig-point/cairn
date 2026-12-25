@@ -121,7 +121,7 @@ and the gateway member repeats `--model-gateway`.
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
 | `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys and endpoints. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys and endpoints; on a member that runs the gateway, only an install with this flag does. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -263,17 +263,20 @@ reached, so spawn one agent of each kind to check.
 ### Gemini on the gateway
 
 Gemini on the gateway is for small apps and the review judge. Antigravity lanes keep their
-own login on each machine. No default includes it, and setup does not ask about it.
+own login on each machine. No default includes it.
 
-To add it, rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you
-have, as described above. Then add a Google API key on the gateway machine with
+To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),
+or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then add a Google API key on the gateway machine with
 `cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
 
-To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
-without `gemini`. A gateway member then runs its own install again, after the host install.
+To stop using it, leave it out at the same question. Its container and keys stay on the gateway machine,
+so naming it again brings it back.
 
-Removing `gemini` deletes its container, its volume, your Google keys, your endpoints with their
-keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
+To delete it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
+without `gemini`. A gateway member then runs its own install again with `--overwrite`, after the host install.
+
+Deleting `gemini` removes its container, its volume, your Google keys, your endpoints with their
+keys, and Gemini access for every machine. If this stops partway, run the install again to finish it, with or without `--overwrite`. If it names
 something to remove by hand, remove that first, then run the same install again.
 
 ## Review judge on a member

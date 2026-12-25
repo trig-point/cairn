@@ -313,7 +313,7 @@ function planAndApplyHostFleetGateway(request: HostInstallRequest, existing: Cai
   const balancers = request.modelGatewayKinds ?? previousBalancers ?? DEFAULT_MODEL_BALANCER_IDS;
   const fleet = planHostFleetGateway(request, existing, readFleetModelGatewayMode(paths.recordPath), problems,
     (asked) => existing !== undefined && gatewayAlreadyApplied(existing, asked, request, paths.cairnState, balancers));
-  if (previousBalancers !== undefined && request.modelGatewayKinds !== undefined && !request.overwrite
+  if (previousBalancers !== undefined && request.modelGatewayKinds !== undefined && !request.overwrite && request.dropGatewayKinds !== true
     && previousBalancers.some((kind) => !balancers.some((selected) => selected === kind))) problems.push("removing a gateway kind requires --overwrite");
   if (fleet !== undefined) applyHostFleetGateway(config, fleet, request, paths.cairnState, problems, balancers);
   return fleet?.mode;

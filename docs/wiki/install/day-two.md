@@ -158,7 +158,7 @@ If you set up without a model gateway, add one from the host:
 cairn setup --add-gateway
 ```
 
-Setup asks which agents use the gateway, which machine runs it and the relay hostname. Your
+Setup asks which model gateways you want, which machine runs them and the relay hostname. Your
 other answers stay as they are. It also needs a new [Cloudflare token](cloudflare.md#the-token),
 as the first setup did, to add the relay's DNS record. Confirm the summary and let setup finish:
 

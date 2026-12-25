@@ -5,7 +5,7 @@ import type { FleetModelGateway } from "./admission-probe.ts";
 import { validModelGatewayRecord, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { SetupCheck } from "./setup-types.ts";
 
-export const GATEWAY_KINDS_DIFFER = "Gateway agent kinds differ from setup answers.";
+const GATEWAY_KINDS_DIFFER = "Gateway agent kinds differ from setup answers.";
 
 export interface SetupGatewaySelection {
   readonly nodeId: string;

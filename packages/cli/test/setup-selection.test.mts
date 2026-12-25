@@ -32,8 +32,8 @@ void test("saved selections offer Enter reuse, n replacement, or one notice befo
   const saveAnswers = (answers: SetupAnswers, expected?: SetupAnswers): Promise<void> =>
     setupAnswersStep(answers, expected).action({ answers, environment, platform: process.platform, repositoryRoot: root }, {} as SetupHandoffs, new AbortController().signal);
   // "complete": setup saved its complete answers, removed the selection, then stopped at a later step; Enter keeps the saved node ID.
-  for (const [saved, replies, nodeId] of [["selection", [""], "host"], ["selection", ["n", "host", "changed", "n", "y", "n", "n"], "changed"],
-    ["malformed", ["host", "changed", "n", "y", "n", "n"], "changed"], ["complete", ["n", "host", "", "n", "y", "n", "n"], "host"]] as const) {
+  for (const [saved, replies, nodeId] of [["selection", [""], "host"], ["selection", ["n", "host", "changed", "n", "y", "none"], "changed"],
+    ["malformed", ["host", "changed", "n", "y", "none"], "changed"], ["complete", ["n", "host", "", "n", "y", "none"], "host"]] as const) {
     if (saved === "complete") await removeSavedSetupSelection(environment).then(() => saveAnswers(hostAnswers));
     else await saveSetupSelection(selection, environment, process.platform);
     if (saved === "malformed") await writeFile(setupSelectionPath(environment), "{");
@@ -79,12 +79,12 @@ void test("selection asks fleet gateway choices and the machine once when needed
   for (const [agents, gatewayKinds] of cases) {
     const questions: string[] = [];
     const replies = ["host", "m1", agents.includes("claude") ? "y" : "n", agents.includes("codex") ? "y" : "n",
-      ...["claude", "codex"].map(agent => gatewayKinds.includes(agent as "claude" | "codex") ? "y" : "n"), ...(gatewayKinds.length ? ["gateway"] : [])];
+      gatewayKinds.join(", ") || "none", ...(gatewayKinds.length ? ["gateway"] : [])];
     const selection = await askSetupSelection(question => {
       questions.push(question); const reply = replies.shift(); assert.notEqual(reply, undefined, question); return Promise.resolve(reply!);
     }, "default", new AbortController().signal);
     assert.deepEqual(questions, ["Host or member?", "Node ID (permanent)?", "Use Claude Code here?", "Use Codex here?",
-      "Gateway for Claude Code?", "Gateway for Codex?", ...(gatewayKinds.length ? ["Gateway machine's node ID?"] : [])]);
+      "Which model gateways (claude, codex, gemini or none)?", ...(gatewayKinds.length ? ["Gateway machine's node ID?"] : [])]);
     assert.deepEqual(selection, { role: "host", nodeId: "m1", agents, gatewayKinds, modelGatewayMachine: gatewayKinds.length ? "gateway" : null });
     await saveSetupSelection(selection, environment, process.platform);
     const saved = await readSavedSetupSelection(environment, assert.fail);
@@ -94,15 +94,35 @@ void test("selection asks fleet gateway choices and the machine once when needed
   }
 });
 
-void test("confirming the questions one by one keeps a saved gemini without asking about it", async () => {
+void test("CAI-6888 one question offers the saved gateways, and Enter keeps them", async () => {
   for (const gatewayKinds of [["claude", "codex", "gemini"], ["gemini"]] as const) {
     const previous = { role: "host" as const, nodeId: "m1", agents: ["claude" as const], gatewayKinds: [...gatewayKinds], modelGatewayMachine: "gateway" };
-    const questions: string[] = [];
-    const selection = await askSetupSelection(question => { questions.push(question); return Promise.resolve(""); }, "default", new AbortController().signal, undefined, previous);
+    const offered: string[] = [];
+    const selection = await askSetupSelection((question, fallback) => { if (question.includes("gateways")) offered.push(`${question} ${fallback}`); return Promise.resolve(""); }, "default", new AbortController().signal, undefined, previous);
     assert.deepEqual(selection.gatewayKinds, gatewayKinds);
     assert.equal(selection.modelGatewayMachine, "gateway");
-    assert.equal(questions.some(question => /gemini/iu.test(question)), false);
+    assert.deepEqual(offered, [`Which model gateways (claude, codex, gemini or none)? ${gatewayKinds.join(", ")}`]);
   }
+});
+
+void test("CAI-6888 the gateway question takes names in any case and order, and asks again on anything else", async () => {
+  const ask = async (replies: string[], installed?: Parameters<typeof askSetupSelection>[8]) => {
+    const asked: string[] = [];
+    const selection = await askSetupSelection((question, fallback) => {
+      if (!question.includes("claude, codex")) return Promise.resolve("");
+      asked.push(`${question} ${fallback}`);
+      return Promise.resolve(replies.shift()!);
+    }, "host", new AbortController().signal, undefined, undefined, undefined, undefined, undefined, installed);
+    return { kinds: selection.gatewayKinds, machine: selection.modelGatewayMachine, asked };
+  };
+  const first = "Which model gateways (claude, codex, gemini or none)? claude, codex";
+  assert.deepEqual(await ask([""]), { kinds: ["claude", "codex"], machine: "host", asked: [first] });
+  assert.deepEqual(await ask(["Gemini  claude,CODEX"]), { kinds: ["claude", "codex", "gemini"], machine: "host", asked: [first] });
+  assert.deepEqual(await ask(["muse", "claude none", "None"]), { kinds: [], machine: null, asked: [first, first, first] });
+  const installed = { kinds: ["claude", "gemini"] as ("claude" | "gemini")[], machine: "gateway", relayHostname: undefined };
+  assert.deepEqual(await ask([""], installed), { kinds: ["claude", "gemini"], machine: "gateway", asked: ["Which model gateways (claude, codex, gemini or none)? claude, gemini"] });
+  assert.deepEqual(await ask(["none", "codex"], installed), { kinds: ["codex"], machine: "gateway",
+    asked: ["Which model gateways (claude, codex, gemini or none)? claude, gemini", "An installed gateway can't be removed. Which ones (claude, codex or gemini)? claude, gemini"] });
 });
 
 void test("old saved selections and complete answers map gateway defaults without more questions", async context => {

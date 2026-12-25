@@ -140,6 +140,21 @@ void test("bootstrap --join with the host's address selects a member with the ho
   assert.deepEqual(selection, { role: "member", nodeId: "member", agents: ["claude", "codex"], modelGatewayMachine: "gateway", join: setupJoinPayload(destination) });
 });
 
+void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has installed", async context => {
+  const { root } = fixture(context);
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const folder = join(root, "config", "cairn"), lines: string[] = [];
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(join(folder, "setup-answers.json"), JSON.stringify({ role: "host", nodeId: "host", agents: ["claude"], gatewayKinds: ["claude", "codex"],
+    destination: { modelGatewayMachine: "gateway" } }), { mode: 0o600 });
+  writeFileSync(join(folder, "config.json"), JSON.stringify({ modelRelay: { gatewayNodeId: "gateway", balancers: ["claude", "codex", "gemini"] } }));
+  const rerun = (replies: string[]) => bootstrapSelection([], new AbortController().signal, line => lines.push(line), environment, () => Promise.resolve(replies.shift()!));
+  assert.deepEqual((await rerun([""])).gatewayKinds, ["claude", "codex", "gemini"]);
+  assert.ok(lines.includes("Gateway agents: claude, codex, gemini"), lines.join("\n"));
+  assert.deepEqual((await rerun(["n", "", "", "", "", "", ""])).gatewayKinds, ["claude", "codex", "gemini"]);
+  assert.deepEqual((await rerun(["n", "", "", "", "", "claude, codex", ""])).gatewayKinds, ["claude", "codex"]);
+});
+
 void test("Ctrl-C at the terminal cancels a pending host address lookup", async () => {
   const input = new PassThrough();
   const terminal = terminalQuestions(new AbortController().signal, { input, output: new PassThrough(), terminal: true });

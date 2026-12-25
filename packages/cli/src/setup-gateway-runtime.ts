@@ -89,7 +89,7 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
 }
 
 /** A member's answers name no kinds, so its config says which gateways it has. */
-function selectedGatewayKinds({ answers, environment }: SetupContext<SetupAnswers>): readonly ModelBalancerId[] {
+export function selectedGatewayKinds({ answers, environment }: Pick<SetupContext<SetupAnswers>, "answers" | "environment">): readonly ModelBalancerId[] {
   if (answers.gatewayKinds.length > 0) return answers.gatewayKinds;
   const gateway = configuredLocalGateway(environment);
   return MODEL_BALANCER_IDS.filter((kind) => gateway?.[kind] !== undefined);

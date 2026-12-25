@@ -31,7 +31,7 @@ const tool = async (name: string, args: string[]) => {
 const started = process.hrtime.bigint();
 try {
 if (process.argv.includes("--check")) {
-  const replies = ["host", "prereq-proof", "yes", "no", "no", "no"];
+  const replies = ["host", "prereq-proof", "yes", "no", "none"];
   const selection = await askSetupSelection(question => { console.log(`QUESTION ${question}`); return Promise.resolve(replies.shift()!); }, "proof", new AbortController().signal);
   try {
     const run = (command: string, args: readonly string[], environment = process.env, timeout?: number) => {

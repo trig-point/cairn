@@ -1,4 +1,4 @@
-import { askSelectionYesNo, askSetupSelection, type SetupSelection } from "./setup-selection.ts";
+import { askSelectionYesNo, askSetupSelection, type InstalledGateways, type SetupSelection } from "./setup-selection.ts";
 import { parseSetupAnswers, setupHostname, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
 import { decodeSetupJoin, encodeSetupJoin } from "./setup-join.ts";
 import { hostname as osHostname } from "node:os";
@@ -59,12 +59,12 @@ export async function askAddedGatewayAnswers(prompt: SetupPrompt, print: (line: 
   return parseSetupAnswers({ ...saved, gatewayKinds: selection.gatewayKinds, destination: { ...saved.destination, modelGatewayMachine: selection.modelGatewayMachine },
     cloudflare: { ...names, relayHostname } });
 }
-export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false): Promise<SetupAnswers> {
+export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false, installed?: InstalledGateways): Promise<SetupAnswers> {
   const { askUntil } = setupAsker(prompt, print, signal);
   const selection = initial ?? await askSetupSelection(prompt, defaultNodeId, signal, joined,
     previous === undefined ? undefined : { ...previous, modelGatewayMachine: previous.destination.modelGatewayMachine,
       ...(previous.role === "member" ? { join: encodeSetupJoin(previous.destination) } : {}) },
-    undefined, undefined, readJoinDestination);
+    undefined, undefined, readJoinDestination, installed);
   const { nodeId, agents, modelGatewayMachine } = selection;
   const role = selection.role === "member" ? "fleet" : "host";
   const saved = previous?.role === selection.role ? previous : undefined;
