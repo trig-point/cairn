@@ -195,7 +195,7 @@ Cairn SHALL turn the balancer's cooldown off for every endpoint. A refused key o
 
 ### Requirement: Removing Gemini names the endpoints it deletes
 
-Taking Gemini out of the gateway deletes the balancer's volume and every endpoint key and paid OpenAI key with it. The line printed before the removal SHALL name the endpoints and the paid keys, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and their keys are deleted. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
+Taking Gemini out of the gateway deletes the balancer's volume and every endpoint key and paid OpenAI key with it. The line printed before the removal SHALL name the endpoints and the paid keys, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and paid OpenAI keys are deleted; a list that can be read is still named. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
 
 #### Scenario: The operator takes Gemini out
 - **WHEN** a host install deselects `gemini` while endpoints are stored

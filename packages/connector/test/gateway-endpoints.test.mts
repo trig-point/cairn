@@ -318,6 +318,8 @@ void test("a paid key that was sent is only ever added or not confirmed", async 
     Object.assign(faults, fault);
     const result = await port.add(key, signal, "work");
     assert.deepEqual(result, { status: "unconfirmed" }, JSON.stringify(fault));
+    const why = `${fault.put === undefined ? "write-answered" : `write-http-${String(fault.put)}`}, ${fault.readsAfterKey === false ? "read-unreachable" : "not-listed"}`;
+    assert.ok(logged.includes(`paid keys: add ended: unconfirmed (${why})`), logged.join());
     assert.equal(JSON.stringify([result, logged]).includes(key), false, JSON.stringify(fault));
   }
 });

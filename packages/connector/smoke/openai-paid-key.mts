@@ -46,6 +46,12 @@ const stand = createServer((request, response) => {
     response.end('{"error":{"message":"stand-in","type":"invalid_request_error"}}');
   });
 });
+// A WebSocket is opened with a GET, which carries the key too.
+stand.on("upgrade", (request, socket) => {
+  const sent = `${request.headers.authorization ?? ""} ${request.url ?? ""} ${String(request.headers["sec-websocket-protocol"] ?? "")}`;
+  hits.push({ who: Object.entries(secrets).find(([, key]) => sent.includes(key))?.[0] ?? "none", path: request.url ?? "", body: "" });
+  socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+});
 await new Promise<void>((listening) => stand.listen(0, binary === undefined ? "0.0.0.0" : "127.0.0.1", listening));
 const standAt = `http://${binary === undefined ? DOCKER_DESKTOP_HOST : "127.0.0.1"}:${(stand.address() as AddressInfo).port}`;
 
@@ -156,13 +162,126 @@ async function paidModel(): Promise<string> {
   throw new Error("the paid key's models were never listed");
 }
 
+type Send = Readonly<{ method: string; path: string; body?: unknown; form?: FormData; socket?: unknown }>;
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWmjiwAAAABJRU5ErkJggg==";
+const post = (path: string, body: unknown): Send => ({ method: "POST", path, body });
+const named = (model: string | undefined, rest: Record<string, unknown>) => model === undefined ? rest : { model, ...rest };
+const query = (model: string | undefined) => model === undefined ? "" : `?model=${encodeURIComponent(model)}`;
+const image = (model: string | undefined): FormData => {
+  const form = new FormData();
+  if (model !== undefined) form.set("model", model);
+  form.set("prompt", "made up");
+  form.set("image", new Blob([Buffer.from(PIXEL, "base64")], { type: "image/png" }), "pixel.png");
+  return form;
+};
+const input = { input: "made up" };
+const chat = { messages: [{ role: "user", content: "made up" }] };
+const video = { prompt: "made up" };
+
+/** Every route the pinned release's router serves to a client key (internal/api/server_routes.go), except OAuth callbacks. */
+const ROUTES: ReadonlyArray<readonly [string, (model: string | undefined) => Send]> = [
+  ...["/v1", "/backend-api/codex"].flatMap((base) => [
+    [`POST ${base}/responses`, (m: string | undefined) => post(`${base}/responses`, named(m, input))],
+    [`POST ${base}/responses stream`, (m: string | undefined) => post(`${base}/responses`, named(m, { ...input, stream: true }))],
+    [`POST ${base}/responses/compact`, (m: string | undefined) => post(`${base}/responses/compact`, named(m, input))],
+    [`WS ${base}/responses`, (m: string | undefined) => ({ method: "WS", path: `${base}/responses`, socket: named(m, { type: "response.create", input: [] }) })],
+    [`POST ${base}/alpha/search`, (m: string | undefined) => post(`${base}/alpha/search`, named(m, { id: "made-up", commands: { search_query: [{ q: "made up" }] } }))],
+  ] as const),
+  ["POST /v1/chat/completions", (m) => post("/v1/chat/completions", named(m, chat))],
+  ["POST /v1/completions", (m) => post("/v1/completions", named(m, { prompt: "made up" }))],
+  ["POST /v1/decisions", (m) => post("/v1/decisions", named(m, input))],
+  ["POST /v1/messages", (m) => post("/v1/messages", named(m, { ...chat, max_tokens: 8 }))],
+  ["POST /v1/messages/count_tokens", (m) => post("/v1/messages/count_tokens", named(m, chat))],
+  ["POST /v1/images/generations", (m) => post("/v1/images/generations", named(m, video))],
+  ["POST /v1/images/edits (form)", (m) => ({ method: "POST", path: "/v1/images/edits", form: image(m) })],
+  ["POST /v1/images/edits (JSON)", (m) => post("/v1/images/edits", named(m, { ...video, images: [{ image_url: `data:image/png;base64,${PIXEL}` }] }))],
+  ...["/v1/videos", "/v1/videos/generations", "/v1/videos/edits", "/v1/videos/extensions", "/openai/v1/videos"]
+    .map((path) => [`POST ${path}`, (m: string | undefined) => post(path, named(m, video))] as const),
+  ...["/v1/videos/made-up", "/openai/v1/videos/made-up", "/openai/v1/videos/made-up/content", "/v1/models", "/v1/models/made-up"]
+    .map((path) => [`GET ${path}`, (m: string | undefined) => ({ method: "GET", path: `${path}${query(m)}` })] as const),
+  ["POST /v1/audio/speech", (m) => post("/v1/audio/speech", named(m, { ...input, voice: "alloy" }))],
+  ["POST /v1/tts", (m) => post("/v1/tts", named(m, { text: "made up" }))],
+  ...["/v1/live", "/v1/realtime", "/v1/realtime/calls", "/v1/realtime/translations"]
+    .map((path) => [`POST ${path}`, (m: string | undefined) => post(`${path}${query(m)}`, named(m, { sdp: "v=0", session: named(m, { type: "realtime" }) }))] as const),
+  ...["/v1/realtime/client_secrets", "/v1/realtime/sessions", "/v1/realtime/transcription_sessions", "/v1/realtime/translations/client_secrets"]
+    .map((path) => [`POST ${path}`, (m: string | undefined) => post(path, named(m, { session: named(m, { type: "realtime" }) }))] as const),
+  ...["hangup", "accept", "reject", "refer"]
+    .map((verb) => [`POST /v1/realtime/calls/:id/${verb}`, (m: string | undefined) => post(`/v1/realtime/calls/made-up/${verb}`, named(m, {}))] as const),
+  ...["/v1/live/made-up", "/v1/realtime", "/v1/realtime/calls/made-up", "/v1/realtime/translations", "/v1/tunnel", "/v1/ws"]
+    .map((path) => [`WS ${path}`, (m: string | undefined) => ({ method: "WS", path: `${path}${query(m)}`, socket: named(m, { type: "response.create" }) })] as const),
+  ["GET /v1beta/models", () => ({ method: "GET", path: "/v1beta/models" })],
+  ["POST /v1beta/interactions", (m) => post("/v1beta/interactions", named(m, input))],
+  ...["generateContent", "streamGenerateContent", "countTokens", "predict"].map((verb) => [`POST /v1beta/models/*:${verb}`,
+    (m: string | undefined) => post(`/v1beta/models/${m ?? ""}:${verb}`, { contents: [{ role: "user", parts: [{ text: "made up" }] }] })] as const),
+  ["GET /muse-code/models", () => ({ method: "GET", path: "/muse-code/models" })],
+  ["GET /muse-code/config", (m) => ({ method: "GET", path: `/muse-code/config${query(m)}` })],
+  ["POST /muse-code/search", (m) => post("/muse-code/search", named(m, { query: "made up" }))],
+  ["POST /muse-code/browser_open", (m) => post("/muse-code/browser_open", named(m, { url: "http://127.0.0.1:1" }))],
+  ["GET /keep-alive", () => ({ method: "GET", path: "/keep-alive" })],
+];
+
+/** How many requests carried the paid key to the stand-in while one request was answered. */
+async function paidHits(send: Send): Promise<Readonly<{ hits: number; answer: number | string }>> {
+  const before = hits.length;
+  const headers = { authorization: `Bearer ${client}` };
+  let answer: number | string;
+  if (send.method === "WS") {
+    answer = await new Promise<string>((done) => {
+      const Socket = WebSocket as unknown as new (url: string, options: object) => WebSocket;
+      const socket = new Socket(`ws://127.0.0.1:${port}${send.path}`, { headers });
+      let opened = false;
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(limit);
+        done(opened ? "opened" : "refused");
+        socket.close();
+      };
+      const limit = setTimeout(end, 4_000);
+      socket.onopen = () => { opened = true; socket.send(JSON.stringify(send.socket)); };
+      socket.onmessage = () => setTimeout(end, 200);
+      socket.onerror = end;
+      socket.onclose = end;
+    });
+  } else {
+    const reply = await fetch(`http://127.0.0.1:${port}${send.path}`, {
+      method: send.method, headers: send.form === undefined ? { ...headers, "content-type": "application/json" } : headers,
+      signal: AbortSignal.timeout(20_000),
+      ...(send.form !== undefined ? { body: send.form } : send.method === "GET" ? {} : { body: JSON.stringify(send.body) }),
+    });
+    await reply.arrayBuffer();
+    answer = reply.status;
+  }
+  await new Promise((wake) => setTimeout(wake, 100));
+  return { hits: hits.slice(before).filter((hit) => hit.who === "paid").length, answer };
+}
+
+/** Without the prefix no route may reach the paid key; with it, the routes that do show the count can see one. */
+async function everyRoute(model: string): Promise<void> {
+  const plain = model.slice("paid-work/".length);
+  console.log("| route | no model | plain name | auto | with paid-work/ |\n|---|---|---|---|---|");
+  for (const [route, request] of ROUTES) {
+    const cells: string[] = [];
+    let reached = 0;
+    for (const [column, name] of [undefined, plain, "auto", model].entries()) {
+      const result = await paidHits(request(name));
+      if (column < 3) reached += result.hits;
+      cells.push(`${result.hits} (${result.answer})`);
+    }
+    console.log(`| ${route} | ${cells.join(" | ")} |`);
+    check(reached === 0, `${route}: no request without the prefix reaches the paid key`);
+  }
+}
+
 async function separation(when: string, model: string): Promise<void> {
   const named = await ask(model);
   check(named.reached.some((hit) => hit.who === "paid"), `${when}: the prefixed name reaches the paid key`);
   for (const [label, other] of [["a plain name", model.slice("paid-work/".length)], ["auto", "auto"],
     ["an unknown prefix", `paid-other/${model.slice("paid-work/".length)}`], ["an empty name", ""]] as const) {
     const answer = await ask(other);
-    check(answer.status >= 400 && !answer.reached.some((hit) => hit.who === "paid"), `${when}: ${label} does not reach the paid key (HTTP ${answer.status})`);
+    // `auto` must end at the guard, so it reaches no upstream at all.
+    check(answer.status >= 400 && !answer.reached.some((hit) => other === "auto" || hit.who === "paid"), `${when}: ${label} does not reach the paid key (HTTP ${answer.status})`);
   }
   const gemini = await ask("", "/v1beta/models/gemini-4-neon:generateContent", { contents: [{ role: "user", parts: [{ text: "made up" }] }] });
   check(gemini.reached.length > 0 && gemini.reached.every((hit) => hit.who === "gemini"), `${when}: gemini-4-neon without a prefix reaches the Gemini key`);
@@ -194,6 +313,7 @@ try {
   const model = await paidModel();
 
   await separation("after the add", model);
+  await everyRoute(model);
   const tools = [{ type: "function", name: "made_up_tool", parameters: { type: "object", properties: {} } }];
   const forwarded = (await ask("", "/v1/responses", { model, input: "made up", tools })).reached.find((hit) => hit.who === "paid");
   const names = (forwarded === undefined ? [] : (JSON.parse(forwarded.body) as { tools?: { name?: string; type: string }[] }).tools ?? [])

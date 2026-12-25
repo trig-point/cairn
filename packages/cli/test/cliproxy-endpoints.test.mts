@@ -292,8 +292,10 @@ void test("endpoint names come from the volume, and an unreadable config gives a
   assert.deepEqual(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }, { name: GUARD }],
     codex: [{ prefix: "paid-work" }, { prefix: "handmade" }] } })), { endpoints: ["local"], paidKeys: ["work"] });
   assert.deepEqual(await reading(JSON.stringify({ "api-keys": { gemini: [] } })), { endpoints: [], paidKeys: [] });
+  const half = await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "a\nb" }], codex: [{ prefix: "paid-work" }] } }));
+  assert.ok(!(half instanceof Error) && half.endpoints instanceof Error);
+  assert.deepEqual(half.paidKeys, ["work"]);
   assert.ok(await reading("x", 1) instanceof Error);
-  assert.ok(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "a\nb" }] } })) instanceof Error);
 });
 
 void test("every endpoint write stores the entry that catches auto, and no list shows it", async () => {

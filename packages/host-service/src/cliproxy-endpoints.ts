@@ -322,7 +322,8 @@ function confirmed(result: Readonly<{ status: number; etag?: string; body: strin
   return result.status === 200 && result.etag !== undefined && result.etag !== previous && isObject(receipt) && receipt.status === "ok";
 }
 
-export type CliproxyVolumeNames = Readonly<{ endpoints: readonly string[]; paidKeys: readonly string[] }>;
+/** Each list by itself, so one that cannot be read does not lose the other's names. */
+export type CliproxyVolumeNames = Readonly<{ endpoints: readonly string[] | Error; paidKeys: readonly string[] | Error }>;
 
 /** Reads the volume, so it works with a stopped container. An Error means the names could not be read. */
 export async function readCliproxyEndpointNames(adapter: CliproxyDocker,
@@ -335,10 +336,11 @@ export async function readCliproxyEndpointNames(adapter: CliproxyDocker,
     if (!isObject(root) || !isObject(root["api-keys"])) return unreadable();
     const list = root["api-keys"]["openai-compatibility"] ?? [];
     const codex = root["api-keys"]["codex"] ?? [];
-    if (!Array.isArray(list) || !Array.isArray(codex)) return unreadable();
-    const names = (list as unknown[]).filter(entry => !isGuard(entry)).map(entry => isObject(entry) ? entry.name : undefined);
-    return names.every((name): name is string => typeof name === "string" && NAME.test(name))
-      ? { endpoints: names, paidKeys: paidKeyNames(codex) } : unreadable();
+    const names = Array.isArray(list) ? (list as unknown[]).filter(entry => !isGuard(entry)).map(entry => isObject(entry) ? entry.name : undefined) : undefined;
+    return {
+      endpoints: names?.every((name): name is string => typeof name === "string" && NAME.test(name)) ? names : unreadable(),
+      paidKeys: Array.isArray(codex) ? paidKeyNames(codex) : unreadable(),
+    };
   } catch (error) {
     // The removal goes on either way and says that any endpoints are deleted.
     return new Error(unreadable().message, { cause: error });

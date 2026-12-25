@@ -6,10 +6,12 @@ export const GEMINI_VOLUME = "cliproxyapi-data";
 
 /** What a removal says about the endpoints and paid keys that go with the Gemini volume; neither, no line. */
 export function endpointLine(names: CliproxyVolumeNames | Error): string | undefined {
-  if (names instanceof Error) return "Any endpoints and their keys are deleted too.";
+  if (names instanceof Error) return "Any endpoints and paid OpenAI keys are deleted too.";
+  const line = (list: readonly string[] | Error, unread: string, read: string) => list instanceof Error ? [unread]
+    : list.length === 0 ? [] : [`${read}: ${list.join(", ")}.`];
   const lines = [
-    ...(names.endpoints.length === 0 ? [] : [`Endpoints and their keys are deleted too: ${names.endpoints.join(", ")}.`]),
-    ...(names.paidKeys.length === 0 ? [] : [`Paid OpenAI keys are deleted too: ${names.paidKeys.join(", ")}.`]),
+    ...line(names.endpoints, "Any endpoints and their keys are deleted too.", "Endpoints and their keys are deleted too"),
+    ...line(names.paidKeys, "Any paid OpenAI keys are deleted too.", "Paid OpenAI keys are deleted too"),
   ];
   return lines.length === 0 ? undefined : lines.join(" ");
 }

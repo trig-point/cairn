@@ -1,7 +1,7 @@
 import { PAID_KEY_PREFIX } from "@cairn/contract";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { forcePrefixes, guarded, paidKeyNames, prefixesForcedAt, read, setAutoGuard } from "./cliproxy-endpoints.ts";
-import { CLIPROXY_CODEX_KEYS_PATH, type CliproxyManagement } from "./cliproxy-management.ts";
+import { CLIPROXY_CODEX_KEYS_PATH, cliproxyReadFailure, type CliproxyManagement } from "./cliproxy-management.ts";
 
 type Entry = Record<string, unknown>;
 
@@ -25,23 +25,26 @@ const storedKeys = (groups: readonly Entry[]): unknown[] => groups.flatMap(group
  * The paid OpenAI keys kept in the Gemini balancer, each reached only as `paid-<name>/<model>`.
  * Once a key is sent, the only answers are added and unconfirmed. `sent` is called as a removal's write leaves.
  */
-export function createCliproxyPaidKeys(manage: CliproxyManagement) {
+export function createCliproxyPaidKeys(manage: CliproxyManagement, unclear: (reason: string) => void = () => undefined) {
   const list = async (signal?: AbortSignal): Promise<string[]> => paidKeyNames((await read(manage, signal)).codex!);
 
   /** A reply can be lost or wrong either way, so the list that follows is what counts. */
   async function put(body: readonly Entry[], etag: string, signal: AbortSignal | undefined, done: (groups: readonly Entry[]) => boolean): Promise<boolean> {
-    let failure: unknown;
+    // Fixed words only: an error from the balancer can quote what it was sent.
+    let write = "write-answered";
     try {
-      await manage({ method: "PUT", path: CLIPROXY_CODEX_KEYS_PATH, ifMatch: etag, body }, signal);
+      const reply = await manage({ method: "PUT", path: CLIPROXY_CODEX_KEYS_PATH, ifMatch: etag, body }, signal);
+      if (reply.status !== 200) write = `write-http-${String(reply.status)}`;
     } catch (error) {
-      failure = error;
+      write = `write-${cliproxyReadFailure(error)}`;
     }
     try {
-      return done((await read(manage, signal)).codex!);
+      if (done((await read(manage, signal)).codex!)) return true;
+      unclear(`${write}, not-listed`);
     } catch (error) {
-      if (failure === undefined && !(error instanceof Error)) throw error;
-      return false;
+      unclear(`${write}, read-${cliproxyReadFailure(error)}`);
     }
+    return false;
   }
 
   return {

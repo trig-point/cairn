@@ -147,7 +147,7 @@ export function createGatewayPaidKeys({ open, onDiagnostic }: Readonly<{ open: O
       const manage = await open(signal, () => signal.aborted ? 0 : 25_000);
       if (manage === undefined) return result = unavailable("not-configured");
       const { createCliproxyPaidKeys } = await import("@cairn/host-service/cliproxy-paid-keys");
-      result = await work(createCliproxyPaidKeys(manage), () => { written = true; });
+      result = await work(createCliproxyPaidKeys(manage, (reason) => { failure = ` (${reason})`; }), () => { written = true; });
     } catch (error) {
       const { cliproxyReadFailure, CliproxyEndpointRefusal } = await balancerCode();
       // A fixed word, so the log can say why without quoting the balancer.
