@@ -25,7 +25,7 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
-import { settleWindowsGate } from "./windows-gate.ts";
+import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
 
@@ -541,8 +541,7 @@ export function panelPreparationGate(admission: Pick<ReviewAdmission, "launch">,
       throw error;
     });
   };
-  if (windowsPreparation === undefined) return gate;
-  return Object.assign(settleWindowsGate(gate, "Review preparation failed"), { windowsPreparation });
+  return preparationGateFor(gate, windowsPreparation);
 }
 
 function seatGates(seat: Seat, supervised: boolean, listens: boolean, own: SeatProcessGate, shared: () => SeatProcessGate) {
@@ -554,7 +553,6 @@ function seatGates(seat: Seat, supervised: boolean, listens: boolean, own: SeatP
 
 export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
   abort: AbortController, seat: string, started: () => void): SeatProcessGate {
-  const windows = process.platform === "win32";
   const refuse = (error: unknown) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }));
   const gate: SeatProcessGate = action => {
     // The gate also rejects when the seat's own request fails, which ends or retries only that seat.
@@ -571,7 +569,7 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
       throw error;
     });
   };
-  return windows ? settleWindowsGate(gate, "Review seat transport failed") : gate;
+  return seatGateFor(gate);
 }
 
 async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], route: SeatProviderRoute | undefined,

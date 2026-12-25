@@ -14,7 +14,7 @@ import { requestIdOption } from "./options.ts";
 import { roundStopReason, timedOut } from "./round-stop.ts";
 import { atomicWriteReviewText, ensureReviewRunDirectory, finishReviewRunManifest,
   parseReviewRunManifest, writeReviewRunManifest, type ReviewRunManifest } from "./run-state.ts";
-import { settleWindowsGate } from "./windows-gate.ts";
+import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 
 export const APPROACH_USAGE = "usage: cairn review-panel --mode approach --request-id <id> --prompt-file <file> --ticket <key[,key...]> --round <R1|R2|R3> --include <seats> [--asked <seats>] [--repo <path> --commit <full-sha>] [--timeout-ms <ms>]\n"
   + "An R2 result is stored with its tickets, so R2 requires --asked: every seat the check asked, those of this run included.";
@@ -238,7 +238,10 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
 
 /** Each seat's admission gate, and the end of the round's start phase once every seat has launched or ended. */
 function approachGates(options: ApproachOptions, admission: ReviewAdmission, signal: AbortSignal,
-  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void) {
+  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void, deadline: number) {
+  // On Windows each program of a review runs in a job, as in a pull request review.
+  const windowsPreparation = process.platform === "win32" ? { deadline, unverifiedDrain } : undefined;
+  const preparing = (gate: SeatProcessGate) => preparationGateFor(gate, windowsPreparation);
   const runId = options.requestId;
   let gateFailed = false;
   let seatStarted = false;
@@ -248,7 +251,7 @@ function approachGates(options: ApproachOptions, admission: ReviewAdmission, sig
     try { admission.endBurst(runId); }
     catch (error) { process.stderr.write(`Review startup remains reserved: ${error instanceof Error ? error.message : "unknown error"}\n`); }
   };
-  const forSeat = (seat: string): SeatProcessGate => (start, role = "seat") => {
+  const admittedFor = (seat: string): SeatProcessGate => (start, role = "seat") => {
     let admitted = false;
     return admission.launch(runId, signal, record => {
       admitted = true;
@@ -274,7 +277,11 @@ function approachGates(options: ApproachOptions, admission: ReviewAdmission, sig
     const stop = roundStopReason(signal);
     return stop === undefined ? "Approach seat admission failed" : `Approach seat admission failed: ${stop}`;
   };
-  return { forSeat, seatStartedOrFailed, failure };
+  const forSeat = (seat: string) => {
+    const gate = admittedFor(seat);
+    return { processGate: seatGateFor(gate), preparationGate: preparing(gate) };
+  };
+  return { forSeat, preparing, seatStartedOrFailed, failure };
 }
 
 export async function runReservedApproach(options: ApproachOptions, prompt: string, root: string,
@@ -295,18 +302,14 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
   let drained = true;
   let completedReviews: number | undefined;
   const noteUnverifiedDrain = () => { drained = false; unverifiedDrain(); };
-  const gates = approachGates(options, admission, signal, noteUnverifiedDrain, refused);
-  // On Windows each program of a review runs in a job, as in a pull request review.
-  const windowsPreparation = process.platform === "win32" ? { deadline, unverifiedDrain: noteUnverifiedDrain } : undefined;
-  const preparing = (gate: SeatProcessGate): SeatProcessGate => windowsPreparation
-    ? Object.assign(settleWindowsGate(gate, "Review preparation failed"), { windowsPreparation }) : gate;
+  const gates = approachGates(options, admission, signal, noteUnverifiedDrain, refused, deadline);
   const progress = setInterval(() => process.stderr.write(
     `Approach panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`), 2_000).unref();
   try {
     if (options.repository) {
       if (!prepared.repository) throw new Error("Could not open the requested repository");
       scratch = mkdtempSync(join(separateSeatRoots(prepared.repository.path).tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
-      const prepare = preparing(start => admission.launch(runId, signal, start, "preparation"));
+      const prepare = gates.preparing(start => admission.launch(runId, signal, start, "preparation"));
       try { view = await createApproachView(prepared.repository, scratch, signal, prepare, noteUnverifiedDrain, prepared.cwd); }
       catch { throw new Error("Could not prepare the requested repository commit"); }
     }
@@ -314,10 +317,8 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     runDir = publishedDir;
     completedReviews = undefined;
     const answers = await Promise.all(prepared.entries.map(async entry => {
-      const gate = gates.forSeat(entry.seat.id);
       const answer = await launchApproachSeat({ ...entry, cwd: prepared.cwd, prompt, round: options.round,
-        signal, processGate: windowsPreparation ? settleWindowsGate(gate, "Review seat transport failed") : gate,
-        preparationGate: preparing(gate), unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline })
+        signal, ...gates.forSeat(entry.seat.id), unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline })
         .finally(() => gates.seatStartedOrFailed(entry.seat.id));
       settled += 1;
       return { ...answer, timedOut: timedOut(signal) };
