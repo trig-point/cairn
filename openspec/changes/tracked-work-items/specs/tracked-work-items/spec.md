@@ -294,7 +294,7 @@ For Linear progress, use the current workflow category and workflow transition h
 
 ### Requirement: Cairn derives staleness, owner, and next step
 
-Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and select the first open member by issue priority with a deterministic tie-break. That selection SHALL skip a member that has not started while its task in the last accepted keel waits for an outside event, and SHALL give no next step when it skips every open member. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. It SHALL also mark a member that has not started blocked while its task in a current keel read has an earlier task that is confirmed open, and show each such task. An earlier task in an unknown state, or a keel read that failed or is stale, SHALL mark nothing. The number of blocked members SHALL count each member once, and the page, the CLI and the list of blocked members SHALL use the same members. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
+Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and name the next step. For a project without a plan it SHALL select the first open member by issue priority with a deterministic tie-break. For a project with a plan the candidates SHALL be the ready tickets with nobody on them, or, where lanes were never set up, the ready tasks' tickets; a task without a ticket SHALL never be next. Candidates SHALL go in this order: the tasks the plan's `next` list names, in its order; then the longest chain of unfinished tasks behind, counted in tasks; then the larger class; then plan order. The step SHALL say why, as data. It SHALL name no ticket and read "not read" when the plan or the project's tickets have no current read, the ready answer is in doubt, or a ticket it cannot judge would come before the first candidate. With no candidate and everything read, it SHALL say what the first open task that nobody works on waits for. The project status text in Linear SHALL leave the next step out for a project with a plan. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. It SHALL also mark a member that has not started blocked while its task in a current keel read has an earlier task that is confirmed open, and show each such task. An earlier task in an unknown state, or a keel read that failed or is stale, SHALL mark nothing. The number of blocked members SHALL count each member once, and the page, the CLI and the list of blocked members SHALL use the same members. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
 
 #### Scenario: Fetching unchanged work leaves it stale
 
@@ -316,7 +316,7 @@ Cairn SHALL compute staleness from the source change time of the last observed p
 #### Scenario: Priorities and assignments change
 
 - **WHEN** the highest-priority open member closes and the current owner assignment disappears
-- **THEN** the next open member by priority becomes the next step and the item shows Unowned
+- **THEN** for a project without a plan the next open member by priority becomes the next step and the item shows Unowned
 - **AND** an item with no open members has no next step
 
 ### Requirement: A keel task can wait for an outside event
@@ -347,6 +347,25 @@ The page SHALL show the event on waiting and in-flight tasks and never on done o
 - **WHEN** the ticket of a task with `waitsFor` is started
 - **THEN** the task is in flight and still shows the event
 - **AND** once the ticket is completed or canceled the task is done and shows no event
+
+### Requirement: A keel block can name the tasks that go first
+
+The keel block MAY carry `next` beside `tasks`, a list of task numbers that go first. Cairn SHALL read a missing field, null and an empty list as an empty list. It SHALL reject the whole keel for a list that names a task twice (`repeated-next`) or a task the plan does not have (`unknown-next`), naming the task, and as `invalid-block` for any other value; a ticked task MAY be in the list. The list SHALL NOT change the plan, its waves or its ready tasks, and the board SHALL store it with the plan and use it only to order the next step. The keel log check SHALL ask for an `order` line when the order of the open tasks in the list changed, comparing both lists without ticked and removed tasks and reading old task numbers under their new ones.
+
+#### Scenario: The list changes
+
+- **WHEN** a change puts the open tasks of `next` in another order, adds one to the list or takes one out, and the log gains no `order` line
+- **THEN** the check asks for an `order` line naming the first task where the old and new lists differ
+
+#### Scenario: A listed task is finished, removed or renumbered
+
+- **WHEN** a task in `next` is ticked, leaves the plan or gets a new number, and the order of the others is the same
+- **THEN** the check asks for no `order` line
+
+#### Scenario: The list names an unknown task
+
+- **WHEN** `next` names a task that is not in the plan
+- **THEN** the whole keel is rejected as `unknown-next` with that task
 
 ### Requirement: The board names the blocking links that a plan does not have
 
@@ -387,7 +406,7 @@ Everything that asks which orchestrator a project has SHALL use the stored name 
 | Unknown | The fleet could not be read, or no agent has the name while a connected machine has no current roster. |
 | Not running | No agent has the name otherwise, an offline machine's agents included. |
 
-A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown or it has no session, and go to the director when it is not running or ambiguous, naming it and the reason. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
+A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown, and go to the director when it cannot be reached, naming it and the reason. It cannot be reached when it is not running or ambiguous, or when two rounds that could judge it found it without a session; a round that could not judge it counts for neither side, and a refused message proves nothing. The director SHALL also get one copy of a ticket a day after the project's orchestrator was told of it, if the ticket is still outside the plan, or still ready with nobody on it. When the orchestrator cannot be reached, the notice SHALL name only tickets no orchestrator was told of and those told a day ago or more. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
 
 The name SHALL stay until the operator or the named director clears it or the project is removed. An initiative sync that drops a project forgets its name; the project has none if it returns.
 
@@ -396,6 +415,22 @@ The name SHALL stay until the operator or the named director clears it or the pr
 - **WHEN** the operator named an orchestrator, no agent has that name, every connected machine has a current roster, and another orchestrator's lane works on the project
 - **THEN** the page and the CLI show the stored name as not running, and the lane shows its own orchestrator
 - **AND** a notice about the project goes to the director and names the stored orchestrator
+
+#### Scenario: A crew leaves a ticket outside the plan for a day
+
+- **WHEN** the running orchestrator of a directed crew was told of a ticket a day ago and the ticket is still outside the plan
+- **THEN** the director gets one copy that names the ticket, and no other copy while the ticket waits
+
+#### Scenario: Nobody starts a ready ticket
+
+- **WHEN** a ticket was ready with no lane and no open pull request for 6 hours, no open question names it, none of its pull requests is merged, and the setting is "send"
+- **THEN** the project's one notice of the hour names it beside the tickets outside the plan, to the crew twice, a day apart, and to the director once
+- **AND** a ticket that gets a lane or a pull request, is blocked or finishes, and later waits again, is told as new after 6 hours
+
+#### Scenario: The ready ticket notices are only logged
+
+- **WHEN** the setting is "log" (the default)
+- **THEN** the host's log records once per notice what would be sent and to whom, and nothing about ready tickets is sent or stored as told
 
 #### Scenario: The operator clears the name
 
@@ -416,6 +451,15 @@ The name SHALL stay until the operator or the named director clears it or the pr
 
 - **WHEN** no agent has the stored name and a connected machine's roster is stale
 - **THEN** the state is unknown and a notice waits
+
+### Requirement: An unconfirmed lane start keeps its ticket
+
+The host SHALL save a lane start's ticket before it sends the start to a machine. For a ticket, it SHALL list the starts that are still being sent and those that are not confirmed, and count the open starts whose ticket was not recorded. Only proof about the same start ends it.
+
+#### Scenario: The host restarts before a start is confirmed
+
+- **WHEN** a lane start for a ticket gets no answer and the host restarts
+- **THEN** the ticket still has an open start, with its machine, its time and the reason once there is one, until that start is confirmed or proved ended
 
 ### Requirement: Linear receives the project mirror
 
@@ -484,9 +528,289 @@ Item input updates SHALL compare the caller's item version with the stored versi
 - **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
 - **THEN** the update is rejected and the stored item is unchanged
 
+### Requirement: The board shows how long merged pull requests took
+
+The Tracked work page SHALL show, above the projects, one line for each number over the last seven days, and no line for a number that has no source. The first number SHALL be the time from opening to merge, as the median and the slowest tenth (nearest rank), over every tracked project and not only the selected one. It SHALL count the pull requests linked to a ticket, finished or not, each one once by its repository and number, and only those whose merge time is within the seven days before the page was built. It SHALL come from stored observations: opening the page SHALL send no request to GitHub. The page, `cairn tracked-work show`, its JSON and both answers of the director's board read SHALL carry the same values, in the same words where they show words. On the page the line SHALL open to its detail, on a phone too.
+
+The line SHALL say how many of the pull requests it could measure, and why the others are left out: no opening time, times not known, in a repository without access, or not read. It SHALL say that it is incomplete when a membership, link, merge or status read that can still change the last seven days is unread, failed or past its limit, and SHALL give the time of the oldest good one of those reads. A ticket done before the window SHALL count for neither, and its pull request SHALL count only when it was read as merged inside the window. While a done ticket's pull request has no good merge read, a stored status read that saw it merged SHALL stand in for it. A done ticket's links SHALL be settled, at any age, once a good read of them began after the ticket was done. A pull request in a repository that the host may not read, and never read, SHALL be left out as "in a repository without access" and SHALL NOT make the line incomplete; one that was read before keeps that read, and its refusal is a failure.
+
+#### Scenario: Fewer than ten pull requests have a duration
+
+- **WHEN** nine merged pull requests in the window have both times
+- **THEN** the line says that there are too few to tell and gives no median or percentile
+
+#### Scenario: Nothing merged, or nothing read
+
+- **WHEN** no pull request merged in the window and every read is current
+- **THEN** the line says "none merged"
+- **AND** when a read is missing instead, it says "not read"
+
+#### Scenario: A pull request has no opening time
+
+- **WHEN** a merge was stored before the opening time was read, or GitHub's opening time is unusable
+- **THEN** the merge evidence stands and the pull request is counted as having no opening time
+- **AND** the merge is not read again for it
+
+#### Scenario: Reads of one pull request disagree
+
+- **WHEN** one read says merged and another says open or closed
+- **THEN** the pull request counts once, as merged
+- **AND** when two reads give different merge times, its times are not known
+
+#### Scenario: A ticket leaves the started and ready ones while its pull request is open
+
+- **WHEN** no poll reads the pull request any more
+- **THEN** the project's next pass reads it again, within the budget for status reads, until it is merged or closed
+- **AND** while its last read is past the limit it counts as not read
+- **AND** one whose status was never read is read by such a pass too
+
+#### Scenario: Old history cannot change the window
+
+- **WHEN** a ticket was done before the window and its links or pull requests are old, unread or refused
+- **THEN** the line is not incomplete because of them, and they are not in its count or its oldest read
+
+#### Scenario: The host may not read a repository
+
+- **WHEN** a ticket done inside the window links a pull request whose repository refused every read
+- **THEN** the pull request is counted as "in a repository without access" and the line is not incomplete because of it
+
+### Requirement: The board shows what the reviews of merged pull requests took
+
+The second line above the projects SHALL be the review tokens of the pull requests that merged in the last seven days, the same pull requests that the opening to merge number takes as merged. It SHALL give three medians and never one sum: new input, cached input and output. New input SHALL be the stored input without its cached part, and SHALL be unknown for a seat run without a stored pool. Every finished review round of the pull request SHALL count, also one from before the window, and a round that a later record replaced SHALL count once. When a median rests on a pull request with an unknown run, the line SHALL say "at least" once, before the three medians, and the JSON SHALL mark each of them. The line SHALL say on how many of the pull requests it rests, and its detail SHALL give why the others are left out, how many more have no known merge because their repository gives no access or because they are not read, how many of the seat runs were counted, how many rounds of the window in those repositories name no pull request, and what is never counted: the judge, Claude's cache writes, and seats without a meter. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values.
+
+The host SHALL ask the review store for them in requests of their own, at most 200 pull requests each and one at a time, and SHALL store the answer apart from the last rounds of the open pull requests, whose read SHALL NOT fail, wait or lose its answer because of this one. It SHALL read the whole window again every hour, and at the next five-minute check when a merged pull request has no answer or a part of the last read failed, also when no pull request is open. Opening the page SHALL send no request to the review store or to GitHub.
+
+`cairn tracked-work review-tokens`, with `--json` too, and the director's board read SHALL list the merged pull requests, newest merge first and at most 200, with the number left out, each with its three counts, its counted and uncounted runs and its gap. The list SHALL say when some merges could not be read, also when it is empty. The page's summary SHALL never carry this list.
+
+#### Scenario: A count is not known
+
+- **WHEN** the store does not know the repository, or a pull request has no round, or none of its runs has token counts
+- **THEN** the pull request is left out of the medians under that reason, and none of the three reads 0
+
+#### Scenario: One of a pull request's seats reported no tokens
+
+- **WHEN** the other seats of its rounds have counts
+- **THEN** its counts enter the medians, the line reads "at least" once, and the JSON marks all three medians
+
+#### Scenario: A part of the read fails
+
+- **WHEN** one request of a read fails and another is answered
+- **THEN** the pull requests of the failed one keep their last good answer, and the line says that it is incomplete
+
+#### Scenario: Few pull requests, or no answer yet
+
+- **WHEN** fewer than ten merged pull requests have all three counts
+- **THEN** the line says that there are too few to tell and gives no median
+- **AND** before the review store was ever asked, the board shows no such line
+
+### Requirement: The board shows what the build sessions of merged pull requests took
+
+The third line above the projects SHALL be the build tokens of the same merged pull requests: the tokens that agent sessions used while they held the pull request's ticket, up to the merge. It SHALL follow the rules of the review line: three medians and never one sum, at least ten counted pull requests, and "at least" when a counted pull request has a session that is not counted in full. Review and build tokens SHALL never be added up. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values, and the list of merged pull requests SHALL give the build counts of each one beside its review counts.
+
+A pull request SHALL count only when it is the one pull request of its ticket, leaving out those closed without a merge, and no second ticket links it. A link read that is missing or old, and a linked pull request whose state was never read, SHALL be a doubt and never mean that there is no other pull request or no second ticket. What is not counted SHALL be named with its reason and never read 0: for a pull request, several tickets, several pull requests, links not read, no known merge time, no session, no counts, or not read; for a session, a kind without a reader, a file that is missing, unreadable or without use, not reached in time, a machine that is off or needs an update, no session reported, seen only once, a part not read, or time on an unknown ticket. The detail SHALL say that Codex sub-agents and codex exec runs are not counted.
+
+The host SHALL ask the machines on a timer of its own and never when the page opens, with one request to a machine at a time, and SHALL store the answers. The reads of the reviews and of the open pull requests SHALL go on when this one fails or gets no answer. An answer SHALL be final when it is counted in full and was asked for at least one hour after the session's last time on the ticket; when that last time moves, the session SHALL be asked about again. Every other session SHALL be asked about again while its pull request is in the window, at most once an hour, and a failed ask SHALL keep the last good answer and name the failure. After a request without an answer, the rest of that machine's sessions SHALL wait for the next five-minute check.
+
+#### Scenario: A session worked on two tickets, or went on after the merge
+
+- **WHEN** a session held another ticket for a time, or still held this one after its pull request merged
+- **THEN** only its times on this ticket before the merge are asked for, as spans in time order that do not overlap
+
+#### Scenario: A session was moved to another machine
+
+- **WHEN** the session table has rows of one session on two machines
+- **THEN** each machine is asked for its own times, no time is asked for twice, and the session counts once
+
+#### Scenario: A machine is off and comes back
+
+- **WHEN** a session's machine is not connected, and connects again while the pull request is in the window
+- **THEN** the session is named as on a machine that is off, and the next five-minute check asks for it
+
+#### Scenario: A ticket has no session
+
+- **WHEN** no row of the session table names the ticket before the merge
+- **THEN** the pull request is left out as one with no session known
+
+### Requirement: The host keeps each open pull request's last review round
+
+While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+
+A corrected record that names no pull request SHALL take that of the nearest round it replaced in the same repository. One without a seat start of its own SHALL take the first seat start among the rounds it replaced, else the earliest record time. Its result, commit and findings SHALL be its own.
+
+A finding SHALL be open unless it was judged a false positive or a hallucination. The worst open finding SHALL be critical when an open finding is marked critical, else "not recorded" when an open finding does not say whether it is critical, else the highest severity. What the open findings touch SHALL come from a fixed set (security, keys, money, concurrency, data migration), with "not recorded" added when an open finding does not say. "None" and an empty list SHALL be given only for a round with a recorded result, at least one seat that reviewed, the caller's own review not counted, and a stored list of findings; any other round without an open finding SHALL read "not recorded" for both, and so SHALL a row the host stored before this was read. A stored list of findings that cannot be read SHALL fail the read. Both answers describe one round at its commit and SHALL clear nothing by themselves, and a round without a recorded result SHALL never clear an earlier one.
+
+#### Scenario: The newest round has no stored result
+
+- **WHEN** a pull request's newest round was stored without a result
+- **THEN** the answer gives that round's number and commit with "result not recorded", never an earlier round's result
+
+#### Scenario: A round that ships has an open critical finding
+
+- **WHEN** a pull request's last round is SHIP and one of its open findings is marked critical and touches security
+- **THEN** the answer gives SHIP with critical as the worst open finding and security as what it touches, and no text of the finding
+
+#### Scenario: A round without a result has only closed findings
+
+- **WHEN** a pull request's last round has no recorded result and every finding was judged a false positive
+- **THEN** the worst open finding and what the findings touch both read "not recorded", never "none"
+
+#### Scenario: An earlier round is corrected late
+
+- **WHEN** a corrected record of round 1 is stored after round 2
+- **THEN** round 2 stays the last round
+
+#### Scenario: The review store cannot be read
+
+- **WHEN** a read fails after a good one
+- **THEN** the last good answer stays with its age, and the failure is recorded
+- **AND** a pull request that the last good read did not ask for reads "not read yet"
+
+#### Scenario: A new commit arrives after the round
+
+- **WHEN** the confirmed head commit is not the commit the last round judged
+- **THEN** the round reads as judged on another commit, with no extra read of the review store
+- **AND** without a confirmed head commit it reads that the current commit is unknown
+
+### Requirement: The board shows each pull request's last review round
+
+The page and `cairn tracked-work show` SHALL show the stored last round of each open pull request in the same words: its number and result, that it judged another commit than the current one, or that the current commit is unknown, which holds too for a commit last read too long ago. "Not read yet", "No review yet" and "Could not be read" SHALL be different texts. A merged or closed pull request SHALL show none of them.
+
+#### Scenario: A read fails after a good one
+
+- **WHEN** the latest review read fails after a good one
+- **THEN** each open pull request keeps its last round, with "(could not be read again)"
+- **AND** a finished ticket's pull request still reads "current commit unknown"
+
+### Requirement: The host keeps which agent session worked on which ticket
+
+From the agent lists it already holds, the host SHALL store one row per machine, agent kind, session and ticket reading, with the first and last time it was seen. The reading SHALL be the ticket key, "none" when the agent is proved to have no ticket, or "unknown", and SHALL NOT come from a name. A changed reading SHALL begin a new row, also when it goes back to an earlier ticket. A machine without a current list SHALL change nothing. Rows last seen more than 90 days ago SHALL be deleted. A file that cannot be used SHALL be reported once, SHALL NOT stop the host, and SHALL read "unavailable", never as an empty list.
+
+#### Scenario: A session goes to another ticket and back
+
+- **WHEN** a session works on one ticket, then on a second one, then on the first again
+- **THEN** it has three rows, and each earlier row ends when its reading was last seen
+
+#### Scenario: The host restarts while a session works
+
+- **WHEN** the host restarts and the same session is listed with the same ticket
+- **THEN** its row goes on, and no second row begins
+
+### Requirement: A machine answers how many tokens a session used in given times
+
+On the host's request, a machine SHALL count the tokens that named Claude and Codex sessions used inside given time spans, and change nothing. The answer SHALL have one entry for each session, in the order asked. An entry SHALL hold new input, cached input and output as three numbers, never as one sum, with the time the session's files were last written, or else one reason why there is no count: no reader for this kind, file missing, file unreadable, no use recorded, or not reached. A file that records no use SHALL never count as 0. A count that may lack use, because a sub-agent's file or folder could not be read or because a use line at the end of a file was cut off, SHALL be marked as partial; a file whose only use line was cut off SHALL read "file unreadable". No text of a conversation and no path SHALL leave the machine.
+
+A Claude message SHALL count once, from the last line that carries its ID, and the session's sub-agents SHALL count by the same spans, at any depth below the session's own folder and without following a linked folder. A Codex session SHALL count as its running total at the end of a span less the total at its start. Its sub-agents and `codex exec` runs are sessions of their own, and a total that a sub-agent took over from its parent SHALL NOT count as its use.
+
+#### Scenario: A session worked on a ticket twice
+
+- **WHEN** the host asks for a session with two spans, and the session was also used before, between and after them
+- **THEN** only the use inside the two spans counts
+
+#### Scenario: Nothing was used inside the spans
+
+- **WHEN** a session's file records use, but none inside the spans
+- **THEN** the count is 0
+
+#### Scenario: A sub-agent's file cannot be read
+
+- **WHEN** a Claude session's own file can be read and the file of one of its sub-agents cannot
+- **THEN** the entry has the count of the files that could be read and is marked as partial
+
+#### Scenario: A sub-agent's file lies in a deeper folder
+
+- **WHEN** a Claude session has one sub-agent file in its sub-agent folder and one in a folder below that
+- **THEN** both count
+
+#### Scenario: The last use line was cut off
+
+- **WHEN** the last line of a session's file is a use line that was cut off, and nothing else was used inside the span
+- **THEN** the count is 0 and is marked as partial
+
+#### Scenario: The time runs out
+
+- **WHEN** the request's time ends while a session's file is being read
+- **THEN** the sessions counted before it keep their numbers, and it and those after it read "not reached"
+
+### Requirement: The review store keeps each approach check with its tickets
+
+`cairn review-panel --mode approach` SHALL print a second-round (R2) check first and store it after that, with every ticket it names, the asked seats with each one's word or a fixed reason for none, whether the run was complete, and the time it ended. The first and third rounds and isolated runs SHALL NOT be stored, and no text of a seat's reasons or requirements SHALL be. The second round SHALL ask a seat to number its requirements, and the check SHALL keep, for a seat that approved with requirements, only how many it gave when the lines that begin with `Requirement <n>:`, behind any Markdown marks, run from 1 in order once each and no other line names a requirement by number, and otherwise that it did not number them; the host's read SHALL say when a stored seat has no count. A stored second round SHALL name every seat the check asked, those of the run included, and SHALL be refused before any seat starts when it does not. All tickets of a run SHALL be stored in one write. A check SHALL be approved only when the run was complete and every asked seat answered APPROVE or APPROVE WITH REQUIREMENTS, and the run that ended last SHALL count. In the read of the review rounds, the host SHALL also ask for the last check of every open ticket whose class was read as judgment, also when no pull request is open. A ticket whose class was not read SHALL read "not read yet", never "none".
+
+#### Scenario: The store cannot be reached after a check
+
+- **WHEN** a check has finished and its result cannot be stored
+- **THEN** the verdicts are printed, and the command exits with an error that says to repeat the same request
+- **AND** the repeat starts no seat and sends the same end time
+
+#### Scenario: One seat of three ran
+
+- **WHEN** a run names three asked seats and only one of them ran and approved
+- **THEN** the check reads "not approved", with 1 of 3 seats approving
+
+### Requirement: The host keeps whether a ticket holds the requirements of its approach check
+
+The host SHALL read the description of a ticket only while the ticket is open, is of class judgment, has a category before started, and its last approach check is `approved-with-requirements`. Up to ten tickets SHALL go in one request, under the hourly limits and outside the share kept for the polls. No text of a description SHALL be stored, logged or put into an error. The host SHALL keep only the verdict: the run the heading names, the outcome, the missing `<seat> <number>`, whether the list under the heading is empty, the seats without a count, the time of the read and the run of the check it was judged against.
+
+The requirements stand under a heading of any level with the text `Approach requirements, run <run id>`, in list entries that begin with `<seat> <number>`, several separated by commas, seat names compared without case; a bare number after a comma belongs to the seat before it, and emphasis marks around an entry do not count. The run id is one the contract allows, and a colon after it is not part of it. The first such heading that names the last check's run SHALL count, up to the next heading of the same or a higher level; a heading or a list inside a code fence SHALL NOT count. The outcomes SHALL stay apart: `in-ticket`; `not-in-ticket` with what is missing; `older-run` when the headings name only other runs; `not-read` with the reason. A ticket SHALL be `in-ticket` only when every number of every seat with a count is named. For a seat whose count is `not-numbered` or `not-recorded`, one entry that names the seat is enough, and the answer SHALL say which of the two it was. A verdict older than the limit that the outside tickets use, or for another run than the last check, SHALL read as `not-read`, and so SHALL a verdict read before the ticket last changed. A `not-read` answer SHALL carry the failure of the newer read when there is one, and the earlier verdict with its time.
+
+The host SHALL read after a membership read and after the read of review rounds and checks, with no schedule of its own, and SHALL ask again only when the ticket changed since the read, the last check has another run, the last read failed, or the verdict has aged. A ticket that leaves this set SHALL lose its stored verdict, and so SHALL every ticket of a removed connection.
+
+#### Scenario: A requirement was not copied
+
+- **WHEN** the last check gave `codex` three requirements and the list under its heading names `codex 1` and `codex 3`
+- **THEN** the ticket is `not-in-ticket`, with `codex 2` missing
+
+#### Scenario: The ticket holds an earlier check's requirements
+
+- **WHEN** the only requirements heading names a run that is not the last check's
+- **THEN** the ticket is `older-run`
+
+#### Scenario: A description could not be read
+
+- **WHEN** one ticket's description read fails
+- **THEN** the other tickets keep their verdicts, and that ticket is asked again on the next pass
+
+#### Scenario: A ticket is started
+
+- **WHEN** a ticket with a stored verdict moves to a started state
+- **THEN** its description is not read again and the verdict is dropped
+
+### Requirement: Each ticket on the board has one next step or one stop
+
+For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used. The host SHALL gather the facts from its own stored reads, the current agent lists, its table of sessions and tickets, and its record of open lane starts, and SHALL hand over a fact that is missing, old or could not be read as exactly that, also when an earlier read of it succeeded.
+
+A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
+
+When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds or builds; for a finished ticket, before cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
+
+#### Scenario: Main was merged into a pull request after it shipped
+
+- **WHEN** the last round is SHIP with only a low finding open, and the head is another commit
+- **THEN** the answer is the stop "head not reviewed", with the round's result and its worst finding
+- **AND** it names as not judged whether the new commits only merge main
+
+#### Scenario: A lane works on a pull request with findings
+
+- **WHEN** the last round is HOLD and the ticket's only lane is working
+- **THEN** the answer is nothing to do
+
+#### Scenario: The ticket's lane was on a machine that is asleep now
+
+- **WHEN** a pull request has open findings, no lane is seen, and the ticket's lane was last seen on a machine that is not connected
+- **THEN** the answer is the stop "lane not visible" with that machine's name, never a new lane
+
+#### Scenario: Another machine is asleep
+
+- **WHEN** a ticket is ready and the only machine that is not connected never had a lane of it
+- **THEN** the answer is start build, and it names the silent machines as not judged
+
+#### Scenario: The lanes could not be read
+
+- **WHEN** a ticket is ready and a machine's list of lanes is missing
+- **THEN** the answer is a stop that says the lanes were not read, never a step that starts a build
+
 ### Requirement: Agent delivery uses the store-first channel
 
-The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan, SHALL be typed into the recipient's pane instead.
+The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.
 
 #### Scenario: The recipient reads later
 

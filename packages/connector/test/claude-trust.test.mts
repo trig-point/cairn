@@ -559,3 +559,24 @@ void test("only a Claude state file without the first-start mark reads as never 
     await sandbox.cleanup();
   }
 });
+
+void test("a folder Cairn may not write still reads as trusted when it already is", async () => {
+  const sandbox = await makeSandbox();
+  try {
+    const workingDirectory = join(sandbox.home, "outside");
+    await mkdir(workingDirectory, { recursive: true });
+    const statePath = join(sandbox.home, ".claude.json");
+    const state = JSON.stringify({ projects: { [projectKey(await resolveTrustKey(workingDirectory))]: { hasTrustDialogAccepted: true } } });
+    await writeFile(statePath, state);
+    const options = { kind: "claude", workingDirectory, homeDirectory: sandbox.home };
+    for (const spawnRoot of [sandbox.spawnRoot, undefined]) {
+      assert.equal(await seedClaudeTrust({ ...options, spawnRoot }), "outside-spawn-root");
+      assert.equal(await seedClaudeTrust({ ...options, spawnRoot, readTrusted: true }), "already-trusted");
+      // Claude would still stop at its bypass screen, which only a write could answer.
+      assert.equal(await seedClaudeTrust({ ...options, spawnRoot, readTrusted: true, acceptBypass: true }), "outside-spawn-root");
+    }
+    assert.equal(await readFile(statePath, "utf8"), state);
+  } finally {
+    await sandbox.cleanup();
+  }
+});

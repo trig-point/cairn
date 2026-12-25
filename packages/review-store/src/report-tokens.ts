@@ -30,6 +30,19 @@ export function seatRun(seat: string, outcome: Record<string, unknown> | undefin
   return { seat, model, billing, tokens: { input: pool === "claude-cap" ? input + cached : input, cached, output }, partial };
 }
 
+/**
+ * The seat runs of one pull request, summed. New input is the stored input without its cached part; it is not known for
+ * a run without a stored pool, because only the pool says whether the cached part is inside the input.
+ */
+export function pullRequestTokens(runs: readonly TokenRun[]) {
+  const known = runs.flatMap(({ tokens, billing }) => tokens === null ? []
+    : [{ ...tokens, fresh: billing === "not recorded" || tokens.cached > tokens.input ? null : tokens.input - tokens.cached }]);
+  const fresh = known.flatMap((tokens) => tokens.fresh ?? []);
+  const total = (counts: readonly number[]) => counts.length === 0 ? null : counts.reduce((sum, tokens) => sum + tokens, 0);
+  return { counted: known.length, uncounted: runs.length - known.length, withoutPool: known.length - fresh.length,
+    newInput: total(fresh), cachedInput: total(known.map(({ cached }) => cached)), output: total(known.map(({ output }) => output)) };
+}
+
 export type JudgeSpend = { status: string; model: string; cost_usd: number; cost_status: string; cost_unavailable: string | null };
 
 // The reasons critic-harness stores for a judge without a dollar cost (judge-pricing.ts has the gateway one).

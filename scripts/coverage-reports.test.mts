@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { addedTime, checkPackageCoverage, COVERAGE_STEP, rewriteLcov, type Job } from "./coverage-reports.mts";
+import { SHARDED_MARKER } from "./ci-test-shard.mts";
 
 const record = (path: string) => `TN:\nSF:${path}\nDA:1,1\nend_of_record\n`;
 
@@ -28,6 +29,26 @@ void test("a package run that wrote no lcov file or an empty one fails with its 
   mkdirSync(join(directory, "packages/core"), { recursive: true });
   writeFileSync(join(directory, "packages/core/node-test.lcov"), record("src/bm25.ts"));
   assert.throws(() => checkPackageCoverage(directory, "packages/core"), /packages\/core: 1 Vitest suites wrote 0 lcov files/u);
+});
+
+void test("a shard that held none of a package's files owes it no lcov file, except a package with a Vitest suite", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "coverage-reports-shard-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  assert.equal(checkPackageCoverage(directory, "packages/fleet-settings", true), 0);
+  assert.throws(() => checkPackageCoverage(directory, "packages/core", true), /packages\/core: its test run wrote no lcov file/u);
+});
+
+void test("one shard's report with no line passes, while a whole run's and a shard's malformed report still fail", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "coverage-reports-empty-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(join(directory, "packages/fleet-settings"), { recursive: true });
+  const report = join(directory, "packages/fleet-settings/node-test.lcov");
+  writeFileSync(report, "TN:\n");
+  assert.throws(() => checkPackageCoverage(directory, "packages/fleet-settings"), /the lcov file has no line coverage/u);
+  writeFileSync(join(directory, SHARDED_MARKER), "1/2\n");
+  assert.equal(checkPackageCoverage(directory, "packages/fleet-settings"), 0);
+  writeFileSync(report, "DA:1,1\n");
+  assert.throws(() => checkPackageCoverage(directory, "packages/fleet-settings"), /the lcov file has no line coverage/u);
 });
 
 void test("added time compares only with coverage-off main runs of the same job and runner kind", () => {

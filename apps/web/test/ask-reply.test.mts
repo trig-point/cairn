@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, GITHUB_PULL_REQUEST_PATH, GITHUB_WEB_ORIGIN, glossaryDefinitionSchema, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
 import type { Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
+import type { AgentRow, FleetSnapshot } from "../src/shared/fleet/model.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { closeDashboardPage, openDashboardPage, storyFleet, workingLanesFleet, laneOrchestrator } from "./support/fleet-dashboard-page.mts";
 import { browser, launchBrowser } from "./support/launched-browser.mts";
@@ -126,7 +127,7 @@ void test("clears the selected option and keeps the note when an open ask change
 void test("offers the one matching director launch and submits its displayed occurrence", () => {
   const candidate = { ref: { kind: "cairn" as const, node: "m5", value: "new" },
     name: "cairn-director", paneId: "wZ1:p1", occurrenceId: "new-launch" };
-  const snapshot: DirectorSnapshot = { kind: "director", state: "Gone", canSet: true, directed: [], tracked: [],
+  const snapshot: DirectorSnapshot = { kind: "director", state: "Gone", canSet: true, directed: [],
     designation: { ref: { ...candidate.ref, value: "old" }, label: candidate.name, updatedAt: "old-revision" },
     candidates: [candidate, { ...candidate, ref: { ...candidate.ref, node: "m1" } }] };
   const sent: unknown[] = [];
@@ -154,7 +155,7 @@ void test("offers the one matching director launch and submits its displayed occ
 
 void test("a new designation closes the picker for the superseded revision", () => {
   const ref = { kind: "cairn" as const, node: "m5", value: "current" };
-  const director: DirectorSnapshot = { kind: "director", state: "Live", canSet: true, directed: [], tracked: [],
+  const director: DirectorSnapshot = { kind: "director", state: "Live", canSet: true, directed: [],
     designation: { ref, label: "Director", updatedAt: "old-revision" },
     candidates: [{ ref, name: "Candidate", paneId: "pane", occurrenceId: "launch" }] };
   const render = (snapshot: DirectorSnapshot, changingFrom: string) => renderToStaticMarkup(renderDirector({
@@ -168,20 +169,85 @@ void test("a new designation closes the picker for the superseded revision", () 
   assert.match(render(refreshed, "new-revision"), /Choose director/);
 });
 
-void test("a directed name that no orchestrator has reads Not found and only a signed-in operator can untick it", () => {
-  const director: DirectorSnapshot = { kind: "director", state: "Not set", designation: null, canSet: false, candidates: [],
-    directed: ["old-name"], tracked: ["planned-orch"] };
-  const render = (complete: boolean) => renderToStaticMarkup(renderDirector({
-    director, live: { names: ["new-name"], complete }, changingFrom: undefined, change: () => undefined, submit: () => undefined, pending: false,
+function crewRow(name: string, over: Partial<AgentRow> = {}): AgentRow {
+  return {
+    id: name, name, agentName: name, machine: "mac", parentId: null, role: "orchestrator", feed: "live",
+    sessionId: `session-${name}`, agentKind: "claude", liveness: "live", assignment: "waiting", quietSeconds: null, asOf: null,
+    ...over,
+  } as AgentRow;
+}
+
+function crewFleet(agents: AgentRow[], feed: "live" | "dropped" | "unreachable" = "live"): FleetSnapshot {
+  return { ...storyFleet(() => agents), feeds: [{ machine: "mac", feed, since: null }] };
+}
+
+const unsetDirector: DirectorSnapshot = { kind: "director", state: "Not set", designation: null, canSet: false, candidates: [], directed: [] };
+
+function crewMarkup(director: DirectorSnapshot, fleet?: FleetSnapshot): string {
+  return renderToStaticMarkup(renderDirector({
+    director, fleet, changingFrom: undefined, change: () => undefined, submit: () => undefined, pending: false,
   }));
-  assert.doesNotMatch(render(false), /Not found/);
-  const markup = render(true);
-  const items: string[] = markup.split("<li").slice(1);
-  const rows = new Map(items.map(row => [/<span[^>]*>([^<]*)</.exec(row)?.[1] ?? "", row]));
-  assert.deepEqual([...rows.keys()], ["new-name", "old-name", "planned-orch"]);
-  assert.match(rows.get("old-name") ?? "", /Not found.*checked=""/);
-  assert.doesNotMatch(`${rows.get("new-name")}${rows.get("planned-orch")}`, /Not found|checked=""/);
-  assert.equal(markup.match(/disabled=""/g)?.length, 3);
+}
+
+/** Each listed name with whether it is ticked. */
+function listed(markup: string): [string, boolean][] {
+  return markup.split("<li").slice(1).map(item => [/<span[^>]*>([^<]*)</.exec(item)?.[1] ?? "", item.includes('checked=""')]);
+}
+
+void test("the crew list shows only open orchestrators, and a closed one is ticked again when it opens", () => {
+  const director = { ...unsetDirector, directed: ["closed-orch"] };
+  const closed = crewMarkup(director, crewFleet([crewRow("open-orch")]));
+  assert.deepEqual(listed(closed), [["open-orch", false]]);
+  assert.doesNotMatch(closed, /Not found/);
+  assert.equal(closed.match(/disabled=""/g)?.length, 1);
+  assert.deepEqual(listed(crewMarkup(director, crewFleet([crewRow("open-orch"), crewRow("closed-orch")]))),
+    [["closed-orch", true], ["open-orch", false]]);
+});
+
+void test("the director is not in its own crew list, by its ref or by its role", () => {
+  const ref = { kind: "session" as const, node: "mac", value: JSON.stringify(["claude", "session-chosen"]) };
+  const director = { ...unsetDirector, state: "Live" as const, designation: { ref, label: "chosen", updatedAt: "revision" } };
+  const fleet = crewFleet([crewRow("chosen"), crewRow("restarted", { role: "director" }), crewRow("open-orch")]);
+  assert.deepEqual(listed(crewMarkup(director, fleet)), [["open-orch", false]]);
+});
+
+void test("a director chosen under its session is still matched once it has a Cairn ID", () => {
+  const ref = { kind: "session" as const, node: "mac", value: JSON.stringify(["claude", "session-chosen"]) };
+  const director = { ...unsetDirector, state: "Live" as const, designation: { ref, label: "old-label", updatedAt: "revision" } };
+  const bound = crewRow("new-name", { sessionId: "session-chosen", cairnAgentId: "agent-1", cairnAgentIdStatus: "bound" });
+  const markup = crewMarkup(director, crewFleet([bound, crewRow("open-orch")]));
+  assert.match(markup, /Director · <\/strong>new-name · mac/);
+  assert.deepEqual(listed(markup), [["open-orch", false]]);
+});
+
+void test("the director line shows the agent's present name, and the stored label once its row is gone", () => {
+  const ref = { kind: "session" as const, node: "mac", value: JSON.stringify(["claude", "session-chosen"]) };
+  const director = { ...unsetDirector, state: "Live" as const, designation: { ref, label: "old-label", updatedAt: "revision" } };
+  const renamed = crewRow("new-name", { sessionId: "session-chosen" });
+  assert.match(crewMarkup(director, crewFleet([renamed])), /Director · <\/strong>new-name · mac/);
+  assert.match(crewMarkup(director, crewFleet([])), /Director · <\/strong>old-label · mac/);
+});
+
+void test("only a complete, empty list says no orchestrators are open", () => {
+  const missing = /Names may be missing/;
+  const none = /No orchestrators open/;
+  const loading = [
+    undefined,
+    { ...crewFleet([]), feeds: [] },
+    crewFleet([crewRow("open-orch", { rosterPending: true })]),
+    crewFleet([crewRow("open-orch")], "dropped"),
+    crewFleet([], "unreachable"),
+    { ...crewFleet([]), feeds: [{ machine: "mac", feed: "live" as const, since: null, rosterComplete: false as const }] },
+  ];
+  for (const fleet of loading) {
+    const markup = crewMarkup(unsetDirector, fleet);
+    assert.match(markup, missing);
+    assert.doesNotMatch(markup, none);
+    assert.deepEqual(listed(markup), []);
+  }
+  const empty = crewMarkup(unsetDirector, crewFleet([]));
+  assert.match(empty, none);
+  assert.doesNotMatch(empty, missing);
 });
 
 /**

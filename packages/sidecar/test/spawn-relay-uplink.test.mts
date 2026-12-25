@@ -7,7 +7,7 @@ import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 const credential = { nodeId: "source", secret: "source-machine-test-secret" };
-const request = { type: "connector.agent.spawn", requestId: "new", nodeId: "target", name: "lane", kind: "claude", workingDirectory: "/work", keepOpen: false, firstPrompt: "PRIVATE-CANARY" };
+const request = { type: "connector.agent.spawn", requestId: "new", nodeId: "target", name: "lane", kind: "claude", workingDirectory: "/work", oneShot: false, firstPrompt: "PRIVATE-CANARY" };
 void test("real uplink binds identity, rejects duplicates and aborts relays on source revocation", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const diagnostics: string[] = [];
   const server = await ConnectorUplinkServer.start({ bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([credential]), helloTimeoutMs: 10_000, closeDeadlineMs: 100, onDiagnostic: message => diagnostics.push(message) });

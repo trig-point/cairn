@@ -8,20 +8,22 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
-  readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs, windowsGatewayReason,
-  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
+  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatLaunchRecord, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  reviewRanPastEnd,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
+import { storeApproachCheck } from "../review-request.ts";
 import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
 import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, usesClaude, usesCodex, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
-import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
+import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, readApproachRun,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
-import { roundStop, roundStopReason, stoppedSeatOutcome } from "./round-stop.ts";
+import { roundExitWords, roundStop, roundStopReason, seatExit } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
@@ -35,7 +37,7 @@ type Checkout = { readonly repo: string; readonly headSha: string; readonly tree
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
   readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly gitGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
-  readonly gitCommand?: string; readonly unverifiedDrain?: () => void };
+  readonly gitCommand?: string; readonly unverifiedDrain?: (words: string) => void };
 type ApiRoutes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 const maxPromptBytes = 256 * 1024;
 const maxStoredOutput = 1024 * 1024;
@@ -49,7 +51,7 @@ function readPrompt(file: string): string {
 }
 
 function readRoute(kind: SeatProviderRoute["kind"], baseUrl: string | undefined, credentialHeaderFile: string | undefined): SeatProviderRoute | undefined {
-  const supported = process.platform === "win32" ? kind === "direct" : process.platform === "darwin" || process.platform === "linux";
+  const supported = process.platform === "win32" || process.platform === "darwin" || process.platform === "linux";
   if (!supported || !baseUrl || !credentialHeaderFile) return undefined;
   try {
     credentialEndpoint(kind, baseUrl);
@@ -181,8 +183,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
   }
   const route = routes[seat.kind];
   if (!route) {
-    const reason = process.platform === "win32" && seat.kind === "gateway" ? windowsGatewayReason : "Seat credential handoff is unavailable";
-    return { timedOut: false, outcome: { status: "unavailable", reason } };
+    return { timedOut: false, outcome: { status: "unavailable", reason: "Seat credential handoff is unavailable" } };
   }
   return mapApiResult(await launchReviewSeat({
     ...context, targetBranch: options.targetBranch, input: { focus: context.prompt },
@@ -220,7 +221,9 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
 }
 
 type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
-  artifactRoot?: string; commits?: Commits; profile?: string };
+  artifactRoot?: string; commits?: Commits; profile?: string;
+  /** Stores an approach check and returns why it could not. */
+  storeApproach?: typeof storeApproachCheck };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void };
 
 function failure(error: unknown): ReviewRequestResult {
@@ -331,7 +334,7 @@ async function acceptRequest(admission: ReviewAdmission, id: string, profile: st
     let state: ReviewRequestState | undefined = admission.admit(id, profile, fingerprint);
     if (state.kind === "queued") {
       // A caller that takes over keeps the limit it started with, as do its credentials.
-      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began)); return undefined; }
+      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began), timeoutMs); return undefined; }
       catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
     }
     while (state?.kind === "wait") {
@@ -355,6 +358,16 @@ function emit(result: ReviewRequestResult, output: (text: string) => void): numb
   return result.exitCode;
 }
 
+/** Prints a finished run first and stores it after, so a store that cannot be reached never hides a verdict. */
+async function emitAndStore(result: ReviewRequestResult, output: (text: string) => void,
+  store: ((result: ReviewRequestResult) => Promise<string | undefined>) | undefined): Promise<number> {
+  const exitCode = emit(result, output);
+  const problem = await store?.(result).catch((error: unknown) => error instanceof Error ? error.message : String(error));
+  if (problem === undefined) return exitCode;
+  process.stderr.write(`cairn review-panel: Approach check not stored: ${problem}\nRepeat the same request to store it; no seat runs again.\n`);
+  return exitCode || 1;
+}
+
 async function prepareStart(options: StartOptions, prompt: string, billing: Billing["requested"] | undefined,
   routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig) {
   if (options.mode === "approach") {
@@ -362,13 +375,18 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     const approach = await prepareApproach(options, routes, options.briefHash, root);
     return {
       key: approach.key, fingerprint: () => approach.fingerprint,
-      verifyReplay: (result: ReviewRequestResult) => verifyApproachReplay(result, root, options),
+      verifyReplay: (result: ReviewRequestResult) => readApproachRun(result, root, options),
+      store: async (result: ReviewRequestResult) => {
+        const operation = execution.artifactRoot === undefined ? readApproachRun(result, root, options) : undefined;
+        return operation && await (execution.storeApproach ?? storeApproachCheck)(operation);
+      },
       patchRefusal: undefined,
-      run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void): Promise<PanelRun> => ({
+      run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
+        deadline: number): Promise<PanelRun> => ({
         result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
           unverifiedDrain();
           abort.abort(roundStop("Seat exit unverified"));
-        }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }))),
+        }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true })), deadline),
       }),
     };
   }
@@ -389,6 +407,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       return requestFingerprint(options, prompt, billing, routes, commits, login);
     },
     verifyReplay: undefined,
+    store: undefined,
     patchRefusal: (signal: AbortSignal) => patchRefusal(options, prompt, commits, profile, seatSetup, signal),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
       runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
@@ -433,7 +452,10 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
     catch (error) { result = failure(new Error("Review run manifest could not be finalized", { cause: error })); }
   }
   try { await publish(result); }
-  catch (error) { result = failure(new Error("Review result could not be recorded", { cause: error })); }
+  catch (error) {
+    result = failure(error instanceof Error && error.message === reviewRanPastEnd ? error
+      : new Error("Review result could not be recorded", { cause: error }));
+  }
   if (!pinned) {
     try { finalize(); }
     catch { process.stderr.write("Review run manifest could not be finalized\n"); }
@@ -455,7 +477,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
   let held = false;
   let drained = true;
   try {
-    // Before admission, which refuses every start after a panel was killed, so its login copy still goes.
+    // Before admission, so a refused start still removes an ended panel's login copy.
     removeEndedSeatScratch(reviewSeatScratchRoot());
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
     const config = readReviewConfig();
@@ -475,18 +497,19 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
       if (recorded) {
         start.verifyReplay?.(recorded);
         process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
-        return emit(recorded, output);
+        return await emitAndStore(recorded, output, start.store);
       }
     }
     held = true;
     const budget = AbortSignal.timeout(options.timeoutMs);
-    const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; })
+    const deadline = Date.now() + options.timeoutMs;
+    const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; }, deadline)
       .catch((error: unknown) => ({ result: failure(error) }));
     held = false;
     const activeAdmission = admission;
     const result = await finishPanelRun(run, options.mode === undefined && options.expectedHead !== undefined,
       result => activeAdmission.finish(runId, drained, execution.calibration === undefined ? result : undefined));
-    return emit(result, output);
+    return await emitAndStore(result, output, start.store);
   } finally {
     try { if (held) await admission?.finish(runId, drained); }
     finally {
@@ -523,7 +546,7 @@ export function panelPreparationGate(admission: Pick<ReviewAdmission, "launch">,
 
 function settleWindowsGate(gate: SeatProcessGate, failure: string): SeatProcessGate {
   return async <TResult>(
-    start: (record: (pid: number | undefined) => void) => TResult,
+    start: (record: SeatLaunchRecord) => TResult,
   ): Promise<Awaited<TResult>> => {
     const result = await gate(async record => {
       try { return { ok: true as const, value: await start(record) }; }
@@ -550,7 +573,7 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
     let admitted = false;
     return admission.launch(runId, signal, record => {
       admitted = true;
-      return action(pid => {
+      return action((pid: number | undefined) => {
         try { record(pid); }
         catch (error) { refuse(error); throw error; }
         if (pid !== undefined) started();
@@ -590,9 +613,10 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const started = performance.now();
   const signal = AbortSignal.any([budget, abort.signal]);
   const windows = process.platform === "win32";
+  const exitWords = roundExitWords();
   const windowsPreparation = windows ? {
     deadline: Date.now() + options.timeoutMs,
-    unverifiedDrain: () => { unverifiedDrain(); abort.abort(roundStop("Review preparation exit unverified")); },
+    unverifiedDrain: (words: string) => { exitWords.note(words); unverifiedDrain(); abort.abort(roundStop(`Review preparation exit unverified: ${words}`)); },
   } : undefined;
   const admitPreparation = (seat?: string) => panelPreparationGate(admission, runId, signal, abort, windowsPreparation, seat);
   const preparationGate = calibration || windows ? admitPreparation() : undefined;
@@ -627,7 +651,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     // Only gateway seats await the list, so a slow gateway delays no other seat.
-    const listing = listedGatewayModels(context !== null && !windows, options.seats, routes.gateway, signal,
+    const listing = listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
       preparationGate ?? admitPreparation(), () => { unverifiedDrain(); abort.abort(roundStop("Gateway model list exit unverified")); });
     progress();
     const logins = openSeatLogins(login, context ? options.seats : [], signal);
@@ -642,7 +666,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
-      const stopUnverified = () => { unverifiedDrain(); abort.abort(roundStop("Seat exit unverified", { seat: seat.id })); };
+      const exit = seatExit(seat.id, abort, words => { exitWords.note(words); unverifiedDrain(); });
       const preparation = seatGates(seat, calibration || windows, logins.listens, seatPreparation, admitPreparation);
       const startedAt = new Date().toISOString();
       const seatStart = performance.now();
@@ -658,19 +682,19 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
           : gatewayModels && !gatewayModels.has(seat.model)
             ? { timedOut: false, outcome: { status: "unavailable", reason: `Gateway model list has no model ${seat.model}` } }
-            : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, unverifiedDrain: stopUnverified, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
+            : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, unverifiedDrain: exit.stop, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
             options, routes, profile, evidenceDirectory, rules.text, seatLogin);
         if (result.unverifiedDrain) {
           unverified = true;
-          stopUnverified();
-          result = { ...result, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
+          exit.stop();
+          result = { ...result, outcome: { status: "harness_error", reason: exit.reason() } };
         }
       } catch {
         unverified = true;
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
-      const { discarded, ...launched } = { ...result, outcome: stoppedSeatOutcome(result.outcome, signal, seat.id) };
+      const { discarded, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
       const outcome: PanelSeatResult = { seat, route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
         durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
@@ -684,7 +708,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     });
     completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" && seat.value.seatResult.seat.voteWeight !== 0 ? [seat.value] : []));
     await confirmPinnedCheckout(options, context, sidecarDir);
-    const stopReason = roundStopReason(signal);
+    const stopReason = exitWords.reason(signal);
     const envelope = buildPanelEnvelope(results, {
       stopReason,
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
@@ -708,7 +732,7 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
   let exitCode = 2;
   try {
     const approach = args[0] === "--mode" || args[0]?.startsWith("--mode=");
-    const options = args[0] === "activate" ? "activate" : approach ? parseApproachOptions(args) : parseReviewPanelOptions(args);
+    const options = args[0] === "activate" ? "activate" : approach ? parseApproachOptions(args, execution.artifactRoot === undefined) : parseReviewPanelOptions(args);
     if (options === "activate") exitCode = await activateReviewAdmission(args.slice(1), output);
     else if (options === "help") {
       output(approach ? APPROACH_USAGE : REVIEW_PANEL_USAGE);

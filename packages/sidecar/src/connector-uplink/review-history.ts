@@ -6,12 +6,13 @@ import {
   MAX_REVIEW_HISTORY_IN_FLIGHT,
   parseReviewHistoryConnectorFrame,
   parseReviewHistoryControl,
-  prepareReviewHistoryRelay, hostReviewReportRequest,
+  prepareReviewHistoryRelay, hostReviewRequest,
   REVIEW_HISTORY_ATTEMPT_MS,
   REVIEW_HISTORY_SERVE_OVERHEAD,
   ReviewHistoryTransfer,
   reviewHistoryDeliveryFailure,
   reviewHistoryOperationId,
+  type HostReviewOperation,
   type ReviewHistoryLeg,
   type ReviewHistoryRelay,
   type ReviewHistoryReply,
@@ -100,15 +101,15 @@ export class ReviewHistoryRouter {
     });
   }
 
-  /** The host's one read, on the data host connection with a connector request's reply checks and time limit. */
-  readReport(hostNodeId: string, date: string): Promise<ReviewHistoryResult> {
+  /** The host's own reads, on the data host connection with a connector request's reply checks and time limit. */
+  readForHost(hostNodeId: string, operation: HostReviewOperation): Promise<ReviewHistoryResult> {
     const dataHost = this.dataHostNodeId;
     const host = dataHost === undefined ? undefined : this.currentLeg(dataHost);
     if (dataHost === undefined || host === undefined || this.pending.size + this.sendingReplies >= MAX_REVIEW_HISTORY_IN_FLIGHT) {
       return Promise.resolve(reviewHistoryDeliveryFailure(false));
     }
     const requester: ReviewHistoryLeg = { nodeId: hostNodeId, role: "control", current: true, protocolVersion: host.protocolVersion };
-    const relay = prepareReviewHistoryRelay(hostReviewReportRequest(randomUUID(), dataHost, date), randomUUID(), dataHost, requester, host);
+    const relay = prepareReviewHistoryRelay(hostReviewRequest(randomUUID(), dataHost, operation), randomUUID(), dataHost, requester, host);
     if (relay.outcome !== "forward") return Promise.resolve(relay);
     return new Promise((resolve) => { this.forward(relay, host, resolve); });
   }

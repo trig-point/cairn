@@ -2250,6 +2250,12 @@ void test("the trust seeder completes onboarding only with a Claude gateway", as
       const receipt = receiptPath(process.env, process.platform);
       assert.ok(receipt !== undefined && receipt.startsWith(home), `receipt at ${receipt}`);
       assert.match(await readFile(receipt, "utf8"), /"kind":"agent-trust"/u);
+      const elsewhere = join(home, "elsewhere");
+      await mkdir(join(home, ".codex"), { recursive: true });
+      await writeFile(join(home, ".codex", "config.toml"), `[projects.${JSON.stringify(elsewhere)}]\ntrust_level = "trusted"\n`);
+      const seed = createTrustSeeder(config);
+      assert.equal(await seed({ kind: "codex", workingDirectory: elsewhere }), "outside-spawn-root");
+      assert.equal(await seed({ kind: "codex", workingDirectory: elsewhere, readTrusted: true }), "already-trusted");
     }
   } finally {
     if (previousHome === undefined) delete process.env.HOME;
@@ -2349,7 +2355,7 @@ void test("a pinned Claude resume seeds the policy's configured trust file", asy
   assert.equal(await readFile(defaultTrust, "utf8"), "{}");
 });
 
-void test("createTrustSeeder trusts Muse launches strictly inside spawnRoot without writing a receipt", async context => {
+void test("createTrustSeeder trusts Muse and Gemini launches strictly inside spawnRoot without writing a receipt", async context => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-muse-trust-bin-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -2375,6 +2381,8 @@ void test("createTrustSeeder trusts Muse launches strictly inside spawnRoot with
     assert.equal(await seed({ kind: "muse", workingDirectory: spawnRoot }), "outside-spawn-root");
     assert.equal(await seed({ kind: "muse", workingDirectory: outside }), "outside-spawn-root");
     assert.equal(await seed({ kind: "muse", workingDirectory: home }), "not-applicable");
+    assert.equal(await seed({ kind: "gemini", workingDirectory: workspace }), "seeded");
+    await assert.rejects(readdir(join(home, ".gemini")), { code: "ENOENT" });
     const stateEntries = await readdir(stateHome);
     assert.deepEqual(stateEntries, []);
   } finally {
@@ -2405,6 +2413,24 @@ void test("Gemini gateway refuses to construct an inherited-environment ACP clie
     accepted: true, flags: [], managedRoute: { label: "Gemini gateway", revision: "fixture" },
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined),
   }), { message: "Gemini gateway ACP unavailable" });
+});
+
+void test("a gateway Gemini ACP child gets the route's flags ahead of the subcommand", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-flags-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const seen = join(root, "argv");
+  // Node stands in for agy: it runs the leading flags and records whatever follows them.
+  const record = `require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(1)))`;
+  const client = await createGeminiAcpClient(root, () => {}, { CAIRN_AGY_PATH: process.execPath }, {
+    accepted: true, flags: ["-e", record, "--"], managedRoute: { label: "Gemini gateway", revision: "fixture" },
+    childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined),
+  });
+  await assert.rejects(client.call({ method: "initialize", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+    signal: context.signal }));
+  await client.stopAndWaitForExit();
+  assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), ["acp"]);
 });
 
 void test("Gemini ACP preserves the route change refusal before creating a child", {

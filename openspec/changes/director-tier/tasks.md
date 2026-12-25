@@ -29,6 +29,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [x] 3.4 CAI-6653: the operator sets an agent's role (director, orchestrator or lane) from its menu in the agent list. The first real post with such a role is shown in 3.1 (merged: #366)
 - [x] 3.5 CAI-6790: agent-config sends only the Cairn crews' questions to cairn-director; an orchestrator of any other project asks the operator itself (merged: agent-config#720)
 - [x] 3.6 CAI-6891: the operator picks on the asks page which orchestrators the director directs, and a listed name that no orchestrator has is shown as "Not found" (merged: #723)
+- [x] 3.7 CAI-6952: the director's crew list on the asks page shows only orchestrators that are open now, without the director itself (merged: #776)
 
 ## 4. Management nodes
 
@@ -39,10 +40,12 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 
 - [x] 5.1a CAI-6612: cairn ruling and cairn director start without loading the whole CLI, so a rulings read fits a session hook on a slow machine
 - [x] 5.1b CAI-5649: the hourly job that ends work-bound rulings reads a ticket of any Linear team, and one unreadable ticket no longer stops the rest
-- [ ] 5.1 CAI-5942: every agent-config override.mts command, the sweep, config-audit and every unavailable caller switch to the host rulings store together
-- [ ] 5.2 CAI-5888 (container, no PR): operator rulings live in one store on the Cairn host, so a ruling made on any machine binds agents on every machine
-- [ ] 5.3 CAI-5810: a ruling can name a role (lane, orchestrator or director), so it reaches every orchestrator and no lane without a list of crew names
-- [ ] 5.4 CAI-6649: the hourly rulings sweep says when it did not run
+- [x] 5.1 CAI-5942: every agent-config override.mts command, the sweep, config-audit and every unavailable caller switch to the host rulings store together (merged: agent-config#567)
+- [x] 5.2 CAI-5888 (container, no PR): operator rulings live in one store on the Cairn host, so a ruling made on any machine binds agents on every machine
+- [x] 5.3 CAI-5810: a ruling can name a role (lane, orchestrator or director), so it reaches every orchestrator and no lane without a list of crew names (merged: agent-config#766)
+- [x] 5.3a CAI-6955: the host rulings store changes the scope of an accepted ruling when the operator accepts a new card (merged: #782)
+- [x] 5.3b CAI-6956: agent-config's override.mts changes the scope of an accepted ruling through preview, card and confirm (merged: agent-config#767)
+- [x] 5.4 CAI-6649: the hourly rulings sweep says when it did not run (merged: agent-config#765)
 
 ## 6. GitHub write lockdown
 
@@ -86,6 +89,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "3.4", "ticket": "CAI-6653", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.5", "ticket": "CAI-6790", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-6891", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
+    { "task": "3.7", "ticket": "CAI-6952", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-4926", "noPr": "OPS", "dependsOn": ["1.5", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "3.2"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4927", "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1a", "ticket": "CAI-6612", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
@@ -93,6 +97,8 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "5.1", "ticket": "CAI-5942", "noPr": null, "dependsOn": ["5.1a", "5.1b"], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": "CAI-5888", "noPr": "OPS", "dependsOn": ["5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-5810", "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": "none" },
+    { "task": "5.3a", "ticket": "CAI-6955", "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": "none" },
+    { "task": "5.3b", "ticket": "CAI-6956", "noPr": null, "dependsOn": ["5.3a"], "complexity": "standard", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-6649", "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-4803", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-4792", "noPr": "OPS", "dependsOn": ["6.1"], "complexity": "judgment", "gate": "none" },

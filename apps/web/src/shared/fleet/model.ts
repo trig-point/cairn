@@ -170,6 +170,10 @@ export interface AgentRow {
   inputReady?: boolean;
   // A sessionless row herdr has seen finish a turn: it has run, whatever its session.
   hasWorked?: boolean;
+  /** The open pull request of the lane's ticket. */
+  reviewPullRequest?: number;
+  /** The lane is closed once its completion report reached its parent. */
+  oneShot?: boolean;
   // The launch the feed named for this row scopes departure and replay rejection while
   // machine plus id remains the terminal identity. Absent on rows the live feed never
   // produced: fixture rows and the synthetic parent stub, which no launch frame can name.
@@ -244,6 +248,8 @@ export interface MachineFeed {
   isHost?: true;
   feed: FeedState;
   since: string | null;
+  /** False while a reconnected machine is still sending its agent list. */
+  rosterComplete?: false;
   unavailable?: MachineUnavailableState;
   /** Present only with the version-mismatch state; absent there means neither side was reported. */
   versionMismatch?: MachineVersionMismatch;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { GITHUB_HOST } from "@cairn/contract/config";
 import type { Page } from "playwright";
 import { decodeTrackedWorkSummary, type PageMember, type ProjectDetail, type RowState, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
@@ -58,7 +59,7 @@ void test("each chip opens its verified target and stays plain without one", () 
   // External targets are compared by path, after checking they leave the app over https.
   const expected: [string, string, string | undefined][] = [
     ["CAI-2029", "needs-you", "/operator-asks/ask_W1A"],
-    ["CAI-2026", "in-review", "https:/trig-point/cairn/pull/1912"],
+    ["CAI-2026", "in-review", undefined],
     ["CAI-1925", "blocked", "https:/cairn-tracked-work-sample/issue/CAI-5126"],
     ["CAI-2024", "working", "/agents/session-lane-a?node=m5&amp;occurrence=occurrence-lane-a"],
     ["CAI-2042", "blocked", "https:/cairn-tracked-work-sample/issue/CAI-2024"],
@@ -69,8 +70,16 @@ void test("each chip opens its verified target and stays plain without one", () 
     const found = chip(row(html, ticket));
     assert.deepEqual([found?.[2], found?.[1]?.replace(/^https:\/\/[^/]+/u, "https:")], [state, href], ticket);
   }
-  const noReview = render({ ...selected(webV1WorstCasePage), pullRequests: [] });
-  assert.equal(chip(row(noReview, "CAI-2026"))?.[1], undefined);
+});
+
+void test("a started ticket's row shows one line for each open pull request's last review round", () => {
+  const detail = selected(webV1WorstCasePage);
+  const base = { prRef: { connectionId: "github", externalId: "trig-point/cairn#12" }, name: "trig-point/cairn#12", url: `https://${GITHUB_HOST}/trig-point/cairn/pull/12`, draft: false, checks: "none" } as const;
+  const pulls = [{ ...base, state: "open", shortName: "#12", reviewRound: "Round 2: SHIP" }, { ...base, state: "merged", prRef: { connectionId: "github", externalId: "trig-point/cairn#13" } }] as const;
+  const members = detail.members!.map((member) => (member.identifier === "CAI-2024" ? { ...member, pullRequests: [...pulls] } : member));
+  const lines = [...row(render({ ...detail, members }), "CAI-2024").matchAll(/class="tracked-issues__review[^"]*" title="([^"]*)"><a [^>]*href="([^"]*)"[^>]*>([^<]*)/gu)];
+  assert.deepEqual(lines.map(([, title, href, shown]) => [title, href, shown]), [["#12 Round 2: SHIP", `https://${GITHUB_HOST}/trig-point/cairn/pull/12`, "#12 Round 2: SHIP"]]);
+  assert.doesNotMatch(row(render(detail), "CAI-2024"), /tracked-issues__review/u);
 });
 
 void test("a task title opens its keel task and an outside ticket opens itself", () => {
@@ -154,6 +163,19 @@ void test("the next step reads not read yet until membership is read, and no nex
   const next = (html: string) => /<section aria-label="Next step"[^>]*>(.*?)<\/section>/u.exec(html)?.[1] ?? "";
   assert.equal(next(render({ ...detail, members: null, nextStep: null })), "<strong>Next step</strong><span>Not read yet</span>");
   assert.equal(next(render({ ...detail, nextStep: null })), "<strong>Next step</strong><span>No next step</span>");
+});
+
+void test("the next step says why, what nothing ready waits for, or that it was not read", () => {
+  const detail = selected(webV1WorstCasePage);
+  const next = (html: string) => /<section aria-label="Next step"[^>]*>(.*?)<\/section>/u.exec(html)?.[1] ?? "";
+  assert.match(next(render({ ...detail, nextStep: { ...detail.nextStep!, why: 3 } })), /3 tasks wait behind it/u);
+  const [planned] = detail.keel!.tasks;
+  const elsewhere = { ...detail, keel: { ...detail.keel!, tasks: [{ ...planned!, task: "9.9", title: "Held elsewhere",
+    ticket: { where: "tracked" as const, itemId: "other", projectName: "Other", identifier: "PER-7", category: "unstarted" as const, workflowStateName: "Todo", url: detail.members![0]!.url } }] } };
+  assert.match(next(render({ ...elsewhere, nextStep: { issueRef: { connectionId: "linear", externalId: "per-7" }, identifier: "PER-7" } })), /Open task 9\.9.*PER-7.*Held elsewhere/u);
+  assert.equal(next(render({ ...detail, nextStep: null, noNextStep: { state: "not-read" } })), "<strong>Next step</strong><span>not read</span>");
+  assert.equal(next(render({ ...detail, nextStep: null, noNextStep: { state: "nothing-ready", task: "6.51", after: ["6.50"] } })),
+    "<strong>Next step</strong><span>Nothing ready: 6.51 waits for 6.50</span>");
 });
 
 void test("the side column opens only for a slot that renders something", () => {

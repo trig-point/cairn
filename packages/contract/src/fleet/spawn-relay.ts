@@ -38,7 +38,7 @@ const payloadSchema = agentSpawnSchema.omit({ type: true, requestId: true, paren
   parentName: identifier.optional(),
   parentNode: identifier.refine(value => value.trim().length > 0).optional(),
   ticket: schema.string().refine(isLaneTicketKey).optional(),
-  keepOpen: schema.boolean(),
+  oneShot: schema.boolean(),
   profile: spawnProfileSchema.optional(),
   /** The pane the start was run in, on the requesting machine. An unusable value is dropped, never refused. */
   senderPane: identifier.optional().catch(undefined),
@@ -110,7 +110,7 @@ const startOnlyPayloadSchema = schema.strictObject({
   ...agentSpawnSchema.pick({ nodeId: true, name: true, workingDirectory: true }).shape,
   startOnly: schema.literal(true),
   kind: payloadSchema.shape.kind,
-  keepOpen: schema.literal(false),
+  oneShot: schema.literal(false),
   deadlineAt: schema.number().int().positive().optional(),
 });
 const startOnlyRelaySchema = startOnlyPayloadSchema.extend({ ...relayFields, requestId: identifier });
@@ -121,7 +121,7 @@ const promptRelaySchema = schema.union([
   managedGeminiPayloadSchema.extend(relayFields).strict(),
 ]).refine(validLaunch);
 const requestSchema = schema.union([startOnlyRelaySchema, promptRelaySchema]);
-const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded,
+const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded, route: agentSpawnedSchema.shape.route,
   groupingStatus: schema.enum(["grouped", "ungrouped"]).optional(), groupingReason: schema.string().min(1).max(4096).optional(),
   model: identifier.optional(), effort: identifier.optional() }).strict();
 const replySchema = schema.union([

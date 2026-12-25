@@ -1,5 +1,5 @@
-import type { ProjectDetail } from "./tracked-work-page.ts";
-import type { WorkflowCategory } from "./tracked-work.ts";
+import type { NextWhy, ProjectDetail } from "./tracked-work-page.ts";
+import type { TicketClass, WorkflowCategory } from "./tracked-work.ts";
 
 /**
  * `unknown` means the task's state could not be read: membership was unavailable or its ticket is
@@ -151,6 +151,23 @@ function compareTaskIds(left: string, right: string): number {
     if (suffix !== 0) return suffix;
   }
   return 0;
+}
+
+type OrderTask = Readonly<{ task: string; dependsOn: readonly string[]; complexity: string | null; finished: boolean }>;
+const CLASS_RANK: ReadonlyMap<string | null, number> = new Map<TicketClass, number>([["judgment", 0], ["standard", 1], ["mechanical", 2]]);
+
+/** The candidates in the order to start them: the `next` list, then the longest chain behind, then the larger class, then plan order. */
+export function orderReadyTasks(tasks: readonly OrderTask[], candidates: ReadonlySet<string>, next: readonly string[]): readonly Readonly<{ task: string; why: NextWhy }>[] {
+  const open = tasks.filter((entry) => !entry.finished);
+  const behind = new Map(open.map((entry): [string, string[]] => [entry.task, []]));
+  for (const entry of open) for (const dependency of entry.dependsOn) behind.get(dependency)?.push(entry.task);
+  const depths = chainDepths([...behind.keys()], behind);
+  const listed = new Map(next.map((task, index) => [task, index]));
+  const waiting = (entry: OrderTask) => (depths.get(entry.task) ?? 1) - 1;
+  const rank = (entry: OrderTask) => CLASS_RANK.get(entry.complexity) ?? CLASS_RANK.size;
+  return tasks.filter((entry) => candidates.has(entry.task))
+    .sort((left, right) => (listed.get(left.task) ?? next.length) - (listed.get(right.task) ?? next.length) || waiting(right) - waiting(left) || rank(left) - rank(right))
+    .map((entry) => ({ task: entry.task, why: listed.has(entry.task) ? "listed" : waiting(entry) }));
 }
 
 type PageTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];

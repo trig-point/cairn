@@ -41,7 +41,7 @@ async function showUsage(context: CommandContext): Promise<number> {
     return 1;
   }
   if (usage.rows.length === 0) {
-    context.print("No Gemini credentials in the pool.");
+    context.print("No Gemini keys in the pool.");
     return 0;
   }
   context.print("Totals per upstream key since CLIProxyAPI started or the key was recreated.");
