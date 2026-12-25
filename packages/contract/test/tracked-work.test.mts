@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { classifyTransition, pullRequestReview, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
+import { classifyTransition, pullRequestReview, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type ReviewRound, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
 
 const ref = (externalId: string, connectionId = "linear-work") => ({ connectionId, externalId });
 const completion = { sourceChangedAt: "2026-12-05T10:00:00.000Z", sequence: 3, startedAt: "2026-12-05T10:01:00.000Z" };
@@ -138,7 +138,7 @@ void test("CAI-5369: both snapshot maps cover every role, with shared source lin
 
 void test("the stored review read answers not read yet, none, a round against the head commit, or could not be read", () => {
   const [head, older] = ["a".repeat(40), "b".repeat(40)];
-  const round = { number: 2, result: "HOLD", commit: head, at: "2026-12-05T10:00:00.000Z" } as const;
+  const round: ReviewRound = { number: 2, result: "HOLD", commit: head, at: "2026-12-05T10:00:00.000Z", worst: "none", touches: [] };
   const good = { sequence: 1, startedAt: "2026-12-05T11:00:00.000Z", readAt: "2026-12-05T11:00:00.000Z", sourceChangedAt: null,
     snapshot: { pullRequests: [{ repository: "Owner/Repo", number: 7, round }, { repository: "Owner/Repo", number: 8, round: null }] } };
   const scope = { role: "reviews" } as const;
