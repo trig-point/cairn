@@ -23,16 +23,19 @@ declare global {
       emit: (message: Record<string, unknown>) => void;
       list: (...terminals: unknown[]) => void;
       deny: () => void;
+      /** Opens a question of the invoice-retry agent, or closes it with null. */
+      ask: (questionId: string | null) => void;
     }>;
   }
 }
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 export async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 } }:
-    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number } }> = {}): Promise<Page> {
+  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 }, fontSize }:
+    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number }; fontSize?: number }> = {}): Promise<Page> {
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  if (fontSize !== undefined) await page.addInitScript((size) => localStorage.setItem("cairn.terminal.font-size", String(size)), fontSize);
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
   await page.evaluate(async ({ origin, feedFields, path, touch }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
@@ -70,6 +73,11 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}` })),
     });
     window.terminalPage = {
+      ask: (questionId) => {
+        const snapshot = createFixtureSnapshot("allLive");
+        source.push({ ...snapshot, agents: snapshot.agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`,
+          ...(row.sessionId === "session-invoice-retry" ? { assignment: questionId === null ? "running" as const : "question" as const, questionId } : {}) })) });
+      },
       reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
       sent,

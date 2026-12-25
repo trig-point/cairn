@@ -48,6 +48,23 @@ function lineInUseBottom(pane: HTMLElement): number {
 }
 
 /**
+ * Where the question on a Claude screen starts inside the pane: the last rule above its footer that
+ * does not only set a choice apart. Undefined on any other screen.
+ */
+function questionTop(pane: HTMLElement): number | undefined {
+  const rows = [...pane.querySelectorAll(".xterm-rows > div")];
+  const texts = rows.map((row) => (row.textContent ?? "").trim());
+  // A narrow pane can wrap the footer, so its last rows are read as one.
+  if (!/Esc\s+to\s+cancel/u.test(texts.filter((text) => text !== "").slice(-3).join(" "))) {
+    return undefined;
+  }
+  const start = texts.findLastIndex((text, index) => /^─{8,}$/u.test(text)
+    && !/^(?:❯\s*)?\d+\./u.test(texts.slice(index + 1).find((next) => next !== "") ?? ""));
+  const row = rows[start];
+  return row === undefined ? undefined : row.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+}
+
+/**
  * The height that ends `page` at the keyboard's edge, where the window itself did not shrink. Only
  * its height is set, so whatever stands beside and above the page stays in sight.
  */
@@ -89,11 +106,12 @@ export function usePaneHeightHold(
     // A page too short for all its parts overflows, and its sticky key bar then lies over the terminal.
     const clearKeyBar = (): void => {
       const page = pageRef.current;
-      const barTop = page?.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().top;
-      if (page === null || barTop === undefined) {
+      const bar = page?.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
+      // A bar that gave way to a question has no box, and covers nothing.
+      if (page === null || bar === undefined || bar.height === 0) {
         return;
       }
-      const hidden = pane.getBoundingClientRect().top + lineInUseBottom(pane) - barTop;
+      const hidden = pane.getBoundingClientRect().top + lineInUseBottom(pane) - bar.top;
       if (hidden > 0) {
         page.scrollTop += Math.ceil(hidden);
       }
@@ -105,6 +123,12 @@ export function usePaneHeightHold(
         const below = pane.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
         button.style.translate = `0 ${String(-Math.max(0, below))}px`;
       }
+    };
+    const asking = (): boolean => region.getAttribute("data-soft-keyboard") === "open"
+      && pageRef.current?.querySelector('[data-question-box]') != null
+      && pageRef.current.matches('[data-agent-surface-layout="phone"]');
+    const markMoreAbove = (): void => {
+      region.toggleAttribute("data-more-above", asking() && (pane.parentElement?.scrollTop ?? 0) > 0);
     };
     const showLineInUse = (): void => {
       const scroller = pane.parentElement;
@@ -119,12 +143,15 @@ export function usePaneHeightHold(
         return;
       }
       const bottom = lineInUseBottom(pane);
-      const top = Math.max(0, bottom - scroller.clientHeight);
+      // A question too tall for the room is read from its start.
+      const start = asking() ? questionTop(pane) ?? Infinity : Infinity;
+      const top = Math.max(0, Math.min(bottom - scroller.clientHeight, start));
       // Only a move of the line or the room scrolls, so a reader's own scroll is left alone.
       if (top !== shownLine) {
         shownLine = top;
         scroller.scrollTop = top;
       }
+      markMoreAbove();
     };
     const update = (): void => {
       const measuredOpen = softKeyboardOpen(baseline, window.innerWidth, visibleHeight());
@@ -153,6 +180,7 @@ export function usePaneHeightHold(
       }
       // A keyboard that closes leaves a reader's button raised until it is placed again.
       placeBackToLive();
+      markMoreAbove();
       if (!held) {
         return;
       }
@@ -165,7 +193,10 @@ export function usePaneHeightHold(
       }
     };
     update();
-    const onBoxScroll = (): void => placeBackToLive();
+    const onBoxScroll = (): void => {
+      placeBackToLive();
+      markMoreAbove();
+    };
     const box = pane.parentElement;
     box?.addEventListener("scroll", onBoxScroll);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
@@ -193,6 +224,7 @@ export function usePaneHeightHold(
     const pane = paneRef.current;
     return () => {
       region?.removeAttribute("data-soft-keyboard");
+      region?.removeAttribute("data-more-above");
       pane?.style.removeProperty("height");
     };
   }, [paneRef, regionRef]);

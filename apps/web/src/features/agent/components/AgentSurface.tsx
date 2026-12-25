@@ -780,6 +780,7 @@ function PaneWithChat({
             {paneContent}
           </div>
         </div>
+        {phone ? <span className="pointer-events-none absolute end-1 top-1 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-above:block">More above</span> : null}
       </div>
       {chat === null ? null : (
         <div
@@ -1276,7 +1277,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
     ? killControlState(agent.occurrenceId).notice
     : null;
   return (
-    <div className={`${props.phone ? PHONE_NOTICES : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
+    <div className={`${props.phone ? `${PHONE_NOTICES} not-has-[>:not(:empty)]:${GIVES_WAY}` : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
       aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>
       <InputReadingNotice agent={agent} />
       <span data-send-outcome-line="" data-outcome="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
@@ -1494,7 +1495,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
         <div className={classes.columns} data-agent-surface-columns>
           <div className={classes.mainColumn} data-agent-main-column>
             <div className={classes.frameSlot} data-agent-frame-slot="">{terminalFrame}</div>
-            <div className={classes.composerSlot}>{promptInput}</div>
+            <div className={classes.composerSlot} data-composer-slot="">{promptInput}</div>
           </div>
         </div>
         <KeyBarSlot keyRow={viewState.view === "terminal" ? terminal.keyRow : null} phone={phone} />
@@ -1508,7 +1509,7 @@ function KeyBarSlot({ keyRow, phone }: Readonly<{ keyRow: ReactNode; phone: bool
   if (keyRow === null || keyRow === undefined) {
     return null;
   }
-  return <div className={phone ? "sticky bottom-0 z-30 row-start-7" : "row-start-3"}>{keyRow}</div>;
+  return <div className={phone ? `sticky bottom-0 z-30 row-start-7 ${GIVES_WAY}` : "row-start-3"}>{keyRow}</div>;
 }
 
 interface SurfaceClasses {
@@ -1524,6 +1525,8 @@ interface SurfaceClasses {
   readonly composerSlot: string;
 }
 
+// While an answer is typed on a phone, these leave their room to the question. Focus in the composer or the terminal keeps them.
+const GIVES_WAY = "in-[[data-agent-surface-layout=phone]:has([data-soft-keyboard=open]):has([data-question-box]):not(:has(:is([data-agent-frame-slot],[data-composer-slot])_:focus))]:hidden";
 const PHONE_NOTICES = "h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:thin] pointer-coarse:h-[44px] [&>*]:shrink-0";
 // The rest of the header's line, with room for "Send failed" kept free: a long notice is cut, and its tooltip has the full text.
 // The result of an action of the operator (data-outcome) comes first and is cut last, then Retry, then the rest.
@@ -1555,7 +1558,7 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
   columns: "contents",
   mainColumn: "contents",
   frameSlot: "row-start-4 grid min-h-0 pt-2",
-  composerSlot: "row-start-6",
+  composerSlot: `row-start-6 ${GIVES_WAY}`,
 };
 
 function SurfaceHeadSlots({

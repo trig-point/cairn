@@ -657,6 +657,115 @@ void test("the key bar stays above an open keyboard, on both pages and both Fold
   await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "phone-412x915", 700);
 });
 
+const RULE = "─".repeat(30);
+/** Claude's screen at a question, and the rows of it an operator has to see to answer. */
+const QUESTIONS = {
+  "a permission prompt": [RULE, "  Bash command", "", "    rm -r build", "    Remove the build folder", "", "  Do you want to proceed?",
+    "  ❯ 1. Yes", "    2. Yes, and don't ask again", "    3. No", "", "  Esc to cancel · Tab to amend"],
+  "a list of choices": [RULE, " ☐ Colour", "", "Which colour do you want?", "", "❯ 1. Red", "     The first", "  2. Blue", "     The second",
+    "  3. Type something.", RULE, "  4. Chat about this", "", "Enter to select · Esc to cancel"],
+};
+
+/** The rows among `wanted` that no finger or eye can reach now: off the screen, under the keyboard or covered. */
+const rowsOutOfSight = (page: Page, wanted: readonly string[]) => page.evaluate((texts) => {
+  const edge = Math.min(window.innerHeight, window.visualViewport!.height);
+  const rows = [...document.querySelectorAll(".xterm-rows > div")];
+  return texts.filter((text) => {
+    const box = rows.findLast((row) => (row.textContent ?? "").trimEnd() === text.trimEnd())?.getBoundingClientRect();
+    return box === undefined || box.top < 0 || box.bottom > edge + 1
+      || document.elementFromPoint(box.left + 5, box.top + box.height / 2)?.closest(".xterm") == null;
+  });
+}, wanted);
+
+async function assertQuestionAboveKeyboard(name: keyof typeof QUESTIONS, kind: "visual viewport" | "window"): Promise<void> {
+  const where = `${name}, ${kind} shrinks`;
+  const [width, height, visible] = [390, 844, 508];
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", touch: true, fontSize: 15 });
+  const screen = [...Array.from({ length: 80 }, (_, row) => `older output ${String(row)}`), "", ...QUESTIONS[name]];
+  await hostAnswering(page, screen.join("\r\n"));
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  const settled = () => page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
+    && document.querySelector('[data-terminal-state="attached"]') !== null);
+  await settled();
+  const prompt = page.getByPlaceholder("ask the agent to do something");
+  await prompt.fill("half a prompt");
+  await page.evaluate(() => window.terminalPage.ask("question-1"));
+  const answer = page.locator('[data-walk="agent-answer-composer"]');
+  await answer.fill("half an answer");
+  const resizes = (await sentOf(page, "pane.resize")).length;
+  const shrink = async (to: number) => {
+    if (kind === "window") await page.setViewportSize({ width, height: to });
+    else await page.evaluate((shown) => {
+      Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
+      window.visualViewport?.dispatchEvent(new Event("resize"));
+    }, to);
+  };
+  const keyRow = page.locator("[data-terminal-key-row]");
+  const partsBack = async () => {
+    await keyRow.waitFor();
+    await prompt.waitFor();
+    assert.equal(await prompt.inputValue(), "half a prompt", where);
+  };
+  const wanted = QUESTIONS[name].filter((row) => row !== "" && row !== RULE);
+  const startInView = () => page.waitForFunction((first) => {
+    const view = document.querySelector("[data-terminal-view]")!.getBoundingClientRect();
+    const row = [...document.querySelectorAll(".xterm-rows > div")].findLast((line) => (line.textContent ?? "").trimEnd() === first)
+      ?.getBoundingClientRect();
+    return row !== undefined && row.top >= view.top - 1 && row.bottom <= view.bottom + 1;
+  }, wanted[0]!.trimEnd());
+  await shrink(visible);
+  await keyRow.waitFor({ state: "hidden" });
+  await prompt.waitFor({ state: "hidden" });
+  const view = page.locator("[data-terminal-view]");
+  // The question is read from its start: its first row is in sight before any swipe.
+  await startInView();
+  await page.getByText("More above").waitFor();
+  const unseen = await rowsOutOfSight(page, wanted);
+  if (unseen.length > 0) {
+    await swipe(page, -200);
+    await page.waitForFunction(() => {
+      const box = document.querySelector("[data-terminal-view]")!;
+      return box.scrollTop + box.clientHeight >= box.scrollHeight - 1;
+    });
+    assert.deepEqual(await rowsOutOfSight(page, unseen), [], `${where}: not one swipe away`);
+    const left = await view.evaluate((box) => box.scrollTop);
+    await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+    assert.equal(await view.evaluate((box) => box.scrollTop), left, `${where}: a reader was pulled back`);
+  }
+  for (const control of [answer, page.locator('[data-walk="agent-answer-send"]')]) {
+    const box = await control.boundingBox();
+    assert.ok(box !== null && box.y >= 0 && box.y + box.height <= visible + 1, where);
+  }
+  await shrink(height);
+  await partsBack();
+  // With the keyboard closed again, the picker's last row is in view, as before.
+  await page.waitForFunction((last) => {
+    const row = [...document.querySelectorAll(".xterm-rows > div")].findLast((line) => (line.textContent ?? "").trimEnd() === last);
+    const box = row?.getBoundingClientRect();
+    return box !== undefined && document.elementFromPoint(box.left + 5, box.top + box.height / 2)?.closest(".xterm") != null;
+  }, wanted.at(-1)!.trimEnd());
+  assert.equal(await answer.inputValue(), "half an answer", where);
+  assert.equal((await sentOf(page, "pane.resize")).length, resizes, where);
+  await answer.focus();
+  await shrink(visible);
+  await keyRow.waitFor({ state: "hidden" });
+  await page.evaluate(() => window.terminalPage.ask(null));
+  await partsBack();
+  assert.equal(await page.getByText("More above").isVisible(), false, where);
+  // A question that arrives under an open keyboard is read from its start too.
+  await page.evaluate(() => window.terminalPage.ask("question-2"));
+  await page.getByText("More above").waitFor();
+  await startInView();
+  await page.close();
+}
+
+void test("an open question stays in sight above a phone keyboard, and what gave way comes back", async () => {
+  await assertQuestionAboveKeyboard("a permission prompt", "window");
+  await assertQuestionAboveKeyboard("a permission prompt", "visual viewport");
+  await assertQuestionAboveKeyboard("a list of choices", "window");
+  await assertQuestionAboveKeyboard("a list of choices", "visual viewport");
+});
+
 /** The text each send carried, in order, over either page's send path. */
 const textSent = (page: Page) => page.evaluate(() => window.terminalPage.sent.flatMap((message) => {
   if (message.type === "terminal.keys") return [message.data as string];
@@ -724,7 +833,9 @@ void test("a key of the bar follows the text a phone keyboard is still composing
 const fingerStart = (page: Page) => page.getByLabel("Terminal output").evaluate((screen) => {
   const own = screen.getBoundingClientRect();
   const held = screen.closest("[data-soft-keyboard] > *")?.getBoundingClientRect();
-  const bar = document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
+  const row = document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
+  // A key row that gave way to a question has no box.
+  const bar = row?.height === 0 ? undefined : row;
   const from = Math.max(0, own.top, held?.top ?? 0);
   const to = Math.min(window.innerHeight, own.bottom, held?.bottom ?? window.innerHeight, bar?.top ?? window.innerHeight);
   return { x: own.x + own.width / 2, y: from + (to - from) / 4, height: to - from };

@@ -319,7 +319,8 @@ export function createTerminalAdapter(
   const questionHeld = (): boolean => environment.layoutSettling?.isQuestionHeld?.() === true;
   const revealPicker = (): void => {
     scrollToBottom();
-    if (viewport != null) {
+    // With the keyboard open on a phone, the pane hold places the view, at the start of a long question.
+    if (viewport != null && viewport.closest?.('[data-agent-surface-layout="phone"] [data-soft-keyboard="open"]') == null) {
       viewport.scrollTop = viewport.scrollHeight;
     }
   };
