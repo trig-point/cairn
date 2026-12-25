@@ -2313,6 +2313,52 @@ void test("the restart sweep's resume waits for a slow shell as the command line
   assert.equal(harness.daemon.starts.length, 1);
 });
 
+void test("a start for a pane whose refused start is still being undone waits for it", async (context) => {
+  const cleanupStarted = Promise.withResolvers<void>();
+  const releaseCleanup = Promise.withResolvers<void>();
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true,
+    relaunch: async (path, request) => {
+      if (request.launch.launchId === undefined) { cleanupStarted.resolve(); await releaseCleanup.promise; }
+      return await relaunchAgentIdentity(path, request);
+    },
+    forget: async (path, id, launchId) => {
+      cleanupStarted.resolve();
+      await releaseCleanup.promise;
+      return await deleteAgentIdentity(path, id, launchId);
+    },
+  });
+  harness.daemon.cwd = harness.directory;
+  let setups = 0;
+  harness.daemon.beforeShellSetup = () => {
+    if (++setups === 1) assert.equal(harness.fenceOutstanding.refuseUnissued(2, "stale-fence"), 1);
+    return Promise.resolve();
+  };
+  const payload = resumePayload("codex", { workingDirectory: harness.directory });
+  harness.receive(payload, "resume-1");
+  await cleanupStarted.promise;
+  assert.equal(harness.reply(0).reason?.code, "stale-fence");
+  const written = harness.log.length;
+
+  harness.receive(payload, "out-of-budget");
+  await until(() => harness.clock.parked(4_999), "the wait for the earlier start");
+  harness.clock.advance(4_999);
+  await harness.replied(2);
+  assert.deepEqual([harness.reply(1).requestId, harness.reply(1).reason?.code], ["out-of-budget", "busy"]);
+  assert.deepEqual([harness.log.length, harness.daemon.starts.length], [written, 0], "it wrote and started nothing");
+
+  harness.receive(resumePayload("codex", { paneId: "w9:p1", name: "elsewhere", resumeSessionId: SESSION,
+    workingDirectory: harness.directory }), "another-pane");
+  await harness.replied(3);
+  assert.equal(harness.reply(2).requestId, "another-pane", "another pane does not wait");
+
+  harness.receive(payload, "resume-2");
+  releaseCleanup.resolve();
+  await harness.replied(4);
+  assert.deepEqual([harness.reply(3).requestId, harness.reply(3).outcome], ["resume-2", "ok"], harness.diagnostics.join("\n"));
+  const records = await harness.records();
+  assert.deepEqual(records.map((record) => record.launchPaneId), ["w1:p1"], "the saved record is the second start's");
+});
+
 void test("a start whose settings are final launches them as sent and reads no session", async context => {
   let reads = 0;
   const harness = await world(context, { platform: "linux",

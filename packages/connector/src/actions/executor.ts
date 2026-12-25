@@ -867,6 +867,8 @@ export class ActionExecutor {
   private readonly supportsStartLaunchProof: ActionExecutorOptions["supportsStartLaunchProof"];
   private readonly managedLaunchPanes = new Map<string, PendingAction>();
   private readonly managedLaunchNames = new Map<string, PendingAction>();
+  /** Each agent.start runner until it has ended, its undo included: a refusal replies before that. */
+  private readonly runningStarts = new Map<PendingAction, Promise<void>>();
   private readonly isAdmittedLink: ActionExecutorOptions["isAdmittedLink"];
   private readonly nodeId: string;
   private readonly agentProfileStateRoot: string | undefined;
@@ -1281,6 +1283,7 @@ export class ActionExecutor {
     this.pending.set(request.requestId, entry);
     this.armDeadline(entry);
     const running = this.run(entry);
+    if (request.action === "agent.start") this.runningStarts.set(entry, running.finally(() => this.runningStarts.delete(entry)));
     const local = this.localResumes.get(request.requestId);
     if (local !== undefined) local.settledUnwritten = running.then(() => (!entry.sent || local.startRefused === true)
       && local.identityWriteFailed !== true && local.identityRestoreFailed !== true);
@@ -1378,8 +1381,11 @@ export class ActionExecutor {
       case "agent.start.attempt":
         return await this.readStartAttempt(entry, entry.request);
       case "workspace.create":
-      case "agent.start":
+      case "agent.start": {
+        const earlier = this.earlierStarts(entry);
+        if (earlier.length > 0) await this.waitForEarlierStarts(entry, earlier);
         return await this.executeStartAttempt(entry, entry.request);
+      }
       case "pane.occupancy":
         return await this.readPaneOccupancy(entry, entry.request.payload.paneId);
       case "pane.readiness":
@@ -3276,6 +3282,28 @@ export class ActionExecutor {
     }
   }
 
+  private earlierStarts(entry: PendingAction): Promise<void>[] {
+    const start = entry.request;
+    if (start.action !== "agent.start") return [];
+    const { paneId, resumeSessionId } = start.payload;
+    // An earlier start that has not replied is still refused by the claims below; only its undo is waited for.
+    return [...this.runningStarts].flatMap(([{ request, settled }, ended]) => settled && request.action === "agent.start"
+      && (request.payload.paneId === paneId || (resumeSessionId !== undefined && request.payload.resumeSessionId === resumeSessionId))
+      ? [ended] : []);
+  }
+
+  private async waitForEarlierStarts(entry: PendingAction, earlier: readonly Promise<void>[]): Promise<void> {
+    const waited = await new Promise<boolean>((resolve) => {
+      const cancel = this.timer(() => resolve(false),
+        Math.max(0, Math.floor(entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS)));
+      const end = () => { cancel(); resolve(true); };
+      entry.abort.signal.addEventListener("abort", end, { once: true });
+      void Promise.allSettled(earlier).then(end);
+    });
+    if (!waited) throw new ActionRefusalError("busy", "An earlier launch for this pane or session has not ended");
+    this.assertRunnable(entry);
+  }
+
   private claimStartStore(claim: string): () => void {
     this.claimedStartAttempts.add(claim);
     return () => {
@@ -4903,7 +4931,7 @@ export class ActionExecutor {
         if (reading !== undefined) {
           if (reading.kind !== "file") return undefined;
           // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
-          const program = await readingPastLaunchShim(kind, reading, gateway);
+          const program = readingPastLaunchShim(kind, reading, gateway);
           const { path: executable, cwd, home, cliHome, shellPath, sqliteHome } = program;
           const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
           if (copy === undefined) return undefined;
@@ -4964,7 +4992,7 @@ export class ActionExecutor {
       await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 })
         .catch((error: unknown) => this.onDiagnostic("Codex version probe cleanup failed", error));
     }
-    reading = await readingPastLaunchShim("codex", reading, prior?.pastShim);
+    reading = readingPastLaunchShim("codex", reading, prior?.pastShim);
     if (prior !== undefined && reading?.kind === "file" && (reading.path !== prior.reading.path
       || reading.cwd !== prior.reading.cwd || reading.cliHome !== prior.reading.cliHome
       || await paneCliCopyIdentity(family, reading.path).catch(() => undefined) !== prior.copy)) {
