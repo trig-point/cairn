@@ -387,7 +387,7 @@ export type ActionExecutorOptions = Readonly<{
    * leaves every agent.start unseeded and its reply without the outcome field.
    */
   seedTrust?: (
-    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv }>,
+    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; readTrusted?: true }>,
   ) => Promise<TrustSeedOutcome>;
   /**
    * The machine's process table, for the kill report's pane.processes and process.status. Absent,
@@ -824,6 +824,7 @@ type LocalResumeAttempt = {
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
+  asks?: true;
   settledUnwritten?: Promise<boolean>;
   /** Herdr refused the typed start without effect, so nothing of it is in the pane. */
   startRefused?: true;
@@ -1196,7 +1197,7 @@ export class ActionExecutor {
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
     const argumentsRefused = reason.code === "daemon-refused"
       && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused);
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -4461,7 +4462,8 @@ export class ActionExecutor {
       trustSeeded = profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted";
       if (request.payload.kind === "claude" && trustSeeded === "not-applicable") this.refuseClaudeHomeFolder(entry);
       // A kind with no trust step (not-applicable) resumes as a fresh start would; Claude's case was refused above.
-      if (local?.duringUpgrade === true && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
+      if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
+        this.noteAsks(request.requestId);
         throw new ActionRefusalError("not-authorized", "Resume workspace trust could not be confirmed.");
       }
       if (pinned !== undefined && resume !== undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
@@ -4556,14 +4558,17 @@ export class ActionExecutor {
     // Herdr's own agent.start inherits the pane shell, so an unmarked start carries its environment there.
     if (!setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const local = this.localResumes.get(request.requestId)?.target;
-    if (local?.duringUpgrade === true && kind === "codex") await this.confirmResumeHookTrust(entry, local, args);
+    const checked = (local?.duringUpgrade === true || local?.unasked === true) && kind === "codex"
+      ? await this.confirmResumeHookTrust(entry, local, args) : undefined;
     const probe = await this.checkCodexVersion(entry, { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
-    const launchArgs = kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args;
+    // A second listing could fail and drop the switch-off the first one passed with, and Codex would ask.
+    const unaskedArgs = local?.unasked === true && checked !== undefined ? [...args, ...checked] : undefined;
+    const launchArgs = unaskedArgs ?? (kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args);
     const fallback = attempt === undefined || receipt === undefined ? undefined : {
       requestId: request.requestId, attemptId: attempt.id, generation: request.daemonGeneration,
       paneId, terminalId: attempt.terminalId, name, receipt,
     };
-    const result = await this.writeFallbackStart(entry, request, launch, { args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
+    const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
   }
@@ -4635,7 +4640,8 @@ export class ActionExecutor {
     }
   }
 
-  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[]): Promise<void> {
+  /** The flags the passing verdict needs, which never include the trust bypass. */
+  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[]): Promise<readonly string[]> {
     const check = this.identities?.codexHookTrust;
     await this.checkLocalResumePane(entry, local);
     const target = this.platform === "win32" ? undefined : await this.resolvePaneExecutable(entry, local.paneId, "codex");
@@ -4645,9 +4651,15 @@ export class ActionExecutor {
       const verdict = await check({ ...context, executable: target.executable }, args, entry.abort.signal,
         entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
       this.onDiagnostic(verdict.message);
-      if (verdict.reviewNotNeeded === true) return;
+      if (verdict.reviewNotNeeded === true) return verdict.flags;
     }
+    this.noteAsks(entry.request.requestId);
     throw new ActionRefusalError("launch-precondition-failed", "Resume hook trust could not be confirmed.");
+  }
+
+  private noteAsks(requestId: string): void {
+    const attempt = this.localResumes.get(requestId);
+    if (attempt !== undefined) attempt.asks = true;
   }
 
   private async checkFallbackHookTrust(
@@ -5669,7 +5681,8 @@ export class ActionExecutor {
     try {
       const outcome = await this.seedTrust({ kind: request.payload.kind, workingDirectory,
         ...(request.payload.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}),
-        ...(pinnedClaude === undefined ? {} : { pinnedClaudeEnvironment: pinnedClaude.environment }) });
+        ...(pinnedClaude === undefined ? {} : { pinnedClaudeEnvironment: pinnedClaude.environment }),
+        ...(this.localResumes.get(request.requestId)?.target.unasked === true ? { readTrusted: true as const } : {}) });
       if (outcome !== "seeded" && outcome !== "already-trusted") {
         this.onDiagnostic(`agent ${request.payload.name} workspace trust: ${outcome} for ${workingDirectory}`);
       }

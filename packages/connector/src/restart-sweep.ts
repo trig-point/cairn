@@ -34,6 +34,10 @@ export type RestartSweepOptions = Readonly<{
   processInfo(paneId: string): Promise<unknown>;
   /** The Claude session of each live process whose session file checks out, by process ID. */
   claudeSessions(): Promise<ReadonlyMap<number, string>>;
+  /** The sessions any live Claude on this machine is on; undefined where that cannot be read. */
+  liveClaudeSessions(): Promise<ReadonlySet<string> | undefined>;
+  /** Every process's command line; undefined where that cannot be read. */
+  commandLines(): Promise<readonly string[] | undefined>;
   /** Read on Windows only; each read starts a process. */
   processTable(): Promise<ProcessTableRead>;
   /** Throws where this conversation may only be resumed by its pinned profile's own launch. */
@@ -64,10 +68,14 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
   ["claude-never-opened", "no login route"],
   ["session-not-found", "no saved conversation"],
   ["session-live", "another session"],
+  ["codex-version-mismatch", "another Codex version"],
+  ["codex-signed-out", "no login route"],
 ]);
 
 /** The reasons for which `cairn lane resume` is not refused by the checks behind them. */
-const BY_HAND: ReadonlySet<RestartReason> = new Set(["not supported yet", "started but not seen", "no name or settings recorded"]);
+const BY_HAND: ReadonlySet<RestartReason> = new Set([
+  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you", "not started on Windows",
+]);
 
 /** What this connection of Herdr has done about one record, in the terminal it was done in. */
 type Attempt = Readonly<{ terminalId: string }> & (
@@ -440,7 +448,10 @@ export class RestartSweep {
     if (pane === undefined) return reason("no pane");
     const held = heldElsewhere(record, records, pane, lists, this.options.run);
     if (held !== undefined) return reason(held);
-    if (record.agentKind !== "claude") return reason("not supported yet");
+    const { agentKind } = record;
+    if (agentKind !== "claude" && agentKind !== "codex") return reason("not supported yet");
+    if (agentKind === "codex" && record.codexProfileDigest !== undefined) return reason("pinned profile");
+    if (agentKind === "codex" && this.options.platform === "win32") return reason("not started on Windows");
     // The record's own launch terminal means someone started it here; a refused start puts the old one back.
     if (record.attached?.tried === pane.terminalId || record.launchTerminalId === pane.terminalId) return reason("started but not seen");
     if (!await this.options.folderExists(record.attached!.cwd)) return reason("folder gone");
@@ -451,7 +462,7 @@ export class RestartSweep {
       return reason("no name or settings recorded");
     }
     if (record.launchSettings.permissionMode === "bypass" && !this.options.allowBypass) return reason("bypass not allowed");
-    try { await this.options.checkProfile(record.tuple.value); }
+    try { if (agentKind === "claude") await this.options.checkProfile(record.tuple.value); }
     catch (error) {
       this.logOnce(`restart sweep: pane ${pane.paneId}: pinned Claude profile`, error);
       return reason("pinned profile");
@@ -491,7 +502,12 @@ export class RestartSweep {
     const epoch = this.epoch;
     let next: Attempt | undefined;
     try {
-      if (!await this.markTried(cairnAgentId, terminalId)) {
+      // Read once, just before the start: it may run in a pane Herdr lists no session for, or outside Herdr.
+      const elsewhere = await this.runningElsewhere(record);
+      if (epoch !== this.epoch) return;
+      if (elsewhere !== false) {
+        next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId);
+      } else if (!await this.markTried(cairnAgentId, terminalId)) {
         this.options.log(`restart sweep: pane ${paneId}: the attempt could not be recorded`);
         next = this.pause(cairnAgentId, terminalId);
       } else {
@@ -500,7 +516,7 @@ export class RestartSweep {
           await this.markTried(cairnAgentId, undefined, terminalId);
           return;
         }
-        await this.options.resume({ type: "session.resume", kind: "claude", name: record.lastName!, paneId, terminalId,
+        await this.options.resume({ type: "session.resume", kind: record.agentKind === "codex" ? "codex" : "claude", unasked: true, name: record.lastName!, paneId, terminalId,
           cwd: record.attached!.cwd, sessionId: record.tuple.value });
         next = { terminalId, phase: "started" };
       }
@@ -510,12 +526,26 @@ export class RestartSweep {
     if (epoch === this.epoch && next !== undefined) this.attempts.set(cairnAgentId, next);
   }
 
+  /** Undefined where it cannot be told. */
+  private async runningElsewhere({ agentKind, tuple }: AgentIdentityRecord): Promise<boolean | undefined> {
+    if (agentKind === "claude") return (await this.options.liveClaudeSessions())?.has(tuple.value);
+    return (await this.options.commandLines())?.some((line) => {
+      const words = line.split(/\s+/u);
+      return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/u.test(word));
+    });
+  }
+
   private async refused(cairnAgentId: string, terminalId: string, error: unknown): Promise<Attempt> {
     // One agent's refusals are logged once per connection, however often it is tried.
     if (!this.refusedIds.has(cairnAgentId)) this.options.log("restart sweep: start not confirmed", error);
     this.refusedIds.add(cairnAgentId);
     // Anything that may have reached the pane is looked at, never started again.
     if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return { terminalId, phase: "started" };
+    if (error.asks) {
+      // Nothing was started, so a later connection may try this terminal again.
+      await this.markTried(cairnAgentId, undefined, terminalId);
+      return { terminalId, phase: "refused", reason: "waiting for you" };
+    }
     if (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code)) {
       const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";
       return { terminalId, phase: "refused", reason };
