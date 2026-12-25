@@ -1197,6 +1197,14 @@ void test("a Gemini start waits for the port only within its budget", async () =
   ready.resolve();
   await opening;
   assert.deepEqual(waited, ["no budget", "budget spent", "port opened"]);
+  // The paid model question waits the same way before it asks.
+  const later = Promise.withResolvers<void>();
+  const asking = ModelGateway.prototype.readPaidModel.call({ ...gateway, geminiReady: later.promise, waitForGeminiPort: ModelGateway.prototype.waitForGeminiPort,
+    route: { readPaidModel: () => Promise.resolve(waited.push("asked")) } } as never, "work", "gpt-5.5", 500, new AbortController().signal);
+  waited.push("before the port opened");
+  later.resolve();
+  await asking;
+  assert.deepEqual(waited.slice(-2), ["before the port opened", "asked"]);
 });
 
 function windowsSettingsFiles(paths: Scratch, privacy: WindowsPrivacy): ClaudeSettingsFiles {

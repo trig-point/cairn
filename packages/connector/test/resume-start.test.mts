@@ -374,7 +374,7 @@ async function world(t: test.TestContext, options: Readonly<{
     ports: { codex: route.codex.port, claude: route.claude.port, ...(route.gemini === undefined ? {} : { gemini: route.gemini.port }) },
     claudeCaCertPath, routeDirectory: directory, paidCodexIngressPortPath: join(directory, "paid-codex-ingress-port"),
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
-    paidConversationsPath: paidConversationsPath(directory),
+    paidConversationsPath: paidConversationsPath(directory), onDiagnostic: message => diagnostics.push(message),
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
   gateway?.geminiUpstreamBound();
@@ -3082,13 +3082,15 @@ void test("a paid model question answers served with the paid route, not-served,
   const served = await harness.question("work", "gpt-5.5");
   assert.deepEqual([served.answer, served.route?.label], ["served", "paid-work"]);
   const other = await harness.question("other", "gpt-5.5", "question-2");
+  assert.equal(other.answer, "served");
   assert.notEqual(other.route?.revision, served.route?.revision);
   assert.deepEqual(await harness.question("work", "gpt-4", "question-3"), { answer: "not-served" });
-  const rows = [["status", { status: 500, body: "{}" }], ["not JSON", { status: 200, body: "<html>" }],
-    ["no list", { status: 200, body: "{\"data\":{}}" }], ["broken off", { status: 200, body: "{\"data\":[", cut: true }]] as const;
-  for (const [name, answer] of rows) {
+  const rows = [["status", { status: 500, body: "{}" }, "status 500"], ["not JSON", { status: 200, body: "<html>" }, "not JSON"],
+    ["no list", { status: 200, body: "{\"data\":{}}" }, "no model list"], ["broken off", { status: 200, body: "{\"data\":[", cut: true }, "broken off"]] as const;
+  for (const [name, answer, cause] of rows) {
     harness.balancer.answer = answer;
     assert.deepEqual(await harness.question("work", "gpt-5.5", name), { answer: "unreadable" }, name);
+    assert.equal(harness.diagnostics.findLast(line => line.includes("paid model list")), `model gateway: the paid model list is unreadable (The balancer's model list is unreadable: ${cause})`, name);
   }
   harness.balancer.answer = undefined;
   const silent = harness.question("work", "gpt-5.5", "silent");

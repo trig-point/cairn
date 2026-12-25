@@ -4481,7 +4481,7 @@ export class ActionExecutor {
 
   /** A key or a model can go between the host's question and the start, so the start asks again. */
   private async requirePaidModel(entry: PendingAction, account: LaunchAccount, { kind, model, expectedRoute }: AgentStartActionPayload): Promise<void> {
-    if (account === null || kind !== "codex" || expectedRoute === undefined || model === undefined) return;
+    if (typeof account !== "string" || kind !== "codex" || expectedRoute === undefined || model === undefined) return;
     const { answer } = await this.paidModelReading(entry, account, model);
     if (answer === "served") return;
     throw startRefusal(answer === "not-served" ? "This paid key does not serve that model." : "The paid key's model list could not be read.");

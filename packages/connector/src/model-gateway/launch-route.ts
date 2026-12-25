@@ -748,8 +748,9 @@ async function paidModelIds(port: number, name: string, signal: AbortSignal): Pr
       const chunks: Buffer[] = [];
       response.on("error", reject).on("data", (chunk: Buffer) => chunks.push(chunk));
       response.once("end", () => {
+        // A refusal's text is the port's own and names the cause; the balancer's body never reaches it.
+        if (response.statusCode !== 200) return reject(new Error(Buffer.concat(chunks).toString("utf8")));
         try {
-          if (response.statusCode !== 200) throw new Error(`status ${String(response.statusCode)}`);
           const { data } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { data?: unknown };
           if (!Array.isArray(data)) throw new Error("no data");
           resolve((data as { id?: unknown }[]).map(model => model.id));
