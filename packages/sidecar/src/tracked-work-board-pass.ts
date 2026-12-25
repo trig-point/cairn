@@ -283,18 +283,14 @@ export class BoardPasses {
    */
   #endLeft(memory: Memory, run: Run, listed: readonly ExternalRef[] | undefined): void {
     const change: Change = { answers: [], ended: [], afterGap: [], cleared: [], counted: [] };
-    const mayBeHeld = (issue: string) => run.held.has(issue) || run.judged.has(issue);
     if (listed !== undefined) {
       for (const open of memory.open.values()) {
-        const { subject, projects } = open;
-        const isListed = projects.some((project) => isIn(listed, project));
-        const issue = refKey(subject.ref);
-        const isLeft = subject.kind === "project" ? !isListed : !mayBeHeld(issue) && (run.complete || !isListed || run.nothingLeft.has(issue));
-        if (isLeft) this.#end(open, run.finished.has(issue) ? "ticket-ended" : isListed ? "ticket-left" : "project-not-listed", change);
+        const reason = leftReason(open, run, listed);
+        if (reason !== undefined) this.#end(open, reason, change);
       }
     }
     for (const [key, { lastPass }] of this.#pending) if (lastPass < this.#number) this.#pending.delete(key);
-    for (const issue of run.nothingLeft) if (!mayBeHeld(issue)) this.#clear(ticketOf(issue), endsWithTicket, memory, run, change);
+    for (const issue of run.nothingLeft) if (!mayBeHeld(issue, run)) this.#clear(ticketOf(issue), endsWithTicket, memory, run, change);
     if (!run.saved || change.ended.length + change.cleared.length > 0) this.#save(change, null, this.#now(), memory, run);
   }
 
@@ -312,6 +308,18 @@ export class BoardPasses {
   #report(what: string): void {
     this.#options.diagnostics?.(`Tracked work: the board's next steps: ${what}.`);
   }
+}
+
+const mayBeHeld = (issue: string, { held, judged }: Run): boolean => held.has(issue) || judged.has(issue);
+
+/** Undefined while a listed project has the subject or may still have it. */
+function leftReason({ subject, projects }: Open, run: Run, listed: readonly ExternalRef[]): BoardEnd["reason"] | undefined {
+  const isListed = projects.some((project) => isIn(listed, project));
+  const issue = refKey(subject.ref);
+  const isLeft = subject.kind === "project" ? !isListed : !mayBeHeld(issue, run) && (run.complete || !isListed || run.nothingLeft.has(issue));
+  if (!isLeft) return undefined;
+  if (run.finished.has(issue)) return "ticket-ended";
+  return isListed ? "ticket-left" : "project-not-listed";
 }
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
