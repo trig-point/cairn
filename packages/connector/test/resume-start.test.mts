@@ -2664,7 +2664,7 @@ void test("the restart sweep's resume and an upgrade restore keep the paid key o
 
 void test("a paid record that cannot be read refuses the resume instead of billing the subscriptions", async (context) => {
   for (const [name, damage] of [["no key name", (folder: string) => writeFile(join(folder, SESSION), "Not A Name")],
-    ["unreadable folder", async (folder: string) => { await rm(folder, { recursive: true }); await writeFile(folder, ""); }]] as const) {
+    ["unreadable record", async (folder: string) => { await rm(join(folder, SESSION)); await mkdir(join(folder, SESSION)); }]] as const) {
     const harness = await paidWorld(context);
     await damage(paidConversationsPath(harness.directory));
     harness.receive(resumePayload("claude"));
