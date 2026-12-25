@@ -2534,7 +2534,7 @@ for (const [name, shell, code, asks] of [
 });
 
 for (const [name, failed] of [
-  ["answers with a server error", () => Promise.reject(new CodexAppServerError("request", "refused"))],
+  ["answers with a server error", () => Promise.reject(new CodexAppServerError("rpc-error", "refused"))],
   ["answers with something that is no listing", () => Promise.resolve({ data: 1 })],
 ] as const) void test(`a hook listing that ${name} is no question for a person, and the next resume starts the agent`, posixLane, async context => {
   let listings = 0;

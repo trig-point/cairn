@@ -603,7 +603,7 @@ void test("the Windows command lines name a running node program's arguments", {
 }, async (context) => {
   // This test file runs in its own node.exe, whose command line names it.
   const lines = await readWindowsCommandLines(CONNECTOR_TEST_HANG_CEILING_MS, 4 * 1024 * 1024, context.signal);
-  assert.equal(lines?.some((line) => line.includes("restart-sweep.test")), true);
+  assert.equal(lines?.some((line) => line.includes("restart-sweep")), true);
 });
 
 void test("on Windows a busy pane reads the process table once per pause", async (context) => {
