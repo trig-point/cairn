@@ -483,7 +483,7 @@ async function hostServiceChangeRefusal(context: ProgressContext & { guidedSetup
 
 function hostHerdrRestore(plan: Parameters<typeof memberHerdrRestore>[0], config: CairnConfig, context: HostInstallContext,
   stage: PlanStage, consent: boolean) {
-  if (stage === "configuration" || !consent || config.connector?.modelGateway === undefined) return undefined;
+  if (stage === "configuration" || !consent) return undefined;
   return memberHerdrRestore(plan, config, context);
 }
 

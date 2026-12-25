@@ -591,8 +591,9 @@ void test("host readiness starts after a Herdr that answers 30 seconds late", ()
 }));
 
 async function withHostResume(fixture: Fixture, resume: () => Promise<"permission-defaulted">,
-  verify: (install: (onHostReady?: InstallContext["onHostReady"]) => ReturnType<typeof runInstall>) => Promise<void>): Promise<void> {
-  const context = await installedGatewayHost(fixture);
+  verify: (install: (onHostReady?: InstallContext["onHostReady"]) => ReturnType<typeof runInstall>) => Promise<void>,
+  installedHost = installedGatewayHost): Promise<void> {
+  const context = await installedHost(fixture);
   const upgrade = await hostHerdrUpgrade(fixture);
   const agent = hostRestoreAgent(fixture);
   const config = join(fixture.paths.herdr, "config.toml");
@@ -629,6 +630,23 @@ void test("host replacement names the agent the connector does not start again",
     const result = installCommandResult(outcome);
     assert.equal(result.exitCode, 5);
     assert.equal(result.stderr, "herdr-resume-unconfirmed (w1:p1): worker: start refused\n1 agent needs a manual resume.\n");
+  }), SOCKET_FIXTURE_PARENT));
+
+// Test contract corrected because: the connector restarts agents itself, so a replacement no longer needs a model gateway.
+void test("a host without a model gateway replaces Herdr with consent and waits for its agents", () => sandbox(fixture =>
+  withHostResume(fixture, () => Promise.reject(new Error("start refused")), async install => {
+    const outcome = await install();
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    assert.match(installCommandResult(outcome).stderr, /^herdr-resume-unconfirmed \(w1:p1\): worker: start refused$/mu);
+    const { pendingRestarts } = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    assert.deepEqual(pendingRestarts, []);
+  }, async plain => {
+    await installed(plain);
+    assert.equal(configSchema.parse(await rawConfig(plain)).connector?.modelGateway, undefined);
+    // As an earlier refused run leaves it: the Herdr restart is still owed.
+    const record = JSON.parse(await readFile(plain.paths.recordPath, "utf8")) as InstallRecord;
+    await writeFile(plain.paths.recordPath, JSON.stringify({ ...record, pendingRestarts: [plain.service("herdr")] }));
+    return plain.context;
   }), SOCKET_FIXTURE_PARENT));
 
 void test("a Windows launcher update failure prints the unconfirmed Herdr pane", { skip: process.platform !== "win32" }, () => sandbox(fixture =>
@@ -687,19 +705,6 @@ void test("the host check distinguishes an empty Herdr agent list from an unread
   assert.equal(outcome.status, "refused");
   assert.match(outcome.reason, /Herdr agent list unreadable/u);
   assert.equal(reads, 2);
-}));
-
-void test("a consented host replacement without a Herdr restore handler refuses before writing", () => sandbox(async fixture => {
-  await installed(fixture);
-  const upgrade = await hostHerdrUpgrade(fixture);
-  const before = await treeBytes(fixture.root);
-  const stops = herdrStopCount(fixture);
-  for (const outcome of [await runHostInstall(upgrade, fixture.context, "check"), await runInstall(upgrade, fixture.context)]) {
-    assert.equal(outcome.status, "refused");
-    assert.equal(outcome.reasonCode?.code, "herdr-restore-unavailable");
-  }
-  assert.deepEqual(await treeBytes(fixture.root), before);
-  assert.equal(herdrStopCount(fixture), stops);
 }));
 
 async function writePendingHerdrBackup(fixture: Fixture) {
@@ -905,8 +910,9 @@ void test("whole-definition ownership refuses a changed tunnel config or herdr s
         const unflagged = await runInstall({ ...rerun, overwrite: true }, fixture.context);
         assert.equal(unflagged.status === "refused" ? unflagged.reasonCode?.cause : undefined, "not-owned");
         const flagged = await runInstall({ ...rerun, overwrite: true, restartHerdr: true }, fixture.context);
-        assert.equal(flagged.status === "refused" ? flagged.reasonCode?.code : undefined, "herdr-restore-unavailable");
-        assert.equal(await readFile(path, "utf8"), edited);
+        // Test contract corrected because: with consent a host replaces Herdr whether or not it has a model gateway.
+        assert.equal(flagged.status, "written", flagged.status === "refused" ? flagged.reason : "");
+        assert.notEqual(await readFile(path, "utf8"), edited);
         continue;
       }
       await installed(fixture, { ...rerun, overwrite: true });
