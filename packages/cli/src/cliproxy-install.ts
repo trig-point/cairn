@@ -1,7 +1,9 @@
+import { applyGoogleModelNames, readGoogleAccounts } from "@cairn/host-service/cliproxy-google";
+import { PROVIDER_KEYS_REASON_TEXT } from "@cairn/contract";
 import { randomBytes } from "node:crypto";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { writeInitialCliproxyConfig } from "./cliproxy-config.ts";
-import { createCliproxyGeminiPool, GEMINI_POOL_CHANGED, GeminiWriteUnanswered, validateCliproxyGeminiEntries, type GeminiPoolChange } from "@cairn/host-service/cliproxy-gemini-pool";
+import { createCliproxyGeminiPool, GEMINI_ACCOUNT_PRESENT, GEMINI_POOL_CHANGED, GeminiWriteUnanswered, validateCliproxyGeminiEntries, type GeminiPoolChange } from "@cairn/host-service/cliproxy-gemini-pool";
 import { readCliproxyGeminiUsage } from "./cliproxy-usage.ts";
 import { CONFIG_PROBLEM, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
 import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
@@ -57,14 +59,20 @@ export async function openInstalledGeminiPool(adapter: ModelGatewayDockerAdapter
 /** The pool with the usage read, which only the CLI shows. */
 export function createCliGeminiPool(manage: CliproxyManagement) {
   const pool = createCliproxyGeminiPool(manage);
-  return { ...pool, usage: (signal?: AbortSignal) => readCliproxyGeminiUsage(manage, pool.list, signal) };
+  return {
+    ...pool,
+    usage: (signal?: AbortSignal) => readCliproxyGeminiUsage(manage, pool.list, signal),
+    applyModelNames: (signal?: AbortSignal) => applyGoogleModelNames(manage, signal),
+    holdsAccount: async (signal?: AbortSignal) => (await readGoogleAccounts(manage, signal)).length > 0,
+  };
 }
 
-const SAFE_DIAGNOSTIC = /^(?:Invalid CLIProxyAPI management (?:credential|ETag|body|response)|Invalid Gemini (?:API key|key fingerprint|key pool response)|Gemini API key is already in the pool|Gemini key pool response has no ETag|Duplicate key in Gemini key pool|Gemini key pool entry differs from the managed configuration|CLIProxyAPI install record or container identity is unavailable|CLIProxyAPI container identity could not be verified|CLIProxyAPI management requires Docker stdin|CLIProxyAPI management response exceeded its size limit|CLIProxyAPI initial config could not be written|CLIProxyAPI management helper image is unavailable|CLIProxyAPI did not confirm the Gemini key pool update|CLIProxyAPI refused the Gemini key pool (?:read|update) \(HTTP [2-5][0-9]{2}\))\.$/u;
+const SAFE_DIAGNOSTIC = /^(?:Invalid CLIProxyAPI management (?:credential|ETag|body|response)|Invalid Gemini (?:API key|key fingerprint|key pool response)|Gemini API key is already in the pool|Invalid Google account list response|Invalid CLIProxyAPI OAuth config response|CLIProxyAPI did not confirm the Google model names|CLIProxyAPI refused the account list read \(HTTP [2-5][0-9]{2}\)|CLIProxyAPI refused the Google model names \(HTTP [2-5][0-9]{2}\)|Gemini key pool response has no ETag|Duplicate key in Gemini key pool|Gemini key pool entry differs from the managed configuration|CLIProxyAPI install record or container identity is unavailable|CLIProxyAPI container identity could not be verified|CLIProxyAPI management requires Docker stdin|CLIProxyAPI management response exceeded its size limit|CLIProxyAPI initial config could not be written|CLIProxyAPI management helper image is unavailable|CLIProxyAPI did not confirm the Gemini key pool update|CLIProxyAPI refused the Gemini key pool (?:read|update) \(HTTP [2-5][0-9]{2}\))\.$/u;
 
 export function cliproxyDiagnostic(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : "";
   return [CLIPROXY_DEBUG_REFUSAL, SECRET_PROBLEM, CONFIG_PROBLEM, CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, STOPPED, GEMINI_POOL_CHANGED].includes(message)
+    || message === GEMINI_ACCOUNT_PRESENT || message === PROVIDER_KEYS_REASON_TEXT["not-google-key"]
     || SAFE_DIAGNOSTIC.test(message) ? message : fallback;
 }
 
@@ -80,6 +88,7 @@ export async function refreshGeminiModels(pool: GeminiPool, signal?: AbortSignal
     if (!(error instanceof Error) || ![GEMINI_POOL_CHANGED, CLIPROXY_HELPER_FAILURE].includes(error.message)) throw error;
     await pool.refreshModels(signal);
   }
+  await pool.applyModelNames(signal);
 }
 
 export async function addGeminiLoginKey(pool: GeminiPool, key: string): Promise<string> {

@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ProviderAccountsResult } from "@cairn/contract";
+import { machineSecretHash } from "@cairn/contract/fleet-revocation";
+import type { CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import { createGoogleAccounts, refusingSignIn } from "../src/uplink/google-accounts.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+
+// Put together from parts, so that the secret scan has nothing to match.
+const CODE = ["made", "up", "code", "Zq9vKxWm4tRcJd2w"].join("-");
+const ADDRESS = ["made-up", "example.invalid"].join("@");
+const FILE = `antigravity-${ADDRESS}.json`;
+
+type Entry = Record<string, unknown>;
+const google = (extra: Entry = {}): Entry => ({ provider: "antigravity", name: FILE, status: "active", email: ADDRESS, path: "/data/auth/made-up", updated_at: "1", ...extra });
+const geminiKey: Entry = { provider: "gemini", name: "made-up-raw-key", status: "active" };
+const reasonOf = (result: ProviderAccountsResult) => result.status === "unavailable" ? result.reason : result.status;
+const signal = () => AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS);
+
+/** A balancer in memory: what it lists, how it answers a paste and what each status read says. */
+function balancer(held: Entry[] = [geminiKey]) {
+  const world = {
+    files: held, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
+    cancel: 200, now: 0, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
+  };
+  let links = 0;
+  const manage: CliproxyManagement = async (request) => {
+    const path = request.path.split("?")[0]!;
+    world.calls.push(`${request.method} ${path}`);
+    const ok = (body: unknown, status = 200) => ({ status, body: JSON.stringify(body) });
+    if (path === "/credentials" && request.method === "GET") return ok({ files: world.files });
+    if (path === "/config/api-keys/gemini") {
+      const entries = world.keys.map((key) => ({ name: `cairn-${machineSecretHash(key)}`, priority: 0, "proxy-url": "direct", "request-retry": 0, models: [{ name: "gemini-helium" }], keys: [{ "api-key": key }] }));
+      return { status: 200, etag: `"${"a".repeat(64)}"`, body: JSON.stringify(entries) };
+    }
+    if (path === "/credentials") { world.files = world.files.filter((file) => file.name !== new URLSearchParams(request.path.split("?")[1]).get("name")); return ok({ status: "ok" }); }
+    if (path === "/oauth/auth-url") {
+      links += 1;
+      world.state = `made-up-state-${links}`;
+      const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+      url.search = new URLSearchParams({ redirect_uri: "http://localhost:51121/oauth-callback", scope: "https://www.googleapis.com/auth/cloud-platform", state: world.state }).toString();
+      return ok({ status: "ok", url: url.href, state: world.state });
+    }
+    if (path === "/oauth/session") return ok({}, world.cancel);
+    if (path === "/oauth/status") return ok(world.statuses.length > 1 ? world.statuses.shift() : world.statuses[0]);
+    assert.ok(request.method === "POST");
+    world.sent.push(request.body);
+    if (world.callback === "lost") throw new Error("lost");
+    if (world.callback === 200 && world.statuses[0]!.status !== "error") world.files = [...world.files.filter((file) => file.name !== world.saves.name), world.saves];
+    return ok({}, world.callback);
+  };
+  const port = createGoogleAccounts({ open: () => Promise.resolve(manage), onDiagnostic: (message) => world.logged.push(message),
+    clock: () => world.now, pause: () => { world.now += 5_000; return Promise.resolve(); } });
+  const rows = async () => {
+    const result = await port.list(signal());
+    assert.ok(result.status === "available");
+    return result.accounts;
+  };
+  const start = async () => {
+    const link = await port.signIn({ balancer: "gemini", op: "add" }, signal());
+    assert.ok(link.status === "link", JSON.stringify(link));
+    return link;
+  };
+  const pasted = (fields: Record<string, string> = { code: CODE }, state = world.state) =>
+    `http://localhost:51121/oauth-callback?${new URLSearchParams({ state, ...fields }).toString()}`;
+  const paste = (attemptId: string, code = pasted()) => port.signIn({ balancer: "gemini", op: "sign-in-code", attemptId, code }, signal());
+  return { world, port, rows, start, pasted, paste };
+}
+
+void test("a Google account is signed in by a pasted address, listed alone under a fixed label, and removed", async () => {
+  const rig = balancer();
+  assert.deepEqual(await rig.rows(), []);
+  const link = await rig.start();
+  const done = await rig.paste(link.attemptId);
+  const listed = await rig.rows();
+  assert.deepEqual(done, { status: "done", handle: listed[0]!.handle });
+  assert.deepEqual(listed.map((row) => [row.displayLabel, row.accountState]), [["Google account", "active"]]);
+  assert.deepEqual(rig.world.sent, [{ provider: "antigravity", state: rig.world.state, code: CODE }]);
+  const out = JSON.stringify([link, done, listed, rig.world.logged]);
+  assert.equal([CODE, ADDRESS, "/data/auth", "made-up-raw-key"].some((secret) => out.includes(secret)), false);
+  assert.deepEqual(await rig.port.write({ balancer: "gemini", op: "remove", handle: listed[0]!.handle }, signal()), { status: "done" });
+  assert.deepEqual(await rig.rows(), []);
+  assert.equal(rig.world.logged.some((line) => line.includes("list ended")), false, "a list that works is not logged");
+});
+
+void test("each Google account state reads as its row state", async () => {
+  const states: [Entry, string][] = [
+    [{}, "active"], [{ quota_blocked: true, status: "error" }, "active"], [{ requires_sign_in: true, status: "error" }, "sign-in-required"],
+    [{ tos_appeal_url: "made-up", disabled: true }, "refused"], [{ status: "error", status_message: "403 TOS_VIOLATION" }, "refused"],
+    [{ disabled: true }, "off"], [{ status: "error" }, "unknown"],
+  ];
+  for (const [fields, state] of states) assert.equal((await balancer([google(fields)]).rows())[0]!.accountState, state, JSON.stringify(fields));
+});
+
+void test("a pasted address that is not this sign-in's callback is refused and nothing is sent", async () => {
+  const rig = balancer();
+  const { attemptId } = await rig.start();
+  const good = rig.pasted();
+  for (const code of [
+    "not an address", good.replace("localhost", "127.0.0.1"), good.replace("51121", "51122"), good.replace("oauth-callback", "callback"),
+    good.replace("http:", "https:"), `${good}#x`, `${good}&state=${rig.world.state}`, rig.pasted({ code: CODE }, "another-state"),
+    rig.pasted({ code: CODE, error: "access_denied" }), rig.pasted({ code: "" }), rig.pasted({}), `${good}&code=second`,
+  ]) assert.equal(reasonOf(await rig.paste(attemptId, code)), "paste-refused", code.replaceAll(CODE, ""));
+  assert.deepEqual(rig.world.sent, []);
+  assert.equal(reasonOf(await rig.paste(attemptId, `${good}&scope=a&authuser=0`)), "done");
+});
+
+void test("what the balancer answers to a paste decides what the page is told, and a code is never sent twice", async () => {
+  for (const [callback, waited, told] of [
+    [404, 0, "sign-in-expired"], [409, 0, "unconfirmed"], [409, 300_000, "sign-in-expired"], [400, 0, "paste-refused"], [500, 0, "unconfirmed"],
+    ["lost", 0, "unconfirmed"],
+  ] as const) {
+    const rig = balancer();
+    const { attemptId } = await rig.start();
+    rig.world.callback = callback;
+    rig.world.now += waited;
+    assert.equal(reasonOf(await rig.paste(attemptId)), told, String(callback));
+    assert.equal(reasonOf(await rig.paste(attemptId)), "unconfirmed");
+    assert.equal(rig.world.sent.length, 1);
+  }
+  assert.equal(reasonOf(await balancer().paste("x".repeat(22))), "sign-in-expired", "a restart before the paste forgot the link");
+});
+
+void test("a sign-in is done only when the balancer ends it well and the account is new or changed", async () => {
+  for (const [statuses, saves, told] of [
+    [[{ status: "wait" }, { status: "ok" }], google(), "done"],
+    [[{ status: "error", error: "Authentication failed" }], google(), "sign-in-denied"],
+    [[{ status: "error", error: "Failed to exchange token" }], google(), "sign-in-failed"],
+    [[{ status: "error", error: "OAuth flow timed out" }], google(), "sign-in-expired"],
+    [[{ status: "error", error: "Authenticated account does not match target credential" }], google(), "wrong-account"],
+    [[{ status: "wait" }], google(), "unconfirmed"],
+    [[{ status: "ok" }], google({ disabled: true }), "unconfirmed"],
+  ] as const) {
+    const rig = balancer();
+    const { attemptId } = await rig.start();
+    Object.assign(rig.world, { statuses: [...statuses], saves });
+    assert.equal(reasonOf(await rig.paste(attemptId)), told, JSON.stringify(statuses));
+  }
+  const unchanged = balancer([google()]);
+  const { attemptId } = await unchanged.start();
+  assert.equal(reasonOf(await unchanged.paste(attemptId)), "unconfirmed", "ok with the list as it was is no proof");
+});
+
+void test("no sign-in starts or takes its paste while a Gemini key is in the pool", async () => {
+  const held = balancer();
+  held.world.keys = [["made", "up", "google", "value", "0123"].join("-")];
+  assert.equal(reasonOf(await held.port.signIn({ balancer: "gemini", op: "add" }, signal())), "key-present");
+  assert.equal(held.world.calls.includes("GET /oauth/auth-url"), false);
+  const added = balancer();
+  const { attemptId } = await added.start();
+  added.world.keys = [["made", "up", "google", "value", "0123"].join("-")];
+  assert.equal(reasonOf(await added.paste(attemptId)), "key-present");
+  assert.deepEqual(added.world.sent, []);
+});
+
+void test("a new start cancels the old link even when the cancel fails, and a running step answers busy", async () => {
+  const rig = balancer();
+  const first = await rig.start();
+  rig.world.cancel = 500;
+  const second = await rig.start();
+  assert.ok(rig.world.calls.includes("DELETE /oauth/session"));
+  assert.equal(reasonOf(await rig.paste(first.attemptId)), "sign-in-expired");
+  const running = rig.paste(second.attemptId);
+  assert.equal(reasonOf(await rig.paste(second.attemptId)), "busy");
+  assert.equal(reasonOf(await running), "done");
+});
+
+void test("a link that cannot keep a code private takes no sign-in", async () => {
+  const rig = balancer();
+  assert.equal(reasonOf(await refusingSignIn(rig.port).signIn({ balancer: "gemini", op: "add" }, signal())), "unsafe-link");
+  assert.deepEqual(rig.world.calls, []);
+});

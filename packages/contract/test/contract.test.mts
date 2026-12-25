@@ -25,6 +25,7 @@ import {
 } from "../src/index.ts";
 import { claudeSignInUrl, providerAccountsRequestSchema } from "../src/provider-accounts.ts";
 import { otherProvidersKey } from "../src/provider-keys.ts";
+import { googleSignInUrl } from "../src/provider-accounts.ts";
 import { LANE_TICKET_PATTERN } from "../src/fleet/lane-ticket.ts";
 
 function captureParseError(parseMessage: () => unknown): ZodError {
@@ -1049,4 +1050,12 @@ void test("each key field refuses the other provider's key", () => {
   ] as const) {
     assert.deepEqual([otherProvidersKey("claude", key), otherProvidersKey("gemini", key)], [claude, gemini], shape);
   }
+});
+
+void test("the Google sign-in link is Google's own address with its own redirect", () => {
+  const fields = { redirect_uri: "http://localhost:51121/oauth-callback", scope: "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/aicode", state: "made-up" };
+  const link = (change: Record<string, string> = {}, base = "https://accounts.google.com/o/oauth2/v2/auth") => `${base}?${new URLSearchParams({ ...fields, ...change }).toString()}`;
+  assert.equal(googleSignInUrl.safeParse(link()).success, true);
+  for (const refused of [link({}, "https://accounts.google.example/o/oauth2/v2/auth"), link({ redirect_uri: "http://localhost:51122/oauth-callback" }),
+    link({ extra: "1" }), link({ state: "a/b" }), `${link()}&state=again`]) assert.equal(googleSignInUrl.safeParse(refused).success, false, refused);
 });

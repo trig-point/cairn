@@ -8,6 +8,8 @@ Paste the key into Google API key and press Add key. The page reads "Added" once
 
 - The list shows each key as a fingerprint, the same one `cairn model-gateway usage gemini` prints. It never shows the key.
 - "Already added" means the gateway holds this key.
+- "Remove the Google account first" means a Google account is signed in on the gateway. A key and an account are never held together.
+- An account does not serve `gemini-3.1-flash-lite-preview`.
 - "Not confirmed" means the list did not show the key yet. Check it before you paste again.
 - "Not added, try again" means the gateway was being changed.
 - "Turn off NODE_DEBUG to add keys" means Node's debug output is on, on the host.

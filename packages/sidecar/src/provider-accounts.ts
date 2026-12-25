@@ -4,6 +4,7 @@ import {
   type ProviderAccountsRequest, type ProviderAccountsResult, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
 import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
+import { transportDebugEnabled } from "@cairn/host-service";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import type { AccessAssertionVerifier } from "./access/index.ts";
@@ -18,15 +19,18 @@ export type ProviderAccountsDispatch = (request: ProviderAccountsRequest, live: 
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
 
 /** Sends a request to the gateway machine's connector; undefined when the operator's session ended before the send. */
-export function createProviderAccountsDispatch({ relay, usage, authority, uplink, onAccountsAdded }: Readonly<{
+export function createProviderAccountsDispatch({ relay, usage, authority, uplink, onAccountsAdded, debugEnabled = transportDebugEnabled }: Readonly<{
   relay: CairnConfig["modelRelay"];
   usage: NonNullable<CairnConfig["sidecar"]["providerUsage"]>["codex"];
   authority: () => MachineAuthorityRegistry;
   uplink: () => Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[] }> | undefined;
   onAccountsAdded: (balancer: ProviderAccountsRequest["balancer"]) => void;
+  debugEnabled?: () => boolean;
 }>): ProviderAccountsDispatch {
   return async (request, live) => {
     if (relay === undefined || !relay.balancers.includes(request.balancer)) return unavailable("not-configured");
+    // With transport debug on, Node prints what this host sends and receives, and a Google paste holds the code.
+    if (request.balancer === "gemini" && request.op !== "list" && request.op !== "remove" && debugEnabled()) return unavailable("unsafe-link");
     const { gatewayNodeId } = relay;
     // Only codex-lb's login is read beside its usage, so only its usage machine is held to the gateway.
     if (request.balancer === "codex" && usage?.mode === "explicit" && usage.nodeId !== gatewayNodeId) return unavailable("wrong-machine");

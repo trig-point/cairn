@@ -1950,7 +1950,8 @@ async function composeStartedSidecar(
           usage: config.sidecar.providerUsage?.codex,
           authority: () => machineAuthority,
           uplink: () => uplink,
-          onAccountsAdded: (balancer) => providerUsage.discard(balancer),
+          // The Gemini balancer has no usage reading to drop.
+          onAccountsAdded: (balancer) => { if (balancer !== "gemini") providerUsage.discard(balancer); },
         }),
         onDiagnostic: diagnostics,
       },
