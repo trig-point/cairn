@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { type ConnectorHelloAckFrame } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, type LaunchRoutes } from "@cairn/contract/fleet";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import type { LaunchRouteOutcome } from "../src/actions/launch-flags.ts";
@@ -373,4 +374,31 @@ void test("a client's gateway attribution guards Codex too, including changed ac
   assert.deepEqual(await launch("codex"), accepted);
   follower.acknowledged(gatewayFleet("gateway-b"));
   assert.equal((await launch("codex")).accepted, false);
+}));
+
+void test("the reported Gemini route is what a new start does under the saved mode", () => scratch(async directory => {
+  const route = { ...clientRoute(join(directory, "ca.pem")), gemini: { port: 18317 } };
+  writeGatewayCaFile(join(directory, "ca.pem"), { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+  await writeRecord(fleetModeRecordPath(directory), gatewayFleet("gateway-a"));
+  const table = { claude: { route: "none" }, gemini: { route: "configured", label: "gemini key" } } as const;
+  const gateway = { route: "configured", label: "Gemini gateway" } as const;
+  const reported = (mode: "cli" | "api" | "unreadable" | undefined, member: Route | undefined, platform: NodeJS.Platform = "linux") => {
+    const follower = follow(directory, member, { now: () => CA_A_EXPIRED - 2_000 });
+    follower.acknowledged({ ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] }, mode);
+    return follower.launchRoutes(table, () => gateway, platform);
+  };
+  // The wire takes a code; a sentence there drops the whole entry.
+  const unusable = (reason: string) => {
+    const gemini = { route: "unusable", reason } as const;
+    const frame = parseConnectorFrame(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+      forkCommit: "8504e5cf", daemonProtocolVersion: 20, geminiKind: true, launchRoutes: { gemini } }));
+    assert.deepEqual((frame as { launchRoutes?: LaunchRoutes }).launchRoutes?.gemini, gemini, reason);
+    return { ...table, gemini };
+  };
+  assert.deepEqual(reported(undefined, route), table);
+  assert.deepEqual(reported("cli", route), { ...table, gemini: { route: "none" } });
+  assert.deepEqual(reported("api", route), { ...table, gemini: gateway });
+  assert.deepEqual(reported("api", undefined), unusable("route-missing"));
+  assert.deepEqual(reported("api", route, "win32"), unusable("gemini-marked-platform-unsupported"));
+  assert.deepEqual(reported("unreadable", route), unusable("mode-unreadable"));
 }));

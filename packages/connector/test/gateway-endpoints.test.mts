@@ -29,6 +29,7 @@ function gateway(entries: Entry[]) {
       const body = request.path === "/config/routing/force-model-prefix" ? config.forced : { "openai-compatibility": config.openai };
       return { status: 200, etag: etag(), body: JSON.stringify(body) };
     }
+    if (request.method !== "PUT") throw new Error("unexpected method");
     faults.beforeWrite?.();
     puts.push(request.path);
     if (request.ifMatch !== etag()) return { status: 412, body: "" };
@@ -186,6 +187,7 @@ function keyPool() {
       return resolve({ status: 200, etag: etag(), body: "false" });
     }
     if (request.method === "GET") return resolve({ status: 200, etag: etag(), body: JSON.stringify(entries) });
+    if (request.method !== "PUT") throw new Error("unexpected method");
     puts.push(request.body);
     if (faults.put !== undefined) return resolve({ status: faults.put, body: `refused ${JSON.stringify(request.body)}` });
     if (faults.lose !== "dropped") { entries = structuredClone(request.body) as unknown[]; version += 1; }

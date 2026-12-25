@@ -59,9 +59,15 @@
     "./windows-job-tool": {
       "types": "./dist/windows-job-tool.d.ts",
       "import": "./dist/windows-job-tool.js"
+    },
+    "./cliproxy-google": {
+      "types": "./dist/cliproxy-google.d.ts",
+      "import": "./dist/cliproxy-google.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc --project tsconfig.build.json && node scripts/windows-atomic-assets.mts copy",
     "assets:verify": "node scripts/windows-atomic-assets.mts verify",

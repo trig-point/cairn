@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { inspectNativeFile, securePrivateDirectory } from "@cairn/host-service";
+import { inspectNativeFile, securePrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
+import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
 import { writeGatewayCaFile } from "../src/gateway-ca.ts";
+import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import { readWindowsProcessStartedAtMs, readWindowsProcessTable } from "../src/windows-process-end.ts";
 import { writeClientKey } from "../src/model-gateway/key-file.ts";
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -96,4 +99,38 @@ void test("on POSIX, the certificate step creates the key folder owner-only and 
   await saveCertificate(folder);
   assert.equal(statSync(folder).mode & 0o777, 0o700);
   assert.equal(await writeClientKey(join(folder, "client-key"), KEY), true);
+});
+
+void test("on Windows, the Gemini proof reads a real child process and the parent of a real shell", windowsOnly, async (context) => {
+  const folder = join(await fixture(context), "gemini-start");
+  const privacy = powershellPrivacy();
+  assert.equal(await privacy.makePrivateDirectory(folder), true);
+  // The session's own PowerShell worker is the harmless child: it is started by the first read and lives until the last.
+  const clockBeforeStartMs = Date.now();
+  await withSharedPowerShell(async () => {
+    const readTable = async () => {
+      // A fraction, as a deadline's remaining time is.
+      const table = await readWindowsProcessTable(CONNECTOR_TEST_HANG_CEILING_MS - 0.5, 8_388_608, new AbortController().signal);
+      assert.ok(table.kind === "ok");
+      return table.rows;
+    };
+    const rows = await readTable();
+    const clockAfterStartMs = Date.now();
+    const child = rows.find((row) => row.kind === "valid" && row.parentPid === process.pid && row.startedAtMs >= clockBeforeStartMs);
+    const pid = child?.pid;
+    assert.ok(pid !== undefined);
+    const startedAtMs = await readWindowsProcessStartedAtMs(pid, CONNECTOR_TEST_HANG_CEILING_MS - 0.5);
+    assert.ok(startedAtMs !== undefined);
+    const record = join(folder, "start.json");
+    const argvDigest = "a".repeat(64);
+    writeFileSync(record, JSON.stringify({ processId: pid, argvDigest, clockBeforeStartMs, clockAfterStartMs }));
+    const marker = { link: process.execPath, script: "", argvDigest, record, childEnv: geminiChildEnvironment("http://127.0.0.1:18470") };
+    const proven = await isMarkedGeminiAgent(marker, { pid, startedAtMs }, { platform: "win32", windowsPrivacy: privacy,
+      readEnvironment: () => assert.fail("Windows never reads a process environment"),
+      onDiagnostic: (message) => context.diagnostic(message) });
+    const herdr = windowsHerdrIdentity(rows, pid);
+    context.diagnostic(`child=${pid} startedAt=${startedAtMs} window=${clockBeforeStartMs}..${clockAfterStartMs} proven=${proven} parent=${herdr}`);
+    assert.equal(proven, true);
+    assert.ok(herdr?.startsWith(`windows:${process.pid}:`));
+  });
 });

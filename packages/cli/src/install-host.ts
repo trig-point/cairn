@@ -61,9 +61,9 @@ import { earlierGatewayPinLines, installModelGateway } from "./model-gateway-ins
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
-import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, herdrResumeLines, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume } from "./install-herdr-lanes.ts";
+import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, herdrResumeLines, missingHerdrRestoreHandler, startsHerdr, requireHerdrConsent, serviceRestartProgress, withHerdrResume } from "./install-herdr-lanes.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
-import { settleRestartPair } from "./herdr-restart-switch.ts";
+import { connectorWatch, putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
 
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { installStep, installWait, timeInstallOperation, type ProgressContext } from "./install-progress.ts";
@@ -517,6 +517,7 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const linkRefusal = await linked.reconcile(true);
   if (linkRefusal !== undefined) return { refusal: { status: "refused" as const, reason: linkRefusal } };
   const currentTunnel = await checkSavedTunnel(paths, configPlan.tunnelText, record.tunnelDigest, request.overwrite, problems, context);
+  await setRestartResume(configPlan.config, paths, programs.herdr, context.print);
   const { plannedConfig, passphrase, minting } = planSidecarPassphrase(configPlan.config);
   const text = serializeConfig(plannedConfig, paths.configPath);
   const config = configSchema.parse(plannedConfig);
@@ -563,6 +564,8 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
   await recordHostFolders(site, [...folders, ...publisherFolders]);
   record.receiptPath = receiptLocation(site);
   let step = "secret material publication";
+  let configWritten = false;
+  let connectorRun: ReturnType<typeof connectorWatch> | undefined;
   const backupPath = `${paths.configPath}.pre-upgrade`;
   try {
     await sweepPosixHostStages(paths, backupPath, context.platform);
@@ -574,6 +577,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       markApplicationPending(record, plans);
       linked.intend(stage);
     };
+    configWritten = true;
     const backup = await saveHostConfigs(paths, text, configPlan, context, backupPath, () => {
       saveRestartMarks();
       return writeInstallRecord(paths.recordPath, record, context.writeOperations);
@@ -592,9 +596,15 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     await mkdir(paths.home, { recursive: true, mode: 0o700 });
     await mkdir(paths.logDirectory, { recursive: true, mode: 0o700 });
     step = "service registration";
+    const held = plans.some(startsHerdr) ? await restoreHerdr?.prepare(false, true) : undefined;
+    if (held !== undefined) return { status: "refused", reason: held };
+    // Herdr reads its setting only when it starts, so this is the last step before services are applied.
+    await settleRestartPair(paths, context);
+    const watch = connectorRun = connectorWatch(paths, context);
     const restoreGuard = linked.restoreGuards((linkTarget) => hostRestoreGuard(config, paths, context, backup, record, linkTarget),
       linkRollbackCheck(config, context.environment, context.platform));
-    await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent, linked), {
+    await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent,
+      { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }), {
       platform: context.platform, config, tunnelConfigPath: paths.tunnelConfigPath, programs: [programs.cloudflared],
       targets: () => [...plans.map((plan) => plan.spec.target), ...Object.values(record.services).map((saved) => saved.target)],
       record, persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations),
@@ -613,6 +623,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     attempt.resumeIssues.push(...issues ?? []);
     attempt.additionKeptBack = plans.some((plan) => plan.keptBack === true);
     if (readiness.status === "written") {
+      watch.finished();
       await completeVerifiedUpgrade(backupPath, backup, context);
       step = "retired corpus sync cleanup";
       await retireHostCorpusSync(record, paths, context, manager, config);
@@ -625,6 +636,9 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     return hostInstallFailure(error, step, paths, record, plans);
   } finally {
     if (stage === "services") await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
+    // A rollback may have written the earlier config since.
+    if (configWritten) await putRestartPairBack(paths, context);
+    await connectorRun?.settle();
   }
 }
 
@@ -832,7 +846,8 @@ function hostRestoreGuard(config: CairnConfig, paths: HostPaths, context: HostIn
         }
         if (backup !== undefined) {
           await writeConfigFileAtomically(paths.configPath, backup, { replaceExisting: true }, context.writeOperations);
-          await settleRestartPair(paths, context);
+          // Before the old services start: a rollback to a config without the switch has nobody else to restore.
+          await putRestartPairBack(paths, context);
         }
         return undefined;
       } catch { return ROLLBACK_INPUTS_UNVERIFIED; }
