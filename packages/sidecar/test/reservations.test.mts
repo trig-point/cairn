@@ -1753,6 +1753,7 @@ async function ticketPool(context: test.TestContext) {
   context.after(async () => { pool?.close(); await rm(folder, { recursive: true, force: true }); });
   const reopen = (): LaneReservations => {
     pool?.close();
+    pool = undefined;
     pool = LaneReservations.open(path, { ...policy, ceilings: { [nodeId]: 9 } }, () => reading(undefined, 0));
     return pool;
   };
