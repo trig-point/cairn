@@ -632,6 +632,8 @@ export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // What a resume keeps of its budget for the launch, its proof and the answer once the shell has confirmed.
 const RESUME_AFTER_SHELL_RESERVE_MS = 20_000;
 const TYPED_SHELL_SETTLE_CEILING_MS = 5_000;
+// Prompt hooks run one after another with gaps of milliseconds, so two readings this far apart see past a gap.
+const TYPED_SHELL_QUIET_WINDOW_MS = 250;
 const LANE_SHELL_UNIDENTIFIED = "Could not identify a supported lane shell.";
 const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
 const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
@@ -5418,7 +5420,10 @@ export class ActionExecutor {
     }
   }
 
-  private async waitForFallbackShell(entry: PendingAction, paneId: string, terminalId: string, deadline = entry.deadline): Promise<PaneCliShell> {
+  /** With `quiet`, the shell must stay alone for that long only, and the pane is checked once, at the end. */
+  private async waitForFallbackShell(entry: PendingAction, paneId: string, terminalId: string | undefined, deadline = entry.deadline,
+    quiet?: Readonly<{ windowMs: number }>): Promise<PaneCliShell> {
+    const windowMs = quiet?.windowMs ?? READINESS_STABLE_WINDOW_MS;
     const params = { pane_id: paneId };
     let stable: { shellPid: number; sinceMs: number } | undefined;
     while (!deadline.expired()) {
@@ -5426,7 +5431,7 @@ export class ActionExecutor {
         entry, "pane.process_info", params, "pane_process_info", undefined, { readOnly: true },
       );
       const observedAtMs = this.clock();
-      await this.readBoundLaunchPane(entry, paneId, terminalId);
+      if (quiet === undefined) await this.readBoundLaunchPane(entry, paneId, terminalId!);
       const info = asOptionalRecord(result.process_info);
       const shell = idlePaneCliShell(this.platform, info);
       const shellPid = shell?.pid;
@@ -5435,7 +5440,8 @@ export class ActionExecutor {
       } else {
         if (stable?.shellPid !== shellPid) {
           stable = { shellPid, sinceMs: observedAtMs };
-        } else if (observedAtMs - stable.sinceMs >= READINESS_STABLE_WINDOW_MS) {
+        } else if (observedAtMs - stable.sinceMs >= windowMs) {
+          if (quiet !== undefined && terminalId !== undefined) await this.readBoundLaunchPane(entry, paneId, terminalId);
           entry.shellTyped = false;
           return shell;
         }
@@ -5454,7 +5460,8 @@ export class ActionExecutor {
     if (entry.shellTyped !== true || this.platform === "win32") return;
     const local = this.localResumes.get(entry.request.requestId)?.target;
     const attempt = entry.request.action === "agent.start" ? entry.request.payload.attempt : undefined;
-    const terminal = local?.terminalId ?? attempt?.terminalId ?? await this.readPaneTerminalId(entry, paneId);
+    // A plain start names no terminal, so it has none to be held to.
+    const terminal = local?.terminalId ?? attempt?.terminalId;
     // A resume keeps what its start needs: Herdr's shortest readiness wait, or the whole restart-sweep reserve.
     const resumes = entry.request.action === "agent.start" && entry.request.payload.resumeSessionId !== undefined;
     const reserve = local !== undefined ? RESUME_AFTER_SHELL_RESERVE_MS
@@ -5462,7 +5469,7 @@ export class ActionExecutor {
     const spare = entry.deadline.remainingMs() - reserve;
     const deadline = Deadline.after(Math.max(0, Math.min(TYPED_SHELL_SETTLE_CEILING_MS, spare)), this.clock);
     try {
-      await this.waitForFallbackShell(entry, paneId, terminal, deadline);
+      await this.waitForFallbackShell(entry, paneId, terminal, deadline, { windowMs: TYPED_SHELL_QUIET_WINDOW_MS });
     } catch (error) {
       if (!deadline.expired() || error instanceof ActionRefusalError) throw error;
       this.onDiagnostic("The lane shell was not seen alone in front after Cairn typed into it; starting anyway", error);

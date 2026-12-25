@@ -664,8 +664,9 @@ async function proveProbedStart(context: TestContext, scenario: typeof fallbackS
     await checkScriptRefusalReplay(world, store, attempt.id, admitted);
     return;
   }
-  for (let sample = 0; sample < (scenario === "fish" ? 0 : samples); sample++) {
-    assert.equal(started(), 0, "agent.start ran before the shell settled");
+  // A typed line is followed by at least one sample interval of quiet shell.
+  if (scenario !== "fish") assert.equal(started(), 0, "agent.start ran before the shell settled");
+  for (let sample = 0; sample < samples && started() === 0; sample++) {
     world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
     world.clock.runDueTimers();
     await flushActionWork();
@@ -697,7 +698,9 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
     store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
     const client = new FakeDaemonClient();
     // The samples of the wait for the shell, ahead of the two readings around the probe.
-    for (let read = 0; read < 2 + MAX_WINDOW_SAMPLES; read++) {
+    // Two readings of the wait for the shell go without a pane check of their own.
+    for (let read = 0; read < 2; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+    for (let read = 0; read < 3; read++) {
       client.enqueue("pane.get", { result: { pane } });
       client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
     }
@@ -1039,8 +1042,8 @@ for (const [system, shell, scenario] of [
     await stepUntilReply();
     if (scenario === "confirms after 4 s") {
       assert.equal(replies(world.link)[0]?.outcome, "ok");
-      // The logged time is the setup's own; a POSIX start then waits at least one stable window for its shell.
-      const settled = system === "macOS" ? READINESS_STABLE_WINDOW_MS : 0;
+      // The logged time is the setup's own; a POSIX start then waits for a quiet shell.
+      const settled = system === "macOS" ? READINESS_SAMPLE_INTERVAL_MS : 0;
       const logged = Number(/^GitHub lane shell setup confirmed after (\d+) ms$/u.exec(setupLines().join())?.[1]);
       return assert.ok(logged >= 5_000 && logged <= world.clock.nowMs - settled, `${setupLines().join()}; done at ${world.clock.nowMs}`);
     }
