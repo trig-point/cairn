@@ -315,7 +315,8 @@ for (const { machine, address, last } of [
   { machine: "member", address: `https://${recorded.dns.name}`, last: `Gateways ready. Add accounts in Settings: https://${recorded.dns.name}/settings` },
   { machine: "member", last: "Gateways ready. Add accounts in Settings on the host." },
   { machine: "host" },
-]) await test(`CAI-6887 a member's setup with the gateway on ${machine} ${last === undefined ? "says nothing about accounts" : `ends with the next step for accounts, ${address === undefined ? "without" : "with"} the address`}`, async context => {
+]) await test(`CAI-6887 a member's setup with the gateway on ${machine} ${last === undefined ? "says nothing about accounts" : `ends with the next step for accounts, ${address === undefined ? "without" : "with"} the address`}`,
+  { skip: process.platform === "win32" && "Each setup run starts PowerShell on Windows; the non-Windows jobs run this case" }, async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-member-last-line-"));
   context.after(() => { documents.clear(); return rm(root, { recursive: true, force: true }); });
   const base = hostAnswers(), environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: machine === "member" }) };
