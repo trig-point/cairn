@@ -682,6 +682,7 @@ void test("the action capability list is exactly the connector actions the sidec
     "agent.sessions.tokens",
     "agent.restarts",
     "agent.settings.read",
+    "agent.paid-model.read",
     "agent.command.proof",
     "gateway.key.issue",
     "gateway.key.store",
@@ -1034,7 +1035,7 @@ void test("the director's tracked-work message is strict, leaves a bad address o
 });
 
 void test("the board setting's actions come last in the director's union, and its change is strict but leaves bad values to the host", () => {
-  assert.deepEqual(trackedWorkDirectorRequestSchema.shape.operation.options.map(({ shape }) => shape.action.value), ["add", "set-orchestrator", "directed-crews", "board-setting", "set-board-setting"]);
+  assert.deepEqual(trackedWorkDirectorRequestSchema.shape.operation.options.map(({ shape }) => shape.action.value), ["add", "set-orchestrator", "directed-crews", "paid-agents", "board-setting", "set-board-setting"]);
   const request = { type: "tracked-work.board-setting.request", requestId: "r" };
   for (const accepted of [request, { ...request, change: { limit: 99 } }, { ...request, change: { projects: ["item-1", "item-1"] } }]) assert.deepEqual(parseClientMessage(accepted), accepted);
   for (const refused of [{ ...request, by: "operator" }, { ...request, change: { limit: 1, projcts: [] } }, { ...request, change: { limit: 1.5 } }, { ...request, change: { projects: "item-1" } }]) assert.throws(() => parseClientMessage(refused), JSON.stringify(refused));

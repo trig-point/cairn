@@ -991,6 +991,8 @@ export type TrackedWorkDirectorRequestMessage = {
   } | {
     action: "directed-crews";
   } | {
+    action: "paid-agents";
+  } | {
     action: "board-setting";
   } | {
     action: "set-board-setting";
@@ -1020,6 +1022,14 @@ export type TrackedWorkDirectorResultMessage = {
   } | {
     kind: "directed-crews";
     crews: Array<string>;
+  } | {
+    kind: "paid-agents";
+    agents: Array<{
+      machine: string;
+      agent: string;
+      paidKey?: string | undefined;
+      paidRecord?: "unreadable" | undefined;
+    }>;
   } | {
     kind: "board-setting";
     setting: {
@@ -1393,6 +1403,7 @@ export type SessionPromptMessage = {
     kind: "cairn" | "session" | "pane";
     value: string;
   } | undefined;
+  expectsReply?: boolean | undefined;
 };
 
 export type ReportStatusGetMessage = {
@@ -1418,6 +1429,7 @@ export type AgentSpawnMessage = {
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
   setupCheck?: boolean | undefined;
+  paidKey?: string | undefined;
 };
 
 export type AgentSpawnManagedMessage = {
@@ -1815,7 +1827,7 @@ export type AgentFeedStatusMessage = {
       build: string;
     };
   } | undefined;
-  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.sessions.tokens" | "agent.restarts" | "agent.settings.read" | "agent.command.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys"> | undefined;
+  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.sessions.tokens" | "agent.restarts" | "agent.settings.read" | "agent.paid-model.read" | "agent.command.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys"> | undefined;
   terminals?: boolean | undefined;
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
@@ -2213,6 +2225,8 @@ export type AgentStateMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
   geminiRoute?: "gateway" | undefined;
+  paidKey?: string | undefined;
+  paidRecord?: "unreadable" | undefined;
   ticket?: ({
     status: "known";
     key: string;
@@ -2446,6 +2460,7 @@ export type AgentSessionsListedMessage = {
     lastActiveAt: string;
     profileStatus?: "pinned" | "unpinned" | "unavailable" | undefined;
     paidKey?: string | undefined;
+    paidRecord?: "unreadable" | undefined;
   }>;
   olderCount: number;
   complete: boolean;

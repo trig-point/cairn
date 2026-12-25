@@ -216,7 +216,7 @@ function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccoun
   return {
     ...(accounts === undefined ? {} : { providerAccounts: accounts }),
     ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
-    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys, readPaidModel: modelGateway.readPaidModel.bind(modelGateway) }),
     ...(modelGateway?.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
   };
 }

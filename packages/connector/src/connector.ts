@@ -412,6 +412,7 @@ export type FleetConnectorOptions = Readonly<{
   providerUsage?: ProviderUsageOptions;
   paidConversationsPath?: string;
   codexSessionRoute?: ActionExecutorOptions["codexSessionRoute"];
+  readPaidModel?: ActionExecutorOptions["readPaidModel"];
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
   geminiMode?: ActionExecutorOptions["geminiMode"];
@@ -558,23 +559,12 @@ function transcriptOptions(
   };
 }
 
-function launchOptions(
-  options: FleetConnectorOptions,
-): Pick<ActionExecutorOptions,
-  "corpusMcpFlags" | "launchRoute" | "paidConversationsPath" | "codexSessionRoute" | "ownSignIn" | "geminiMode" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
-> {
-  return {
-    ...(options.corpusMcpFlags === undefined ? {} : { corpusMcpFlags: options.corpusMcpFlags }),
-    ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
-    ...(options.paidConversationsPath === undefined ? {} : { paidConversationsPath: options.paidConversationsPath }),
-    ...(options.codexSessionRoute === undefined ? {} : { codexSessionRoute: options.codexSessionRoute }),
-    ...(options.ownSignIn === undefined ? {} : { ownSignIn: options.ownSignIn }),
-    ...(options.geminiMode === undefined ? {} : { geminiMode: options.geminiMode }),
-    ...(options.workspaceEnvironment === undefined ? {} : { workspaceEnvironment: options.workspaceEnvironment }),
-    ...(options.verifySpawnProfile === undefined ? {} : { verifySpawnProfile: options.verifySpawnProfile }),
-    ...(options.claudeResume === undefined ? {} : { claudeResume: options.claudeResume }),
-    ...(options.codexResumeIsLegacy === undefined ? {} : { codexResumeIsLegacy: options.codexResumeIsLegacy }),
-  };
+/** Named once: the type and the copy both come from this list, so a key can't be in one and not the other. */
+const LAUNCH_OPTION_KEYS = ["corpusMcpFlags", "launchRoute", "paidConversationsPath", "readPaidModel", "codexSessionRoute", "ownSignIn",
+  "geminiMode", "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume"] as const;
+
+function launchOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, typeof LAUNCH_OPTION_KEYS[number]> {
+  return Object.fromEntries(LAUNCH_OPTION_KEYS.flatMap((key) => options[key] === undefined ? [] : [[key, options[key]]]));
 }
 
 /** A paid round claims, checks its lease, and writes its completion or failure; it never skips or uses subscription writes. */
@@ -2296,6 +2286,8 @@ export class FleetConnector {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
       identities: { apply: (list) => stampGeminiRoute(this.stampIdentities(list, panes), this.startAttempts, this.onDiagnostic) },
+      // The gateway route marks its own rows, in the feed tap it wraps around this one.
+      paidPanes: undefined,
       laneTickets: tickets === undefined ? undefined
         : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
       dispatchRoster: this.dispatchRoster,

@@ -26,7 +26,7 @@ const SESSION_ID = "c67c2421-4c47-42ef-b73d-a7566dd5cb1b";
 const PANE = "w38G:p1";
 const CALLER: AuthorityCaller = { sessionKey: { nodeId: NODE_ID, sessionId: SESSION_ID }, ownerId: OPERATOR, epoch: 1 };
 
-function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; claimLease?: boolean; waitForFence?: boolean; clock?: () => number }> = {}) {
+function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; claimLease?: boolean; waitForFence?: boolean; clock?: () => number; offersPaidModel?: true }> = {}) {
   const sentFrames: ConnectorActionRequestFrame[] = [];
   const firstFrame = Promise.withResolvers<ConnectorActionRequestFrame>();
   const actionLeg = { nodeId: NODE_ID, credentialGeneration: 1, socket: {
@@ -45,7 +45,8 @@ function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; c
     initialTransitAllowanceMs: 1_000,
     maxPendingActions: 8,
   });
-  dispatcher.controlAdmitted(actionLeg, ["pane.occupancy", "pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list"]);
+  dispatcher.controlAdmitted(actionLeg, ["pane.occupancy", "pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list",
+    ...(options.offersPaidModel === true ? ["agent.paid-model.read" as const] : [])]);
   const startsAsked: unknown[] = [];
   const authority = new MachineAuthorityRegistry({
     managedStartRefusal: (_nodeId, start) => {
@@ -279,4 +280,23 @@ void test("a machine that does not offer the settings read is sent none", async 
   const target = world({ capabilities: ["pane.input"] });
   assert.equal(await target.port.readSettings(NODE_ID, { kind: "claude", sessionId: SESSION_ID }), undefined);
   assert.equal(target.sentFrames.length, 0);
+});
+
+void test("the paid model question passes on its machine's answer, and is unreadable when the machine gives none", async () => {
+  const question = { name: "work", model: "gpt-5.5" };
+  const old = world();
+  assert.deepEqual(await old.port.readPaidModel(NODE_ID, question), { answer: "unreadable" });
+  assert.equal(old.sentFrames.length, 0);
+
+  const target = world({ offersPaidModel: true });
+  const served = { answer: "served", route: { label: "paid-work", revision: "a".repeat(64) } };
+  const rows = [[{ outcome: "ok", result: served }, served], [{ outcome: "ok", result: { answer: "not-served" } }, { answer: "not-served" }],
+    [{ outcome: "refused", reason: { code: "busy" } }, { answer: "unreadable" }]] as const;
+  for (const [index, [reply, expected]] of rows.entries()) {
+    const read = target.port.readPaidModel(NODE_ID, question);
+    const frame = await nextFrame(target, index + 1);
+    assert.deepEqual([frame.action, frame.payload], ["agent.paid-model.read", question]);
+    target.reply(frame, reply);
+    assert.deepEqual(await read, expected);
+  }
 });

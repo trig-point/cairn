@@ -101,6 +101,7 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}.`);
 		case "orchestrator-cleared": return line("Orchestrator cleared.");
 		case "directed-crews": return line(JSON.stringify(result.crews));
+		case "paid-agents": return line(JSON.stringify(result.agents));
 		case "board-setting": return line(JSON.stringify(result.setting));
 		case "error": return failure(result.code);
 	}
@@ -473,7 +474,7 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
-	const [add, setOrchestrator, , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
+	const [add, setOrchestrator, , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
 		title: "Add a project to the Tracked work board",
@@ -496,7 +497,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
 			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
 			`Both answers carry numbers, over every project for the last ${String(NUMBERS_WINDOW_DAYS)} days: openToMerge is how long merged pull requests took from opening to merge, ` +
-			"reviewTokens the median tokens their reviews took, buildTokens the median tokens of the sessions that worked on their tickets. " +
+			"reviewTokens the median tokens their reviews took, buildTokens the median tokens of the sessions that worked on their tickets, " +
+			"directorWait how long questions waited for the director (its open questions go back 30 days). " +
 			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read.`,
 		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend(reviewTokensListRequestSchema.shape).partial(),
 		annotations: {readOnlyHint: true},
@@ -508,6 +510,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"Only the operator changes the list, on the Operator asks page.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "directed-crews"}, {undoable: true}, options));
+	registrar.registerTool("paid_agents_read", {
+		roles: ROLES,
+		title: "Read the agents on a paid key",
+		description: `Returns as JSON each running agent on a paid API key: machine, agent and key name, or that its paid record cannot be read. ${FOR_WHOM} ` +
+			"An agent on a machine that is not connected is left out.",
+		annotations: {readOnlyHint: true},
+	}, () => askHost({action: "paid-agents"}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_board_setting_read", {
 		roles: ROLES,
 		title: "Read which projects the board works out next steps for",

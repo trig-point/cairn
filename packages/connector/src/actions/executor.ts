@@ -112,6 +112,7 @@ import {
   type AgentRenameActionResult,
   type AgentRestartsResult,
   type AgentSettingsReadResult,
+  type AgentPaidModelReadResult,
   type AgentSessionsTokensActionResult,
   type AgentCommandProof,
   type AgentSessionsListActionResult,
@@ -424,6 +425,8 @@ export type ActionExecutorOptions = Readonly<{
   identities?: AgentIdentityPort;
   /** Reads what the person changed inside a session being resumed; absent, the saved values apply. */
   sessionSettings?: SessionSettingsReader | undefined;
+  /** Whether a paid key serves a model, asked through this machine's paid port. */
+  readPaidModel?: ((name: string, model: string, waitMs: number, signal: AbortSignal) => Promise<AgentPaidModelReadResult>) | undefined;
   /**
    * The vendor readers for transcript.read and transcript.item.read. Each is offered only while a
    * reader that serves it is registered and controlBufferedBytes is present, since a reply paced by
@@ -560,6 +563,7 @@ type PendingAction = {
 
 type ActionResult =
   | AgentSettingsReadResult
+  | AgentPaidModelReadResult
   | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
@@ -821,6 +825,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "agent.restarts": new Map(),
   // It reads a session's transcript and the saved launch.
   "agent.settings.read": new Map(),
+  // It reads the balancer's model list through the paid port.
+  "agent.paid-model.read": new Map(),
   // Reads the session's own transcript file.
   "agent.command.proof": new Map(),
   // The gateway key actions run Docker and write a file; none reaches the daemon.
@@ -851,6 +857,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "balancer.providerKeys",
   "pane.read",
   "agent.settings.read",
+  "agent.paid-model.read",
   "agent.sessions.tokens",
   "corpus.approval.read",
   "review-round.checkpoint",
@@ -889,6 +896,7 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
+const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
@@ -965,6 +973,7 @@ export class ActionExecutor {
   private readonly geminiMode: ActionExecutorOptions["geminiMode"];
   private readonly identities: ActionExecutorOptions["identities"];
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
+  private readonly readPaidModel: ActionExecutorOptions["readPaidModel"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
   private readonly windowsPrivacy: StarterRecordPrivacy | undefined;
@@ -1066,6 +1075,7 @@ export class ActionExecutor {
     this.probeClaudeNeverOpened = options.probeClaudeNeverOpened;
     this.identities = options.identities;
     this.sessionSettings = options.sessionSettings;
+    this.readPaidModel = options.readPaidModel;
     this.startProcessReader = options.startProcessReader;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
     this.windowsPrivacy = options.windowsPrivacy;
@@ -1094,7 +1104,8 @@ export class ActionExecutor {
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
         && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
         && (actionName !== "balancer.gatewayEndpoints" || options.providerEndpoints !== undefined)
-        && (actionName !== "balancer.providerKeys" || options.providerKeys !== undefined)),
+        && (actionName !== "balancer.providerKeys" || options.providerKeys !== undefined)
+        && (actionName !== "agent.paid-model.read" || options.readPaidModel !== undefined)),
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
@@ -1553,6 +1564,8 @@ export class ActionExecutor {
         return await this.executeSessionTokens(entry, entry.request.payload);
       case "agent.settings.read":
         return await this.readResumedSettings(entry, entry.request.payload);
+      case "agent.paid-model.read":
+        return await this.paidModelReading(entry, entry.request.payload.name, entry.request.payload.model);
       case "agent.restarts":
         if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
         this.assertRunnable(entry);
@@ -1678,9 +1691,8 @@ export class ActionExecutor {
           const paidKey = paidAccount(this.paidConversationsPath, session.sessionId);
           return paidKey === null ? session : { ...session, paidKey };
         } catch (error: unknown) {
-          // The list still shows; a resume of this one is refused with the cause.
           this.onDiagnostic(`paid record unreadable for ${session.sessionId}`, error);
-          return session;
+          return { ...session, paidRecord: "unreadable" as const };
         }
       });
       if (this.agentProfileStateRoot === undefined) return { ...result, entries: listed };
@@ -3658,6 +3670,8 @@ export class ActionExecutor {
     observe: (reading: MarkedProcessObservation) => void): Promise<ProcessIdentity | undefined> {
     const read = async () => (await this.readStartForeground(request, "pane.process_info", "pane_process_info")).process_info;
     do {
+      // Asked before the reading: unclaimed then, so whatever it shows was still on the way to the script.
+      const unclaimed = launcher.marker.record === undefined && await launcher.armed();
       const info = await read();
       const pid = markedProcess(info, launcher.marker);
       const recordPending = pid !== undefined && await geminiRecordPending(launcher.marker, this.onDiagnostic);
@@ -3668,7 +3682,7 @@ export class ActionExecutor {
         observe({ first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted",
           reason: recordPending ? "record-pending" : "marker-not-found" });
         const pending = launcher.marker.record !== undefined ? await windowsLaunchPending(launcher)
-          : startingMarkedProcess(info, launcher.marker) || await launcherStillStarting(info, launcher);
+          : unclaimed || startingMarkedProcess(info, launcher.marker) || await launcherInFront(info, launcher);
         if (!pending) break;
       }
       await this.waitForLaunchPoll(deadline);
@@ -4127,6 +4141,7 @@ export class ActionExecutor {
         throw new ActionRefusalError("gateway-unreachable", GATEWAY_CONFIGURATION_CAUSE, GATEWAY_CONFIGURATION_CAUSE);
       }
       assertManagedRoute(route.managedRoute, request.payload.expectedRoute);
+      await this.requirePaidModel(entry, account, request.payload);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
       const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
@@ -4179,9 +4194,11 @@ export class ActionExecutor {
   }
 
   /** Undefined is a Codex resume whose list can't be read: its session file then decides. */
-  private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount | undefined {
+  private startAccount({ kind, resumeSessionId, paidKey, relayed, expectedRoute }: AgentStartActionPayload): LaunchAccount | undefined {
+    const unrouted = kind === "codex" && paidKey !== undefined && expectedRoute === undefined;
     if (resumeSessionId === undefined) {
       if (relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
+      if (unrouted) throw startRefusal(PAID_START_UNROUTED);
       return paidKey ?? null;
     }
     let listed: LaunchAccount;
@@ -4196,6 +4213,7 @@ export class ActionExecutor {
     const refusal = paidKey !== undefined && (!paidKind || paidKey !== listed) ? "This conversation does not run on that paid key."
       : relayed === true && listed !== null ? "Resume it in Cairn Web" : undefined;
     if (refusal !== undefined) throw startRefusal(refusal);
+    if (unrouted) throw startRefusal(PAID_START_UNROUTED);
     return paidKind ? listed : null;
   }
 
@@ -4520,6 +4538,26 @@ export class ActionExecutor {
       ...(effort === undefined ? {} : { effort }), settingsAreFallback: true }, record?.launchSettings,
     { ...changed, newer: launchedAtMs !== undefined });
     return { ...launched, ...(effortAuto === true ? { effortAuto } : {}) };
+  }
+
+  private async paidModelReading(entry: PendingAction, name: string, model: string): Promise<AgentPaidModelReadResult> {
+    if (this.readPaidModel === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no paid model list");
+    const limit = new AbortController();
+    const waitMs = Math.floor(entry.deadline.remainingMs() / 2);
+    const cancelTimer = this.timer(() => limit.abort(), waitMs);
+    try {
+      return await this.readPaidModel(name, model, waitMs, AbortSignal.any([entry.abort.signal, limit.signal]));
+    } finally {
+      cancelTimer();
+    }
+  }
+
+  /** A key or a model can go between the host's question and the start, so the start asks again. */
+  private async requirePaidModel(entry: PendingAction, account: LaunchAccount, { kind, model, expectedRoute }: AgentStartActionPayload): Promise<void> {
+    if (typeof account !== "string" || kind !== "codex" || expectedRoute === undefined || model === undefined) return;
+    const { answer } = await this.paidModelReading(entry, account, model);
+    if (answer === "served") return;
+    throw startRefusal(answer === "not-served" ? "This paid key does not serve that model." : "The paid key's model list could not be read.");
   }
 
   /** An unreadable or slow session never holds up a resume: the saved values apply. */
@@ -7873,12 +7911,9 @@ function startingMarkedProcess(info: unknown, marker: LaunchMarker): boolean {
     || (argv?.[0] === "/usr/bin/env" && argv.includes(marker.link));
 }
 
-async function launcherStillStarting(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
-  if (foregroundShellVerdict(info) === "qualified") return launcher.armed();
-  const foreground = foregroundProcessSummary(info);
-  if (foreground.foreground !== "non-shell" || foreground.foregroundPid === null) return false;
-  if (await launcher.ownerPid() === foreground.foregroundPid) return true;
-  return foreground.comm === "sh" && foreground.argvCount === null && await launcher.armed();
+async function launcherInFront(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
+  const { foregroundPid } = foregroundProcessSummary(info);
+  return foregroundPid !== null && await launcher.ownerPid() === foregroundPid;
 }
 
 /** Windows: the starter writes its record just after agy appears. */

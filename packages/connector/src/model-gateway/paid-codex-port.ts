@@ -30,11 +30,16 @@ function checkedBody(raw: Buffer, name: string): string | undefined {
   return typeof model === "string" && model.startsWith(`${PAID_KEY_PREFIX}${name}/`) ? JSON.stringify(body) : undefined;
 }
 
-/** Only this key's names leave the balancer's model list. */
-function ownModels(raw: Buffer, name: string): string {
+/** Only this key's names leave the balancer's model list. A failure's message names its cause and quotes nothing of the answer. */
+async function ownModels(reply: IncomingMessage, name: string): Promise<string> {
+  const raw = await read(reply, MODEL_LIST_LIMIT).catch((error: unknown) => { throw new Error("broken off", { cause: error }); });
+  if (reply.statusCode !== 200) throw new Error(`status ${String(reply.statusCode)}`);
+  if (raw === undefined) throw new Error("too large");
   const prefix = `${PAID_KEY_PREFIX}${name}/`;
-  const list = JSON.parse(raw.toString("utf8")) as { data?: unknown };
-  if (!Array.isArray(list.data)) throw new Error("the balancer's model list has no data");
+  let list: { data?: unknown } | null;
+  try { list = JSON.parse(raw.toString("utf8")) as { data?: unknown } | null; }
+  catch (error: unknown) { throw new Error("not JSON", { cause: error }); }
+  if (!Array.isArray(list?.data)) throw new Error("no model list");
   const data = (list.data as { id?: unknown }[]).filter(model => typeof model.id === "string" && model.id.startsWith(prefix));
   return JSON.stringify({ object: "list", data });
 }
@@ -98,16 +103,19 @@ export function createPaidCodexServer(upstreamPort: number, readKey: () => strin
       upstream.once("response", resolve).on("error", reject);
       upstream.end(body);
     });
-    reply.on("error", () => response.destroy());
     if (!listing) {
+      // Only a streamed answer is cut off: a list that breaks off fails its read and is answered with 502.
+      reply.on("error", () => response.destroy());
       const kept = Object.fromEntries(Object.entries(reply.headers).filter(([header]) => !DROPPED.has(header) || header === "content-length"));
       response.writeHead(reply.statusCode ?? 502, { ...kept, connection: "close" });
       reply.pipe(response);
       return;
     }
-    const raw = await read(reply, MODEL_LIST_LIMIT);
-    if (reply.statusCode !== 200 || raw === undefined) return refuse(incoming, response, 502, "The balancer's model list is unreadable");
-    const models = ownModels(raw, name);
+    let models: string;
+    try { models = await ownModels(reply, name); }
+    catch (error: unknown) {
+      return refuse(incoming, response, 502, `The balancer's model list is unreadable: ${(error as Error).message}`);
+    }
     response.writeHead(200, { "content-type": "application/json", connection: "close" });
     response.end(models);
   }

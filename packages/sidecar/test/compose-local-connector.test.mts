@@ -2328,6 +2328,8 @@ void nodeTest("published managed web spawn sends the approved identity and prese
       await mkdir(join(world.root, ".cairn", "setup-check"), { recursive: true });
       const setupName = "setup-check-abcdef0123456789abcd";
       const setupOptions = { setupCheck: true, workingDirectory: ".cairn/setup-check" };
+      assert.partialDeepStrictEqual(await spawn("setup-check-fedcba9876543210fedc", { ...setupOptions, kind: "claude", paidKey: "work" }, host),
+        { type: "error", code: "unauthorized" });
       const setup = await spawn(setupName, setupOptions, host);
       assert.equal(setup?.type, "agent.spawned");
       assert.partialDeepStrictEqual(await spawn(setupName, setupOptions, secondHost),

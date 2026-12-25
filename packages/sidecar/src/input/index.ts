@@ -1950,7 +1950,7 @@ export class SessionInputHandler {
 
   /** Claims the ID the agent's record will carry: the page's own for a prompt it sent, else one made here. */
   #claimDelivery(
-    message: Pick<SessionPromptMessage, "requestId" | "nodeId" | "sessionId" | "prompt">,
+    message: Pick<SessionPromptMessage, "requestId" | "nodeId" | "sessionId" | "prompt" | "expectsReply">,
     origin: InputOrigin | undefined,
     sender: PromptSender | undefined,
   ): ClaimedDelivery | "taken" | undefined {
@@ -1962,7 +1962,8 @@ export class SessionInputHandler {
     try {
       const deliveryId = isWebOperator(origin, effectiveSender) && PROMPT_SENDER_ID_PATTERN.test(message.requestId)
         ? message.requestId : this.#promptSender.mintDeliveryId();
-      const claim = this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender });
+      const claim = this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender,
+        expectsReply: message.expectsReply });
       if (claim !== "recorded") return claim === "taken" ? claim : undefined;
       return { deliveryId, sender: effectiveSender, notice: this.#promptSender.toolsNotice?.(deliveryId) };
     } catch {
@@ -2033,7 +2034,9 @@ export class SessionInputHandler {
           message.nodeId,
           admission.paneId,
           claim === undefined ? message.prompt : prependPromptSenderLine(message.prompt, claim.sender, claim.deliveryId, claim.notice),
-          admissionValidator,
+          typeof claim !== "object" ? admissionValidator : { ...admissionValidator,
+            // A refusal can arrive after the answer, so the row goes then too.
+            onLateNotTyped: () => { this.#endClaim(claim.deliveryId, false, imagesSaved); admissionValidator.onLateNotTyped?.(); } },
           () => {
             confirmWrite();
             onLatePromptSettled?.(promptPendingSchema.parse({
