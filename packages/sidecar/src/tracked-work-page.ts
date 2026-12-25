@@ -97,8 +97,9 @@ export type PageInput = Readonly<{
   readsTeam?: (connectionId: string, teamKey: string) => boolean;
   /** An open ticket's stored pull requests, looked up when no lane, ask or review state decides whether it can move. */
   pullRequestsOf?: StatusInput["pullRequestsOf"];
-  /** An unfinished ticket's stored link read and its pull requests' status reads; `ready` when the links of a ticket not started are read too. */
-  openTicketReads?: (issueRef: ExternalRef) => Readonly<{ ready: boolean; links: Observation<"open-links">; pullRequests: readonly Readonly<{ prRef: ExternalRef; row: Observation<"pr-status"> }>[] }>;
+  /** An unfinished ticket's stored link read; `ready` when the links of a ticket not started are read too. */
+  openTicketReads?: (issueRef: ExternalRef) => Readonly<{ ready: boolean; links: Observation<"open-links"> }>;
+  prStatusOf?: (prRef: ExternalRef) => Observation<"pr-status">;
   /** True for the first minutes after a host start, while a machine that is not connected may still come back. */
   hostStarting?: boolean;
 }>;
@@ -387,26 +388,38 @@ function readProjectPulls(reads: PullReads, { item, evidence }: PageInput["items
   const linkRows = new Map(evidence.links.map(({ subject, rows }) => [refKey(subject), rows[0]]));
   const mergeRows = new Map(evidence.merges.map(({ subject, rows }) => [refKey(subject), rows]));
   for (const { issueRef, category, completion } of confirmedMembers(evidence) ?? []) {
-    if (completion === null) {
-      const ticket = input.openTicketReads?.(issueRef);
-      if (category === "started" || ticket?.ready === true) reads.cover(ticket?.links, READY_LINKS_INTERVAL_MS + staleAfterMs);
-      for (const { prRef, row } of ticket?.pullRequests ?? []) reads.add(prRef, row, PR_STATUS_MAX_AGE_MS + staleAfterMs);
+    if (completion !== null) {
+      readDoneTicket(reads, Date.parse(completion.sourceChangedAt), linkRows.get(refKey(issueRef)), LINK_SWEEP_MS + staleAfterMs,
+        (prRef) => mergeReads(mergeRows.get(refKey(prRef)) ?? [], () => input.prStatusOf?.(prRef)));
       continue;
     }
-    const links = linkRows.get(refKey(issueRef));
-    const doneAt = Date.parse(completion.sourceChangedAt);
-    const inWindow = doneAt >= reads.windowStart;
-    // The host stops reading a done ticket's links, so a good read begun after it was done is the last word.
-    const settled = links?.confirmed?.outcome === "read" && Date.parse(links.confirmed.startedAt) > doneAt;
-    if (inWindow && !settled) reads.cover(links, LINK_SWEEP_MS + staleAfterMs);
-    for (const { prRef } of links?.confirmed?.snapshot?.links ?? []) {
-      const rows = mergeRows.get(refKey(prRef)) ?? [];
-      for (const row of rows.length === 0 ? [undefined] : rows) {
-        // An old ticket's pull request counts only for a merge, which can still lie in the window.
-        if (inWindow || row?.confirmed?.snapshot?.state === "merged") reads.add(prRef, row, LINK_SWEEP_MS + staleAfterMs);
-      }
-    }
+    const ticket = input.openTicketReads?.(issueRef);
+    if (category === "started" || ticket?.ready === true) reads.cover(ticket?.links, READY_LINKS_INTERVAL_MS + staleAfterMs);
+    const links = ticket !== undefined && "latest" in ticket.links ? ticket.links.confirmed?.snapshot?.links ?? [] : [];
+    for (const { prRef } of links) reads.add(prRef, input.prStatusOf?.(prRef), PR_STATUS_MAX_AGE_MS + staleAfterMs);
   }
+}
+
+function readDoneTicket(reads: PullReads, doneAt: number, links: StoredObservation<"links"> | undefined, limitMs: number, readsOf: (prRef: ExternalRef) => readonly PullRead[]): void {
+  const inWindow = doneAt >= reads.windowStart;
+  // The host stops reading a done ticket's links, so a good read begun after it was done is the last word.
+  const settled = links?.confirmed?.outcome === "read" && Date.parse(links.confirmed.startedAt) > doneAt;
+  if (inWindow && !settled) reads.cover(links, limitMs);
+  for (const { prRef } of links?.confirmed?.snapshot?.links ?? []) {
+    // An old ticket's pull request counts only for a merge, which can still lie in the window.
+    for (const row of readsOf(prRef)) if (inWindow || isMerged(row)) reads.add(prRef, row, limitMs);
+  }
+}
+
+const isMerged = (row: PullRead): boolean => row !== undefined && "latest" in row && row.confirmed?.snapshot?.state === "merged";
+
+/** A done ticket's reads of one pull request. With no good merge read, a merge its status read already saw stands in for them. */
+function mergeReads(rows: readonly StoredObservation<"merge">[], statusOf: () => PullRead): readonly PullRead[] {
+  if (!rows.some(({ confirmed }) => confirmed?.outcome === "read")) {
+    const status = statusOf();
+    if (isMerged(status)) return [status];
+  }
+  return rows.length === 0 ? [undefined] : rows;
 }
 
 /** How long a pull request took, or why it has no duration; null when it did not merge inside the window. */

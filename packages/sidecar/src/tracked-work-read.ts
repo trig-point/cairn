@@ -24,7 +24,7 @@ import type { TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, type SliceDraft } from "./tracked-work-page.ts";
-import { loadStartedPrReads, openLinksFor, ticketPrReads } from "./tracked-work-pr-status.ts";
+import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { HOST_START_MS } from "./tracked-work-status.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
@@ -443,8 +443,8 @@ export function createTrackedWorkDispositions(
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
         : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
-      openTicketReads: (issueRef: ExternalRef) => ({ ready: ready.has(refKey(issueRef)), links: store.readObservation(issueRef, { role: "open-links" }),
-        pullRequests: openLinksFor(store, issueRef).map(({ prRef }) => ({ prRef, row: store.readObservation(prRef, { role: "pr-status" }) })) }),
+      openTicketReads: (issueRef: ExternalRef) => ({ ready: ready.has(refKey(issueRef)), links: store.readObservation(issueRef, { role: "open-links" }) }),
+      prStatusOf: (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" }),
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
       ...asks === undefined ? {} : { asks },

@@ -469,7 +469,7 @@ function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) =>
   const coverage = ` (${number.measured} of ${number.total}${number.incomplete ? ", incomplete" : ""})`;
   const value = number.state === "measured" ? `${durationText(number.medianMs)} median, ${durationText(number.slowestTenthMs)} slowest tenth${coverage}`
     : number.state === "too-few" ? `too few to tell${coverage}` : number.state === "none-merged" ? "none merged" : "not read";
-  const rest = ([[number.noOpeningTime, "no opening time"], [number.timesNotKnown, "times not known"], [number.noAccess, "no access"], [number.notRead, "not read"]] as const)
+  const rest = ([[number.noOpeningTime, "with no opening time"], [number.timesNotKnown, "with times not known"], [number.noAccess, "in a repository without access"], [number.notRead, "not read"]] as const)
     .flatMap(([left, reason]) => left === 0 ? [] : [`${left} ${reason}`]);
   return { line: `Opening to merge: ${value}`, detail: [
     `Last ${NUMBERS_WINDOW_DAYS} days, pull requests linked to a ticket`,
@@ -479,7 +479,7 @@ function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) =>
   ].join(". ") };
 }
 
-/** One line for each number, in the words the page and the command share; `detail` is the page's tooltip and the command's second line. */
+/** One line for each number, in the words the page and the command share; `detail` is what the page shows when the line is opened, and the command's second line. */
 export const boardNumberLines = (numbers: BoardNumbers | undefined, formatTime: (timestamp: string) => string): readonly Readonly<{ line: string; detail: string }>[] =>
   numbers?.openToMerge === undefined ? [] : [openToMergeText(numbers.openToMerge, formatTime)];
 

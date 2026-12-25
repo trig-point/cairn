@@ -10,7 +10,7 @@ import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
-import {decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
@@ -476,7 +476,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
 			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
-			"Both answers carry numbers, over every project for the last seven days: openToMerge is how long merged pull requests took from opening to merge.",
+			`Both answers carry numbers, over every project for the last ${String(NUMBERS_WINDOW_DAYS)} days: openToMerge is how long merged pull requests took from opening to merge.`,
 		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).partial(),
 		annotations: {readOnlyHint: true},
 	}, ({name}) => readReady(options, name));

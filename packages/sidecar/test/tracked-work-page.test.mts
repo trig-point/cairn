@@ -1053,7 +1053,7 @@ type OneRead = Readonly<{ at: number; failure?: string }>;
 function aged<Role extends EvidenceRole>(read: StoredObservation<Role>, good: number | null, latest: OneRead): StoredObservation<Role> {
   const times = (minute: number) => ({ startedAt: iso(minute), readAt: iso(minute) });
   return { ...read, latest: { ...read.latest, ...times(latest.at), ...(latest.failure === undefined ? {} : { outcome: "failed" as const, failure: latest.failure }) },
-    ...(good === null ? { confirmed: null, lastGood: null } : { confirmed: { ...read.confirmed!, ...times(good) } }) } as StoredObservation<Role>;
+    ...(good === null ? { confirmed: null, lastGood: null } : { confirmed: { ...read.confirmed!, ...times(good) } }) };
 }
 /** A project with one ticket done at `doneAt` that links #70, whose links read is `links` and whose merge read is `merge`. */
 function doneTicket(doneAt: number, links: readonly [number | null, OneRead], merge?: readonly [number | null, OneRead]): Readonly<{ item: TrackedItem; evidence: ItemEvidence }> {
@@ -1070,7 +1070,7 @@ function doneTicket(doneAt: number, links: readonly [number | null, OneRead], me
 void test("opening to merge counts each merged pull request of every project once, and says what it could not count", () => {
   const started = [member("open-1", "doing")];
   const ofOpen = (status: StoredObservation<"pr-status">, pr = "trig-point/cairn#90"): Partial<PageInput> => ({ openTicketReads: () => ({ ready: false,
-    links: row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref(pr, "github") }] }), pullRequests: [{ prRef: ref(pr, "github"), row: status }] }) });
+    links: row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref(pr, "github") }] }) }), prStatusOf: () => status });
   const failedProject = projectHolding("failed", []);
   const [membership] = failedProject.evidence.membership;
   const failed = { ...failedProject, evidence: { ...failedProject.evidence, membership: [{ ...membership!, latest: { ...membership!.latest, outcome: "failed", failure: "timeout" } as const, confirmed: null, lastGood: null }] } };
@@ -1106,7 +1106,9 @@ void test("opening to merge counts each merged pull request of every project onc
     ["a repository refused after a good read", [delivered("a", pulls(10)), doneTicket(-DAY, [0, { at: 0 }], [-1, { at: 0, failure: "no-access" }])], limited, { measured: 10, total: 10, noAccess: 0, incomplete: true }],
     ["another failure", [delivered("a", pulls(10)), doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "timeout" }])], limited, { measured: 10, total: 11, noAccess: 0, notRead: 1, incomplete: true }],
     ["nothing but a repository the host may not read", [doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "no-access" }])], limited, { state: "not-read", total: 1, noAccess: 1, incomplete: false }],
-    ["a started ticket's old links", nineAndOpen, { ...limited, openTicketReads: () => ({ ready: false, pullRequests: [], links: aged(row<"open-links">({ role: "open-links" }, { links: [] }), -8 * DAY, { at: -8 * DAY }) }) }, { incomplete: true, oldestReadAt: iso(-8 * DAY) }],
+    ["a done ticket whose merge is not read yet, seen as merged before", [delivered("a", pulls(9)), doneTicket(-DAY, [0, { at: 0 }])], { ...limited, prStatusOf: () => statusRow("merged", { openedAt: iso(-160), mergedAt: iso(-60) }) }, { ...minutes(55, 90), measured: 10, total: 10, notRead: 0, incomplete: false }],
+    ["a done ticket whose merge is not read yet, last seen as open", [delivered("a", pulls(9)), doneTicket(-DAY, [0, { at: 0 }])], { ...limited, prStatusOf: () => statusRow("open") }, { measured: 9, total: 10, notRead: 1, incomplete: true }],
+    ["a started ticket's old links", nineAndOpen, { ...limited, openTicketReads: () => ({ ready: false, links: aged(row<"open-links">({ role: "open-links" }, { links: [] }), -8 * DAY, { at: -8 * DAY }) }) }, { incomplete: true, oldestReadAt: iso(-8 * DAY) }],
   ];
   const input = { request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], mergeReader: true };
   for (const [name, items, options, expected] of cases) {

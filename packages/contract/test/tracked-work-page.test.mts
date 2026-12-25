@@ -650,10 +650,10 @@ void test("a number above the projects reads in one line, with its reasons and o
   const none = { measured: 0, total: 0, noOpeningTime: 0, timesNotKnown: 0, noAccess: 0, notRead: 0, incomplete: false, oldestReadAt: null };
   const base = "Last 7 days, pull requests linked to a ticket";
   const cases: readonly [BoardNumbers["openToMerge"], string, string][] = [
-    [NUMBER, "48 min median, 3 h slowest tenth (41 of 46)", `${base}. Left out: 2 no opening time, 1 no access, 2 not read. Oldest read 2026-12-25T18:06:00.000Z`],
+    [NUMBER, "48 min median, 3 h slowest tenth (41 of 46)", `${base}. Left out: 2 with no opening time, 1 in a repository without access, 2 not read. Oldest read 2026-12-25T18:06:00.000Z`],
     [{ ...NUMBER, medianMs: 90 * 60_000, slowestTenthMs: 60 * 3_600_000, incomplete: true }, "1.5 h median, 2.5 d slowest tenth (41 of 46, incomplete)",
-      `${base}. Left out: 2 no opening time, 1 no access, 2 not read. Some reads are missing or old. Oldest read 2026-12-25T18:06:00.000Z`],
-    [{ ...none, state: "too-few", measured: 4, total: 5, timesNotKnown: 1 }, "too few to tell (4 of 5)", `${base}. Left out: 1 times not known`],
+      `${base}. Left out: 2 with no opening time, 1 in a repository without access, 2 not read. Some reads are missing or old. Oldest read 2026-12-25T18:06:00.000Z`],
+    [{ ...none, state: "too-few", measured: 4, total: 5, timesNotKnown: 1 }, "too few to tell (4 of 5)", `${base}. Left out: 1 with times not known`],
     [{ ...none, state: "none-merged" }, "none merged", base],
     [{ ...none, state: "not-read", incomplete: true }, "not read", `${base}. Some reads are missing or old`],
   ];
