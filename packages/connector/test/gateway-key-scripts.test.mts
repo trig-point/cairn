@@ -469,7 +469,7 @@ type Stored = { id?: string; name: string; type: string; accountUuid?: string; o
 const person = (who: string, name: string, extra: Partial<Stored> = {}): Stored =>
   ({ id: `id-${who}`, name, type: "oauth", accountUuid: `uuid-${who}`, orgUuid: `org-${who}`, accessToken: `token-${who}-000000`, ...extra });
 
-type Changes = { orgs: (string | undefined)[]; also: string; sent: string[]; stale: boolean; lost: boolean; ignored: boolean; refused: boolean; running?: Stored[] };
+type Changes = { orgs: (string | undefined)[]; also: string; sent: string[]; stale: boolean; lost: boolean; ignored: boolean; refused: boolean; running?: Stored[] | undefined };
 
 /** The fake's two control routes: a removal writes the file, and both answer as a reload would. */
 function fakeControl({ url, body, changes, read, write, response }: Readonly<{
@@ -978,7 +978,7 @@ void test("a paid key the running server still holds stays listed until a remova
 });
 
 void test("a company account whose name begins paid- is listed and removed as an account", options, async (context) => {
-  const company: Stored = { id: "id-c", name: "paid-company", type: "apikey", upstream: "http://127.0.0.1:4141" };
+  const company: Stored = { id: "row-7", name: "paid-company", type: "apikey", upstream: "http://127.0.0.1:4141" };
   const rig = await signInRig(context, [person("a", "First"), company]);
   assert.deepEqual((await rig.rows()).map((row) => [row.displayLabel, row.paidKey]), [["First", undefined], ["paid-company", undefined]]);
   assert.deepEqual(await rig.remove(await rig.handle("paid-company")), { status: "done" });
