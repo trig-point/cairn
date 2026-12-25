@@ -22,3 +22,5 @@
 - 2026-12-24 | 9.11, 9.12 | added | split | An approach check found that 9.6 and 9.10 each held two pull requests.
 - 2026-12-24 | 9.10 | dependency | review | It uses the read that 9.6 builds.
 - 2026-12-24 | 9.8 | dependency | review | Without 9.12 the board would ask for checks that have passed.
+- 2026-12-24 | 9.13, 9.14 | added | split | An approach check found that 9.7 needs two facts nobody stores yet.
+- 2026-12-24 | 9.8 | dependency | split | It needs both facts before it records steps.
