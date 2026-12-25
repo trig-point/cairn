@@ -647,7 +647,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     // Only gateway seats await the list, so a slow gateway delays no other seat.
     const listing = sharedStep("Gateway model list", abort, () => listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
-      preparationGate ?? admitPreparation(), words => { unverifiedDrain(); abort.abort(roundStop(`Gateway model list exit unverified: ${words}`)); }));
+      preparationGate ?? admitPreparation(), words => { unverifiedDrain(); abort.abort(roundStop(words ? `Gateway model list exit unverified: ${words}` : "Gateway model list exit unverified")); }));
     progress();
     const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
