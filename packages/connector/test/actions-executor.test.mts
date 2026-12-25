@@ -4666,8 +4666,13 @@ void test("a managed Gemini start passes its admitted route to ACP session creat
   });
 });
 
-void test("a Gemini conversation refused for want of a sign-in is named so, and any other refusal stays internal", async context => {
-  for (const [rpcCode, reason] of [[-32000, { code: "gemini-signed-out" }], [-32603, { code: "internal" }]] as const) {
+// Test contract corrected because: a gateway start must never tell anyone to sign in to Google.
+void test("an agy authentication error asks for a Google sign-in only off the gateway", async context => {
+  for (const [rpcCode, gateway, reason] of [
+    [-32000, true, { code: "launch-precondition-failed", cause: "Gateway refused the Gemini start." }],
+    [-32000, false, { code: "gemini-signed-out" }],
+    [-32603, true, { code: "internal" }],
+  ] as const) {
   const root = mkdtempSync(join(tmpdir(), "cairn-gateway-acp-"));
   const store = new StartAttempts(root, NODE_ID);
   context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
@@ -4675,10 +4680,10 @@ void test("a Gemini conversation refused for want of a sign-in is named so, and 
   const pane = { pane_id: "pane-a", workspace_id: "work-a", terminal_id: attempt.terminalId };
   store.consumeCreate(attempt.id, DAEMON_GENERATION);
   store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
-  const route = { accepted: true, flags: ["--settings", join(root, "agy.json")],
+  const route = gateway ? { accepted: true, flags: ["--settings", join(root, "agy.json")],
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"),
     managedRoute: { label: "Gemini gateway", revision: "fixture" },
-    verify: () => Promise.resolve(undefined) } as const;
+    verify: () => Promise.resolve(undefined) } as const : { accepted: true, flags: [] } as const;
   const unexpected = () => assert.fail("unexpected identity operation");
   const client = new FakeDaemonClient();
   client.enqueue("pane.get", { result: { pane } });
@@ -4687,6 +4692,7 @@ void test("a Gemini conversation refused for want of a sign-in is named so, and 
     isAdmittedLink: () => true,
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
     githubLane: { supportsStartRefusalCause: () => true },
+    agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present", gemini: "present" }),
     launchRoute: () => route,
     identities: {
       herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),

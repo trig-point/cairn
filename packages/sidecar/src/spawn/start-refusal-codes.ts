@@ -9,6 +9,7 @@ export const AGENT_CLI_START_REFUSAL_CODES: ReadonlySet<string> = new Set([
   "agent-cli-resolved-to-script",
   "agent-presence-unavailable",
   "claude-never-opened",
+  "gemini-never-opened",
   "claude-signed-out",
   "codex-signed-out",
   "muse-signed-out",

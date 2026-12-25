@@ -7,7 +7,7 @@ import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_START_CAUSES, GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -5468,7 +5468,7 @@ export class ActionExecutor {
         return refusal;
       },
       openMuseSession: async (workingDirectory) => await this.openServeSession(entry, identities, workingDirectory, "muse"),
-      museSessionRefusal: (error) => museSessionRefusal(error, kind === "gemini" ? "gemini" : "muse"),
+      museSessionRefusal: (error) => museSessionRefusal(error, kind === "gemini" ? "gemini" : "muse", route.childEnv !== undefined),
       openGeminiSession: async (workingDirectory) => await this.openServeSession(entry, identities, workingDirectory, "gemini",
         route.childEnv === undefined ? undefined : route),
       listTuples: async () => await this.readListedTuples(entry),
@@ -7129,7 +7129,7 @@ async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void>
 }
 
 function launchRouteRefusal(route: Extract<LaunchRouteOutcome, { accepted: false }>, restoring: boolean): ActionRefusalError {
-  if (restoring && route.code === "gateway-unreachable") {
+  if (restoring && route.code === "gateway-unreachable" && !(route.geminiGateway && route.startCause !== undefined)) {
     const cause = route.gatewayFailure === "configuration" ? GATEWAY_CONFIGURATION_CAUSE : GATEWAY_UNAVAILABLE_CAUSE;
     return new ActionRefusalError(route.code, cause, cause);
   }
@@ -7316,13 +7316,15 @@ function asOptionalRecord(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
-function museSessionRefusal(error: unknown, kind: "muse" | "gemini" = "muse"): ActionRefusalError {
+function museSessionRefusal(error: unknown, kind: "muse" | "gemini" = "muse", gateway = false): ActionRefusalError {
   if (error instanceof ActionRefusalError) {
     return error;
   }
   if (error instanceof GeminiGatewayAcpRefusal) return geminiLaunchRefused(error.refusal);
   // agy has no status command; its "Authentication required" reply to session/new is the signed-out answer.
   if (kind === "gemini" && error instanceof MuseSessionError && error.rpcCode === -32000) {
+    // On the gateway there is no Google sign-in to fix.
+    if (gateway) return geminiLaunchRefused(GEMINI_GATEWAY_START_CAUSES.keyRefused);
     return new ActionRefusalError("gemini-signed-out", "gemini is not signed in");
   }
   const reason = error instanceof MuseSessionError ? error.reason : "malformed-reply";

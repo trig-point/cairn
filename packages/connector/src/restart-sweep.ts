@@ -66,6 +66,7 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
   ["profile-unverified", "pinned profile"],
   ["claude-signed-out", "no login route"],
   ["claude-never-opened", "no login route"],
+  ["gemini-never-opened", "no login route"],
   ["session-not-found", "no saved conversation"],
   ["session-live", "another session"],
   ["codex-version-mismatch", "another Codex version"],

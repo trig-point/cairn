@@ -402,7 +402,7 @@ const FILE_READ_REFUSAL_CODES = [
 
 /** Refusals a person can clear, made before any launch write, so the same start can be offered again. */
 export const SIGN_IN_START_REFUSALS = [
-  "claude-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out",
+  "claude-never-opened", "gemini-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out",
 ] as const;
 
 export const UPLINK_REFUSAL_CODES = [
@@ -454,6 +454,7 @@ export const UPLINK_REFUSAL_CODES = [
   // A start whose agent's own status command answered signed out, refused before any daemon call.
   "claude-signed-out",
   "claude-never-opened",
+  "gemini-never-opened",
   "codex-signed-out",
   "muse-signed-out",
   "gemini-signed-out",
@@ -501,6 +502,21 @@ export const EXPECTED_REPOSITORY_REFUSALS = {
   unreadable: "Git could not read this folder.",
 } as const;
 
+/** Why a Gemini start through the gateway was not made. The host shows each one as it is. */
+export const GEMINI_GATEWAY_START_CAUSES = Object.freeze({
+  noRoute: "Gateway route missing.",
+  routeMismatch: "Gateway route does not match fleet mode.",
+  recordPending: "Fleet mode change pending.",
+  recordUnreadable: "Fleet mode record unreadable.",
+  portNotReady: "Gemini gateway port not ready.",
+  noKey: "Gateway key missing.",
+  herdrRestores: "Herdr still restores agents itself.",
+  windows: "Gemini gateway does not support Windows yet.",
+  modelNotServed: "Gemini is not served by the gateway.",
+  agyUnregistered: "agy path is not registered.",
+  keyRefused: "Gateway refused the Gemini start.",
+} as const);
+
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 export const START_REFUSAL_CAUSES = Object.freeze([
   // Connectors on #2988 still send this cause, and the sidecar parses the list strictly.
@@ -512,6 +528,8 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Gemini gateway marked launch unavailable",
   "Gemini gateway agy executable unavailable",
   "Gemini gateway agy resolved to a script",
+  // The first two entries are already listed below.
+  ...Object.values(GEMINI_GATEWAY_START_CAUSES).slice(2),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
   "Managed launch process clock unavailable",

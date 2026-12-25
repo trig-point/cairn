@@ -1,13 +1,13 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
-import { GATEWAY_ROUTE_LABEL, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_START_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
-import { geminiChildEnvironment } from "../gemini-launch-env.ts";
+import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import { readClientKey, type ClientKeyRead } from "./client-key.ts";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
@@ -91,6 +91,8 @@ export type GatewayLaunchRouteOptions = Readonly<{
   /** Names the port of the one Claude listener kept open for programs started by hand. */
   claudeIngressPortPath?: string;
   geminiRestoreGate?: HerdrRestoreGate;
+  /** Why this machine's agy cannot take a start, or undefined when it can. */
+  agyProblem?: () => AgyProblem | undefined;
   platform?: NodeJS.Platform;
   /** Required on Windows, where owner-only is an ACL rather than a mode. */
   windowsPrivacy?: WindowsPrivacy;
@@ -246,13 +248,27 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return gate === undefined ? "herdr-config-unverified" : gate.report();
   }
 
-  private async geminiLaunchArgs(refuse: (reason: LaunchRouteUnusableReason) => LaunchRouteOutcome): Promise<LaunchRouteOutcome> {
-    const initial = this.unusable("gemini") ?? this.geminiRouteProblem();
-    if (initial !== undefined) return refuse(initial);
+  /** What this machine itself can refuse a Gemini start for, asked before anything reaches the gateway. */
+  public async geminiLocalRefusal(): Promise<LaunchRouteOutcome | undefined> {
+    const { platform, agyProblem } = { platform: this.gatewayPlatform, agyProblem: this.gatewayOptions.agyProblem };
+    if (platform !== "darwin" && platform !== "linux") return geminiRefusal("gemini-marked-platform-unsupported");
+    const agy = agyProblem?.();
+    if (agy === "never-opened") return { accepted: false, code: "gemini-never-opened", reason: "agy was never opened" };
+    if (agy === "unregistered") {
+      return { accepted: false, reason: GEMINI_GATEWAY_START_CAUSES.agyUnregistered, startCause: GEMINI_GATEWAY_START_CAUSES.agyUnregistered };
+    }
+    const problem = this.unusable("gemini") ?? this.geminiRouteProblem();
+    if (problem !== undefined) return geminiRefusal(problem, this.geminiBaseUrl === undefined);
     const gate = this.gatewayOptions.geminiRestoreGate;
-    if (gate === undefined) return refuse("herdr-config-unverified");
+    if (gate === undefined) return geminiRefusal("herdr-config-unverified");
     const restore = await gate.verify();
-    if (restore !== undefined) return refuse(restore);
+    return restore === undefined ? undefined : geminiRefusal(restore);
+  }
+
+  private async geminiLaunchArgs(refuse: (reason: LaunchRouteUnusableReason) => LaunchRouteOutcome): Promise<LaunchRouteOutcome> {
+    const local = await this.geminiLocalRefusal();
+    if (local !== undefined) return local;
+    const gate = this.gatewayOptions.geminiRestoreGate!;
     const baseUrl = this.geminiBaseUrl;
     const route = this.managedRoute("gemini");
     if (baseUrl === undefined) return refuse("route-target-unreadable");
@@ -528,4 +544,13 @@ function rememberedPort(path: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+function geminiRefusal(reason: LaunchRouteUnusableReason, portMissing = false): LaunchRouteOutcome {
+  const causes = GEMINI_GATEWAY_START_CAUSES;
+  const startCause = reason === "gemini-marked-platform-unsupported" ? causes.windows
+    : reason === "herdr-native-restore-unverified" ? causes.herdrRestores
+      : reason === "gateway-key-missing" ? causes.noKey
+        : reason === "route-target-unreadable" && portMissing ? causes.portNotReady : undefined;
+  return { accepted: false, reason: `the gemini launch route is unusable: ${reason}`, ...(startCause === undefined ? {} : { startCause }) };
 }

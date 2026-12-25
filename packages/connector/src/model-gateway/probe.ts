@@ -116,6 +116,8 @@ export async function probeBalancerPort(balancer: ModelBalancerId, port: number,
 const MAX_GEMINI_CATALOG_BYTES = 1024 * 1024;
 const GEMINI_CATALOG_NAMES = new Set<string>(GEMINI_GATEWAY_MODELS.map(model => `models/${model}`));
 
+export const GEMINI_NO_UPSTREAM = "Gemini has no upstream credential";
+
 function geminiCatalogReading(body: string): GatewayReach {
   let models: unknown;
   try { models = (JSON.parse(body) as { models?: unknown } | null)?.models; }
@@ -127,7 +129,7 @@ function geminiCatalogReading(body: string): GatewayReach {
   }
   // The catalog also lists endpoint models, which say nothing about Gemini's keys.
   const gemini = (models as readonly Readonly<{ name: string }>[]).some(model => GEMINI_CATALOG_NAMES.has(model.name));
-  return gemini ? { reachable: true } : geminiProbeFailure("Gemini has no upstream credential");
+  return gemini ? { reachable: true } : geminiProbeFailure(GEMINI_NO_UPSTREAM);
 }
 
 function geminiProbeFailure(detail: string): GatewayReach {
