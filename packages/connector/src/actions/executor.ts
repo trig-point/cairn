@@ -366,8 +366,8 @@ export type ActionExecutorOptions = Readonly<{
   /** `waitMs` is how long the route may take before the action's own reply would be late. */
   launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
   paidConversationsPath?: string;
-  /** Read for a Codex resume with no paid record. */
-  codexSessionRoute?: (sessionId: string, signal: AbortSignal) => Promise<CodexSessionRoute>;
+  /** Read for a Codex resume with no paid record, in the resumed agent's Codex home; undefined is the connector's own. */
+  codexSessionRoute?: (sessionId: string, signal: AbortSignal, codexHome: string | undefined) => Promise<CodexSessionRoute>;
   /** The canonical machine's publisher. Absent, corpus.write is neither offered nor run. */
   corpusPublisher?: CorpusPublisherPort;
   reviewRoundCheckpoint?: ReviewRoundCheckpointQuery | undefined;
@@ -517,6 +517,8 @@ export type ProcessTablePort = Readonly<{
 }>;
 
 type PendingAction = {
+  /** A Codex resume with no paid record, until its file has been looked at. */
+  codexSession?: { sessionId: string; listUnreadable: boolean };
   /** A resume replaces it once, to add the saved model and effort. */
   request: ConnectorActionRequestFrame;
   readonly link: ActionControlLink;
@@ -3989,8 +3991,7 @@ export class ActionExecutor {
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
       throw new ActionRefusalError("not-authorized", "Attempt pane changed");
     }
-    const account = this.startAccount(request.payload);
-    await this.requireRecordedCodexRoute(entry, request.payload, account);
+    const account = this.noteStartAccount(entry, request.payload);
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
@@ -4085,7 +4086,17 @@ export class ActionExecutor {
     return gemini;
   }
 
-  private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount {
+  /** The paid key of this start; a Codex resume with none is noted, so that its file is looked at. */
+  private noteStartAccount(entry: PendingAction, payload: AgentStartActionPayload): LaunchAccount {
+    const listed = this.startAccount(payload);
+    if (payload.kind === "codex" && payload.resumeSessionId !== undefined && !listed) {
+      entry.codexSession = { sessionId: payload.resumeSessionId, listUnreadable: listed === undefined };
+    }
+    return listed ?? null;
+  }
+
+  /** Undefined is a Codex resume whose list can't be read: its session file then decides. */
+  private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount | undefined {
     if (resumeSessionId === undefined) {
       if (relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
       return paidKey ?? null;
@@ -4095,6 +4106,7 @@ export class ActionExecutor {
       listed = paidAccount(this.paidConversationsPath, resumeSessionId);
     } catch (error: unknown) {
       this.onDiagnostic(`paid record unreadable for ${resumeSessionId}`, error);
+      if (kind === "codex" && paidKey === undefined && this.codexSessionRoute !== undefined) return undefined;
       throw startRefusal(PAID_RECORD_UNREADABLE);
     }
     const paidKind = kind === "claude" || kind === "codex";
@@ -4104,12 +4116,16 @@ export class ActionExecutor {
     return paidKind ? listed : null;
   }
 
-  /** A Codex resume with no paid record goes on only when its file shows that it never ran on a paid key. */
-  private async requireRecordedCodexRoute(entry: PendingAction, { kind, resumeSessionId }: AgentStartActionPayload,
-    account: LaunchAccount): Promise<void> {
-    if (kind !== "codex" || resumeSessionId === undefined || account !== null || this.codexSessionRoute === undefined) return;
-    const route = await this.codexSessionRoute(resumeSessionId, entry.abort.signal);
-    if (route === "ordinary") return;
+  /**
+   * Before the first write of a Codex resume with no paid record. Refused when the file says it ran on a
+   * paid key, or when neither the list nor the file can be read. Runs once, with the first home given.
+   */
+  private async checkCodexSession(entry: PendingAction, codexHome: string | undefined): Promise<void> {
+    const session = entry.codexSession;
+    if (session === undefined || this.codexSessionRoute === undefined) return;
+    delete entry.codexSession;
+    const route = await this.codexSessionRoute(session.sessionId, entry.abort.signal, codexHome);
+    if (route === "ordinary" || route === "unreadable" && !session.listUnreadable) return;
     const local = this.localResumes.get(entry.request.requestId);
     if (local !== undefined) local.paidRefused = true;
     throw startRefusal(route === "paid" ? "This Codex session ran on a paid key that has no record."
@@ -4860,6 +4876,7 @@ export class ActionExecutor {
         { pinned, gateway: route.gateway, onProbeWritten: () => { probeTyped = true; } })
       : undefined;
     if (target !== undefined && attempt !== undefined && receipt !== undefined && (kind === "codex" || kind === "claude")) {
+      await this.checkCodexSession(entry, pinned?.launch.environment.CODEX_HOME ?? target.context?.environment.CODEX_HOME);
       const result = await this.writeResolvedMarkedStart(entry, request, launch, args, target, {
         kind, paneId, terminalId: attempt.terminalId, receipt, trustSeeded, repo, announce, pinned, daemonIdentity,
       });
@@ -4878,6 +4895,7 @@ export class ActionExecutor {
     // A second listing could fail and drop the switch-off the first one passed with, and Codex would ask.
     const unaskedArgs = local?.unasked === true && checked !== undefined ? [...args, ...checked] : undefined;
     const launchArgs = unaskedArgs ?? (kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args);
+    await this.checkCodexSession(entry, undefined);
     const fallback = attempt === undefined || receipt === undefined ? undefined : {
       requestId: request.requestId, attemptId: attempt.id, generation: request.daemonGeneration,
       paneId, terminalId: attempt.terminalId, name, receipt,
@@ -4955,6 +4973,7 @@ export class ActionExecutor {
     await this.checkLocalResumePane(entry, local);
     const target = this.platform === "win32" ? undefined : await this.resolvePaneExecutable(entry, local.paneId, "codex");
     const context = target?.context;
+    await this.checkCodexSession(entry, context?.environment.CODEX_HOME);
     // Leave the session in its shell when the installed hooks need approval.
     if (check !== undefined && target !== undefined && context !== undefined && await sameCodexHome(context.cwd, local.cwd, this.platform)) {
       const verdict = await check({ ...context, executable: target.executable }, args, entry.abort.signal,

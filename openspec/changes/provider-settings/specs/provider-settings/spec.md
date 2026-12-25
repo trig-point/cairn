@@ -74,14 +74,14 @@ A Claude agent's port to a paid key SHALL be open only while the conversation op
 - **THEN** nothing reaches the paid key, the conversation is not recorded as a paid one, and one line says what to do
 - **AND** `/clear` opens the port again for a new conversation
 
-A paid Codex agent SHALL reach its key through one port of the machine, which passes only a model request whose model name carries that key's prefix, and that key's models in the model list. Its conversation SHALL be on the list before its pane is made. A Codex resume with no entry in the list SHALL go on only when the session's file shows that it ran on no paid key.
+A paid Codex agent SHALL reach its key through one port of the machine, which passes only a model request whose model name carries that key's prefix, and that key's models in the model list. Its conversation SHALL be on the list before its pane is made. A Codex resume follows the list and the session file, which is looked for in the Codex home of the resumed agent. A file says paid when its provider is the paid one or its last model has the `paid-` prefix. With a key named in the list, the resume uses that key. With a list that can be read and holds no entry, it is refused when the file says paid, and otherwise goes on as before; a file that is not found or cannot be read leaves one log line without content. With a list that cannot be read, it goes on only when the file says not paid.
 
 #### Scenario: A paid Codex agent picks another key's model
 - **WHEN** a request names a model of another paid key, or a model with no prefix
 - **THEN** the port refuses it and nothing reaches the balancer
 
-#### Scenario: A Codex session file cannot be found or read
-- **WHEN** the conversation has no entry in the list
+#### Scenario: Neither the list nor the session file can be read
+- **WHEN** a Codex conversation is resumed
 - **THEN** the resume is refused with a reason of its own
 
 #### Scenario: A paid conversation moves to another machine

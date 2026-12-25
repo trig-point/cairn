@@ -2695,23 +2695,24 @@ void test("a paid record that cannot be read refuses the resume instead of billi
 });
 
 const paidCodexWorld = async (context: test.TestContext, listed: string | undefined, file: "paid" | "ordinary" | "unreadable" = "ordinary",
-  member: "configured" | "missing" = "configured", restoring = false) => {
+  member: "configured" | "missing" = "configured", restoring = false, paneHome?: string) => {
   const asked: string[] = [];
+  const homes: Array<string | undefined> = [];
   const harness = await world(context, { gatewayMember: member, trustWorkspace: true, causes: true, paidCodex: true,
     newCodexThread: THREAD,
     // A restored Codex passes its hook-trust check only off Windows.
     ...(restoring ? { platform: "linux" as const, codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) } : {}),
-    codexSessionRoute: (sessionId) => { asked.push(sessionId); return Promise.resolve(file); } });
+    codexSessionRoute: (sessionId, _signal, codexHome) => { asked.push(sessionId); homes.push(codexHome); return Promise.resolve(file); } });
   harness.daemon.cwd = harness.directory;
   if (restoring) context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
-    Promise.resolve({ executable: "/opt/codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } }));
+    Promise.resolve({ executable: "/opt/codex", context: { cwd: harness.directory, environment: { CODEX_HOME: paneHome ?? harness.directory } } }));
   const records = paidConversationsPath(harness.directory);
   if (listed !== undefined) {
     await mkdir(records, { recursive: true });
     await writeFile(join(records, THREAD), listed);
   }
   const launched = () => JSON.stringify(harness.daemon.starts);
-  return { ...harness, asked, launched, listedKeys: async () => await Promise.all((await readdir(records).catch(() => []))
+  return { ...harness, asked, homes, launched, listedKeys: async () => await Promise.all((await readdir(records).catch(() => []))
     .map(async name => await readFile(join(records, name), "utf8"))) };
 };
 
@@ -2735,27 +2736,45 @@ void test("a paid Codex agent starts and resumes on its key, listed before its p
   assert.deepEqual(resumed.asked, [], "a listed session needs no look at its file");
 });
 
-void test("a Codex resume is refused unless its record or its file says where it runs", async (context) => {
-  type Row = readonly [string, string | undefined, "paid" | "ordinary" | "unreadable", "configured" | "missing", RegExp];
+void test("a Codex resume follows the list and the session file, and is refused only when the file says paid or neither can be read", async (context) => {
+  const UNREADABLE_LIST = "Not A Name";
+  type Row = readonly [string, string | undefined, "paid" | "ordinary" | "unreadable", "key" | "ordinary" | RegExp];
+  const paidFile = /ran on a paid key that has no record/u;
   const rows: readonly Row[] = [
-    ["paid file, no record", undefined, "paid", "configured", /ran on a paid key that has no record/u],
-    ["no record, no readable file", undefined, "unreadable", "configured", /file was not found or cannot be read/u],
-    ["unreadable record", "Not A Name", "ordinary", "configured", /paid record for this conversation cannot be read/u],
-    ["no gateway route", "work", "ordinary", "missing", /gateway/iu],
+    ["list names a key", "work", "ordinary", "key"],
+    ["no entry, file says paid", undefined, "paid", paidFile],
+    ["no entry, file says not paid", undefined, "ordinary", "ordinary"],
+    ["no entry, no file to read", undefined, "unreadable", "ordinary"],
+    ["unreadable list, file says paid", UNREADABLE_LIST, "paid", paidFile],
+    ["unreadable list, file says not paid", UNREADABLE_LIST, "ordinary", "ordinary"],
+    ["neither can be read", UNREADABLE_LIST, "unreadable", /file was not found or cannot be read/u],
   ];
-  for (const [name, listed, file, member, cause] of rows) {
-    const harness = await paidCodexWorld(context, listed, file, member);
+  for (const [name, listed, file, expected] of rows) {
+    const harness = await paidCodexWorld(context, listed, file);
     harness.receive(resumePayload("codex", { model: "gpt-5.5" }));
     await harness.replied();
-    assert.equal(harness.reply().outcome, "refused", name);
-    assert.match(JSON.stringify(harness.reply().reason), cause, name);
-    assert.deepEqual(harness.daemon.starts, [], name);
+    if (expected instanceof RegExp) {
+      assert.equal(harness.reply().outcome, "refused", name);
+      assert.match(JSON.stringify(harness.reply().reason), expected, name);
+      assert.deepEqual(harness.daemon.starts, [], name);
+    } else {
+      assert.equal(harness.reply().outcome, "ok", `${name} ${harness.diagnostics.join("\n")}`);
+      assert.equal(/cairn-gateway-paid/u.test(harness.launched()), expected === "key", name);
+    }
   }
-  const ordinary = await paidCodexWorld(context, undefined, "ordinary");
-  ordinary.receive(resumePayload("codex", { model: "gpt-5.5" }));
-  await ordinary.replied();
-  assert.equal(ordinary.reply().outcome, "ok", ordinary.diagnostics.join("\n"));
-  assert.doesNotMatch(ordinary.launched(), /cairn-gateway-paid/u);
+  const unrouted = await paidCodexWorld(context, "work", "ordinary", "missing");
+  unrouted.receive(resumePayload("codex", { model: "gpt-5.5" }));
+  await unrouted.replied();
+  assert.equal(unrouted.reply().outcome, "refused");
+  assert.deepEqual(unrouted.daemon.starts, []);
+});
+
+void test("the session file is looked for in the Codex home the resumed pane will use", async (context) => {
+  const paneHome = "/home/pane/codex";
+  const paid = await paidCodexWorld(context, undefined, "paid", "configured", true, paneHome);
+  await assert.rejects(paid.resume({ ...restoreTarget(paid.directory), unasked: true }, 0));
+  assert.deepEqual(paid.homes, [paneHome]);
+  assert.deepEqual(paid.daemon.starts, []);
 });
 
 void test("a paid Codex start without a model or a thread to record starts nothing", async (context) => {

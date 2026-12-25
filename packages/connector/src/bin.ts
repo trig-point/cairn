@@ -808,8 +808,8 @@ export async function buildConnector(
     laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
     ownSignIn: () => fleetGateway.usesOwnSignIn(),
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
-    codexSessionRoute: (sessionId, signal) => codexSessionRoute(
-      resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, onDiagnostic),
+    codexSessionRoute: (sessionId, signal, codexHome) => codexSessionRoute(
+      codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, onDiagnostic),
     geminiMode: () => fleetGateway.geminiMode(),
     launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,

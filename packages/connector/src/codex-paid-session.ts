@@ -41,7 +41,7 @@ async function sessionProvider(path: string): Promise<unknown> {
 }
 
 export async function codexSessionRoute(codexHome: string, sessionId: string, signal: AbortSignal,
-  onDiagnostic: (message: string, error?: unknown) => void): Promise<CodexSessionRoute> {
+  onDiagnostic: (message: string) => void): Promise<CodexSessionRoute> {
   try {
     const path = await codexSessionFile(codexHome, sessionId) ?? await archivedSessionFile(codexHome, sessionId);
     if (path === undefined) {
@@ -52,7 +52,8 @@ export async function codexSessionRoute(codexHome: string, sessionId: string, si
     const { model } = await codexRolloutSettings(path, codexHome, { sessionId, signal });
     return model?.startsWith(PAID_KEY_PREFIX) === true ? "paid" : "ordinary";
   } catch (error: unknown) {
-    onDiagnostic(`the Codex session file of ${sessionId} could not be read`, error);
+    // The code alone: a parse error quotes the file.
+    onDiagnostic(`the Codex session file of ${sessionId} could not be read (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`);
     return "unreadable";
   }
 }
