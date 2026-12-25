@@ -605,6 +605,7 @@ for (const row of ROWS) {
       agentIdentities: { ...identities, hintWriter },
       ...(row.restart === undefined ? {} : {
         restartResume: { executable: join(directory, "herdr"), configPath: join(directory, "config.toml"), installConfigDirectory: directory },
+        herdrUpgradeStateRoot: directory,
         daemonClient: { request: () => Promise.reject(new Error("no daemon")) },
       }),
     });

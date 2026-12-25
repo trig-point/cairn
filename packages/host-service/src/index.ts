@@ -60,6 +60,7 @@ export {
   HEADLESS_HERDR_AGENT_COMMANDS,
   headlessHerdrServiceSpec,
   herdrServerArguments,
+  herdrWindowsSocketPath
 } from "./headless-herdr.ts";
 export type { BackupJobServiceOptions, BackupRole, NodeVersionReader } from "./backup-job.ts";
 export { BACKUP_ROLES, backupJobServiceSpec, isBackupRole, PINNED_NODE_VERSION, readNodeProgramVersion } from "./backup-job.ts";
@@ -97,12 +98,12 @@ export { removeMachineConfigRow } from "./revoke-config.ts";
 export { createWindowsConfigWriteOperations, securePrivateDirectory, secureWindowsDirectories, takePrivateRunLock, secureWindowsPrivateDirectories, sweepWindowsPublicationTemps, WindowsPrivateFileNotOwnedError, WindowsPrivatePublicationError, type PrivateDirectoryOptions, type WindowsPrivatePublicationProcess, type WindowsPrivateWriteOperations } from "./windows-private-publication.ts";
 export { windowsAtomicAsset, type WindowsAtomicAsset } from "./windows-atomic-asset.ts";
 export { AtomicOpenError, type AtomicOpenFailure, type AtomicSession } from "./windows-atomic-client.ts";
-export { AtomicSessionError, type AtomicReceiptFacts, type AtomicSessionReceipt } from "./windows-atomic-result.ts";
+export { type AtomicReceiptFacts, type AtomicSessionReceipt } from "./windows-atomic-result.ts";
 export type { SessionBudget } from "./windows-atomic-budget.ts";
 export { openAtomicSession, type AtomicOpenOptions } from "./windows-atomic-transport.ts";
 export type { AtomicLaunchIdentity } from "./windows-atomic-client.ts";
 export { windowsToolCommandLine, type AtomicTarget } from "./windows-atomic-request.ts";
-export { startWindowsJobTool, type WindowsJobTool, type WindowsJobToolExit, type WindowsJobToolOptions } from "./windows-job-tool.ts";
+export { AtomicSessionError, startWindowsJobTool, type WindowsJobTool, type WindowsJobToolExit, type WindowsJobToolOptions } from "./windows-job-tool.ts";
 export { connectWorkerChannel, type WorkerChannel } from "./windows-worker-channel.ts";
 export { windowsTaskHostAsset, type WindowsTaskHostAsset } from "./windows-task-host-asset.ts";
 export { taskHostFiles, type TaskHostFiles, type TaskHostWrite } from "./windows-task-host-file.ts";

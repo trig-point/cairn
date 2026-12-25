@@ -38,7 +38,7 @@ import type { SnapshotFile } from "../src/seat-snapshot.ts";
 import { createReviewSnapshot, ReviewContextOverflow, snapshotGitEnvironment } from "../src/seat-snapshot.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
 import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
-import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
+import { isSeatProviderError, retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
 import { evidenceAroundProbe, signedInReviewSeatPins } from "../src/seat-signed-in.ts";
 import { checkout } from "./fixtures/unpacked-git.mts";
@@ -2357,6 +2357,8 @@ void test("launches a pinned seat and isolates credential and route failures", {
   const down = await launchReviewSeat({ ...options, providerUrls: { gateway: offline }, route });
   assert.equal(down.status, "unavailable");
   assert.equal(down.exitCode, 3);
+  assert.equal(down.status === "unavailable" && down.reason, "Seat request was not sent");
+  assert.equal(isSeatProviderError("unavailable", "Seat request was not sent"), true);
   await assert.rejects(openSeatTransport(route, offlineEndpoint, new AbortController().signal)(
     offlineEndpoint.href, { method: "POST", body: "{}" }), error => error instanceof SeatRequestNotSent && !(error instanceof SeatListenerUnconfirmed));
   await context.test("the seat's own Git runs pass through the gate, and a stop during setup is a stop", async () => {

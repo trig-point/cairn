@@ -5,6 +5,8 @@ import { AtomicSessionError, type AtomicReceiptFacts } from "./windows-atomic-re
 import { openAtomicSession, type AtomicOpenOptions } from "./windows-atomic-transport.ts";
 import { openWorkerChannel, workerChannelPath, type WorkerChannel } from "./windows-worker-channel.ts";
 
+export { AtomicSessionError };
+
 /** The most stdin one acknowledgement covers, so the writer never runs further ahead of the reader. */
 const PIECE_BYTES = 65_536;
 

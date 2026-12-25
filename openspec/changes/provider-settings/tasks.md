@@ -442,9 +442,9 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Uses the usage reading of 7.1 and 7.18. One check for the start and for Fleet Health: a fresh empty reading, from the gateway that the target machine uses, for a start that takes that route. Every other reading starts as before. It comes before a pane is made, before a restart stops the agent and before the wrap-up of a permission switch. After an account is added, a reading that began before no longer counts. An agent started by hand still gets the gateway's own 429. Tests: refused with nothing changed; stale, missing and unconfigured readings start; own login starts; the start after an added account. Operator check: Fleet Health and one start on a host whose gateway has no account.
 
-- [x] 7.34 The operator adds a Gemini API key to the gateway in Settings, and sees which keys it holds (CAI-6889)
+- [ ] 7.34 The operator adds a Gemini API key to the gateway in Settings, and sees which keys it holds (CAI-6889)
 
-  Starts after 7.32. The key goes into the same pool of CLIProxyAPI as with `cairn model-gateway login gemini`, which stays. The row lists the keys by the fingerprint that the command prints, and without a key it says what to do. Operator only, never an MCP tool; the key is in no log, error, address, browser storage or query cache, and the host keeps no copy. The approach gate passed on Dec 24, 2026: the key travels as a plain field of one action of its own, only over an encrypted or loopback connection, and the page shows the key field only after the host has said that transport debug output is off. First a check, with a made-up key, that CLIProxyAPI does not log it. Replacing and removing stay with the command. Tests: added and listed by fingerprint, a key already there, a lost reply, a stopped container, a bearer token and a lane refused, the key in no reply or log line. Operator check: Settings, Providers on a host whose gateway has Gemini.
+  Starts after 7.32 and 7.47. The key goes into the same pool of CLIProxyAPI as with `cairn model-gateway login gemini`, which stays. The row lists the keys by the fingerprint that the command prints, and without a key it says what to do. Operator only, never an MCP tool; the key is in no log, error, address, browser storage or query cache, and the host keeps no copy. The approach gate passed on Dec 24, 2026: the key travels as a plain field of one action of its own, only over an encrypted or loopback connection, and the page shows the key field only after the host has said that transport debug output is off. First a check, with a made-up key, that CLIProxyAPI does not log it. Replacing and removing stay with the command. Tests: added and listed by fingerprint, a key already there, a lost reply, a stopped container, a bearer token and a lane refused, the key in no reply or log line. Operator check: Settings, Providers on a host whose gateway has Gemini.
 
 - [ ] 7.35 OPS (no PR): the gateway machine's Cairn reads the live Codex accounts, and Settings and the reviews use them (CAI-6895)
 
@@ -460,7 +460,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 7.38 Settings adds and removes an Anthropic API key in TeamClaude, and no request uses it unless it names that key (CAI-6926)
 
-  Starts after 7.31 and 7.34, whose way for a key it uses. The key is saved as an account that is switched off and named `paid-<name>`, in one write: rotation skips it, and a request that names it still reaches it. Shown in a throwaway TeamClaude: with every subscription full, a request that names no key does not reach it, also after a restart and after `cairn model-gateway update`. A paid key never counts as an account, and it can always be removed. The installer is not changed. The page says that a spending limit is set at Anthropic.
+  Starts after 7.31 and 7.34, whose way for a key it uses; its pull request widens the specs' exception for a Gemini key to this one. The key is saved as an account that is switched off and named `paid-<name>`, in one write: rotation skips it, and a request that names it still reaches it. Shown in a throwaway TeamClaude: with every subscription full, a request that names no key does not reach it, also after a restart and after `cairn model-gateway update`. A paid key never counts as an account, and it can always be removed. The installer is not changed. The page says that a spending limit is set at Anthropic.
 
 - [ ] 7.39 Settings adds and removes an OpenAI API key in the Gemini balancer, and a request reaches it only by that key's own model names (CAI-6927)
 
@@ -489,6 +489,14 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 - [ ] 7.46 Later: one fleet machine uses its own Claude and Codex logins instead of the gateway (CAI-6906)
 
   An idea of the operator for later (Dec 24, 2026). Starts when the operator asks for it.
+
+- [ ] 7.47 The Gemini key pool moves from the CLI package to host-service, so the connector can use it (CAI-6958)
+
+  Split from 7.34, whose patch is too large for one review. The usage part stays in the CLI. No behaviour changes, so no review panel.
+
+- [ ] 7.48 Cairn alerts the operator once when a Claude or Codex account of the gateway needs a sign-in or was switched off by its provider (CAI-3183)
+
+  Starts when an urgent Operator ask can reach the operator's phone (CAI-5134). One ask for each account until it works again, never for a used-up limit; "could not read" for a longer time is an ask of its own. Needs an account handle that stays the same across restarts, so an approach gate comes first.
 
 ## 9. Other OpenAI-compatible endpoints
 
@@ -642,7 +650,7 @@ Their numbers are not used again.
     { "task": "7.31", "ticket": "CAI-6875", "noPr": null, "dependsOn": ["7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.32", "ticket": "CAI-6879", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" },
     { "task": "7.33", "ticket": "CAI-6880", "noPr": null, "dependsOn": ["7.1", "7.18"], "complexity": "standard", "gate": "none" },
-    { "task": "7.34", "ticket": "CAI-6889", "noPr": null, "dependsOn": ["7.32"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.34", "ticket": "CAI-6889", "noPr": null, "dependsOn": ["7.32", "7.47"], "complexity": "judgment", "gate": "none" },
     { "task": "7.35", "ticket": "CAI-6895", "noPr": "OPS", "dependsOn": ["7.2", "7.18", "7.36", "7.37"], "complexity": "standard", "gate": "none" },
     { "task": "7.36", "ticket": "CAI-6897", "noPr": null, "dependsOn": ["7.17"], "complexity": "standard", "gate": "none" },
     { "task": "7.37", "ticket": "CAI-6902", "noPr": null, "dependsOn": ["7.17"], "complexity": "standard", "gate": "none" },
@@ -654,6 +662,8 @@ Their numbers are not used again.
     { "task": "7.44", "ticket": "CAI-6946", "noPr": null, "dependsOn": ["7.39", "7.43"], "complexity": "judgment", "gate": "none" },
     { "task": "7.45", "ticket": "CAI-6944", "noPr": null, "dependsOn": ["7.40"], "complexity": "standard", "gate": "none" },
     { "task": "7.46", "ticket": "CAI-6906", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for a machine on its own logins.", "complexity": "judgment", "gate": "none" },
+    { "task": "7.47", "ticket": "CAI-6958", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.48", "ticket": "CAI-3183", "noPr": null, "dependsOn": ["7.35"], "waitsFor": "Urgent Operator asks reach the phone (CAI-5134).", "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "yo has a model that the operator wants lanes on.", "complexity": "judgment", "gate": "none" },

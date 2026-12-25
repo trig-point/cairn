@@ -111,7 +111,7 @@ export class ModelGateway {
     const platform = options.platform ?? process.platform;
     const windowsPrivacy = platform === "win32" ? options.windowsPrivacy ?? powershellPrivacy() : undefined;
     const directories = gatewayRouteDirectories(options.stateRoot);
-    if (config.gemini !== undefined) this.geminiRestoreGate = options.geminiRestoreGate ?? new HerdrRestoreGate(() => undefined);
+    if (config.gemini !== undefined) this.geminiRestoreGate = options.geminiRestoreGate ?? new HerdrRestoreGate(() => undefined, () => Promise.resolve({ problem: "no Herdr binding" }));
     this.route = new GatewayLaunchRoute({
       platform,
       ...(options.claudeHome === undefined ? {} : { claudeHome: options.claudeHome }),

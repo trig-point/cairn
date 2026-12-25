@@ -55,7 +55,8 @@ export function headlessHerdrServiceSpec(options: HeadlessHerdrServiceOptions): 
   };
 }
 
-function herdrWindowsSocketPath(url: string | undefined): string | undefined {
+/** The pipe name HERDR_SOCKET_PATH takes, from the config's `unix:` URL of a Windows pipe. */
+export function herdrWindowsSocketPath(url: string | undefined): string | undefined {
   if (url === undefined) return undefined;
   const parsed = new URL(url);
   const path = decodeURIComponent(parsed.pathname).replaceAll("/", "\\");
