@@ -33,13 +33,34 @@ function GoogleRow({ row, account, name, only }: Readonly<{
   );
 }
 
+function GoogleList({ row, accounts, names }: Readonly<{
+  row: ReturnType<typeof usePastedSignIn>; accounts: readonly ProviderAccount[]; names: readonly string[];
+}>): React.JSX.Element {
+  const { pending } = row;
+  return (
+    <>
+      {accounts.length === 0 ? row.unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (
+        <ul aria-label="Gemini accounts" className="m-0 grid list-none gap-2 p-0">
+          {accounts.map((account, index) => <GoogleRow key={account.handle} row={row} account={account} name={names[index] ?? ""} only={accounts.length === 1} />)}
+        </ul>
+      )}
+      {row.adding ? (
+        <div className="flex gap-2">
+          <Button type="button" variant="outline" disabled={pending} onClick={() => void row.send({ balancer: "gemini", op: "add" }, "Add account")}>Show link</Button>
+          <Button type="button" variant="outline" onClick={() => row.setAdding(false)}>Cancel</Button>
+        </div>
+      ) : <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={() => row.setAdding(true)}>Add account</Button>}
+    </>
+  );
+}
+
 /** The Gemini balancer's Google accounts, and below them its keys. A key is not offered while an account is listed. */
 export function GeminiRow({ operator }: { readonly operator: boolean }): React.JSX.Element {
   const [shownLabels] = useState<Shown>(() => new Map());
   const client = useQueryClient();
   const row = usePastedSignIn({ balancer: "gemini", queryKey, words, operator, readBeforeNext: true,
     onChanged: () => void client.resetQueries({ queryKey: ["settings", "provider-keys", "gemini"] }) });
-  const { live, unread, flow, pending } = row;
+  const { live, flow, pending } = row;
   const read = live.isError ? undefined : live.data;
   const available = read?.status === "available" ? read : undefined;
   const accounts = available?.accounts ?? [];
@@ -62,21 +83,7 @@ export function GeminiRow({ operator }: { readonly operator: boolean }): React.J
           {row.told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{row.told}</p>}
           {flow === undefined ? null : <PastedSignIn flow={flow} words={words} pending={pending} onClose={row.close} onCode={(code) => sendCode(flow, code)} />}
           {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Account list unavailable: {reason}</p>}
-          {available === undefined ? null : (
-            <>
-              {accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (
-                <ul aria-label="Gemini accounts" className="m-0 grid list-none gap-2 p-0">
-                  {accounts.map((account, index) => <GoogleRow key={account.handle} row={row} account={account} name={names[index] ?? ""} only={accounts.length === 1} />)}
-                </ul>
-              )}
-              {row.adding ? (
-                <div className="flex gap-2">
-                  <Button type="button" variant="outline" disabled={pending} onClick={() => void row.send({ balancer: "gemini", op: "add" }, "Add account")}>Show link</Button>
-                  <Button type="button" variant="outline" onClick={() => row.setAdding(false)}>Cancel</Button>
-                </div>
-              ) : <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={() => row.setAdding(true)}>Add account</Button>}
-            </>
-          )}
+          {available === undefined ? null : <GoogleList row={row} accounts={accounts} names={names} />}
         </section>
       )}
       <GeminiKeys operator={operator} accountListed={accounts.length > 0} onSent={() => setKeysChanged((count) => count + 1)} />
