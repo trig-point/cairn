@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DOCKER_DESKTOP_HOST } from "@cairn/contract/config";
 import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { createCliproxyEndpoints } from "@cairn/host-service/cliproxy-endpoints";
@@ -46,7 +47,7 @@ const stand = createServer((request, response) => {
   });
 });
 await new Promise<void>((listening) => stand.listen(0, binary === undefined ? "0.0.0.0" : "127.0.0.1", listening));
-const standAt = `http://${binary === undefined ? "host.docker.internal" : "127.0.0.1"}:${(stand.address() as AddressInfo).port}`;
+const standAt = `http://${binary === undefined ? DOCKER_DESKTOP_HOST : "127.0.0.1"}:${(stand.address() as AddressInfo).port}`;
 
 async function must(argumentsList: readonly string[], input?: string): Promise<string> {
   const run = await docker(argumentsList, input, 180_000);
@@ -68,7 +69,7 @@ let containerId = "";
 let port = CLIPROXYAPI_HOST_PORT;
 
 async function startContainer(): Promise<void> {
-  containerId = await must(["run", "--detach", "--name", name, "--label", `cairn.smoke=${name}`, "--add-host", "host.docker.internal:host-gateway",
+  containerId = await must(["run", "--detach", "--name", name, "--label", `cairn.smoke=${name}`, "--add-host", `${DOCKER_DESKTOP_HOST}:host-gateway`,
     "--publish", ["127.0.0.1", "", String(CLIPROXYAPI_HOST_PORT)].join(":"), "--volume", `${name}:/data`,
     MODEL_GATEWAY_IMAGES.gemini.repoDigest, "/CLIProxyAPI/CLIProxyAPI", "--config", "/data/config.yaml"]);
 }
