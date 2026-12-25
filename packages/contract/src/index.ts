@@ -24,7 +24,7 @@ export {
 export { directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
-  findSentIds, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender, sentImageId, withoutSenderLine,
+  findSentIds, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender, sentImageId, type ToolsReconnectNotice, withoutSenderLine,
   type PromptSender, type PromptSenderHeader, type PromptSenderKind, type PromptSenderRef, type PromptSenderRelation, type PromptSenderVia, type SentId,
 } from "./prompt-sender.ts";
 export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";
@@ -164,7 +164,7 @@ export type {
   WireMessageTable,
 } from "./message-table.ts";
 export * from "./generated/index.ts";
-export { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, type AgentCommandName } from "./agent-command.ts";
+export { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, agentCommandToolInputSchema, type AgentCommandName } from "./agent-command.ts";
 export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";

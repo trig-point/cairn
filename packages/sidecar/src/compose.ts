@@ -2123,6 +2123,7 @@ function composedTranscriptReader(options: Readonly<{
       consumer.getRoster().some((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId),
     departedSessionGraceMs: config.sidecar.transcript.departedSessionGraceMilliseconds,
     callDeadlineMs: config.input.recentReadDeadlineMilliseconds,
+    awaitSenders: (nodeId, sessionId, items) => options.senderIdentity.awaitCommandSenders(nodeId, sessionId, items),
     annotateItems: (nodeId, sessionId, items, direction, operator) =>
       options.senderIdentity.annotateTranscriptItems(nodeId, sessionId, items, direction, operator),
   });
