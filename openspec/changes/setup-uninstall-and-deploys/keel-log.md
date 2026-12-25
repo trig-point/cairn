@@ -67,3 +67,4 @@
 - 2026-12-25 | 3.11 | added | bug | Both testers of the guides read the Cloudflare lines as what uninstall deletes
 - 2026-12-25 | 3.12 | added | bug | The guide test on Windows looked at what the paste step leaves
 - 2026-12-25 | 7.22 | added | bug | One red run on windows-latest; it waits for a second one
+- 2026-12-25 | 2.24 | added | bug | The operator saw the release numbers start again at v0.1.x
