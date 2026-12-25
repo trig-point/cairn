@@ -9,6 +9,8 @@ import { emptyShardPackages } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 
+/** Written beside the reports by a sharded test step, which this check cannot otherwise tell from a whole run. */
+export const SHARDED_MARKER = "test-shard.txt";
 export const COVERAGE_STEP = "Check coverage reports";
 const TEST_STEP = "Test and typecheck selected packages";
 const REFERENCE_MS = 14 * 24 * 60 * 60 * 1000;
@@ -41,11 +43,14 @@ export function checkPackageCoverage(coverageDirectory: string, packageDirectory
   // A shard that holds none of a package's files has nothing to report for it; another shard does.
   if (files.length === 0 && emptyShard && suites === 0) return 0;
   if (files.length === 0) throw new Error(`${packageDirectory}: its test run wrote no lcov file`);
+  const sharded = existsSync(join(coverageDirectory, SHARDED_MARKER));
   const vitestReports = files.filter((file) => basename(file).startsWith("vitest-")).length;
   if (vitestReports < suites) throw new Error(`${packageDirectory}: ${suites} Vitest suites wrote ${vitestReports} lcov files`);
   let total = 0;
   for (const file of files) {
     const { text, records, lines } = rewriteLcov(readFileSync(join(coverageDirectory, file), "utf8"), packageDirectory);
+    // A shard whose files load no source writes an empty report; the coverage job fails a package no shard measured.
+    if (sharded && records === 0 && lines === 0) continue;
     if (records === 0 || lines === 0) throw new Error(`${file}: the lcov file has no line coverage`);
     writeFileSync(join(coverageDirectory, file), text);
     total += records;

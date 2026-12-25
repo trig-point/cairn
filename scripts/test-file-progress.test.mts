@@ -106,7 +106,7 @@ void test("a run killed while a file hangs leaves that file named in the report"
   const unfinished = "Package test files that did not finish or failed:\n@cairn/fixture: hangs.test.mts\n";
   const [entry] = readdirSync(join(directory, TEST_FILE_PROGRESS_DIRECTORY));
   assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), progress.complete
-    ? { exitCode: 0, text: unfinished }
+    ? { exitCode: 1, text: `${unfinished}Cut off before these package test files started:\n@cairn/fixture: never.test.mts\nTest file progress is incomplete:\n@cairn/fixture ended with planned test files unstarted (${String(entry)})\n` }
     : { exitCode: 1, text: `${unfinished}Cut off before these package test files started:\n@cairn/fixture: never.test.mts\nTest file progress is incomplete:\n@cairn/fixture progress record stopped before its run ended (${String(entry)})\n` });
 });
 
@@ -121,6 +121,16 @@ void test("only a shard with none of a package's files is listed as an empty sha
   writeFileSync(join(directory, TEST_FILE_PROGRESS_DIRECTORY, "ran-1.json"), JSON.stringify({ package: "@cairn/fleet-settings", complete: true, started: 1, unfinishedOrFailed: [] }));
   assert.equal(recordEmptyShard(directory, "@cairn/readiness", "2/2"), undefined);
   assert.deepEqual([...emptyShardPackages(directory)], ["@cairn/readiness"]);
+});
+
+void test("a record that closed cleanly with planned files unstarted names them and fails", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "test-file-progress-unstarted-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(join(directory, TEST_FILE_PROGRESS_DIRECTORY));
+  writeFileSync(join(directory, TEST_FILE_PROGRESS_DIRECTORY, "cut-1.json"), JSON.stringify({ package: "@cairn/fixture", complete: true, started: 1, unfinishedOrFailed: [], notStarted: ["never.test.mts"] }));
+  assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), {
+    exitCode: 1, text: "Cut off before these package test files started:\n@cairn/fixture: never.test.mts\nTest file progress is incomplete:\n@cairn/fixture ended with planned test files unstarted (cut-1.json)\n",
+  });
 });
 
 void test("a completed record with every file passed still reads as passed with exit 0", () => {

@@ -126,6 +126,12 @@ void test("coverage downloads each shard's newest checked artifact for the curre
   assert.deepEqual(read(), []);
   rmSync(join(sharded, "coverage-build-test-rest-shard2-1"), { recursive: true });
   assert.deepEqual(read(), ["packages/notify: a test shard has no checked LCOV artifact"]);
+  const empty = (shard: number) => writeFileSync(join(sharded, `coverage-build-test-rest-shard${String(shard)}-1/packages/notify/node-test.lcov`), "TN:\n");
+  shardReport(2);
+  empty(2);
+  assert.deepEqual(read(), []);
+  empty(1);
+  assert.deepEqual(read(), ["packages/notify: no shard's LCOV report holds any line"]);
 });
 
 void test("a browser package's component lines count as web lines, its modules are measured and its stories are left out", () => {

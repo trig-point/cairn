@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { parse } from "yaml";
 import {   selectPlatforms } from "./ci-package-selection.mts";
 import { checkCiResult, checkPlatformResult } from "./ci-result.mts";
-import { requestedParts, REST_PARTS, REST_TEST_SHARDS, turboRuns } from "./ci-test-selection.mts";
+import { markShardedRun, requestedParts, REST_PARTS, REST_TEST_SHARDS, turboRuns } from "./ci-test-selection.mts";
 import { parseNightlyEntries, readNightlyEntries, selectTestFiles } from "./ci-nightly-selection.mts";
 import {   shouldRunNightly } from "./ci-nightly-run.mts";
 import { packageTestOptions, readTestConcurrency, readTestTimeout } from "./run-package-tests.mts";
@@ -246,7 +246,17 @@ void test("each build-test-rest test shard runs its own share of the files and u
   assert.ok(turbo.tasks.test.passThroughEnv.includes("CAIRN_TEST_SHARD"), "Turbo would drop the shard and run every file twice");
 });
 
-void test("the macOS job splits its test files into shards, names a cut-off run's files, and any failed shard shows in platform-result", async () => {
+void test("only a sharded test step marks its coverage folder", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "sharded-marker-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const coverage = join(directory, "coverage");
+  markShardedRun({ CAIRN_COVERAGE_DIR: coverage, CAIRN_TEST_SHARD: "" });
+  await assert.rejects(readdir(coverage), /ENOENT/u);
+  markShardedRun({ CAIRN_COVERAGE_DIR: coverage, CAIRN_TEST_SHARD: "2/2" });
+  assert.deepEqual(await readdir(coverage), ["test-shard.txt"]);
+});
+
+void test("the macOS job splits its test files into shards, names a cut-off run's files, and a platform that is required fails on a failed shard", async () => {
   const job = (await readWorkflow("ci.yml")).workflow.jobs.macos!;
   assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { shard: [1, 2] } });
   assert.equal(job["continue-on-error"], undefined);

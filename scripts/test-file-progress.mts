@@ -295,8 +295,11 @@ export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: 
     }
     recordedPackages.add(progress.package);
     unfinishedLines.push(...progress.unfinishedOrFailed.map((file) => `${progress.package}: ${file}`));
+    // Node can close its reporter cleanly on a signal, so a complete record can still have unstarted files.
+    const unstarted = progress.notStarted ?? [];
+    notReached.push(...unstarted.map((file) => `${progress.package}: ${file}`));
+    if (progress.complete && unstarted.length > 0) problems.push(`${progress.package} ended with planned test files unstarted (${entry})`);
     if (!progress.complete) {
-      notReached.push(...(progress.notStarted ?? []).map((file) => `${progress.package}: ${file}`));
       problems.push(`${progress.package} progress record stopped before its run ended (${entry})`);
     } else if (progress.started === 0 && progress.emptyShard === undefined) {
       problems.push(`${progress.package} ran the progress reporter but started no test files (${entry})`);
