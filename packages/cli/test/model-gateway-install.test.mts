@@ -4137,6 +4137,9 @@ void test("CAI-6940 a host's gateway is ready without an account, and a member's
     dashboardSessionTransport: () => adapter.sessionState instanceof Error ? Promise.reject(adapter.sessionState) : Promise.resolve(adapter.sessionState), ...(withoutAccounts === undefined ? {} : { withoutAccounts }) })).state;
   adapter.sessionState = { bootstrapRequired: true, localPasswordConfigured: false };
   assert.deepEqual([await read("claude", true), await read("codex", true), await read("claude"), await read("codex")], ["done-and-ours", "done-and-ours", "absent", "absent"]);
+  // What Settings leaves when the last account is removed.
+  adapter.accountConfig = JSON.stringify({ accounts: [PLACEHOLDER_ROW] });
+  assert.deepEqual([await read("claude", true), await read("claude")], ["done-and-ours", "absent"]);
   adapter.healthInspectOutput = "true|starting";
   adapter.sessionState = new Error("not listening");
   assert.deepEqual([await read("claude", true), await read("codex", true)], ["absent", "absent"]);
