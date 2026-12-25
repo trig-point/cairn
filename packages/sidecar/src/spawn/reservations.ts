@@ -86,7 +86,7 @@ type Row = {
 };
 
 /** A start that is neither confirmed nor ended. An unconfirmed one has no reason yet while its answer may still come. */
-export type OpenTicketStart = Readonly<{ name: string; since: string | undefined }>
+type OpenTicketStart = Readonly<{ name: string; since: string | undefined }>
   & (Readonly<{ state: "sending"; machine: string | undefined }> | Readonly<{ state: "unconfirmed"; machine: string; reason: string | undefined }>);
 /** `ticketNotRecorded` counts open starts saved without a ticket field: any of them could be this ticket's. */
 export type OpenTicketStarts = Readonly<{ starts: readonly OpenTicketStart[]; ticketNotRecorded: number }>;
