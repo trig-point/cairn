@@ -33,7 +33,7 @@ function restartItem(
 ): RailRowMenuItem {
   const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
   if (row.geminiRoute === "gateway") {
-    return { label: "Gateway lane: permissions can't be switched", onSelect: () => undefined, disabled: true };
+    return { label: "Fixed on a gateway lane", onSelect: () => undefined, disabled: true };
   }
   const blockedBy = !rowCanRestart(row)
     ? "Not available for this agent"
