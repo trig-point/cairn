@@ -728,7 +728,6 @@ export const operatorAskResultSchema = zod.object({
       "updatedAt": zod.string().min(1),
     }).strip().nullable(),
     "directed": zod.array(zod.string().regex(new RegExp("^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$", "u"))),
-    "tracked": zod.array(zod.string().min(1)),
     "state": zod.enum(["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"]),
     "canSet": zod.boolean(),
     "candidates": zod.array(zod.object({

@@ -554,6 +554,10 @@ function corpusHostField(message: AgentFeedStatusMessage, feed: MachineFeed["fee
   return feed === "live" && message.corpusHost != null ? { corpusHost: message.corpusHost } : {};
 }
 
+function rosterCompleteField(message: AgentFeedStatusMessage): Pick<MachineFeed, "rosterComplete"> {
+  return message.rosterComplete === false ? { rosterComplete: false } : {};
+}
+
 function reduceFeedStatus(
   snapshot: FleetSnapshot,
   message: AgentFeedStatusMessage,
@@ -577,6 +581,7 @@ function reduceFeedStatus(
     ...(message.machineName === undefined ? {} : { machineName: message.machineName }),
     feed,
     since,
+    ...rosterCompleteField(message),
     ...(message.unavailable === undefined ? {} : { unavailable: message.unavailable }),
     ...(message.versionMismatch === undefined
       ? {}

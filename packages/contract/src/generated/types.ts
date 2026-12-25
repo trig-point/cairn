@@ -748,7 +748,6 @@ export type OperatorAskResultMessage = {
       updatedAt: string;
     } | null;
     directed: Array<string>;
-    tracked: Array<string>;
     state: "Live" | "Gone" | "Machine unavailable" | "Not set" | "Pane unavailable";
     canSet: boolean;
     candidates: Array<{

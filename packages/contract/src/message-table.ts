@@ -1361,7 +1361,6 @@ export const wireMessageTable = {
         director: {
           designation: directorDesignationField,
           directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
-          tracked: { kind: "array", items: nonEmptyStringField },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
           candidates: { kind: "array", items: { kind: "object", fields: {
