@@ -2,10 +2,10 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
-import { isFinalMergeSnapshot, REVIEWS_SUBJECT, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import type { ReviewsInput } from "@cairn/contract/review-history-tools";
-import { readReviews, type HostReviewRead } from "./host-review-reads.ts";
+import { readReviews, readReviewTokens, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
@@ -21,11 +21,12 @@ import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } f
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
-import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
+import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
-import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
+import { loadItemEvidence, storedPullReads, type TrackedWorkAccess } from "./tracked-work-read.ts";
+import { reviewTokensDue } from "./tracked-work-review-tokens.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, presentMembers, startedMembers } from "./tracked-work-pr-status.ts";
 import { deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
@@ -146,7 +147,7 @@ export class TrackedWorkRefresher {
   readonly #suppressed = new Map<string, Set<string>>();
   readonly #background = new Set<Promise<void>>();
   readonly #readReviewHistory: HostReviewRead | undefined;
-  #reviewsCancel: (() => void) | undefined;
+  readonly #reviewsCancels = new Map<string, () => void>();
   #sweepCancel: (() => void) | undefined;
   #wakeCancel: (() => void) | undefined;
   /** The latest tick of the one status grid. The first use sets it, and it advances only by whole intervals. */
@@ -205,7 +206,8 @@ export class TrackedWorkRefresher {
     const connections = this.#registry.connections();
     for (const [connectionId, driver] of connections) this.#arm(connectionId, driver.refreshIntervalMs);
     this.#armSweep();
-    this.#armReviews();
+    this.#armReviews("rounds", (read) => this.#refreshReviews(read));
+    this.#armReviews("tokens", (read) => this.#refreshReviewTokens(read));
     if (!this.#awaiting) this.#dropOutsideTickets();
     const pass = this.#pass(() => this.#store.listItems(), connections.map(([connectionId]) => connectionId));
     for (const [connectionId] of connections) void this.#enqueue(connectionId, () => pass);
@@ -403,7 +405,7 @@ export class TrackedWorkRefresher {
   /** Aborts reads in flight and waits for them, so nothing is written once this resolves and the store may close. */
   async stop(): Promise<void> {
     this.#shutdown.abort();
-    for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel, this.#tickCancel, this.#reviewsCancel]) cancel?.();
+    for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel, this.#tickCancel, ...this.#reviewsCancels.values()]) cancel?.();
     this.#timers.clear();
     await this.idle();
   }
@@ -1171,11 +1173,36 @@ export class TrackedWorkRefresher {
       pullRequests: [...asked.values()].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]) };
   }
 
-  /** On its own timer, since the status timer stops with the last active project. The next wait starts when a read ends, so two never overlap. */
-  #armReviews(): void {
+  /**
+   * Each read on its own timer, since the status timer stops with the last active project and neither read may hold up
+   * the other. The next wait starts when a read ends, so two of one kind never overlap.
+   */
+  #armReviews(kind: "rounds" | "tokens", refresh: (read: HostReviewRead) => Promise<void>): void {
     const read = this.#readReviewHistory;
     if (read === undefined || this.#shutdown.signal.aborted) return;
-    this.#reviewsCancel = this.#schedule(REVIEWS_INTERVAL_MS, () => void this.#refreshReviews(read).catch(this.#diagnostics).finally(() => this.#armReviews()));
+    this.#reviewsCancels.set(kind, this.#schedule(REVIEWS_INTERVAL_MS, () => void refresh(read).catch(this.#diagnostics).finally(() => this.#armReviews(kind, refresh))));
+  }
+
+  /** Asks what the reviews of the window's merged pull requests took, when that is due. Like the read of the rounds, `stop` does not wait for it. */
+  async #refreshReviewTokens(read: HostReviewRead): Promise<void> {
+    if (this.#merges === undefined) return;
+    const items: { item: TrackedItem; evidence: ReturnType<typeof loadItemEvidence> }[] = [];
+    for (const item of this.#store.listItems()) {
+      await yieldToEventLoop();
+      if (this.#shutdown.signal.aborted) return;
+      items.push({ item, evidence: loadItemEvidence(this.#store, item) });
+    }
+    const evaluatedAt = this.#now().getTime();
+    const { start, merged } = mergedInWindow({ items, evaluatedAt, policyFor: (connectionId) => this.#policies.get(connectionId) ?? unconfigured, ...storedPullReads(this.#store, this.readyTickets()) });
+    const stored = this.#store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" });
+    if (!reviewTokensDue(stored, merged, evaluatedAt)) return;
+    const asked = { pullRequests: merged.map(({ repository, number }) => ({ repository, number })), since: new Date(start).toISOString() };
+    const result = await readReviewTokens(read, asked, "latest" in stored ? stored.confirmed?.snapshot ?? null : null, this.#shutdown.signal, this.#now);
+    if (this.#shutdown.signal.aborted) return;
+    const failure = result.outcome === "failed" ? result.failure : result.outcome === "read" ? result.snapshot.failure : undefined;
+    if (failure !== undefined) this.#diagnostics(`Tracked work: review tokens of merged pull requests: ${failure}.`);
+    const begun = this.#begin(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, new Date(evaluatedAt).toISOString());
+    if (begun.kind === "begun") this.#commit(begun.ticket, result);
   }
 
   /** Not among the reads `stop` waits for: an answer after the stop is dropped before the store is touched. */

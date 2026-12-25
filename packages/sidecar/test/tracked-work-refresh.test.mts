@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { format, inspect } from "node:util";
 import type { CairnConfig } from "@cairn/contract/config";
-import { REVIEWS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { CredentialVault } from "../src/credential-vault.ts";
 import type { OwnerAccess } from "../src/github-access.ts";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
@@ -715,8 +715,14 @@ function heldReviews() {
   const asked: number[][] = [];
   const tickets: string[][] = [];
   const waiting: ((reply: Awaited<ReturnType<HostReviewRead>>) => void)[] = [];
+  const tokens = { asked: [] as number[][], answer: (() => new Promise(() => {})) as (numbers: number[]) => ReturnType<HostReviewRead> };
   const read: HostReviewRead = (operation) => {
     const wanted = operation.name === "host_reviews" ? operation.arguments : assert.fail(operation.name);
+    if (wanted.tokens !== undefined) {
+      const numbers = wanted.tokens.pullRequests.map(({ number }) => number);
+      tokens.asked.push(numbers);
+      return tokens.answer(numbers);
+    }
     asked.push(wanted.pullRequests.map(({ number }) => number));
     tickets.push(wanted.tickets);
     return new Promise((resolve) => waiting.push(resolve));
@@ -725,7 +731,7 @@ function heldReviews() {
   const answer = async (reply: Awaited<ReturnType<HostReviewRead>>) => { waiting.shift()!(reply); await nextTick(); };
   const rounds = (...numbers: number[]) => ({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: (tickets.at(-1) ?? []).map((ticket) => ({ ticket, check: null })), pullRequests: numbers.map((number) => (
     { repository: "trig-point/cairn", number, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: NOW.toISOString(), worst: "critical", touches: ["security"] } })) }) }] } }) as const;
-  return { asked, tickets, read, answer, rounds };
+  return { asked, tickets, read, answer, rounds, tokens };
 }
 
 void test("the review store is asked every five minutes, one request at a time, while the board has an open pull request, also with no active project", async () => {
@@ -770,6 +776,62 @@ void test("open tickets whose class was read as judgment start the review read o
   assert.deepEqual([reviews.asked, reviews.tickets], [[[]], [["CAI-1", "CAI-2"]]]);
   const row = run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
   assert.deepEqual(["CAI-1", "CAI-5"].map((ticket) => ticketApproach(row, ticket, NOW.getTime()).state), ["none", "not-read"]);
+});
+
+void test("the review tokens of merged pull requests are read every hour, sooner for a new one or after a failure, and a failed batch keeps its last answer", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  let output = 1;
+  const failing = new Set<number>();
+  reviews.tokens.answer = (numbers) => Promise.resolve(numbers.some((number) => failing.has(number)) ? { outcome: "unavailable", reason: "data-host-unavailable" } as const
+    : { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ pullRequests: [], tickets: [], tokens: { unnamedRounds: [{ repository: "trig-point/cairn", rounds: 1 }],
+      pullRequests: numbers.map((number) => ({ repository: "trig-point/cairn", number, rounds: 1, counted: 1, uncounted: 0, withoutPool: 0, newInput: 0, cachedInput: 0, output })) } }) }] } } as const);
+  const merge = (id: string, first: number, many: number) => {
+    const linked = Array.from({ length: many }, (_slot, index) => cairnPr(first + index));
+    for (const pr of linked) run.states.set(pr, "merged");
+    run.link(id, linked);
+  };
+  /** Fires what is due and gives the sizes of the token requests that it sent. */
+  const fire = async (minutes: number) => {
+    const before = reviews.tokens.asked.length;
+    run.fireDue(minutes);
+    for (let turn = 0; turn < 5; turn += 1) await nextTick();
+    return reviews.tokens.asked.slice(before).map(({ length }) => length);
+  };
+  const tokens = () => stored(run.store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" })).confirmed!.snapshot!;
+  const outputs = () => [1, 51].map((number) => tokens().pullRequests.find((entry) => entry.number === number)?.output);
+  merge("many", 1, 50);
+  await run.refresher.start();
+  assert.deepEqual([await fire(5), await fire(10)], [[50], []], "no pull request is open, and an answer counts for an hour");
+  merge("new", 51, 1);
+  await run.poll(11);
+  output = 2;
+  assert.deepEqual([await fire(15), outputs(), tokens().unnamedRounds], [[50, 1], [2, 2], [{ repository: "trig-point/cairn", rounds: 1 }]], "a merged one without an answer");
+  output = 3;
+  failing.add(51);
+  assert.deepEqual([await fire(70), await fire(75), outputs(), tokens().failure], [[], [50, 1], [3, 2], "data-host-unavailable"]);
+  failing.clear();
+  assert.deepEqual([await fire(80), outputs(), tokens().failure, await fire(85)], [[50, 1], [3, 3], undefined, []], "read again at the next tick");
+  await run.refresher.stop();
+});
+
+void test("the read of the open pull requests goes on while the read of the review tokens fails or gets no answer", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  run.link("done", [cairnPr(1), cairnPr(2)]);
+  run.states.set(cairnPr(2), "merged");
+  await run.refresher.start();
+  const fire = async (minutes: number) => { run.fireDue(minutes); await nextTick(); await nextTick(); await reviews.answer(reviews.rounds(1)); };
+  reviews.tokens.answer = () => Promise.resolve({ outcome: "unavailable", reason: "data-host-unavailable" });
+  await fire(5);
+  reviews.tokens.answer = () => new Promise(() => {});
+  await fire(10);
+  await fire(15);
+  assert.deepEqual([reviews.asked, reviews.tokens.asked], [[[1], [1], [1]], [[2], [2]]]);
+  const rounds = stored(run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
+  assert.deepEqual([rounds.latest.outcome, rounds.latest.readAt], ["read", new Date(NOW.getTime() + 15 * MINUTE).toISOString()]);
+  assert.equal(stored(run.store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" })).latest.failure, "data-host-unavailable");
+  await run.refresher.stop();
 });
 
 void test("a stop while the pull requests to ask for are listed sends no request and stores nothing", async () => {

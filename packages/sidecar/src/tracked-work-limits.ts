@@ -7,6 +7,10 @@ export const OPEN_LINKS_INTERVAL_MS = 300_000;
 export const READY_LINKS_INTERVAL_MS = 6 * OPEN_LINKS_INTERVAL_MS;
 /** From the end of one review store read to the next. */
 export const REVIEWS_INTERVAL_MS = 300_000;
+/** How long an answer about the tokens of merged pull requests counts; whether one is due is looked at every `REVIEWS_INTERVAL_MS`. */
+export const REVIEW_TOKENS_INTERVAL_MS = 60 * 60_000;
+/** Pull requests in one such request, so the store never works long on one. */
+export const REVIEW_TOKENS_BATCH = 50;
 export const PR_STATUS_INTERVAL_MS = 120_000;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
 /** How often the fleet rows' "in review" answer is re-read from the store. */

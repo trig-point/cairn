@@ -574,6 +574,35 @@ The line SHALL say how many of the pull requests it could measure, and why the o
 - **WHEN** a ticket done inside the window links a pull request whose repository refused every read
 - **THEN** the pull request is counted as "in a repository without access" and the line is not incomplete because of it
 
+### Requirement: The board shows what the reviews of merged pull requests took
+
+The second line above the projects SHALL be the review tokens of the pull requests that merged in the last seven days, the same pull requests that the opening to merge number takes as merged. It SHALL give three medians and never one sum: new input, cached input and output. New input SHALL be the stored input without its cached part, and SHALL be unknown for a seat run without a stored pool. Every finished review round of the pull request SHALL count, also one from before the window, and a round that a later record replaced SHALL count once. A median that rests on a pull request with an unknown run SHALL read "at least". The line SHALL say on how many of the pull requests it rests, and its detail SHALL give why the others are left out, how many of the seat runs were counted, how many rounds of the window in those repositories name no pull request, and what is never counted: the judge, Claude's cache writes, seats without a meter, and builds. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values.
+
+The host SHALL ask the review store for them in requests of their own, at most 50 pull requests each and one at a time, and SHALL store the answer apart from the last rounds of the open pull requests, whose read SHALL NOT fail, wait or lose its answer because of this one. It SHALL read the whole window again every hour, and at the next five-minute check when a merged pull request has no answer or a part of the last read failed, also when no pull request is open. Opening the page SHALL send no request to the review store or to GitHub.
+
+`cairn tracked-work review-tokens`, with `--json` too, and the director's board read SHALL list the merged pull requests, newest merge first and at most 200, with the number left out, each with its three counts, its counted and uncounted runs and its gap. The page's summary SHALL never carry this list.
+
+#### Scenario: A count is not known
+
+- **WHEN** the store does not know the repository, or a pull request has no round, or none of its runs has token counts
+- **THEN** the pull request is left out of the medians under that reason, and none of the three reads 0
+
+#### Scenario: One of a pull request's seats reported no tokens
+
+- **WHEN** the other seats of its rounds have counts
+- **THEN** its counts enter the medians, and the three medians read "at least"
+
+#### Scenario: A part of the read fails
+
+- **WHEN** one request of a read fails and another is answered
+- **THEN** the pull requests of the failed one keep their last good answer, and the line says that it is incomplete
+
+#### Scenario: Few pull requests, or no answer yet
+
+- **WHEN** fewer than ten merged pull requests have all three counts
+- **THEN** the line says that there are too few to tell and gives no median
+- **AND** before the review store was ever asked, the board shows no such line
+
 ### Requirement: The host keeps each open pull request's last review round
 
 While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
