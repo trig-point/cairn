@@ -240,7 +240,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Comes before 4.45. The balancer writes the whole request of a failed call to a log file, also with its request log off.
 
-- [ ] 4.48 The Usage page shows the Gemini balancer's accounts and keys, their use and their errors (CAI-6824)
+- [x] 4.48 The Usage page shows the Gemini balancer's accounts and keys, their use and their errors (CAI-6824)
 
   Starts after 7.50, which reads the accounts. The balancer's own page stays off: the pinned image does not include it, the program downloads it from the latest release at startup, and the page could then change keys from any fleet machine that has the balancer's key. No key is shown in full.
 

@@ -15,7 +15,7 @@ import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } fr
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
-import type { UnroutedGemini } from "./unrouted-gemini.ts";
+import { noAgyUnderShell, type UnroutedGemini } from "./unrouted-gemini.ts";
 import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
@@ -1579,6 +1579,7 @@ export class ActionExecutor {
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-configured" };
     if (request.op === "list") return await port.list(signal);
+    if (request.op === "usage") return await accounts.gemini!.usage(signal);
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
@@ -4284,9 +4285,7 @@ export class ActionExecutor {
     const info = asOptionalRecord((await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
       "pane_process_info", undefined, { readOnly: true })).process_info);
     if (foregroundShellVerdict(info) !== "qualified" || this.processTable === undefined) return false;
-    const table = await this.readTable(entry, this.processTable);
-    return table.kind === "ok" && table.rows.some(row => row.pid === info?.shell_pid)
-      && !table.rows.some(row => row.parentPid === info?.shell_pid && (row.kind !== "valid" || programName(row.basename) === "agy"));
+    return noAgyUnderShell(info, await this.readTable(entry, this.processTable));
   }
 
   private gatewayRecords<Result>(operation: () => Result): Result {

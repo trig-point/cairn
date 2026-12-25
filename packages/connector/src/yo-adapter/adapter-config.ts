@@ -1,9 +1,6 @@
 import { constants, closeSync, fstatSync, openSync, readSync } from "node:fs";
 
-import { LOOPBACK, YO_PORT, RESPONSE_DEADLINES, STOP_MILLISECONDS } from "./adapter.ts";
-import { REQUEST_LIMITS } from "./request-policy.ts";
-import { RESPONSE_LIMITS } from "./response-policy.ts";
-import { YO_SECRET_MILLISECONDS } from "./yo-credential.ts";
+import { YO_PORT } from "./adapter.ts";
 
 const CONFIG_BYTES = 4_096;
 
@@ -50,25 +47,20 @@ function parseSettings(bytes: Buffer): Record<string, unknown> {
   return settings as Record<string, unknown>;
 }
 
+// Older profiles repeat the program's limits. The program owns them now, so their values are never read.
+const RETIRED_FIELDS: ReadonlySet<string> = new Set([
+  "yoOrigin", "requestHeaderBytes", "requestHeaderFields", "requestHeaderMilliseconds", "requestBodyMilliseconds",
+  "requestBodyBytes", "maxUnauthenticated", "maxActive", "responseHeaderBytes", "responseHeaderFields", "responseBytes",
+  "eventBytes", "responseHeaderMilliseconds", "responseIdleMilliseconds", "absoluteMilliseconds", "secretMilliseconds",
+  "stopMilliseconds",
+]);
+
 export function readAdapterConfig(filename: string, uid: number) {
   const settings = parseSettings(readPrivateBytes(filename, uid));
-  const { listenPort, tokenSha256, ...profile } = settings;
-  const allowed = {
-    yoOrigin: `http://${LOOPBACK}:${YO_PORT}`,
-    requestHeaderBytes: REQUEST_LIMITS.headerBytes, requestHeaderFields: REQUEST_LIMITS.headerFields,
-    requestHeaderMilliseconds: REQUEST_LIMITS.headerMilliseconds, requestBodyMilliseconds: REQUEST_LIMITS.bodyMilliseconds,
-    requestBodyBytes: REQUEST_LIMITS.bodyBytes, maxUnauthenticated: REQUEST_LIMITS.unauthenticated, maxActive: REQUEST_LIMITS.active,
-    responseHeaderBytes: RESPONSE_LIMITS.headerBytes, responseHeaderFields: RESPONSE_LIMITS.headerFields,
-    responseBytes: RESPONSE_LIMITS.totalBytes, eventBytes: RESPONSE_LIMITS.eventBytes,
-    responseHeaderMilliseconds: RESPONSE_DEADLINES.headerMilliseconds, responseIdleMilliseconds: RESPONSE_DEADLINES.idleMilliseconds,
-    absoluteMilliseconds: RESPONSE_DEADLINES.absoluteMilliseconds, secretMilliseconds: YO_SECRET_MILLISECONDS, stopMilliseconds: STOP_MILLISECONDS,
-  };
-  const fields = Object.entries(allowed);
+  const { listenPort, tokenSha256, ...rest } = settings;
   const port = listenPort as number;
   if (!(Number.isInteger(port) && port > 0 && port <= 65_535 && port !== YO_PORT)) refuse("listenPort is not a usable port");
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/u.test(tokenSha256)) refuse("tokenSha256 is not a SHA-256 digest");
-  const differs = fields.find(([key, value]) => profile[key] !== value);
-  if (differs) refuse(`${differs[0]} differs from this release`);
-  if (Object.keys(profile).length !== fields.length) refuse("has an unknown field");
+  if (Object.keys(rest).some((key) => !RETIRED_FIELDS.has(key))) refuse("has an unknown field");
   return { listenPort: port, tokenSha256: Buffer.from(tokenSha256 as string, "hex") };
 }
