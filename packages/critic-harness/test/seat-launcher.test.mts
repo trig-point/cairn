@@ -3333,6 +3333,18 @@ function searchable(context: TestContext) {
   return root;
 }
 
+function watchedReader(context: TestContext, signal: AbortSignal) {
+  const watched = { opened: [] as Worker[], exited: 0 };
+  const reader = createRepoReader(signal, () => {
+    const worker = new Worker(new URL("../src/seat-repo-worker.ts", import.meta.url));
+    worker.once("exit", () => { watched.exited += 1; });
+    watched.opened.push(worker);
+    return worker;
+  });
+  context.after(async () => { await reader.close(); });
+  return Object.assign(watched, { reader });
+}
+
 // Resolves once a message posted now has crossed the event loop.
 function roundTrip(): Promise<void> {
   const { port1, port2 } = new MessageChannel();
@@ -3373,6 +3385,38 @@ void test("a stopped review ends its running search", async context => {
   assert.equal(await search, "ERROR: grep failed");
   await page;
   assert.equal(await runtime.run("list_dir", { path: "." }), "ERROR: list_dir failed");
+
+  const ended = new AbortController();
+  const watched = watchedReader(context, ended.signal);
+  const running = watched.reader.run(root, "grep", { pattern: "needle" }, false);
+  ended.abort();
+  assert.equal(await running, "ERROR: grep failed");
+  await watched.reader.close();
+  assert.equal(watched.exited, 1);
+});
+
+void test("an error the tools throw reaches the caller as thrown and the read thread lives on", async context => {
+  const root = searchable(context);
+  const signal = new AbortController().signal;
+  let direct: unknown;
+  try { runRepoTool(root, "grep", null as never, signal); }
+  catch (error) { direct = error; }
+  assert.ok(direct instanceof TypeError);
+  const watched = watchedReader(context, signal);
+  const search = watched.reader.run(root, "grep", { pattern: "needle" }, false);
+  await assert.rejects(watched.reader.run(root, "grep", null as never, false), { name: "TypeError", message: direct.message });
+  assert.equal(await search, "needle.txt:1:needle");
+  assert.equal(watched.opened.length, 1);
+});
+
+void test("a closed reader answers like a failed read and starts no thread", async context => {
+  const root = searchable(context);
+  const watched = watchedReader(context, new AbortController().signal);
+  await watched.reader.close();
+  assert.equal(await watched.reader.run(root, "grep", { pattern: "needle" }, false), "ERROR: grep failed");
+  await assert.rejects(watched.reader.run(root, "read_file", { path: "needle.txt" }, true),
+    { message: "read_file failed", constructor: RepoReadFailure });
+  assert.equal(watched.opened.length, 0);
 });
 
 void test("a read thread that dies fails its call and the next call gets a new one", async context => {
@@ -3383,7 +3427,7 @@ void test("a read thread that dies fails its call and the next call gets a new o
     opened.push(worker);
     return worker;
   });
-  context.after(reader.close);
+  context.after(async () => { await reader.close(); });
   const search = reader.run(root, "grep", { pattern: "needle" }, false);
   await opened[0]!.terminate();
   assert.equal(await search, "ERROR: grep failed");

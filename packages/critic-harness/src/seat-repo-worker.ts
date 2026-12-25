@@ -9,7 +9,7 @@ export interface RepoReadRequest {
   readonly paged: boolean;
 }
 
-export type RepoReadReply = { readonly id: number } & ({ readonly text: string } | { readonly failure: string });
+export type RepoReadReply = { readonly id: number } & ({ readonly text: string } | { readonly failure: string } | { readonly thrown: Error });
 
 // The reader stops a call by ending this thread, so the signal the tools take never fires here.
 const unstopped = new AbortController().signal;
@@ -19,8 +19,8 @@ parentPort?.on("message", ({ id, root, name, args, paged }: RepoReadRequest) => 
   try {
     reply = { id, text: paged ? readPage(root, args, unstopped) : runRepoTool(root, name, args, unstopped) };
   } catch (error) {
-    if (!(error instanceof RepoReadFailure)) throw error;
-    reply = { id, failure: error.message };
+    // Anything else reaches the caller as it was thrown, and the thread lives on.
+    reply = error instanceof RepoReadFailure ? { id, failure: error.message } : { id, thrown: error as Error };
   }
   parentPort?.postMessage(reply);
 });

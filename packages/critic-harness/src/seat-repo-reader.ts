@@ -17,6 +17,7 @@ interface Thread {
 export function createRepoReader(signal: AbortSignal, openWorker: OpenRepoWorker = openRepoWorker) {
   let current: Thread | undefined;
   let calls = 0;
+  let ending: Promise<unknown> | undefined;
 
   function drop(thread: Thread): void {
     if (current === thread) current = undefined;
@@ -27,6 +28,8 @@ export function createRepoReader(signal: AbortSignal, openWorker: OpenRepoWorker
   function start(): Thread {
     const thread: Thread = { worker: openWorker(), pending: new Map() };
     thread.worker.on("message", (reply: RepoReadReply) => {
+      // A late reply from a thread being ended must not unref it.
+      if (current !== thread) return;
       thread.pending.get(reply.id)?.(reply);
       thread.pending.delete(reply.id);
       if (thread.pending.size === 0) thread.worker.unref();
@@ -36,12 +39,15 @@ export function createRepoReader(signal: AbortSignal, openWorker: OpenRepoWorker
     return thread;
   }
 
-  async function close(): Promise<void> {
+  // Every caller waits for the same ending: the seat is finished only once its thread has exited.
+  function close(): Promise<unknown> {
+    if (ending) return ending;
     signal.removeEventListener("abort", stop);
     const thread = current;
-    if (!thread) return;
+    if (!thread) return ending = Promise.resolve();
     drop(thread);
-    await thread.worker.terminate();
+    thread.worker.ref();
+    return ending = thread.worker.terminate();
   }
 
   function stop(): void {
@@ -53,10 +59,11 @@ export function createRepoReader(signal: AbortSignal, openWorker: OpenRepoWorker
       // A stopped or dead thread answers the same way a failed read does.
       function settle(reply?: RepoReadReply): void {
         if (reply && "text" in reply) resolve(reply.text);
+        else if (reply && "thrown" in reply) reject(reply.thrown);
         else if (paged) reject(new RepoReadFailure(reply?.failure ?? `${name} failed`));
         else resolve(`ERROR: ${name} failed`);
       }
-      if (signal.aborted) { settle(); return; }
+      if (ending || signal.aborted) { settle(); return; }
       if (!current) {
         current = start();
         signal.addEventListener("abort", stop, { once: true });

@@ -166,8 +166,8 @@ export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, 
   const reader = createRepoReader(signal);
   return {
     closeSemantic: async () => {
-      await reader.close();
-      await semantic.close();
+      try { await reader.close(); }
+      finally { await semantic.close(); }
     },
     buildTools: (_repo: string, evalMode: boolean) => seatToolList(discovery, evalMode),
     buildToolRuntime: (repo: string, evalMode: boolean) => createToolRuntime(repo, {
