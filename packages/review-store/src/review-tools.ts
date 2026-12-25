@@ -132,7 +132,7 @@ export function dispatchReviewHistoryTool(
         });
       case "review_report":
         return withInput(reportInput, input, ({ date }) => toolResult(store.queryReport(date, now)));
-      case "host.reviews":
+      case "host_reviews":
         return withInput(reviewsInput, input, (asked) => asked.pullRequests.length > MAX_REVIEWS_PULL_REQUESTS
           ? toolError("TOO_MANY_PULL_REQUESTS", `${asked.pullRequests.length} pull requests asked for, at most ${MAX_REVIEWS_PULL_REQUESTS} allowed`)
           : toolResult(store.queryLastRounds(asked)));

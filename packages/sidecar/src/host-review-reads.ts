@@ -24,7 +24,7 @@ export function reviewStoreAnswer(answer: ReviewHistoryResult): Readonly<{ body:
 
 /** Asks for the last review round of each pull request, all in one request. */
 export async function readReviews(read: HostReviewRead, asked: ReviewsInput, now: () => Date): Promise<RefreshResult<"reviews">> {
-  const answer = reviewStoreAnswer(await read({ name: "host.reviews", arguments: asked }));
+  const answer = reviewStoreAnswer(await read({ name: "host_reviews", arguments: asked }));
   const readAt = now().toISOString();
   if ("reason" in answer) return { outcome: "failed", failure: answer.reason, readAt };
   const snapshot = sourceSnapshotSchemas.reviews.safeParse(answer.body);

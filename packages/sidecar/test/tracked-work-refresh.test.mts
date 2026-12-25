@@ -715,7 +715,7 @@ function heldReviews() {
   const asked: number[][] = [];
   const waiting: ((reply: Awaited<ReturnType<HostReviewRead>>) => void)[] = [];
   const read: HostReviewRead = (operation) => {
-    const pullRequests = operation.name === "host.reviews" ? operation.arguments.pullRequests : assert.fail(operation.name);
+    const pullRequests = operation.name === "host_reviews" ? operation.arguments.pullRequests : assert.fail(operation.name);
     asked.push(pullRequests.map(({ number }) => number));
     return new Promise((resolve) => waiting.push(resolve));
   };

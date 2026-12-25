@@ -85,7 +85,7 @@ const operationSchema = zod.discriminatedUnion("name", [
 ]);
 
 /** The host's own read. Only the frame the sidecar sends to the data host allows it, so no connector or command can ask for it. */
-const HOST_REVIEWS = "host.reviews";
+const HOST_REVIEWS = "host_reviews";
 const serveOperationSchema = zod.union([operationSchema, zod.strictObject({ name: zod.literal(HOST_REVIEWS), arguments: jsonObject })]);
 
 const reviewRequestSchema = zod.union([

@@ -94,7 +94,7 @@ async function main(source: string): Promise<void> {
     await until(() => server.hasControlLeg(dataHost.nodeId), "the data host connection");
     const report: HostReviewOperation = { name: "review_report", arguments: { date: DATE } };
     await ask(server, "connected", report);
-    const reviews: HostReviewOperation = { name: "host.reviews", arguments: { pullRequests: pullRequestsOf(databasePath) } };
+    const reviews: HostReviewOperation = { name: "host_reviews", arguments: { pullRequests: pullRequestsOf(databasePath) } };
     for (const label of ["last rounds, first read", "last rounds, second read"]) await ask(server, label, reviews);
     await connector.stop();
     await until(() => !server.hasControlLeg(dataHost.nodeId), "the data host to leave");
