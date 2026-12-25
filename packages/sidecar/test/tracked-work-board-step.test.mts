@@ -277,7 +277,7 @@ const ENDINGS: Readonly<Record<string, Ending>> = {
   "plan-not-read": [{ plan: { doubt: "stale" } }, plan({}), ""],
   "earlier-task-not-read": [plan({ hold: "not-read" }), plan({}), "finished unplanned"],
   "questions-not-read": [{ questions: { doubt: "failed" } }, { questions: read([]) }, "question"],
-  "lanes-not-read": [lanes([], { doubt: "lanes-not-read" }), lanes([]), `${LANES_READ} more-lanes asleep`],
+  "lanes-not-read": [lanes([], { doubt: "lanes-not-read" }), lanes([]), `${LANES_READ} more-lanes`],
   "lane-state-unknown": [lanes(["unknown"]), IDLE, "turn asks idle"],
   "lane-not-visible": [HIDDEN, lanes([]), `${LANES_READ} more-lanes`],
   "pull-requests-not-read": [{ ...STARTED, ...noPull({ doubt: "pull-requests-failed" }) }, noPull({}), `${OVER} more-pulls`],
@@ -304,7 +304,7 @@ const ENDINGS: Readonly<Record<string, Ending>> = {
   "lane-without-pull-request": [{ ...STARTED, ...IDLE }, { ...ticket(), ...lanes([]) }, "finished finished-open more-pulls other-pulls"],
   "started-without-work": [STARTED, opened("o/r#8"), "finished merge-unread finished-open triage more-pulls other-pulls"],
   "pull-request-closed": [{ ...STARTED, ...noPull({ closed: "o/r#7" }) }, opened("o/r#7"), "finished finished-open more-pulls other-pulls"],
-  "findings-without-lane": [pull(round("SHIP", "A", "high")), pull(round("SHIP", "B", "high")), `${OVER} new-head new-round`],
+  "findings-without-lane": [pull(round("SHIP", "A", "high")), pull(round("SHIP", "A", "high", { number: 2 })), `${OVER} new-round`],
   "failed-checks-without-lane": [withChecks("failed"), SHIPPED, `${OVER} passed`],
   "no-checks": [withChecks("none"), withChecks("pending"), `${OVER} passed`],
   "hold-without-findings": [pull(round("HOLD", "A", "low")), pull(round("HOLD", "A", "high", { number: 2 })), `${OVER} new-round`],
@@ -356,6 +356,15 @@ void test("a changed answer alone ends no stop", async (context) => {
     "one of two questions is answered": [asks("ask-1", "ask-2"), asks("ask-2")],
     "one of two pull requests of a finished ticket is closed": [delivery(["o/r#7", "o/r#8"], null), delivery(["o/r#8"], null)],
     "a draft is still open after its ticket finished": [pull(null, { draft: true }), delivery(["o/r#7"], null)],
+    "the machine that was not read goes offline": [lanes([], { doubt: "machine-list-not-current" }), HIDDEN],
+    "a started ticket's plan shows no hold": [hold("1.0"), { ...STARTED, ...plan({}) }],
+    "a finished ticket's plan shows no hold while its lane is there": [hold("1.0"), { ...DONE_ALONE, ...plan({}), ...IDLE }],
+    "main is merged while the finding is open": [pull(round("SHIP", "A", "high")), pull(round("SHIP", "A", "high"), { head: "B" })],
+    "the lane that asked may be out of sight": [lanes(["question"]), lanes(["waiting"], { doubt: "machine-list-not-current" })],
+    "the lane that asked is blocked now": [lanes(["question"]), lanes(["blocked"])],
+    "the requirements were looked for after an older check": [check("approved-with-requirements"), { ...check("approved-with-requirements"), requirements: { run: "run-1", inTicket: true } }],
+    "the ticket has no class at all any more": [check("not-approved"), { ...ticket({ classLabels: [] }), ...plan({ ticketClass: null }) }],
+    "a finished ticket still has its lane": [ticket({ classLabels: null }), { ...DONE_ALONE, ...ticket({ category: "completed", classLabels: null }), ...IDLE }],
     "an idle lane stays on a ticket that is not started any more": [{ ...STARTED, ...IDLE }, IDLE],
   };
   for (const [name, [given, after]] of Object.entries(rows)) await context.test(name, () => assert.equal(goneAfter(given, after), false));
@@ -371,8 +380,11 @@ void test("a stop about an approach ends without a read of it once the ticket ne
 });
 
 void test("a stop that no longer has a line is never over, and a finished ticket with nothing left ends only the stops about its work", () => {
-  const cause = JSON.stringify(["issue-1", "an-older-stop", {}]);
-  assert.deepEqual([isStopGone(cause, inputOf({}), SETTINGS), endsWithTicket(cause)], [false, false]);
-  const stays = ["plan-not-read", "questions-not-read", "lanes-not-read", "lane-state-unknown", "lane-not-visible", "start-not-confirmed", "two-lanes", "operator-question", "lane-asks", "lane-blocked", "lane-without-pull-request", "finished-without-merge"];
+  for (const type of ["an-older-stop", "constructor"]) {
+    const cause = JSON.stringify(["issue-1", type, {}]);
+    assert.deepEqual([isStopGone(cause, inputOf(DONE_ALONE), SETTINGS), endsWithTicket(cause)], [false, false], type);
+  }
+  assert.deepEqual((["question", "blocked", "unknown"] as const).map((state) => goneAfter(lanes([state]), DONE_ALONE)), [true, true, true], "its lane ended in that state");
+  const stays = ["plan-not-read", "questions-not-read", "lanes-not-read", "lane-not-visible", "start-not-confirmed", "two-lanes", "operator-question", "lane-without-pull-request", "finished-without-merge"];
   assert.deepEqual(Object.keys(ENDINGS).filter((type) => !endsWithTicket(JSON.stringify(["issue-1", type, {}]))).sort(), stays.sort());
 });
