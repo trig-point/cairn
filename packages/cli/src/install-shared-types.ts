@@ -174,7 +174,7 @@ export const HERDR_RESTORE_UNAVAILABLE_CODE = "herdr-restore-unavailable";
 export type InstallReasonCode = Readonly<{ code: typeof HERDR_CONSENT_CODE; cause: HerdrChangeCause }
   | { code: typeof HERDR_RESTORE_UNAVAILABLE_CODE; cause: "missing-restore-handler" }>;
 
-export type HerdrResumeIssue = Readonly<{ status: "unconfirmed" | "defaulted" | "rerun"; paneId: string; name: string; reason: string }>;
+export type HerdrResumeIssue = Readonly<{ status: "unconfirmed" | "defaulted" | "rerun" | "restarting"; paneId: string; name: string; reason: string }>;
 
 export type CheckedHostInstall = Readonly<{ status: "checked"; member?: true }>;
 
