@@ -297,14 +297,30 @@ const prStatusSnapshotSchema = prStatusFields.extend({
   headOid: zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
   firstFailureAt: timestamp.optional(),
 }).strict();
-/** `at` is when the round's first seat started, or when the round was recorded if no start is known. */
+/** What a review finding can touch, in the order every answer lists them. Words are only ever added: stored rounds and board rows parse strictly. */
+export const REVIEW_TOUCHES = ["security", "keys", "money", "concurrency", "data-migration"] as const;
+export type ReviewTouch = (typeof REVIEW_TOUCHES)[number];
+const NOT_RECORDED = "not-recorded";
+/**
+ * `at` is when the round's first seat started, or when the round was recorded if no start is known; a correction without
+ * a start takes it from the rounds it replaced. `worst` and `touches` describe the open findings of this one round at its
+ * commit and clear nothing by themselves: "none" and an empty list mean checked and nothing found, and a round without a
+ * recorded result never clears an earlier one.
+ */
 const reviewRoundSchema = zod.object({
   number: sequence,
   result: zod.enum(["SHIP", "HOLD", "not-recorded"]),
   commit: zod.string().min(1),
   at: timestamp,
+  worst: zod.enum(["critical", "high", "medium", "low", "none", NOT_RECORDED]),
+  touches: zod.array(zod.enum([...REVIEW_TOUCHES, NOT_RECORDED])),
 }).strict();
 export type ReviewRound = zod.output<typeof reviewRoundSchema>;
+/** A row stored before the open findings were read says so for both. */
+const storedReviewRoundSchema = reviewRoundSchema.extend({
+  worst: reviewRoundSchema.shape.worst.default(NOT_RECORDED),
+  touches: reviewRoundSchema.shape.touches.default([NOT_RECORDED]),
+});
 /** The word an approach check's seat ends with. */
 export const APPROACH_WORDS = ["APPROVE", "APPROVE WITH REQUIREMENTS", "REVISE", "REJECT"] as const;
 /** A ticket's last approach check. `approved` counts the asked seats that approved, with requirements or without. */
@@ -316,9 +332,11 @@ const approachCheckSchema = zod.object({
   at: timestamp,
 }).strict();
 export type ApproachCheck = zod.output<typeof approachCheckSchema>;
+const reviewedPullRequest = <Round extends zod.ZodType>(round: Round) =>
+  zod.object({ repository: zod.string().min(1), number: sequence, round: round.nullable() }).strict();
 /** The review store's answer: every pull request and ticket it was asked for, with its last round or check, or null for none. */
 const reviewsSnapshotSchema = zod.object({
-  pullRequests: zod.array(zod.object({ repository: zod.string().min(1), number: sequence, round: reviewRoundSchema.nullable() }).strict()),
+  pullRequests: zod.array(reviewedPullRequest(reviewRoundSchema)),
   tickets: zod.array(zod.object({ ticket: zod.string().min(1), check: approachCheckSchema.nullable() }).strict()),
 }).strict();
 const openLinksSnapshotSchema = zod.object({ links: zod.array(linkInputSchema) }).strict().superRefine(checkLinks);
@@ -354,7 +372,7 @@ export const storedSnapshotSchemas = {
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
   /** A row stored before approach checks were read has no tickets. */
-  reviews: reviewsSnapshotSchema.partial({ tickets: true }),
+  reviews: reviewsSnapshotSchema.partial({ tickets: true }).extend({ pullRequests: zod.array(reviewedPullRequest(storedReviewRoundSchema)) }),
 } as const;
 
 export type SourceSnapshot<Role extends EvidenceRole> = zod.output<(typeof sourceSnapshotSchemas)[Role]>;

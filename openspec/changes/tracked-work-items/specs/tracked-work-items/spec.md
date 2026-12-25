@@ -530,12 +530,26 @@ Item input updates SHALL compare the caller's item version with the stored versi
 
 ### Requirement: The host keeps each open pull request's last review round
 
-While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged and its time, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+
+A corrected record that names no pull request SHALL take that of the nearest round it replaced. One without a seat start of its own SHALL take the first seat start among the rounds it replaced, else the earliest record time. Its result, commit and findings SHALL be its own.
+
+A finding SHALL be open unless it was judged a false positive or a hallucination. The worst open finding SHALL be critical when an open finding is marked critical, else "not recorded" when an open finding does not say whether it is critical, else the highest severity. What the open findings touch SHALL come from a fixed set (security, keys, money, concurrency, data migration), with "not recorded" added when an open finding does not say. "None" and an empty list SHALL be given only for a round with a recorded result, at least one seat that reviewed and a stored list of findings; any other round without an open finding SHALL read "not recorded" for both, and so SHALL a row the host stored before this was read. A stored list of findings that cannot be read SHALL fail the read. Both answers describe one round at its commit and SHALL clear nothing by themselves, and a round without a recorded result SHALL never clear an earlier one.
 
 #### Scenario: The newest round has no stored result
 
 - **WHEN** a pull request's newest round was stored without a result
 - **THEN** the answer gives that round's number and commit with "result not recorded", never an earlier round's result
+
+#### Scenario: A round that ships has an open critical finding
+
+- **WHEN** a pull request's last round is SHIP and one of its open findings is marked critical and touches security
+- **THEN** the answer gives SHIP with critical as the worst open finding and security as what it touches, and no text of the finding
+
+#### Scenario: A round without a result has only closed findings
+
+- **WHEN** a pull request's last round has no recorded result and every finding was judged a false positive
+- **THEN** the worst open finding and what the findings touch both read "not recorded", never "none"
 
 #### Scenario: An earlier round is corrected late
 

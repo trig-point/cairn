@@ -1253,6 +1253,25 @@ void test("records each round's adjudicated verdict and returns it on every row 
   assert.throws(() => read().queryRounds({ roundId: "round-ship" }, timestamp), /invalid round verdict/u);
 });
 
+void test("a round recorded with critical and touches stores them in one order and answers them to the host's read", (context) => {
+  const { options, open, read } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const store: ReviewToolStore = { ...read(), write: (request) => writer.writeWithReceipt({ callerNodeId: "private-node", operationId: "marks" }, request) };
+  const finding = { severity: "high", summary: "Found", locations: [], foundBy: "codex", corroboratedBy: [] };
+  const round = { ...verdictRound("marks", "SHIP"), pr: 7, findings: [
+    { ...finding, id: "a", critical: true, touches: ["data-migration", "security"] }, { ...finding, id: "b", critical: false, touches: [] }, { ...finding, id: "c", assessment: "false_positive" }] };
+  const recorded = dispatchReviewHistoryTool({ name: "review_record", operationId: "marks", arguments: round as unknown as ReviewHistoryOperation["arguments"] }, store, timestamp);
+  assert.ok(recorded.outcome === "tool-result" && recorded.result.isError === undefined, JSON.stringify(recorded));
+  const { payload_json: payload } = read().readRows("review_round").find((row) => row.correlation_id === "marks")!;
+  assert.deepEqual((JSON.parse(payload as string) as { findings: object[] }).findings.map((stored) => JSON.stringify(stored).split('"assessment":')[1]),
+    ['"unadjudicated","critical":true,"touches":["security","data-migration"]}', '"unadjudicated","critical":false,"touches":[]}', '"false_positive"}']);
+  const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { pullRequests: [{ repository: round.repo, number: 7 }], tickets: [] } }, store, timestamp);
+  assert.ok(reply.outcome === "tool-result");
+  const { pullRequests } = JSON.parse(reply.result.content[0]!.text as string) as { pullRequests: { round: { worst: string; touches: string[] } }[] };
+  assert.deepEqual([pullRequests[0]!.round.worst, pullRequests[0]!.round.touches], ["critical", ["security", "data-migration"]]);
+});
+
 void test("keeps a recorded round verdict when a later record for the same round tries to change it", (context) => {
   const { open, read } = fixture(context);
   const writer = open();
