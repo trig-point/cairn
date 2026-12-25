@@ -789,11 +789,17 @@ void test("without the switch on disk, the install names the agents Herdr restar
 });
 
 void test("an upgrade that starts a stopped Herdr waits for the agents the connector has on record", launchdOnly, async context => {
-  const { fixture, install } = await upgradeUnderAgents(context, () => [], []);
+  const nameless = { pane_id: "w1:p9", terminal_id: "t9", workspace_id: "w1", agent_status: "idle", agent: "claude" } as ReturnType<typeof attachedAgent>;
+  const { fixture, install } = await upgradeUnderAgents(context, () => [nameless], []);
+  const unnamed = { ...attachedAgent("", "w1:p8", "claude", fixture.paths.home, "44444444-4444-4444-8444-444444444444"), name: undefined as unknown as string };
+  await writeAttachedRecords(configSchema.parse(await config(fixture)).fleet.dispatchRosterPath, fixture.context.environment,
+    [attachedAgent("worker", "w1:p1", "claude", fixture.paths.home), unnamed]);
   fixture.launchctl.loaded.delete("cairn.herdr");
   const result = await install();
   assert.equal(installCommandResult(result).exitCode, 5, installCommandResult(result).stderr);
   assert.match(installCommandResult(result).stderr, /worker: not back in 300 s; Cairn is still bringing it back$/mu);
+  // A nameless agent in Herdr's list is not the nameless record.
+  assert.match(installCommandResult(result).stderr, /claude in agent [^:]+: not back in 300 s/u);
 });
 
 void test("a way out to a config without the switch names each agent with its resume command", launchdOnly, async context => {
@@ -803,6 +809,9 @@ void test("a way out to a config without the switch names each agent with its re
   const lines: string[] = [];
   const restore = memberHerdrRestore({ paths: fixture.paths, priorText: text }, saved, { ...fixture.context, clock: fixture.clock,
     print: line => lines.push(line), herdrRead: restoredHerdr([attachedAgent("worker", "w1:p1", "claude", fixture.paths.home)]) })!;
+  // Herdr lists no pane for "lost", so there is no command to give for it.
+  await writeAttachedRecords(saved.fleet.dispatchRosterPath, fixture.context.environment, [attachedAgent("worker", "w1:p1", "claude", fixture.paths.home),
+    attachedAgent("lost", "w1:p7", "claude", fixture.paths.home, "55555555-5555-4555-8555-555555555555")]);
   assert.equal(await restore.prepare(true, true), undefined);
   const without = JSON.parse(text) as { connector: { restartResume?: unknown } };
   delete without.connector.restartResume;
@@ -810,6 +819,7 @@ void test("a way out to a config without the switch names each agent with its re
   const issues = await restore.interrupted("Host services did not start");
   assert.deepEqual(issues.map(issue => [issue.status, issue.reason]), [["unconfirmed", "Host services did not start"], ["unconfirmed", "Host services did not start"]]);
   assert.ok(lines.some(line => line.startsWith("cairn lane resume worker ") && line.includes("--terminal before-w1:p1")), lines.join("\n"));
+  assert.deepEqual(lines.filter(line => line.startsWith("cairn lane resume lost ")), []);
 });
 
 void test("a member upgrade leaves Herdr running while the connector is still restarting agents", launchdOnly, async context => {
