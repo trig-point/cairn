@@ -472,8 +472,8 @@
     "reason": "readLegacyCredential: catch without a binding; connectorServices: silent rejection handler; verifyManaged: silent rejection handler."
   },
   "packages/cli/src/member-herdr-restore.ts": {
-    "count": 8,
-    "reason": "planResumes: catch without a binding; paneTerminal: silent rejection handler; paneTerminal: catch without a binding; preflight: silent rejection handler (x2); prepare: silent rejection handler; prepare: catch without a binding; finish: silent rejection handler."
+    "count": 2,
+    "reason": "printResume: silent rejection handler; preflight: silent rejection handler."
   },
   "packages/cli/src/member-install-config.ts": {
     "count": 5,

@@ -83,13 +83,13 @@ export async function herdrRestoreKept(paths: HerdrSettingPaths): Promise<boolea
   return await herdrConfigFile(backup) !== undefined && isKeptHerdrBackup(await readHerdrConfig(backup) ?? "");
 }
 
-/** Whether the line edit can turn the restore off on this machine; false leaves the whole switch unwritten. */
-export async function herdrRestoreCanBeOff(paths: HerdrSettingPaths): Promise<boolean> {
+/** Why the restore cannot be turned off here, which leaves the whole switch unwritten; it never fails the install. */
+export async function herdrRestoreOffProblem(paths: HerdrSettingPaths): Promise<string | undefined> {
   try {
     const read = await readNativeRestore(paths);
-    return read.native !== undefined && herdrConfigWithRestoreOff(read.native.original ?? "") !== undefined;
+    if (read.native === undefined) return read.problem;
+    return herdrConfigWithRestoreOff(read.native.original ?? "") === undefined ? "The Herdr config cannot take the restore setting as a line edit." : undefined;
   } catch (error) {
-    if (error instanceof TomlError || error instanceof Error && ["Invalid Herdr session config", "Invalid Herdr restore setting"].includes(error.message)) return false;
-    throw error;
+    return (error instanceof Error ? error.message : String(error)).split("\n")[0];
   }
 }
