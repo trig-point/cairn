@@ -237,7 +237,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.19", "ticket": "CAI-6951", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.20", "ticket": "CAI-6959", "noPr": null, "dependsOn": ["2.18"], "waitsFor": "A release is to bring a Herdr version other than 0.9.5.", "complexity": "judgment", "gate": "none" },
     { "task": "2.21", "ticket": "CAI-6972", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
-    { "task": "2.22", "ticket": "CAI-6982", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done.", "complexity": "judgment", "gate": "none" },
+    { "task": "2.22", "ticket": "CAI-6982", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
