@@ -1940,12 +1940,11 @@ void test("a resume given a mode starts in it instead of the recorded one, and b
   assert.equal(refused.daemon.starts.length, 0);
 });
 
-void test("a resume that names no folder runs in the pane's", async (context) => {
+void test("a resume that names no folder runs in the pane's", posixLane, async (context) => {
   const trusted: string[] = [];
   const harness = await paneWithRecord(context, { gatewayMember: "configured", allowBypass: true,
     seedTrust: ({ workingDirectory }) => { trusted.push(workingDirectory); return Promise.resolve("already-trusted" as const); } }, paneSettings);
-  // The test's machine is Linux, so the pane's folder is written as Linux would, on Windows too.
-  harness.daemon.cwd = join(harness.directory, "pane").replace(/^[A-Za-z]:/u, "").replaceAll("\\", "/");
+  harness.daemon.cwd = join(harness.directory, "pane");
   await mkdir(harness.daemon.cwd);
   await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude",
     paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION }, 0);
