@@ -81,6 +81,12 @@ export class PastConversationsStore {
   }
 }
 
+/** A resume waits for the list, which holds the key that it is billed to. */
+export function savedChoiceReading(state: PastConversationsState | undefined, listed: boolean,
+  { kind, resumeSessionId }: Readonly<{ kind: string; resumeSessionId?: string | undefined }>): boolean {
+  return listed && kind === "claude" && resumeSessionId !== undefined && (state === undefined || state.kind === "pending");
+}
+
 /** openIn names the agent already running the conversation, which cannot be opened twice. */
 type PastConversationOption = Readonly<{ sessionId: string; label: string; openIn?: string }>;
 

@@ -13,6 +13,7 @@ import {
   draftFromRecentLane,
   resumesAtSessionSettings,
   draftFromTemplate,
+  withSavedPaidKey,
   templateFromDraft,
   emptySpawnDraft,
   listSpawnMachineOptions,
@@ -33,6 +34,9 @@ import { availableAgentKinds, effortOptionsForKind, knownModelsForKind, usesGemi
 import { launchRouteView, offeredLaunchRoute, type LaunchRouteView, type RouteLine } from "../launchRoute.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
+import { PaidKeyField } from "./PaidKeyField.tsx";
+import { usePastConversations } from "../directory.ts";
+import { machineListsSessions, savedChoiceReading } from "../pastConversations.ts";
 import { PastConversationsSelect } from "./PastConversationsSelect.tsx";
 import { RecentlyClosedLanes } from "./RecentlyClosedLanes.tsx";
 import { SavedLaneTemplates, type SavedLaneTemplatesProps } from "./SavedLaneTemplates.tsx";
@@ -69,6 +73,11 @@ export interface SpawnFormProps {
   readonly onSubmit?: (draft: SpawnDraft, previousRequestId?: string) => void;
   readonly onDiscard?: (requestId: string) => void;
   readonly onSaveTemplate?: ((template: SavedLaneTemplate) => void) | undefined;
+  /** The paid Claude keys in Settings; empty where the page cannot read them. */
+  readonly paidKeys?: readonly string[] | undefined;
+  readonly paidKeysUnread?: string | null | undefined;
+  /** Called once Claude is the chosen agent, the only one the keys are read for. */
+  readonly onClaudeChosen?: (() => void) | undefined;
 }
 
 function fieldError(record: SpawnRecord | undefined, fieldName: SpawnDraftField): string | null {
@@ -117,6 +126,7 @@ function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
     ...(draft.bypass === true ? { bypass: true } : {}),
     ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
+    ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
 }
 
@@ -622,6 +632,12 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
   };
 }
 
+/** The resumed Claude conversation's row in the list that the picker reads. */
+function useResumedSession({ machine, workingDirectory, resumeSessionId }: SpawnDraft) {
+  const state = usePastConversations(machine, "claude", workingDirectory.trim());
+  return { state, saved: state?.kind === "listed" ? state.listing.entries.find((entry) => entry.sessionId === resumeSessionId) : undefined };
+}
+
 export function SpawnForm({
   snapshot,
   initialDraft = {},
@@ -631,6 +647,9 @@ export function SpawnForm({
   onSubmit,
   onDiscard,
   onSaveTemplate,
+  paidKeys = [],
+  paidKeysUnread = null,
+  onClaudeChosen,
 }: SpawnFormProps): React.JSX.Element {
   const [draft, setDraft] = useState<SpawnDraft>(() => ({
     ...emptySpawnDraft,
@@ -680,6 +699,13 @@ export function SpawnForm({
   const kindAvailable = selectedAgentKind.length > 0;
   const routeView = launchRouteView(selectedAgentKind, selectedMachineOption?.feed, draft.resumeSessionId);
   const routeRefusal = routeView?.refusal ?? null;
+  const resumed = useResumedSession(draft);
+  useEffect(() => {
+    if (selectedAgentKind === "claude") onClaudeChosen?.();
+  }, [selectedAgentKind, onClaudeChosen]);
+  const savedSession = resumed.saved;
+  const readingSavedChoice = savedChoiceReading(resumed.state, machineListsSessions(selectedMachineOption?.feed),
+    { kind: selectedAgentKind, resumeSessionId: draft.resumeSessionId });
 
   useEffect(() => {
     if (parentResolution.kind !== "none") {
@@ -743,8 +769,8 @@ export function SpawnForm({
 
   const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
     submitEvent.preventDefault();
-    if (formLocked) return;
-    const prepared = prepareSpawnDraft(draft, snapshot, selectedMachineOption, kindAvailable, bypass);
+    if (formLocked || readingSavedChoice) return;
+    const prepared = prepareSpawnDraft(withSavedPaidKey(draft, savedSession), snapshot, selectedMachineOption, kindAvailable, bypass);
     if (typeof prepared === "string") {
       setLocalError(prepared);
       return;
@@ -870,6 +896,10 @@ export function SpawnForm({
           disabled={isPending}
           onClear={() => updateDraft("resume", null)}
         />
+        {selectedAgentKind !== "claude" ? null : (
+          <PaidKeyField paidKeys={paidKeys} unread={paidKeysUnread} chosen={draft.paidKey} resuming={draft.resumeSessionId !== undefined}
+            saved={savedSession} disabled={isPending} onChange={(name) => updateDraft("paidKey", name)} />
+        )}
 
         <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-parent">
           parent (optional)
@@ -935,7 +965,7 @@ export function SpawnForm({
         {hasAction ? (
           <PlacementActions record={pendingRecord} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />
         ) : bypassToConfirm === null ? (
-          <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={isPending || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0}>
+          <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={isPending || readingSavedChoice || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0}>
             {submitLabel}
           </button>
         ) : (
