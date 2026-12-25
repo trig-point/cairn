@@ -931,6 +931,22 @@ void test("CAI-6840: a version 10 store keeps each notice's time and reads it as
   store.close();
 });
 
+void test("CAI-5281: a version 11 store keeps its notices as tickets outside the plan, and a ready one stored later survives a reopen", (context) => {
+  const path = versionOneCopy(context, 11);
+  const raw = new DatabaseSync(path);
+  raw.exec(`INSERT INTO keel_notices VALUES ('item-1', 'issue-a', '${at(1)}', 'providers-orch', 2, '${at(3)}', '${at(2)}')`);
+  raw.close();
+  let store = openStore(path);
+  const outside = { issueId: "issue-a", outsideSince: at(1), crew: "providers-orch", toldTimes: 2, directorToldAt: at(3), lastNoticeAt: at(2) };
+  assert.deepEqual(store.keelNotices("item-1"), [outside]);
+  const ready = { ...outside, kind: "ready" as const, issueId: "issue-b" };
+  assert.equal(store.saveKeelNotices("item-1", [ready]).kind, "saved");
+  store.close();
+  store = openStore(path);
+  assert.deepEqual(store.keelNotices("item-1"), [outside, ready]);
+  store.close();
+});
+
 void test("a store of the version before keeps its items and takes outside ticket answers, which survive a reopen until their connection goes", (context) => {
   const path = versionOneCopy(context, MIGRATIONS.length);
   const ticket = { issueId: "issue-1", key: "OPS-7", url: "https://localhost/issue/OPS-7", statusName: "Done", category: "completed" } as const;
@@ -944,6 +960,18 @@ void test("a store of the version before keeps its items and takes outside ticke
   assert.deepEqual([store.listItems().length, store.outsideTickets("linear-work")], [2, entries]);
   assert.equal(store.keepOutsideTickets(new Set(["linear-work"])).kind, "kept");
   assert.deepEqual([store.outsideTickets("linear-work").size, store.outsideTickets("gone-work").size], [2, 0]);
+  store.close();
+});
+
+void test("a store of the version before keeps its items and takes ticket requirements, which survive a reopen until their connection goes", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length);
+  const entries = new Map([["issue-1", { answer: { readAt: at(1), checkRun: "run-2", verdict: { outcome: "not-in-ticket", headingRun: null, missing: ["codex 1"], uncounted: [] } }, failure: null }]] as const);
+  let store = openStore(path);
+  for (const connectionId of ["linear-work", "gone-work"]) assert.equal(store.saveTicketRequirements(connectionId, entries).kind, "saved");
+  store.close();
+  store = openStore(path);
+  assert.equal(store.keepTicketRequirements(new Set(["linear-work"])).kind, "kept");
+  assert.deepEqual([store.listItems().length, store.ticketRequirements("linear-work"), store.ticketRequirements("gone-work").size], [2, entries, 0]);
   store.close();
 });
 

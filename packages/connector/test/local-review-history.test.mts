@@ -453,7 +453,7 @@ async function memberConnector(context: TestContext) {
 
 void test("a member with no judge reads its receipts first and names the judge that claimed", options, async context => {
   const { ask, runs, expireLease } = await memberConnector(context);
-  const dying = Object.assign(() => ({ identity: subscriptionJudgeIdentities.JUDGE_CODEX, settled: () => Promise.resolve(false),
+  const dying = Object.assign(() => ({ identity: subscriptionJudgeIdentities.JUDGE_CODEX,
     withSeat: <Result,>(_runId: string, _count: number, run: (execute: SubscriptionRound, signal: AbortSignal) => Promise<Result>) =>
       run(() => Promise.reject(new Error("Process ended")), context.signal) }), { account: undefined });
   assert.deepEqual(await ask("first", { subscriptionJudge: dying }), judgeUnavailable("in-doubt", "first"));
@@ -540,7 +540,7 @@ async function judgeSubscriptionRound(context: TestContext, findingCount: number
   const judge = new LocalReviewJudge(() => testControl, () => false, (request, _link, signal, window) =>
     recoverSubscriptionJudgeRound(request.arguments, callHistory, { callerNodeId: credential.nodeId, invocationId: request.invocationId,
       signal, waitForHistoryRetry: () => Promise.resolve(),
-      admission: { ...subscriptionJudge(signal, window.budget), settled: () => Promise.resolve(true) } }), timer);
+      settled: () => Promise.resolve(true), admission: subscriptionJudge(signal, window.budget) }), timer);
   const send = (invocationId: string) =>
     judge.request({ ...judgeRequest, invocationId, subscription: 1, arguments: { ...judgeRequest.arguments, roundKey } }, context.signal);
   const refused: (LocalReviewJudgeReply | undefined)[] = [];

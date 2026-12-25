@@ -1,12 +1,19 @@
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import type { CliproxyVolumeNames } from "@cairn/host-service/cliproxy-endpoints";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 export const GEMINI_VOLUME = "cliproxyapi-data";
 
-/** What a removal says about the endpoints that go with the Gemini volume; no endpoint, no line. */
-export function endpointLine(names: readonly string[] | Error): string | undefined {
-  if (names instanceof Error) return "Any endpoints and their keys are deleted too.";
-  return names.length === 0 ? undefined : `Endpoints and their keys are deleted too: ${names.join(", ")}.`;
+/** What a removal says about the endpoints and paid keys that go with the Gemini volume; neither, no line. */
+export function endpointLine(names: CliproxyVolumeNames | Error): string | undefined {
+  if (names instanceof Error) return "Any endpoints and paid OpenAI keys are deleted too.";
+  const line = (list: readonly string[] | Error, unread: string, read: string) => list instanceof Error ? [unread]
+    : list.length === 0 ? [] : [`${read}: ${list.join(", ")}.`];
+  const lines = [
+    ...line(names.endpoints, "Any endpoints and their keys are deleted too.", "Endpoints and their keys are deleted too"),
+    ...line(names.paidKeys, "Any paid OpenAI keys are deleted too.", "Paid OpenAI keys are deleted too"),
+  ];
+  return lines.length === 0 ? undefined : lines.join(" ");
 }
 
 /** Mounting a missing volume would create it, so uninstall lists it first. */

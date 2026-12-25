@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { LANE_CANARY_FOLDER, LANE_CANARY_NAME, startOnlyFailure } from "@cairn/connector";
 import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
-  SIGN_IN_START_REFUSALS, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
+  SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
@@ -43,6 +43,7 @@ const STARTUP_GATE_POLL_MS = 2_000;
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
 function spawnFacts(spawned: AgentSpawnedMessage) {
   return { relay: 1 as const, nodeId: spawned.nodeId, agentId: spawned.cairnAgentId ?? spawned.agentId, paneId: spawned.paneId, occurrenceId: spawned.occurrenceId, ...(spawned.trustSeeded === undefined ? {} : { trustSeeded: spawned.trustSeeded }),
+    ...(spawned.route === undefined ? {} : { route: spawned.route }),
     ...(spawned.groupingStatus === undefined ? {} : { groupingStatus: spawned.groupingStatus }),
     ...(spawned.groupingReason === undefined ? {} : { groupingReason: spawned.groupingReason }),
     ...(spawned.model === undefined ? {} : { model: spawned.model }), ...(spawned.effort === undefined ? {} : { effort: spawned.effort }) };
@@ -190,6 +191,8 @@ function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCod
 }
 
 function relayErrorText(message: string, dispatch: string): string {
+  // A gateway refusal is one sentence a person reads, with nothing added to it.
+  if (Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(message)) return message;
   const failure = spawnErrorDetails(message, dispatch);
   const fit = failure.message.length <= 4096 - failure.dispatch.length - 3
     ? failure.message : failure.message.slice(0, 4096 - failure.dispatch.length - 3);
@@ -373,18 +376,18 @@ export class SpawnRelay {
       type: "agent.spawn", requestId: frame.requestId, nodeId: frame.nodeId, name: frame.name,
       kind: frame.kind, workingDirectory: folder, parentAgentId: null,
     }, {
-      ownerId: `node:${source}`, requestId: frame.requestId, isCurrent: () => !signal.aborted,
+      ownerId: `node:${source}`, requestId: frame.requestId, isCurrent: () => !signal.aborted, fromLane: true,
       profile: null, profileException: "unmanaged", recheckWorkspace: () => checkCanaryFolder(root, folder, false),
       startOnly: { remainingMs, diagnose: async (paneId, budget) => (await this.startupReason(frame.nodeId, paneId, budget)).reasonCode },
     });
   }
   private async startManaged(source: string, frame: ManagedRelayFrame,
     ownerId: string, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
-    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, keepOpen, ...intent } = frame;
+    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, ...intent } = frame;
     void type;
     const { resumeSessionId } = intent;
     const { confirmation } = placement;
-    const admissionPayload = [intent, parentName, profile, keepOpen, createHash("sha256").update(firstPrompt).digest("hex"),
+    const admissionPayload = [intent, parentName, profile, oneShot, createHash("sha256").update(firstPrompt).digest("hex"),
       ...(parentNode === undefined ? [] : [parentNode])] as const;
     if (resumeSessionId !== undefined && confirmation !== undefined) {
       const expected = this.resumeOfferProof(ownerId, admissionPayload, confirmation);
@@ -400,7 +403,8 @@ export class SpawnRelay {
     let refusalCode: string | undefined;
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
-      keepOpen,
+      oneShot,
+      ...(host === undefined ? { fromLane: true as const } : {}),
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
       onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
@@ -454,7 +458,7 @@ export class SpawnRelay {
     ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
     const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
-      keepOpen: frame.keepOpen, ...this.codexSignInCheck(frame) };
+      oneShot: frame.oneShot, ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;
@@ -481,6 +485,7 @@ export class SpawnRelay {
         ...requester, admissionClaim: claim,
         profile: identity === null ? null : { harness: frame.kind, identity },
         ...relayProfileException(frame),
+        fromLane: true,
         ...(unmanaged ? { profile: null, profileException: "unmanaged" as const } : {}),
         onPaneCreated: pane => { createdPaneId = pane.paneId; },
         onPaneClosed: () => { createdPaneId = undefined; },

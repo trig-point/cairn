@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { darwinRows } from "./darwin-processes.ts";
-import { hasSeatNumber, inspectProcessOwnership, seatNumbers, type ProcessCensus, type ProcessRow } from "./process-ownership.ts";
+import { inspectProcessOwnership, type ProcessCensus, type ProcessRow } from "./process-ownership.ts";
 
 export type CalibrationLaunch = Readonly<{ id: number; run: string; pid: number | null; birth: string | null;
   role: "seat" | "preparation"; seat: string | null; stamp: number | null }>;
@@ -123,75 +123,6 @@ function recordedLaunch({ pid, birth }: Pick<CalibrationLaunch, "pid" | "birth">
     birth.split(":").length === 3;
 }
 
-export function validPaidLaunchIdentity(pid: number, birth: string | null | undefined): birth is string {
-  if (pid <= 1 || pid > 2 ** 31 - 1 || typeof birth !== "string" || !birth) return false;
-  return (process.platform === "darwin" || process.platform === "linux") &&
-    recordedLaunch({ pid, birth });
-}
-
-export type BoundPaidLaunch = Readonly<{ pid: number; birth: string }>;
-type PaidRetain = Readonly<{ reason: string; pid?: number | undefined }>;
-
-function probePid(pid: number): "gone" | "present" | "unknown" {
-  try { process.kill(pid, 0); return "present"; }
-  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" ? "gone" : "unknown"; }
-}
-
-function checkPaidLaunchExit(launches: readonly BoundPaidLaunch[], remaining: () => number, readRows?: ReviewProcessRows): PaidRetain | undefined {
-  const successor = inspectReviewProcess(process.pid, remaining());
-  const census = reviewProcessCensus("drain", readRows, remaining);
-  if (!successor?.live || !census.stable.some(row => row.pid === process.pid && row.birth === successor.birth)) {
-    return { reason: "successor identity unverified" };
-  }
-  const byBirth = new Map(launches.map(launch => [launch.birth, launch.pid]));
-  const groups = new Set(launches.map(launch => launch.pid));
-  const births = new Set(byBirth.keys());
-  const samples = [...census.before, ...census.after];
-  const numbers = seatNumbers(samples, births, groups);
-  const live = samples.find(row => row.live && !row.vanished && (byBirth.has(row.birth) || hasSeatNumber(row, numbers)));
-  if (live) return { pid: byBirth.get(live.birth) ?? (groups.has(live.group) ? live.group : live.session),
-    reason: "seat process still running" };
-
-  const ownership = inspectProcessOwnership(census, births, groups);
-  if (ownership.live.length) return { reason: "seat descendant still running" };
-  if (!ownership.complete) throw new IncompleteReviewProcessCensus();
-
-  return confirmPaidProcessAbsence(launches, census, remaining);
-}
-
-function confirmPaidProcessAbsence(launches: readonly BoundPaidLaunch[], census: ProcessCensus,
-  remaining: () => number): PaidRetain | undefined {
-  const stable = new Map(census.stable.map(row => [row.pid, row]));
-  for (const { pid, birth } of launches) {
-    remaining();
-    const group = probePid(-pid);
-    if (group !== "gone") return { pid, reason: group === "present" ? "old process group remains" : "process group probe failed" };
-    const direct = probePid(pid);
-    if (direct === "gone") continue;
-    if (direct === "unknown") return { pid, reason: "PID probe failed" };
-    const candidate = stable.get(pid);
-    const budget = remaining();
-    const current = process.platform === "linux" ? linuxRow(pid, true) : inspectReviewProcess(pid, budget);
-    if (!candidate?.live || !current?.live || candidate.birth === birth || !validPaidLaunchIdentity(pid, candidate.birth) ||
-      birthOrder(candidate.birth) === birthOrder(birth) || !current.session || !current.group ||
-      current.birth !== candidate.birth || current.parentPid !== candidate.parentPid || current.group !== candidate.group ||
-      current.session !== candidate.session) return { pid, reason: "PID reuse unverified" };
-  }
-  remaining();
-  return undefined;
-}
-
-export function paidLaunchRetainReason(launches: readonly BoundPaidLaunch[], remaining: () => number, readRows?: ReviewProcessRows): PaidRetain | undefined {
-  try {
-    return retryIncompleteCensus(() => checkPaidLaunchExit(launches, remaining, readRows), performance.now() + remaining());
-  } catch (error) {
-    if (error instanceof IncompleteReviewProcessCensus) return { reason: "process census incomplete" };
-    if (error instanceof DOMException && error.name === "TimeoutError") return { reason: "proof deadline expired" };
-    if (error instanceof DOMException && error.name === "AbortError") return { reason: "proof cancelled" };
-    return { reason: "native process evidence unavailable" };
-  }
-}
-
 export function observeCalibrationProcesses(launches: readonly CalibrationLaunch[], known: Map<string, number>, baseline?: ProcessBaseline,
   regular = new Set<string>(), all?: ProcessRow[], readCensus = reviewProcessCensus) {
   const owned = new Map(launches.flatMap(launch => launch.pid && launch.birth && launch.birth !== "unknown"
@@ -247,4 +178,18 @@ export function signalCalibrationProcess(row: ProcessRow, remainingMs?: () => nu
   if (inspectCalibrationLaunch(row.pid, remainingMs?.()) !== row.birth || (remainingMs?.() ?? 1) <= 0) return;
   try { process.kill(row.pid, "SIGKILL"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+}
+
+/** SIGKILL to a reviewer that still has its recorded identity, without proving it ended; its group only when it leads it. */
+export function stopRecordedReviewer(pid: number, birth: string, remainingMs?: number): boolean {
+  try {
+    const row = inspectReviewProcess(pid, remainingMs);
+    if (pid <= 1 || pid === process.pid || row?.birth !== birth) return true;
+    process.kill(row.group === pid ? -pid : pid, "SIGKILL");
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+    process.stderr.write(`Review leftover not stopped, PID ${pid}: ${error instanceof Error ? error.message : String(error)}\n`);
+    return false;
+  }
 }

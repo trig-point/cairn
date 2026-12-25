@@ -4,12 +4,13 @@ import { encodeReviewHistoryFrame } from "@cairn/contract/fleet";
 import {
   subscriptionClaimReply, subscriptionTerminalReceipt, type SubscriptionClaimReply, type SubscriptionTerminalReceipt,
   judgeClaimReply, judgeTerminalReceipt, recordedJudgeRoundMatchesKey,
+  type JudgeChoice,
   type JudgeClaimReply, type JudgeCompletionDetails, type JudgeRecordedRound,
   type JudgeTerminalReceipt, type JudgeWriteRequest,
   type JudgeOwner, judgeGrantTooLarge,
 } from "@cairn/contract/judge-history";
 import { ReviewHistoryError, type JudgeClock } from "./history-path.ts";
-import { accountDefinition, accountTable, accountTableExists, checkJudgeOwner, judgeLeaseMilliseconds, judgeRefusal, ownerDefinition, ownerTable, ownerTableExists } from "./judge-owner.ts";
+import { accountDefinition, accountTable, accountTableExists, checkJudgeOwner, choiceDefinition, choiceTable, choiceTableExists, judgeLeaseMilliseconds, judgeRefusal, ownerDefinition, ownerTable, ownerTableExists } from "./judge-owner.ts";
 import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
 import { holdsSkipLabels } from "./query-review.ts";
@@ -61,6 +62,18 @@ function recordAccount(database: DatabaseSync, judgeRunId: string, account: stri
   if (account === undefined) return;
   if (!accountTableExists(database)) database.exec(accountDefinition);
   changeOneReviewRow(database.prepare(`INSERT INTO main.${accountTable} VALUES (?, ?)`), judgeRunId, account);
+}
+
+function recordChoice(database: DatabaseSync, judgeRunId: string, choice: JudgeChoice | undefined): void {
+  if (choice === undefined) return;
+  if (!choiceTableExists(database)) database.exec(choiceDefinition);
+  changeOneReviewRow(database.prepare(`INSERT INTO main.${choiceTable} VALUES (?, ?, ?)`), judgeRunId, choice.claude, choice.codex);
+}
+
+/** What a claim carries beside the run itself, each kept in its own optional table. */
+function recordClaimExtras(database: DatabaseSync, judgeRunId: string, details: Claim["arguments"]["details"]): void {
+  if ("account" in details) recordAccount(database, judgeRunId, details.account);
+  if ("choice" in details) recordChoice(database, judgeRunId, details.choice);
 }
 
 function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clock: JudgeClock): JudgeWriteResult {
@@ -116,7 +129,7 @@ function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clo
     ON CONFLICT(round_key) DO UPDATE SET judge_run_id = excluded.judge_run_id, caller_node_id = excluded.caller_node_id,
       claim_operation_id = excluded.claim_operation_id, boot_id = excluded.boot_id, expires_at_ms = excluded.expires_at_ms`),
   roundKey, judgeRunId, callerNodeId, operationId, clock.bootId, clock.elapsedMs + judgeLeaseMilliseconds);
-  if ("account" in details) recordAccount(database, judgeRunId, details.account);
+  recordClaimExtras(database, judgeRunId, details);
   return receipt;
 }
 
@@ -134,12 +147,13 @@ export function judgeGrantMatchesRound(database: DatabaseSync, round: JudgeRecor
   return operationDigest(readSnapshot(database, round.roundKey) ?? null) === operationDigest(round);
 }
 
-/** A claim is re-read from its owner alone, which names no account or judge, so the receipt digest leaves them out. */
+/** A claim is re-read from its owner alone, which names no account, judge or choice, so the receipt digest leaves them out. */
 function digestedArguments(request: JudgeWriteRequest): unknown {
   if (request.name !== "judge.claim" || !("subscription" in request.arguments.details)) return request.arguments;
   const details = { ...request.arguments.details };
   delete details.account;
   delete details.judge;
+  delete details.choice;
   return { ...request.arguments, details };
 }
 

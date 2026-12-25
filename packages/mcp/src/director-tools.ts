@@ -5,13 +5,13 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_RESTARTS_REQUEST_MILLISECONDS, agentRestartsRequestSchema, askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
-import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
+import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
-import {decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
-import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -19,7 +19,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -48,6 +48,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"no-answer": "The host did not answer the request.",
 	"asks-unavailable": "The host could not read its asks.",
 	"change-unconfirmed": "Not confirmed; read the list before trying again.",
+	"command-unconfirmed": "Not confirmed; do not send it again.",
 	"invalid-change": "Give a name and revision from the list, and newName for a rename only.",
 	"machine-not-found": "No machine has that ID.",
 	"dismissal-unconfirmed": "It is not known whether the dismissal was applied; read the list to see.",
@@ -102,7 +103,7 @@ function answer(reply: ServerMessage) {
 	}
 }
 
-type Link = Readonly<{connection: PlaneConnection; signal: AbortSignal}>;
+type Link = Readonly<{connection: PlaneConnection; signal: AbortSignal; nodeId: string}>;
 
 /** The caller closes the connection it gets. A string names why there is none. */
 async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number): Promise<Link | LocalCode> {
@@ -114,13 +115,14 @@ async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBy
 		console.error("[cairn-mcp] Cairn connection not loaded:", error instanceof Error ? error.name : typeof error);
 		return "not-configured";
 	}
-	try { return {connection: await openPlaneConnectionWithRetry(endpoint, signal, clock === undefined ? {} : {clock}), signal}; }
+	try { return {connection: await openPlaneConnectionWithRetry(endpoint, signal, clock === undefined ? {} : {clock}), signal, nodeId: endpoint.nodeId!}; }
 	catch (error) { return connectFailure(error); }
 }
 
 /** Every call that names its session's pane goes through here, and says whether what it does can be undone. */
 async function askAsSession(request: (paneId: string) => ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>,
-	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS) {
+	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS,
+	isReply?: (reply: ServerMessage) => boolean) {
 	const caller = callerPane(options.environment);
 	if ("refusal" in caller) return failure(caller.refusal);
 	// Claude's servers on a Mac host run behind one shared mcp-mux process, so their parents say nothing about the session.
@@ -135,7 +137,7 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 			if ("cause" in refused) console.error("[cairn-mcp] pane not checked:", refused.cause);
 			return failure(refused.refusal);
 		}
-		return answerWith(await sendAndWait(link.connection, request(caller.paneId), link.signal));
+		return answerWith(await sendAndWait(link.connection, request(caller.paneId), link.signal, isReply));
 	} catch (error) {
 		console.error("[cairn-mcp] no answer to a director request:", error instanceof Error ? error.name : typeof error);
 		return failure(noAnswer);
@@ -162,6 +164,58 @@ function startupAsksAnswer(reply: ServerMessage) {
 // A read, so there is nothing to undo and a shared server on a Mac host may send it.
 const readStartupAsks = (options: SessionToolOptions) => askAsSession(
 	paneId => ({type: "director.startup-asks.request", requestId: randomUUID(), paneId}), startupAsksAnswer, "no-answer", {undoable: true}, options);
+
+type AgentCommandInput = ReturnType<typeof agentCommandToolInputSchema.parse>;
+
+/** The text is the CLI's: an outcome, its reason and the send ID. */
+function commandAnswer(reply: ServerMessage) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "command-unconfirmed" : "refused");
+	}
+	if (reply.type !== "agent.command.result") return failure("command-unconfirmed");
+	const text = `${reply.outcome}${reply.reason === undefined ? "" : `: ${reply.reason}`}`;
+	return reply.outcome === "done" ? line(text) : {...line(text), isError: true as const};
+}
+
+/** The agent's place in the fleet, or a line that says why there is none. */
+async function findTarget(options: DirectorToolOptions, {agent, machine, sendId}: AgentCommandInput) {
+	const link = await connectHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS);
+	if (typeof link === "string") return failure(link);
+	try {
+		const {connection, nodeId, signal} = link;
+		await awaitFeedSnapshot(connection, {feedId: `agent-command-feed-${randomUUID()}`, fenceId: `agent-command-fence-${randomUUID()}`, nodeId, signal});
+		const node = machine ?? nodeId;
+		const found = findNamedParent(readFleetRoster(connection.history(), nodeId), agent, [node]);
+		if (found.outcome === "found") return {nodeId: found.parent.nodeId, occurrenceId: found.parent.occurrenceId};
+		// A repeat is asked of the host even when the agent is no longer listed: it holds the first answer.
+		if (sendId !== undefined) return {nodeId: node, occurrenceId: AGENT_COMMAND_NOT_LISTED};
+		return {...line(`refused: ${found.outcome === "not-found" ? "no agent has that name" : "the agent cannot be told apart or its machine is not reporting"}`), isError: true as const};
+	} catch (error) {
+		console.error("[cairn-mcp] agent list not read:", error instanceof Error ? error.name : typeof error);
+		return failure("host-unreachable");
+	} finally { link.connection.close("terminate"); }
+}
+
+async function commandAgent(options: SessionToolOptions, input: AgentCommandInput) {
+	const {agent, command, machine, sendId} = input;
+	// The shared server of a Mac host cannot prove which session asks.
+	if (options.environment.MCPMUX_ENGINE === "1") {
+		const named = (machine === undefined ? "" : ` --machine ${machine}`) + (sendId === undefined ? "" : ` --send-id ${sendId}`);
+		return {...line(`[pane-proof-needed] Run \`cairn agent command ${agent} ${command}${named}\` instead.`), isError: true as const};
+	}
+	const requestId = sendId ?? `agent-command-${randomUUID()}`;
+	const target = await findTarget(options, input);
+	const answer = "content" in target ? target : await askAsSession(
+		paneId => ({type: "agent.command.request", requestId, ...target, command, senderRef: {kind: "pane", value: paneId}}),
+		commandAnswer, "command-unconfirmed", {undoable: false}, options, AGENT_COMMAND_REQUEST_MILLISECONDS,
+		// The host also tells every client about the command's lease, under the same request ID.
+		reply => reply.type === "error" || reply.type === "agent.command.result");
+	const text = answer.content[0].text;
+	// With a send ID an earlier send may have typed, so only the host may say "refused".
+	const said = sendId === undefined ? text : text.replace(/^\[[^\]]*\] (?:Not confirmed; )?/u, "not-confirmed: ");
+	return {...answer, content: [{type: "text" as const, text: `${said} (send ID ${requestId})`}]};
+}
 
 function usageAnswer(reply: ServerMessage) {
 	if (reply.type === "error") {
@@ -209,8 +263,11 @@ function boardRequest(project: string | null) {
 	return {type: "tracked-work.summary.get", requestId: randomUUID(), version: "1", request: request.value} as const;
 }
 
+const boardError = (reply: Extract<ServerMessage, {type: "error"}>): LocalCode | HostCode =>
+	reply.code === "too-soon" ? "too-many-reads" : reply.code === "internal" || reply.code === "not-configured" ? "unavailable" : "refused";
+
 function boardOf(reply: ServerMessage): TrackedWorkSummary | LocalCode | HostCode {
-	if (reply.type === "error") return reply.code === "too-soon" ? "too-many-reads" : reply.code === "internal" || reply.code === "not-configured" ? "unavailable" : "refused";
+	if (reply.type === "error") return boardError(reply);
 	const summary = reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummaryTolerant(reply.summary) : undefined;
 	return summary?.ok === true ? summary.value : "invalid-reply";
 }
@@ -238,7 +295,8 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, nam
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
-	if (name === undefined) return line(JSON.stringify({sources, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
+	const {numbers} = board;
+	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];
@@ -249,11 +307,22 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, nam
 		if (entry === undefined || read.selection.kind !== "project") return failure(read.selection.kind === "too-large" ? "project-too-large" : "invalid-reply");
 		projects.push(ticketsOf(entry, read.selection.detail));
 	}
-	return line(JSON.stringify({sources, projects}));
+	return line(JSON.stringify({sources, numbers, projects}));
 }
 
 const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
 	boardRequest(null), (reply, link) => readyAnswer(reply, link, name));
+
+function readReviewTokens(options: DirectorToolOptions) {
+	const request = encodeTrackedWorkSliceRequest({list: "review-tokens"});
+	if (!request.ok) throw new Error("the list request does not fit the contract");
+	const message = {type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value} as const;
+	return readHost(options, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, REPLY_MILLISECONDS, message, reply => {
+		if (reply.type === "error") return failure(boardError(reply));
+		const list = reply.type === "tracked-work.slice.snapshot" ? decodeReviewTokensListTolerant(reply.slice) : undefined;
+		return list?.ok === true ? line(JSON.stringify(list.value)) : failure("invalid-reply");
+	});
+}
 
 const DONE: Readonly<Record<Exclude<ProviderEndpointsWrite["op"], "remove">, string>> = {rename: "Renamed", on: "Turned on", off: "Turned off"};
 
@@ -420,10 +489,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
 			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
-			"then the tickets that cannot be judged, each with the reason. Times are in UTC.",
-		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).partial(),
+			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
+			`Both answers carry numbers, over every project for the last ${String(NUMBERS_WINDOW_DAYS)} days: openToMerge is how long merged pull requests took from opening to merge, ` +
+			"reviewTokens the median tokens their reviews took, buildTokens the median tokens of the sessions that worked on their tickets. " +
+			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read.`,
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend(reviewTokensListRequestSchema.shape).partial(),
 		annotations: {readOnlyHint: true},
-	}, ({name}) => readReady(options, name));
+	}, ({name, list}) => list === undefined ? readReady(options, name) : readReviewTokens(options));
 	registrar.registerTool("directed_crews_read", {
 		roles: ROLES,
 		title: "Read the directed crews",
@@ -493,12 +565,20 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: reportReadInput,
 		annotations: {readOnlyHint: true},
 	}, ({date, data}) => readReviewReport(options, date, data === true));
+	registrar.registerTool("agent_command", {
+		roles: LANE_STARTERS,
+		title: "Run an approved command in another agent's session",
+		description: `Types one fixed command into another agent's session, the same as cairn agent command. reconnect-tools runs ${AGENT_COMMANDS["reconnect-tools"].text}. ` +
+			"An orchestrator may send to the agents under it, the director to the crews it directs. " +
+			"The answer is done, refused (nothing typed) or not-confirmed (do not send it again). agent is the agent's exact name; machine defaults to this one.",
+		inputSchema: agentCommandToolInputSchema,
+	}, input => commandAgent(options, input));
 	registrar.registerTool("tracked_work_may_start", {
 		roles: LANE_STARTERS,
 		title: "Read whether a lane may start on a ticket",
 		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
 			"kind is ready, already-started, finished, waits-for-task, waits-for-event, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
-			"not-read says nothing about the ticket.",
+			"not-read says nothing about the ticket. On ready, first names a ticket the board would start before this one.",
 		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));

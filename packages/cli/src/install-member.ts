@@ -33,9 +33,10 @@ import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import type { MemberInstallContext, MemberInstallMetadata, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
 import type { ServicePlan } from "./host-install-record.ts";
 import { installStep, installWait } from "./install-progress.ts";
-import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
+import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, startsHerdr, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
 import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr, withOwnCommandGroup, withTakeOverSignal } from "./member-herdr-take-over.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
+import { connectorWatch, putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { requestMemberJoin } from "./member-join.ts";
 import { decodeConfigBytes, MemberConfigCopyError, readOptionalBytes, saveMemberConfigCopy } from "./member-config-copy.ts";
@@ -509,6 +510,8 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   gateway ??= await qualifyGatewayBeforeReplacement(context, request, planned, materials.credential);
   const routed = planGatewayRoute(planned, request, gateway);
   const plan = corpusNode === undefined ? routed : withCorpusNode(routed, corpusNode);
+  // An external Herdr keeps its recorded program, however a rerun names it.
+  await setRestartResume(plan.config, plan.paths, plan.record.member?.externalHerdr?.programPath ?? herdr, context.print);
   const config = configSchema.parse(plan.config);
   const retainedAdmission = plan.record.member?.retainedAdmission !== undefined;
   const text = renderMemberConfig(plan.config, plan.priorText, plan.paths.configPath);
@@ -535,6 +538,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
     clock: context.clock, progress: context.progress, phases: context.phases, print: line => context.print?.(line),
   });
   const settled = await settledRetainedMember(plan, context, request, steady, async () => {
+    await settleRestartPair(plan.paths, context);
     await verifyPair();
     await setHerdrUserVariables(context, services);
     reportExternalHerdrRegistration(context, plan, services);
@@ -562,8 +566,9 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   plan.record.receiptPath = receiptLocation(site);
   plan.record.memberApplication = { configDigest: digest(effectiveText), pending: true, pendingCleanup: [...oldNames] };
   markApplicationPending(plan.record, services);
-  if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
-  const configRefusal = await installWait(context, "saving configuration", context.clock ?? admissionClock, () => writeMemberConfig(plan, text, gateway === undefined ? undefined : fleetModeFor(gateway, plan.nodeId), config.connector?.paths.stateRoot, context), result => result === undefined);
+  await saveRecordIf(writesRecord, plan, context);
+  const configRefusal = await installWait(context, "saving configuration", context.clock ?? admissionClock, () => writeMemberConfig(plan, text, gateway === undefined ? undefined : fleetModeFor(gateway, plan.nodeId), config.connector?.paths.stateRoot, context), result => result === undefined)
+    .finally(() => putRestartPairBack(plan.paths, context));
   if (configRefusal !== undefined) return configRefusal;
   const readback = await readOptionalBytes(plan.paths.configPath);
   if (readback === undefined || decodeConfigBytes(readback) !== text) return { status: "refused", reason: `member-config-readback-failed: ${plan.paths.configPath} does not hold the planned config; rerun the same member install` };
@@ -572,8 +577,11 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   plan.movedLines.forEach((line) => context.print?.(line));
   await mkdir(plan.paths.logDirectory, { recursive: true, mode: 0o700 });
   let winners: readonly string[] = [];
+  const connectorRun = connectorWatch(plan.paths, context);
   try {
-    winners = await applyMemberServices(context, plan, services, checkHerdrRestart, consent);
+    const held = await holdThenTurnRestoreOff(plan.paths, context, services, restoreHerdr);
+    if (held !== undefined) return { status: "refused", reason: held };
+    winners = await applyMemberServices(context, plan, services, checkHerdrRestart, consent, connectorRun.applied);
     await setHerdrUserVariables(context, services);
     const ready = await installWait(context, "waiting for services to start", context.clock ?? admissionClock, () => context.readiness === undefined
       ? checkMemberReadiness(config, manager, context.clock ?? admissionClock, services.map((service) => service.spec), { ...(context.print === undefined ? {} : { print: context.print }) })
@@ -583,6 +591,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
       return { status: "refused", reason: `member-services-unconfirmed: herdr and connector must actually run; services remain installed for the same member install rerun${herdrRerunHint(services, plan.record)}` };
     }
     await verifyPair();
+    connectorRun.finished();
     context.resumeIssues.push(...await restoreHerdr?.finish() ?? []);
   } catch (error) {
     context.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
@@ -590,6 +599,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
     throw error;
   } finally {
     await recoverMemberHerdrConfig(plan.paths, context.platform, context.writeOperations);
+    await connectorRun.settle();
   }
   if (!await retainedHerdrReady(plan, config, context)) return { status: "refused", reason: "External Herdr ownership changed." };
   const kept = await installWait(context, "removing old services", context.clock ?? admissionClock, () => removePreviousMemberServices(manager, plan.record, consent));
@@ -600,13 +610,25 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   plan.record.memberApplication.pending = false;
   plan.record.memberApplication.pendingCleanup = [...kept];
   recordAntigravityRegistration(plan.record, services);
-  if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
+  await saveRecordIf(writesRecord, plan, context);
   reportExternalHerdrRegistration(context, plan, services);
   await reconcileYoAdapter(plan, context, replace);
   winners.forEach((line) => context.print?.(line));
   noteKeptAddition(context, services);
   if (retainedAdmission) return applyMemberModelRegistry(plan, context);
   return { plan, secret: published.credential.secret, ownership: await memberOwnership(plan) };
+}
+
+async function saveRecordIf(wanted: boolean, plan: MemberConfigPlan, context: ResolvedMemberContext): Promise<void> {
+  if (wanted) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
+}
+
+/** The last step before services are applied: Herdr reads its setting only when it starts. */
+async function holdThenTurnRestoreOff(paths: MemberConfigPlan["paths"], context: ResolvedMemberContext, services: readonly ServicePlan[],
+  restoreHerdr: ReturnType<typeof memberHerdrRestore>): Promise<string | undefined> {
+  const held = services.some(startsHerdr) ? await restoreHerdr?.prepare(false, true) : undefined;
+  if (held === undefined) await settleRestartPair(paths, context);
+  return held;
 }
 
 /** Reconciles Herdr's user environment variables, then ends the receipt run; the steady rerun opens no run until this records something. */
@@ -649,7 +671,7 @@ function retainedHerdrReady(plan: MemberConfigPlan, config: ReturnType<typeof co
 }
 
 async function applyMemberServices(context: ResolvedMemberContext, plan: MemberConfigPlan, services: readonly ServicePlan[],
-  checkHerdrRestart: ReturnType<typeof herdrRestartCheck>, consent: boolean): Promise<readonly string[]> {
+  checkHerdrRestart: ReturnType<typeof herdrRestartCheck>, consent: boolean, applied: (service: ServicePlan) => void): Promise<readonly string[]> {
   const manager = context.manager;
   const site = receiptSite(context.environment, context.platform, "install-member");
   const clock = context.clock ?? admissionClock;
@@ -665,6 +687,7 @@ async function applyMemberServices(context: ResolvedMemberContext, plan: MemberC
     const name = serviceName(service.spec.target).split(".").at(-1);
     const verified = await installWait(outer, `${serviceOperationLabel(service.operation)} ${name}`, clock, () => applyServicePlan(manager, service, plan.record, plan.paths.recordPath, context.writeOperations, undefined, { ...inner, clock, restartHerdr: consent },
       (applied) => recordServicePlan(site, applied), beforeStop));
+    applied(service);
     winners.push(...verified.map((winner) => `${name} ${winner.command}: ${winner.executable} (${winner.outcome})`));
   }
   return winners;

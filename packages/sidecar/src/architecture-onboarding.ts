@@ -139,7 +139,7 @@ export class OnboardingStarts implements OnboardingView {
       requestId: `onboarding-${startId}`,
       name: onboardingLaneName(repository, startId),
       workingDirectory: folder,
-      keepOpen: false,
+      oneShot: false,
     };
     const host = { expectedRepository: repository, onboarding: claim };
     const first = await relay.relayForHost(hostNodeId, frame, host, this.#stop.signal);

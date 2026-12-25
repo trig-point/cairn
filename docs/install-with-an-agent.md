@@ -17,7 +17,7 @@ sh install.sh --answers <file>
 powershell -ExecutionPolicy Bypass -File .\install.ps1 --answers <file>
 ```
 
-Use the installer bundle from the downloads page and check its checksum, as the OS page shows. It needs no GitHub sign-in. Rerun the same installer command for each handoff until setup finishes. The bootstrap adds `cairn` to PATH for new terminals after a successful run.
+Use the installer bundle from the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest): under **Assets**, the files `cairn-bootstrap-<commit>.tar.gz` and `cairn-bootstrap-<commit>.tar.gz.sha256`. Check its checksum, as the OS page shows. It needs no GitHub sign-in. Rerun the same installer command for each handoff until setup finishes. The bootstrap adds `cairn` to PATH for new terminals after a successful run.
 
 The file is a private, regular file under 16 KB, readable only by the person's user. It holds JSON with `answers` and `confirmed`:
 

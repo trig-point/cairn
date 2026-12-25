@@ -27,7 +27,7 @@ void test("a pull request that adds a task needs its log line, and a push passes
   const grown = { [path]: keel(["1.1", "1.2"]) };
   assert.deepEqual(guard(grown), [`${path}:`, "keel-log.md needs these lines:", "- 2026-12-23 | 1.2 | added | <reason> | <words>", "added: a task new to the plan",
     "Reasons:", "split: one task became several", "operator: the owner asked for it", "bug: a bug called for it", "review: a review found it",
-    "missed: planning overlooked it", "moved: it came from another project's plan", "other: anything else"]);
+    "missed: planning overlooked it", "moved: it came from another project's plan", "urgent: it cannot wait for its turn", "shared-files: it touches the same files as running work", "other: anything else"]);
   assert.deepEqual(guard({ ...grown, "openspec/changes/example/keel-log.md": "- 2026-12-23 | 1.2 | added | missed | Planning skipped it.\n" }), []);
   assert.equal(guard(grown, "push"), null);
 });

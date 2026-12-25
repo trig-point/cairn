@@ -3,6 +3,12 @@ import { z } from "zod";
 export const MAX_LANE_ATTEMPTS_REPLY_BYTES = 512 * 1024;
 export const LANE_ATTEMPTS_PAGE_ROWS = 256;
 
+/** Managed is a placement and the ticket the start was given; a placement alone only says how the machine was picked. */
+export function isManagedLaneRow({ placement, ticket }: Readonly<{ placement?: unknown; ticket?: unknown }>): boolean {
+  // Only a row saved before tickets were has no ticket field; its start may have had one.
+  return typeof placement === "object" && placement !== null && ticket !== null;
+}
+
 const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const row = z.object({
   rowid: cursor.positive(),
