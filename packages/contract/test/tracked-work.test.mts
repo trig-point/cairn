@@ -168,7 +168,7 @@ void test("a ticket's approach check reads not read yet, none, the check, or cou
     return { scope: { role: "reviews" }, latest: { ...good, outcome: "read", failure: null }, confirmed: { ...good, outcome: "read" }, lastGood: good } as const;
   };
   const read = row({ tickets: [{ ticket: "CAI-1", check }, { ticket: "CAI-2", check: null }] });
-  const counted = { ...check, result: "approved-with-requirements", requirements: [{ seatId: "codex", count: 2 }, { seatId: "muse-wonder", count: "not-recorded" }] } as const;
+  const counted = { ...check, result: "approved-with-requirements" as const, requirements: [{ seatId: "codex", count: 2 }, { seatId: "muse-wonder", count: "not-recorded" as const }] };
   const failed = { ...read, latest: { ...read.latest, outcome: "failed", failure: "busy" } } as const;
   const cases: [string, Observation<"reviews">, string, TicketApproach][] = [
     ["no read yet", { outcome: "unread" }, "CAI-1", { state: "not-read" }],
