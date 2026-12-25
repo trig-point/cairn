@@ -553,6 +553,28 @@ async function launchWithoutWorktreeIdentity(context: test.TestContext, unset: r
   return { harness, result: await harness.start() };
 }
 
+for (const [name, standsIn, entered, outcome] of [
+  ["the shell goes to the agent's folder", "wt", true, "launched"],
+  ["the agent's folder is gone, so the shell stays and the log says so", "", false, "launched"],
+  ["a pane in a third folder is refused", "other", true, "not-authorized"],
+] as const) {
+  void test(`a resumed Claude starts in its own folder: ${name}`, posixLane, async context => {
+    const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true });
+    const startFolder = join(harness.directory, "wt");
+    if (entered) await mkdir(startFolder);
+    harness.daemon.cwd = harness.directory;
+    harness.daemon.runShellSetup = async text => {
+      harness.daemon.cwd = join(harness.directory, standsIn);
+      await writeFile(/'([^']+\/ready)'/u.exec(text)![1]!, "");
+    };
+    const reply = await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, startFolder }, 0)
+      .then(() => "launched", (error: Error) => error.message);
+    assert.match(reply, new RegExp(outcome, "u"), harness.diagnostics.join("\n"));
+    assert.ok(harness.daemon.shellInputs[0]?.startsWith(`cd '${startFolder}' || echo `), harness.daemon.shellInputs[0]);
+    assert.equal(harness.diagnostics.some(line => line.includes(`${startFolder} cannot be entered (ENOENT)`)), !entered);
+  });
+}
+
 void test("lane launch names both Git commands when worktree identity is unset", posixLane, async context => {
   const { harness, result } = await launchWithoutWorktreeIdentity(context, ["user.email"]);
   assert.equal(result.outcome, "refused");

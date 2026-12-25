@@ -126,6 +126,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
       : { state_change_seq: requiredCounter(record, "state_change_seq") }),
     ...parseCompletionSeq(record),
     ...(record.cwd === undefined ? {} : { cwd: nullableString(record, "cwd") }),
+    ...(record.foreground_cwd === undefined ? {} : { foreground_cwd: nullableString(record, "foreground_cwd") }),
     ...parseAgentNames(record),
     ...(record.parent_agent_id === undefined
       ? {}

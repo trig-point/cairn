@@ -253,6 +253,25 @@ for (const row of ROWS) {
   });
 }
 
+for (const [name, exists, startFolder] of [["there", true, "/work/one/wt"], ["gone", false, undefined]] as const) {
+  void test(`a restart starts an agent in the folder its own process was in: ${name}`, async (context) => {
+    const made = await rig(context, [record(1, { attached: { cwd: FOLDER, working: true, agentFolder: "/work/one/wt" } })],
+      { folderExists: (folder) => Promise.resolve(folder === FOLDER || exists) });
+    await made.list([pane(1)]);
+    assert.deepEqual(made.state.started.map((target) => [target.cwd, target.startFolder]), [[FOLDER, startFolder]]);
+    assert.equal(made.state.lines.includes(`restart sweep: pane w1:p1: /work/one/wt is gone; starting in the pane's folder ${FOLDER}`), !exists);
+  });
+}
+
+for (const [name, folder, started] of [["the record's", FOLDER, true], ["the agent's", "/work/one/wt", true], ["a third", "/work/two", false]] as const) {
+  void test(`a restart accepts a pane in ${name} folder: ${String(started)}`, async (context) => {
+    const made = await rig(context, [record(1, { attached: { cwd: FOLDER, working: true, agentFolder: "/work/one/wt" } })]);
+    await made.list([pane(1, { cwd: folder })]);
+    assert.deepEqual(made.state.started.map((target) => target.cwd), started ? [folder] : []);
+    assert.deepEqual(made.reasons().filter((reason) => reason === "another folder").length, started ? 0 : 1);
+  });
+}
+
 void test("a lost agent is started once in its pane and is back only when its process names the session", async (context) => {
   const made = await rig(context, [record(1)]);
   await made.list([pane(1)]);

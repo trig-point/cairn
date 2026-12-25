@@ -366,9 +366,12 @@ function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot): readon
   // Herdr lists unknown before it has read an agent's screen, which says nothing about its turn.
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
-  if (!cwd || (cwd === attached?.cwd && working === attached.working && !attached.otherSession)) return [];
+  const front = agent.cwd ? agent.foreground_cwd || undefined : attached?.agentFolder;
+  const agentFolder = front === cwd ? undefined : front;
+  if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && !attached.otherSession)) return [];
   const tried = attached?.tried;
-  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(tried === undefined ? {} : { tried }) } }];
+  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(tried === undefined ? {} : { tried }),
+    ...(agentFolder === undefined ? {} : { agentFolder }) } }];
 }
 
 /** The pane ID a marked record's terminal now has, when it moved. */

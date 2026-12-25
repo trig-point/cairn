@@ -464,7 +464,8 @@ export class RestartSweep {
     if (!await this.options.folderExists(record.attached!.cwd)) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
     if (pane.cwd === undefined) return reason(WAITING_REASON);
-    if (pane.cwd !== record.attached!.cwd) return reason("another folder");
+    // A start that entered the agent's folder and then failed leaves the pane there.
+    if (pane.cwd !== record.attached!.cwd && pane.cwd !== record.attached!.agentFolder) return reason("another folder");
     if (record.lastName === undefined || !isValidAgentName(record.lastName) || record.launchSettings === undefined) {
       return reason("no name or settings recorded");
     }
@@ -511,6 +512,9 @@ export class RestartSweep {
     try {
       // Read once, just before the start: it may run in a pane Herdr lists no session for, or outside Herdr.
       const elsewhere = await this.runningElsewhere(record);
+      const own = record.agentKind === "claude" ? record.attached!.agentFolder : undefined;
+      const startFolder = own !== undefined && await this.options.folderExists(own) ? own : undefined;
+      if (own !== startFolder) this.options.log(`restart sweep: pane ${paneId}: ${own} is gone; starting in the pane's folder ${record.attached!.cwd}`);
       if (epoch !== this.epoch) return;
       if (elsewhere !== false) {
         next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId);
@@ -524,7 +528,8 @@ export class RestartSweep {
           return;
         }
         await this.options.resume({ type: "session.resume", kind: record.agentKind === "codex" ? "codex" : "claude", unasked: true, name: record.lastName!, paneId, terminalId,
-          cwd: record.attached!.cwd, sessionId: record.tuple.value });
+          cwd: pane.cwd!, sessionId: record.tuple.value,
+          ...(startFolder === undefined ? {} : { startFolder }) });
         next = { terminalId, phase: "started" };
       }
     } catch (error) {
@@ -600,9 +605,9 @@ function resumeCommand(record: AgentIdentityRecord, records: readonly AgentIdent
   const { lastName, attached, tuple, codexProfileDigest } = record;
   if (!BY_HAND.has(reason) || kind === undefined || attached === undefined || codexProfileDigest !== undefined
     || lastName === undefined || !isValidAgentName(lastName) || !isResumeSessionId(tuple.value)
-    || pane?.cwd !== attached.cwd || heldElsewhere(record, records, pane, lists, run) !== undefined) return undefined;
+    || pane?.cwd === undefined || (pane.cwd !== attached.cwd && pane.cwd !== attached.agentFolder) || heldElsewhere(record, records, pane, lists, run) !== undefined) return undefined;
   return shellCommandLine(platform, ["cairn", "lane", "resume", lastName, "--kind", kind, "--pane", pane.paneId,
-    "--terminal", pane.terminalId, "--cwd", attached.cwd, "--session", tuple.value]);
+    "--terminal", pane.terminalId, "--cwd", pane.cwd, "--session", tuple.value]);
 }
 
 /** The Windows shell's pid, while it alone is in front. */

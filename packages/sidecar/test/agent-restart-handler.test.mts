@@ -515,6 +515,22 @@ void test("an idle agent is stopped at an empty box and resumed in bypass in the
   assert.equal(target.feed.observerCount, 0, "every feed subscription ends with the switch");
 });
 
+for (const [name, shell, own] of [["a worktree it entered", "/work/scratch", "/work/scratch/wt"], ["the folder it went back to", "/work/scratch/wt", "/work/scratch"]] as const) {
+void test(`a switch starts Claude again in the folder its own process is in: ${name}`, async () => {
+  const target = world({ snapshot: agent({ cwd: shell, foreground_cwd: own }) });
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  target.feed.roster();
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  const start = target.port.calls.find((call) => call.write === "start");
+  assert.equal(start?.write === "start" ? start.payload.workingDirectory : undefined, own);
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ cwd: shell, permission_mode: "bypass", state_change_seq: 14 }), "occurrence-2");
+  await pending;
+});
+}
+
 void test("a conversation that cannot be resumed ends the switch by name, before anything is written", async () => {
   for (const [held, outcome] of [["not-held", "no-conversation"], ["unreadable", "conversation-unreadable"],
     ["saved-twice", "conversation-saved-twice"], ["profile-unverified", "profile-pinned"]] as const) {
