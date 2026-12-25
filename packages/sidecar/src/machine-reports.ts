@@ -26,13 +26,20 @@ function rowOf(value: unknown): Row {
  */
 export class MachineReports {
   readonly #options: MachineReportsOptions;
-  readonly #rows: Map<string, Row>;
+  readonly #rows = new Map<string, Row>();
   #unsaved = false;
+  /** The file exists and could not be read, so its rows are unknown and nothing may be written over it. */
+  #unread = false;
   #writes: Promise<void> = Promise.resolve();
 
   public constructor(options: MachineReportsOptions) {
     this.#options = options;
-    this.#rows = new Map(this.#load().map((row) => [row.nodeId, row]));
+    try {
+      this.#load();
+    } catch (error: unknown) {
+      this.#unread = true;
+      options.onDiagnostic(`Machine systems and builds could not be read from ${options.path}; the next save reads it again first: ${String(error)}`);
+    }
   }
 
   /** The same answer for a live, a refused and an offline machine. */
@@ -56,10 +63,7 @@ export class MachineReports {
 
   /** Deletes what a removed or rejoined machine reported under its earlier credential. */
   public keepAdmitted(): void {
-    const stale = [...this.#rows.values()].filter((row) => row.credentialGeneration !== this.#options.admittedGeneration(row.nodeId));
-    if (stale.length === 0) return;
-    for (const { nodeId } of stale) this.#rows.delete(nodeId);
-    this.#save();
+    if (this.#dropStale()) this.#save();
   }
 
   /** Settles once every write asked for so far has ended. */
@@ -67,17 +71,32 @@ export class MachineReports {
     return this.#writes;
   }
 
-  #load(): readonly Row[] {
+  #dropStale(): boolean {
+    const stale = [...this.#rows.values()].filter((row) => row.credentialGeneration !== this.#options.admittedGeneration(row.nodeId));
+    for (const { nodeId } of stale) this.#rows.delete(nodeId);
+    return stale.length > 0;
+  }
+
+  /** Adds the file's rows below what was reported since. Throws only for a file that exists and cannot be read. */
+  #load(): void {
     const { path, onDiagnostic } = this.#options;
+    let text: string;
     try {
-      const { machines } = JSON.parse(readFileSync(path, "utf8")) as { machines?: unknown };
-      if (!Array.isArray(machines)) throw new Error("unknown format");
-      return machines.map(rowOf);
+      text = readFileSync(path, "utf8");
     } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        onDiagnostic(`Machine systems and builds could not be read from ${path}; each machine's next connection saves them again: ${String(error)}`);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    try {
+      const { machines } = JSON.parse(text) as { machines?: unknown };
+      if (!Array.isArray(machines)) throw new Error("unknown format");
+      for (const saved of machines.map(rowOf)) {
+        const reported = this.#rows.get(saved.nodeId);
+        const sameCredential = reported?.credentialGeneration === saved.credentialGeneration;
+        this.#rows.set(saved.nodeId, reported === undefined || sameCredential ? { ...saved, ...reported } : reported);
       }
-      return [];
+    } catch (error: unknown) {
+      onDiagnostic(`Machine systems and builds in ${path} are not valid; each machine's next connection saves them again: ${String(error)}`);
     }
   }
 
@@ -88,6 +107,11 @@ export class MachineReports {
   async #write(): Promise<void> {
     const { path, onDiagnostic } = this.#options;
     try {
+      if (this.#unread) {
+        this.#load();
+        this.#unread = false;
+        this.#dropStale();
+      }
       await writeConfigFileAtomically(path, `${JSON.stringify({ machines: [...this.#rows.values()] })}\n`, { replaceExisting: true });
       this.#unsaved = false;
     } catch (error: unknown) {
