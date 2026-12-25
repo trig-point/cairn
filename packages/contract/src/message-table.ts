@@ -136,6 +136,9 @@ const rulingWordsFields: FieldTable = {
   session: nonEmptyStringField,
 };
 const rulingScopeField = { kind: "array", items: nonEmptyStringField, minItems: 1 } as const;
+const rulingConfirmedField = { kind: "object", optional: true, fields: {
+  ...rulingWordsFields, card: { kind: "string", pattern: "^[0-9a-f]{16}$" },
+} } as const;
 const rulingEntryField = {
   kind: "object",
   fields: {
@@ -151,9 +154,11 @@ const rulingEntryField = {
     scope: { ...rulingScopeField, optional: true },
     clearedAt: { ...nonEmptyStringField, optional: true },
     clearedReason: { ...nonEmptyStringField, optional: true },
-    confirmed: { kind: "object", optional: true, fields: {
-      ...rulingWordsFields, card: { kind: "string", pattern: "^[0-9a-f]{16}$" },
-    } },
+    confirmed: rulingConfirmedField,
+    earlierScopes: { kind: "array", optional: true, items: { kind: "object", fields: {
+      scope: { ...rulingScopeField, optional: true },
+      confirmed: { ...rulingConfirmedField, optional: false },
+    } } },
     retired: { kind: "object", optional: true, fields: rulingWordsFields },
     legacy: { kind: "literal", value: true, optional: true },
   },
@@ -1240,7 +1245,7 @@ export const wireMessageTable = {
           clearedReason: { ...nonEmptyStringField, optional: true },
         },
         retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields } },
-        scope: { id: nonEmptyStringField, scope: rulingScopeField },
+        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField },
         import: { entries: { kind: "array", items: rulingEntryField } },
       } },
     },

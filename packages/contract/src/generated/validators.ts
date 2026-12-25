@@ -328,6 +328,15 @@ export const operatorRulingRequestSchema = zod.object({
         "session": zod.string().min(1),
         "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
       }).strip().optional(),
+      "earlierScopes": zod.array(zod.object({
+        "scope": zod.array(zod.string().min(1)).min(1).optional(),
+        "confirmed": zod.object({
+          "words": zod.string().min(1),
+          "at": zod.string().min(1),
+          "session": zod.string().min(1),
+          "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+        }).strip(),
+      }).strip()).optional(),
       "retired": zod.object({
         "words": zod.string().min(1),
         "at": zod.string().min(1),
@@ -353,6 +362,12 @@ export const operatorRulingRequestSchema = zod.object({
     "action": zod.literal("scope"),
     "id": zod.string().min(1),
     "scope": zod.array(zod.string().min(1)).min(1),
+    "confirmed": zod.object({
+      "words": zod.string().min(1),
+      "at": zod.string().min(1),
+      "session": zod.string().min(1),
+      "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+    }).strip().optional(),
   }).strict(), zod.object({
     "action": zod.literal("import"),
     "entries": zod.array(zod.object({
@@ -378,6 +393,15 @@ export const operatorRulingRequestSchema = zod.object({
         "session": zod.string().min(1),
         "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
       }).strip().optional(),
+      "earlierScopes": zod.array(zod.object({
+        "scope": zod.array(zod.string().min(1)).min(1).optional(),
+        "confirmed": zod.object({
+          "words": zod.string().min(1),
+          "at": zod.string().min(1),
+          "session": zod.string().min(1),
+          "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+        }).strip(),
+      }).strip()).optional(),
       "retired": zod.object({
         "words": zod.string().min(1),
         "at": zod.string().min(1),
@@ -418,6 +442,15 @@ export const operatorRulingResultSchema = zod.object({
           "session": zod.string().min(1),
           "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
         }).strip().optional(),
+        "earlierScopes": zod.array(zod.object({
+          "scope": zod.array(zod.string().min(1)).min(1).optional(),
+          "confirmed": zod.object({
+            "words": zod.string().min(1),
+            "at": zod.string().min(1),
+            "session": zod.string().min(1),
+            "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+          }).strip(),
+        }).strip()).optional(),
         "retired": zod.object({
           "words": zod.string().min(1),
           "at": zod.string().min(1),
@@ -456,6 +489,15 @@ export const operatorRulingResultSchema = zod.object({
         "session": zod.string().min(1),
         "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
       }).strip().optional(),
+      "earlierScopes": zod.array(zod.object({
+        "scope": zod.array(zod.string().min(1)).min(1).optional(),
+        "confirmed": zod.object({
+          "words": zod.string().min(1),
+          "at": zod.string().min(1),
+          "session": zod.string().min(1),
+          "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+        }).strip(),
+      }).strip()).optional(),
       "retired": zod.object({
         "words": zod.string().min(1),
         "at": zod.string().min(1),
