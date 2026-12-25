@@ -9,7 +9,8 @@ import { useCallback, useMemo, useState } from "react";
 import { ParentContext, ParentStateStore, type ParentTransport } from "../features/parent/index.ts";
 import { useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
 import { OperatorAskProvider } from "./operator-asks.tsx";
-import { StuckStartsProvider } from "../features/fleet/index.ts";
+import { AgentRestartsProvider, StuckStartsProvider } from "../features/fleet/index.ts";
+import type { AgentRestartsClient } from "../shared/fleet/agent-restarts.ts";
 import { TerminalProvider, type TerminalClient } from "../shared/fleet/terminals.ts";
 import type { StuckStartsClient } from "../shared/fleet/stuck-starts.ts";
 import {
@@ -169,6 +170,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     trackedWork,
     operatorAsks,
     stuckStarts,
+    agentRestarts,
     agentRoles,
     terminals,
     saveMachineName,
@@ -257,6 +259,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         operatorAsks={operatorAsks}
         railGroups={railGroups}
         stuckStarts={stuckStarts}
+        agentRestarts={agentRestarts}
         agentRoles={agentRoles}
         terminals={terminals}
         saveMachineName={saveMachineName}
@@ -325,6 +328,7 @@ function AppContent({
   operatorAsks,
   railGroups,
   stuckStarts,
+  agentRestarts,
   agentRoles,
   terminals,
   saveMachineName,
@@ -385,6 +389,7 @@ function AppContent({
   operatorAsks?: OperatorAskClient;
   railGroups?: RailGroupsStore;
   stuckStarts?: StuckStartsClient | undefined;
+  agentRestarts?: AgentRestartsClient | undefined;
   agentRoles?: AgentRolesClient;
   terminals?: TerminalClient;
   saveMachineName?: SaveMachineName | undefined;
@@ -592,11 +597,13 @@ function AppContent({
                                 <TerminalProvider value={terminals}>
                                 <AgentRolesContext.Provider value={agentRoles}>
                                 <StuckStartsProvider value={stuckStarts}>
+                                <AgentRestartsProvider value={agentRestarts}>
                                   <RailGroupsContext.Provider value={railGroups}>
                                     <MachineNameSaveContext.Provider value={saveMachineName}>
                                       <RouterProvider router={router} context={{ auth: contentAuth, corpus: corpusTransport, usage, trackedWork, fleetHealth, publishApproval }} />
                                     </MachineNameSaveContext.Provider>
                                   </RailGroupsContext.Provider>
+                                </AgentRestartsProvider>
                                 </StuckStartsProvider>
                                 </AgentRolesContext.Provider>
                                 </TerminalProvider>

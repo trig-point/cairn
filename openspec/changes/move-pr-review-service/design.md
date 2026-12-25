@@ -49,6 +49,25 @@ Reserve one slot per panel and apply spacing through one machine-wide authority 
 2. Pause new review and approach-panel starts on all affected nodes. Both entry points return “Review service is switching, retry in a few minutes.” Drain running work to the maintenance deadline and cancel remaining runs. Confirm their processes have exited and close the outgoing writer's writable handles before transferring ownership. If cleanup or writer ownership is uncertain, abort the transfer and resume on the old runtime once its ownership is verified.
 3. Switch the installed entry points and history writer to Cairn on the same history file. Verify the selected runtime and retained reads, then resume starts. Verify drydock records and reads back a round and the approach panel returns its decision artifact. Rollback uses the same pause and cleanup on the same history file.
 
+## The number of panels is proven with real reviews
+
+Decided on Dec 25, 2026. Each machine gets its number from real, due reviews run at the same time, not from the calibration harness. The number goes into `connector.reviewPanelSlots`.
+
+Why not the harness:
+
+- A step fails when one reviewer takes longer than its slowest solo run (`calibration-evidence.ts`, `overSolo`). Answer times vary on their own. For nine reviewers on a machine that loses no speed, two panels side by side pass in 5 of 100 tries after 5 solo runs, and in 42 of 100 after 20, the most a plan allows. Four panels pass in 19 of 100.
+- A measured limit holds only for the same reviewers, programs and routes. Changing the reviewers invalidates it.
+- It costs at least 18 full panels per machine.
+
+The proof, one machine at a time:
+
+1. Before the run, the ticket names the number of panels, the reviews, and the limits for free memory and swap.
+2. Passed means: the panels ran at the same time, every reviewer answered, no reviewer ran out of time, free memory and swap stayed within the limits, and nothing was left behind (processes, places in the store, credential files).
+3. After the run, the measured numbers are recorded on the ticket, and the setting stays at the new number only if the run passed. Otherwise it goes back to its earlier value.
+4. No pull request gets a review only for this proof.
+
+The harness and its commands stay as they are. The next section describes them, and is used only if the number proves wrong on a machine.
+
 ## Calibration plan
 
 Use the CAI-2139 review panel step test as the starting method. Its initial simultaneous three-panel run added about 7 GiB of swap and stopped. The repeat sustained four with starts 30 seconds apart. Four was the highest tested, and the old report includes upstream and account failures even though the panels passed. Treat four as a historical result for that workload.

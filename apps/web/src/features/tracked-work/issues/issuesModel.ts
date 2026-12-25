@@ -1,5 +1,5 @@
 import type { ExternalRef } from "@cairn/contract/tracked-work";
-import type { PageMember, ProjectDetail, RowState } from "@cairn/contract/tracked-work-page";
+import { nextStepText, noNextStepText, type PageMember, type ProjectDetail, type RowState } from "@cairn/contract/tracked-work-page";
 
 import type { AgentRow } from "../../../shared/fleet/model.ts";
 import type { MapTaskWarning, UnreadTickets } from "../../../shared/keel-map/mapStyle.ts";
@@ -240,11 +240,15 @@ export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetA
 }
 
 export type NextStepView =
-  | { readonly kind: "none" }
+  /** `text` says why a plan names no step. */
+  | { readonly kind: "none"; readonly text?: string }
   | {
     readonly kind: "step";
+    readonly why?: string;
     readonly identifier: string;
-    readonly member: PageMember | null;
+    /** Null when neither a member nor a plan task names the ticket. */
+    readonly title: string | null;
+    readonly url: string | null;
     readonly keel: KeelCell;
     readonly request: TaskOpenRequest | null;
     /** Null when no lane holds the ticket. */
@@ -253,15 +257,21 @@ export type NextStepView =
 
 /** The next step, joined to its member, task and lane. */
 export function nextStepView(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null): NextStepView {
-  if (detail.nextStep === null) return { kind: "none" };
-  const { issueRef, identifier } = detail.nextStep;
+  if (detail.nextStep === null) return { kind: "none", ...(detail.noNextStep === undefined ? {} : { text: noNextStepText(detail.noNextStep) }) };
+  const { issueRef, identifier, why } = detail.nextStep;
   const joined = joins(detail, fleetAgents);
-  const keel = keelCell(joined, null, issueRef);
+  const member = joined.members?.get(refKey(issueRef));
+  // A ticket of another project is no member here and has no mapping, so the plan's own row names it.
+  const planned = member === undefined ? detail.keel?.tasks.find((task) => task.ticket?.identifier === identifier) : undefined;
+  const keel = keelCell(joined, planned?.task ?? null, issueRef);
+  const ticket = planned?.ticket;
   const lane = joined.assignments.find((assignment) => assignment.issueRef !== null && refKey(assignment.issueRef) === refKey(issueRef))?.lane;
   return {
     kind: "step",
     identifier,
-    member: joined.members?.get(refKey(issueRef)) ?? null,
+    ...(why === undefined ? {} : { why: nextStepText(why) }),
+    title: member?.title ?? planned?.title ?? null,
+    url: member?.url ?? (ticket && ticket.where !== "here" ? ticket.url ?? null : null),
     keel,
     request: openRequest(keel, issueRef),
     lane: lane === undefined ? null : joined.laneView(lane),
