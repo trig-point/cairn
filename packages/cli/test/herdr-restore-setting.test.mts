@@ -87,6 +87,7 @@ void test("a backup an earlier upgrade left open is put back before the value is
   await writeFile(join(made.paths.herdr, "config.toml.cairn-member-restore.json"),
     JSON.stringify({ original: ON, disabled: "[session]\nresume_agents_on_restore = false\n", mode: 0o600 }), { mode: 0o600 });
   await made.keep();
+  assert.equal(await herdrRestoreKept(made.paths), true);
   await made.back();
   assert.equal(await made.read(), ON);
 });
