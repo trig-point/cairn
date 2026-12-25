@@ -1,6 +1,7 @@
 import type { StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { externalRefSchema, type ExternalRef } from "@cairn/contract/tracked-work";
+import { BOARD_WINDOW_DAYS, type BoardList } from "@cairn/contract/tracked-work-page";
 
 export const BOARD_RECORD_KEEP_MS = 90 * 24 * 60 * 60_000;
 
@@ -211,5 +212,77 @@ export function readBoardRecord(database: Database): BoardRecord {
     uncleared: entries.filter(({ answer, endedMs, clearedMs }) => answer.kind === "stop" && endedMs !== null && clearedMs === null),
     clearedCauses: new Set(entries.flatMap(({ answer, clearedMs }) => (answer.kind === "stop" && clearedMs !== null ? [answer.cause] : []))),
     unreadable: read.filter((entry): entry is UnreadableEntry => !isRead(entry)),
+  };
+}
+
+const BOARD_DAMAGED_MAX = 50;
+type ListedProject = Readonly<{ itemId: string; name: string; ref: ExternalRef; named: boolean }>;
+export type BoardListAsked = Readonly<{ nowMs: number; projects: readonly ListedProject[]; unreadable: readonly string[]; skipped: readonly string[] }>;
+/** `available` is the most entries any project has; `slice` cuts each project's list to `take`. */
+export type BoardListDraft = Readonly<{ available: number; slice: (take: number) => BoardList }>;
+
+const refKey = ({ connectionId, externalId }: ExternalRef): string => JSON.stringify([connectionId, externalId]);
+
+/** A damaged entry whose projects cannot be read belongs to every answer, so none hides it. */
+function storedProjects(row: Row): readonly string[] | null {
+  try {
+    return list(JSON.parse(String(row.projects)) as unknown, "projects").map((project) => refKey(checkedRef(project, "project")));
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the open entries and those that ended inside the window, each through its own index. */
+export function readBoardList(database: Database, { nowMs, projects, unreadable, skipped }: BoardListAsked): BoardListDraft {
+  const windowMs = BOARD_WINDOW_DAYS * 24 * 60 * 60_000;
+  const sinceMs = nowMs - windowMs;
+  const rows = [
+    ...database.prepare("SELECT * FROM board_entries WHERE ended_ms IS NULL").all(),
+    ...database.prepare("SELECT * FROM board_entries WHERE ended_ms > ?").all(sinceMs),
+  ];
+  const wanted = new Set(projects.flatMap(({ ref, named }) => (named ? [refKey(ref)] : [])));
+  const open = new Map<string, BoardEntry[]>([...wanted].map((key) => [key, []]));
+  const counted = new Map<string, Map<string, Set<number>>>([["waits", new Map()], ["decision", new Map()], ["broken", new Map()]]);
+  const damaged: string[] = [];
+  for (const row of rows) {
+    const entry = entryOrDamage(row);
+    if (!isRead(entry)) {
+      if (storedProjects(row)?.some((key) => wanted.has(key)) ?? true) damaged.push(entry.ticketKey ?? `entry ${entry.entryId}`);
+      continue;
+    }
+    const keys = entry.projects.map(refKey).filter((key) => wanted.has(key));
+    if (keys.length === 0) continue;
+    if (entry.endedMs === null) for (const key of keys) open.get(key)!.push(entry);
+    if (entry.answer.kind !== "stop") continue;
+    const types = counted.get(entry.answer.group) ?? new Map<string, Set<number>>();
+    counted.set(entry.answer.group, types);
+    // A stop that came back without having been cleared shares its first entry's number.
+    types.set(entry.answer.type, (types.get(entry.answer.type) ?? new Set<number>()).add(entry.firstEntryId ?? entry.entryId));
+  }
+  for (const entries of open.values()) {
+    entries.sort((left, right) => Number(left.answer.kind === "step") - Number(right.answer.kind === "step") || left.firstSeenMs - right.firstSeenMs || left.entryId - right.entryId);
+  }
+  const recordedOf = database.prepare(`SELECT sum(min(until_ms, ?) - max(from_ms, ?)) AS total FROM board_recorded
+    WHERE connection_id = ? AND external_id = ? AND until_ms > ? AND from_ms < ?`);
+  const answered = projects.map(({ itemId, name, ref, named }) => {
+    if (!named) return { itemId, name, named };
+    const recordedMs = Math.min(windowMs, Number(recordedOf.get(nowMs, sinceMs, ref.connectionId, ref.externalId, sinceMs, nowMs)?.total ?? 0));
+    return { itemId, name, named, recordedMs, recordedPercent: Math.floor(recordedMs * 100 / windowMs), entries: open.get(refKey(ref))! };
+  });
+  const stops = [...counted].map(([group, types]) => ({ group,
+    types: [...types].map(([type, entries]) => ({ type, count: entries.size })).sort((left, right) => right.count - left.count || left.type.localeCompare(right.type)) }));
+  return {
+    available: Math.max(0, ...[...open.values()].map((entries) => entries.length)),
+    slice: (take) => ({
+      readAt: new Date(nowMs).toISOString(), unreadable: [...unreadable], skipped: [...skipped], stops,
+      damaged: damaged.slice(0, BOARD_DAMAGED_MAX), damagedLeftOut: Math.max(0, damaged.length - BOARD_DAMAGED_MAX),
+      projects: answered.map((project) => !project.named ? project : {
+        ...project, leftOut: Math.max(0, project.entries.length - take),
+        entries: project.entries.slice(0, take).map(({ ticketKey, answer, firstSeenMs }) => ({
+          ticket: ticketKey, kind: answer.kind, since: new Date(firstSeenMs).toISOString(),
+          ...answer.kind === "stop" ? { name: answer.type, action: answer.action } : { name: answer.step, action: null },
+        })),
+      }),
+    }),
   };
 }

@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
-  boardNumberLines, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
-  type NamedOrchestrator, type PageCodecResult, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
+  boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  type BoardList, type NamedOrchestrator, type PageCodecResult, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
@@ -160,9 +160,27 @@ async function showItem(context: ItemsContext, itemId: string, json: boolean): P
   if (entry === undefined || summary.selection.kind === "missing" || summary.selection.kind === "none") throw new Error(`No tracked item ${printable(itemId)}`);
   if (summary.selection.kind === "too-large") throw new Error(`Item ${printable(itemId)} is too large to show`);
   const { detail } = summary.selection;
-  if (json) context.print(escapeUnprintable(JSON.stringify({ item: entry, sources: summary.sources, numbers: summary.numbers, detail })));
-  else for (const line of showLines(entry, summary, detail)) context.print(line);
+  if (json) {
+    const board = await readBoard(context, itemId);
+    context.print(escapeUnprintable(JSON.stringify({ item: entry, sources: summary.sources, numbers: summary.numbers, detail, ...board })));
+    return 0;
+  }
+  for (const line of showLines(entry, summary, detail)) context.print(line);
+  const read = await readBoard(context, itemId);
+  for (const line of "board" in read ? boardListLines(read.board, formatEastern) : [`Next steps and stops: not read (${read.boardNotRead})`]) context.print(printable(line));
   return 0;
+}
+
+/** A second read, whose failure leaves the rest of `show` standing. */
+async function readBoard(context: ItemsContext, itemId: string): Promise<{ board: BoardList } | { boardNotRead: string }> {
+  try {
+    const request = encodeTrackedWorkSliceRequest({ list: "board", project: itemId });
+    if (!request.ok) throw new Error(request.detail);
+    return { board: await waiting(context, "Reading next steps", () => fetchBoard(context, { type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value },
+      TRACKED_WORK_SLICE_FRAME_MAX_BYTES, (reply) => reply.type === "tracked-work.slice.snapshot" ? decodeBoardListTolerant(reply.slice) : undefined)) };
+  } catch (error) {
+    return { boardNotRead: printable(error instanceof Error ? error.message : "Cannot reach the host") };
+  }
 }
 
 async function showReviewTokens(context: ItemsContext, json: boolean): Promise<number> {

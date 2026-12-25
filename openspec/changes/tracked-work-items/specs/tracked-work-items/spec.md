@@ -914,6 +914,36 @@ The named director SHALL read and change the setting through the check that its 
 - **WHEN** somebody runs the command on a machine that is not the host
 - **THEN** it says to run it on the host, and nothing is written
 
+### Requirement: The board's next steps and stops are read from the record
+
+The host SHALL answer one read of the next-step record, which `cairn tracked-work show` prints and the director's tool gives, and which stores, starts, sends and merges nothing. For each project the board setting names, the answer SHALL hold every open entry with its ticket, or a mark that it is about the whole project, its step or stop, since when, and for a stop the one action that clears it. It SHALL count the stops of the last seven days by type, the most frequent first, with waits, decisions and broken apart, counting once a stop that came back without having been cleared. For each project it SHALL give how much of the seven days was recorded, in time and as a share, and say in fixed words that a change between two passes a minute apart can go unseen and that a stop shorter than 5 minutes is not counted. The answer SHALL stay inside the slice size limit and say how many entries it left out.
+
+#### Scenario: A project is not named
+
+- **WHEN** a tracked project that the setting does not name is asked for
+- **THEN** the answer says that the setting does not name it, not that it has no stops
+
+#### Scenario: A stop from before the window is still open
+
+- **WHEN** a stop began more than seven days ago and has not ended
+- **THEN** it is listed and counted
+
+#### Scenario: Something cannot be read
+
+- **WHEN** fields of the setting fall back to older values
+- **THEN** the answer names those fields
+
+- **WHEN** the setting or the record cannot be read at all
+- **THEN** the read is an error, never an empty list, and `show` still prints the rest and says so in one line
+
+#### Scenario: An entry is damaged or of an older type
+
+- **WHEN** an entry is damaged
+- **THEN** it is counted and named by its ticket or entry number, and the other entries are still given
+
+- **WHEN** an entry holds a type this version no longer knows
+- **THEN** it is shown under its own name
+
 ### Requirement: Agent delivery uses the store-first channel
 
 The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.

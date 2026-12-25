@@ -4,6 +4,7 @@ import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, keelSou
 import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
+  encodeBoardList,
   encodeReviewTokensList,
   encodeTrackedWorkPage,
   encodeTrackedWorkSlice,
@@ -501,12 +502,22 @@ export function createTrackedWorkDispositions(
   function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
       if (request.list === "review-tokens") return readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context));
+      if (request.list === "board") return readBoard(requestId, store, request.project);
       const item = store.item(request.project);
       const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
         reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
         prStatusOf: storedPrStatus(store) });
-      return fitSlice(requestId, draft);
+      return fitSlice(requestId, draft, encodeTrackedWorkSlice);
     });
+  }
+
+  function readBoard(requestId: string, store: TrackedWorkStore, itemId: string | undefined): Reply {
+    const listed = store.boardList(itemId, reportUnreadSetting);
+    switch (listed.kind) {
+      case "read": return fitSlice(requestId, listed.draft, encodeBoardList);
+      case "not-found": return refuse(requestId, "not-found", "No tracked project has that item ID", "request");
+      case "setting-not-read": return refuse(requestId, "internal", "Board setting could not be read");
+    }
   }
 
   function readReviewTokensList(requestId: string, input: PageInput): Reply {
@@ -520,7 +531,8 @@ export function createTrackedWorkDispositions(
    * As many rows, up to the slice's row limit, as fit both the inner JSON cap and the reply frame cap, with the real next
    * cursor. One row that cannot fit alone is refused rather than answered with a cursor that would ask for it again.
    */
-  function fitSlice(requestId: string, draft: SliceDraft): Reply {
+  function fitSlice<Slice>(requestId: string, draft: Readonly<{ available: number; slice: (take: number) => Slice }>,
+    encode: (slice: Slice) => PageCodecResult<string>): Reply {
     const measure = (take: number) => {
       const slice = draft.slice(take);
       const inner = Buffer.byteLength(JSON.stringify(slice));
@@ -540,7 +552,7 @@ export function createTrackedWorkDispositions(
       diagnostics(`Tracked work slice row was too large (${fitted.inner} bytes, ${fitted.frame} frame bytes)`);
       return refuse(requestId, "reply-over-cap", "Tracked work row too large");
     }
-    const encoded = encodeTrackedWorkSlice(fitted.slice);
+    const encoded = encode(fitted.slice);
     if (encoded.ok) return { type: "tracked-work.slice.snapshot", requestId, slice: encoded.value };
     diagnostics(`Tracked work slice failed its schema: ${encoded.detail}`);
     return refuse(requestId, "internal", "Tracked work read failed");

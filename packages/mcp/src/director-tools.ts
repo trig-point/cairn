@@ -11,7 +11,7 @@ import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} fr
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
-import {decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
@@ -318,14 +318,19 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, nam
 const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
 	boardRequest(null), (reply, link) => readyAnswer(reply, link, name));
 
-function readReviewTokens(options: DirectorToolOptions) {
-	const request = encodeTrackedWorkSliceRequest({list: "review-tokens"});
+function readList(options: DirectorToolOptions, list: "review-tokens" | "board") {
+	const request = encodeTrackedWorkSliceRequest({list});
 	if (!request.ok) throw new Error("the list request does not fit the contract");
 	const message = {type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value} as const;
 	return readHost(options, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, REPLY_MILLISECONDS, message, reply => {
 		if (reply.type === "error") return failure(boardError(reply));
-		const list = reply.type === "tracked-work.slice.snapshot" ? decodeReviewTokensListTolerant(reply.slice) : undefined;
-		return list?.ok === true ? line(JSON.stringify(list.value)) : failure("invalid-reply");
+		if (reply.type !== "tracked-work.slice.snapshot") return failure("invalid-reply");
+		if (list === "review-tokens") {
+			const read = decodeReviewTokensListTolerant(reply.slice);
+			return read.ok ? line(JSON.stringify(read.value)) : failure("invalid-reply");
+		}
+		const read = decodeBoardListTolerant(reply.slice);
+		return read.ok ? line(JSON.stringify({...read.value, note: BOARD_RECORD_LIMITS_TEXT})) : failure("invalid-reply");
 	});
 }
 
@@ -497,10 +502,12 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
 			`Both answers carry numbers, over every project for the last ${String(NUMBERS_WINDOW_DAYS)} days: openToMerge is how long merged pull requests took from opening to merge, ` +
 			"reviewTokens the median tokens their reviews took, buildTokens the median tokens of the sessions that worked on their tickets. " +
-			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read.`,
-		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend(reviewTokensListRequestSchema.shape).partial(),
+			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read. ` +
+			"With list set to board, and no name, it returns for each project the board setting names every open next step or stop, " +
+			"the share of the last 7 days that was recorded, and the stops of those days counted by type.",
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list)}).partial(),
 		annotations: {readOnlyHint: true},
-	}, ({name, list}) => list === undefined ? readReady(options, name) : readReviewTokens(options));
+	}, ({name, list}) => list === undefined ? readReady(options, name) : readList(options, list));
 	registrar.registerTool("directed_crews_read", {
 		roles: ROLES,
 		title: "Read the directed crews",

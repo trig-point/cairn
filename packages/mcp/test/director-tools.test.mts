@@ -403,6 +403,19 @@ void test("the board read with the review tokens list answers the merged pull re
 	assert.deepEqual([refused.isError, refused.text.startsWith("[too-many-reads]")], [true, true]);
 });
 
+void test("the board read with the board list answers each named project's next steps with the fixed words, and a refusal by name", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const list = {readAt: "2026-12-25T19:00:00.000Z", unreadable: [], skipped: [], damaged: [], damagedLeftOut: 0, stops: [], projects: [{itemId: "item-1", name: "Sample tracker", named: false}]};
+	const ask = {name: "tracked_work_ready_read", arguments: {list: "board"}};
+	const sidecar = await host(context, () => ({type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)}));
+	const answer = await (await machine(context, sidecar.port, {})).call(ask);
+	assert.deepEqual([JSON.parse(answer.text), sidecar.connections[0]?.frames.at(-1)?.request],
+		[{...list, note: "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted."}, '{"list":"board"}']);
+	const failed = await host(context, () => ({type: "error", code: "internal", message: "detail"}));
+	const refused = await (await machine(context, failed.port, {})).call(ask);
+	assert.equal(refused.isError, true);
+});
+
 void test("a ready tickets read that fails is an error by name, and an unknown project's error lists the names", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const refused = (code: string) => ({type: "error", code, message: "detail"});
