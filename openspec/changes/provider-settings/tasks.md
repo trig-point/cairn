@@ -272,7 +272,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Seen on Dec 25, 2026: minutes after a move the lane's local port is closed while Claude still runs, because the cleanup looks for the pane ID of the launch. File and port still go when that Claude ends.
 
-- [ ] 4.56 A Gemini agent on the gateway starts and resumes on a machine where agy has no Google sign-in, instead of being refused (CAI-7027)
+- [x] 4.56 A Gemini agent on the gateway starts and resumes on a machine where agy has no Google sign-in, instead of being refused (CAI-7027)
 
   Seen on Dec 25, 2026 on Windows and macOS: `agy acp` signed out refuses to make or list a conversation, and every gateway start and resume asks it first. On the gateway route it gets a folder of Cairn's own with its settings file, which works signed out and leaves the person's files alone. Uninstall removes the folder. The machine's own sign-in route does not change.
 
