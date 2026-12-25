@@ -412,6 +412,7 @@ export type FleetConnectorOptions = Readonly<{
   providerUsage?: ProviderUsageOptions;
   paidConversationsPath?: string;
   codexSessionRoute?: ActionExecutorOptions["codexSessionRoute"];
+  readPaidModel?: ActionExecutorOptions["readPaidModel"];
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
   newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
@@ -555,24 +556,14 @@ function transcriptOptions(
   };
 }
 
-function launchOptions(
-  options: FleetConnectorOptions,
-): Pick<ActionExecutorOptions,
-  "corpusMcpFlags" | "launchRoute" | "paidConversationsPath" | "codexSessionRoute" | "ownSignIn" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
-> & { newGeminiStart: ActionExecutorOptions["newGeminiStart"] } {
-  return {
-    ...(options.corpusMcpFlags === undefined ? {} : { corpusMcpFlags: options.corpusMcpFlags }),
-    ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
-    ...(options.paidConversationsPath === undefined ? {} : { paidConversationsPath: options.paidConversationsPath }),
-    ...(options.codexSessionRoute === undefined ? {} : { codexSessionRoute: options.codexSessionRoute }),
-    ...(options.ownSignIn === undefined ? {} : { ownSignIn: options.ownSignIn }),
-    // Required keys here and in bin.ts: left out, a new Gemini start would silently use the own sign-in.
-    newGeminiStart: options.newGeminiStart,
-    ...(options.workspaceEnvironment === undefined ? {} : { workspaceEnvironment: options.workspaceEnvironment }),
-    ...(options.verifySpawnProfile === undefined ? {} : { verifySpawnProfile: options.verifySpawnProfile }),
-    ...(options.claudeResume === undefined ? {} : { claudeResume: options.claudeResume }),
-    ...(options.codexResumeIsLegacy === undefined ? {} : { codexResumeIsLegacy: options.codexResumeIsLegacy }),
-  };
+/** Named once: the type and the copy both come from this list, so a key can't be in one and not the other. */
+const LAUNCH_OPTION_KEYS = ["corpusMcpFlags", "launchRoute", "paidConversationsPath", "readPaidModel", "codexSessionRoute", "ownSignIn",
+  "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume"] as const;
+
+// newGeminiStart stays outside the list, a required key here and in bin.ts: left out, a new start would silently use the own sign-in.
+function launchOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, typeof LAUNCH_OPTION_KEYS[number]> & { newGeminiStart: ActionExecutorOptions["newGeminiStart"] } {
+  const listed = Object.fromEntries(LAUNCH_OPTION_KEYS.flatMap((key) => options[key] === undefined ? [] : [[key, options[key]]]));
+  return { ...listed, newGeminiStart: options.newGeminiStart };
 }
 
 /** A paid round claims, checks its lease, and writes its completion or failure; it never skips or uses subscription writes. */
