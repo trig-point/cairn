@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { classifyTransition, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type RefreshScope } from "../src/tracked-work.ts";
+import { classifyTransition, pullRequestReview, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type RefreshScope } from "../src/tracked-work.ts";
 
 const ref = (externalId: string, connectionId = "linear-work") => ({ connectionId, externalId });
 const completion = { sourceChangedAt: "2026-12-05T10:00:00.000Z", sequence: 3, startedAt: "2026-12-05T10:01:00.000Z" };
@@ -111,6 +111,7 @@ void test("CAI-5910: a transition parses with both state names, with null names,
 void test("CAI-5369: both snapshot maps cover every role, with shared source links and distinct stored shapes", () => {
   const prRef = ref("7", "github");
   const prStatus = { repositoryRef: ref("cairn", "github"), state: "open", draft: false, checks: "pending", headOid: "a".repeat(40) };
+  const reviews = { pullRequests: [{ repository: "trig-point/cairn", number: 7, round: null }] };
   const fixtures = {
     project: [{ name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }, { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }],
     membership: [{ members: [present] }, { members: [{ ...present, completion }] }],
@@ -120,8 +121,9 @@ void test("CAI-5369: both snapshot maps cover every role, with shared source lin
     keel: [{ sections: [], tasks: [] }, { sections: [], tasks: [] }],
     "open-links": [{ links: [{ prRef }] }, { links: [{ prRef }] }],
     "pr-status": [prStatus, prStatus],
+    reviews: [reviews, reviews],
   } as const;
-  const roles = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status"] as const;
+  const roles = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews"] as const;
   for (const [column, schemas] of [sourceSnapshotSchemas, storedSnapshotSchemas].entries()) {
     assert.deepEqual(Object.keys(schemas).sort(), [...roles].sort());
     for (const role of roles) {
@@ -131,6 +133,30 @@ void test("CAI-5369: both snapshot maps cover every role, with shared source lin
         assert.equal(parsed, role === fixtureRole || sharedSourceLinks, `${column === 0 ? "source" : "stored"} ${role} schema, ${fixtureRole} fixture`);
       }
     }
+  }
+});
+
+void test("the stored review read answers not read yet, none, a round against the head commit, or could not be read", () => {
+  const [head, older] = ["a".repeat(40), "b".repeat(40)];
+  const round = { number: 2, result: "HOLD", commit: head, at: "2026-12-05T10:00:00.000Z" } as const;
+  const good = { sequence: 1, startedAt: "2026-12-05T11:00:00.000Z", readAt: "2026-12-05T11:00:00.000Z", sourceChangedAt: null,
+    snapshot: { pullRequests: [{ repository: "Owner/Repo", number: 7, round }, { repository: "Owner/Repo", number: 8, round: null }] } };
+  const scope = { role: "reviews" } as const;
+  const read = { scope, latest: { ...good, outcome: "read", failure: null }, confirmed: { ...good, outcome: "read" }, lastGood: good } as const;
+  const failed = { ...read, latest: { ...read.latest, sequence: 2, outcome: "failed", failure: "data-host-unavailable" } } as const;
+  const failure = "data-host-unavailable";
+  const cases: [string, Observation<"reviews">, number, string | null, PullRequestReview][] = [
+    ["no read yet", { outcome: "unread" }, 7, head, { state: "not-read" }],
+    ["not in the list", read, 9, head, { state: "not-read" }],
+    ["no round", read, 8, head, { state: "none" }],
+    ["the current commit", read, 7, head, { state: "round", round, judged: "current-commit" }],
+    ["another commit", read, 7, older, { state: "round", round, judged: "other-commit" }],
+    ["no confirmed head", read, 7, null, { state: "round", round, judged: "current-commit-unknown" }],
+    ["a failed read", failed, 7, head, { state: "failed", failure, lastGood: { review: { state: "round", round, judged: "current-commit" }, ageMs: 600_000 } }],
+    ["only failed reads", { ...failed, confirmed: null, lastGood: null }, 7, head, { state: "failed", failure, lastGood: null }],
+  ];
+  for (const [name, evidence, number, commit, expected] of cases) {
+    assert.deepEqual(pullRequestReview(evidence, { repository: "owner/repo", number }, commit, Date.parse("2026-12-05T11:10:00.000Z")), expected, name);
   }
 });
 
