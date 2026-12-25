@@ -73,6 +73,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 3.8 CAI-6760 `cairn setup check` says no agent was started when a start was refused, and shows its progress with `--machine-only`
 - [x] 3.9 CAI-6771 `cairn setup check` says what an agent waits for instead of waiting 9 minutes
 - [x] 3.10 CAI-6863 `cairn setup check` passes on a machine whose connector starts agents under a folder other than the home folder
+- [ ] 3.11 CAI-7042 Uninstall says "Delete this yourself" for the Cloudflare entries it leaves, and no longer calls its own leftover files foreign
+- [ ] 3.12 CAI-7045 On Windows, a value pasted during setup leaves no copy in Notepad
 
 ## 4. The install pages
 
@@ -157,6 +159,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.19 CAI-6818 `cairn tracked-work restore` refuses a backup file that holds no Cairn data
   - Seen on Dec 23 on scratch stores: an empty file replaced a live store, and the command ended with 0.
 - [ ] 7.21 CAI-6920 Flake: the Windows host install test starts PowerShell once more than it may, although every case passes
+- [ ] 7.22 CAI-7022 Flake: the uninstall test for an old corpus failed once on `windows-latest`
 
 ## 8. Features that wait
 
@@ -170,7 +173,7 @@ Each waits for the trigger on its ticket.
 - [ ] 8.6 CAI-2498 `cairn install --role host` runs on Linux, so a Linux machine can host a fleet
 - [ ] 8.7 CAI-2441 A machine flagged as drifted can be brought up to date from the web
 - [ ] 8.8 CAI-7009 Builds are read only from the shared "Builds" pre-release, and the old "Build <sha>" entries and tags are gone (depends on: 8.2)
-- [ ] 8.9 CAI-7013 The bootstrap downloads a build named with `--ref` without a GitHub sign-in
+- [x] 8.9 CAI-7013 The bootstrap downloads a build named with `--ref` without a GitHub sign-in
 
 ## 9. Tickets of the AWS install route
 
@@ -252,6 +255,8 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "3.8", "ticket": "CAI-6760", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6771", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.10", "ticket": "CAI-6863", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.11", "ticket": "CAI-7042", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is not merged.", "complexity": "mechanical", "gate": "none" },
+    { "task": "3.12", "ticket": "CAI-7045", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is not merged.", "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5245", "noPr": null, "dependsOn": [], "waitsFor": "A good install night; then the two test machines run once as a pair.", "complexity": "standard", "gate": "none" },
@@ -307,6 +312,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "7.18", "ticket": "CAI-6427", "noPr": null, "dependsOn": [], "waitsFor": "The next EBUSY failure of this test, with the name of the process that holds the folder.", "complexity": "standard", "gate": "none" },
     { "task": "7.19", "ticket": "CAI-6818", "noPr": null, "dependsOn": [], "waitsFor": "A killed backup leaves an empty or cut-short file, or CAI-6763 starts.", "complexity": "standard", "gate": "none" },
     { "task": "7.21", "ticket": "CAI-6920", "noPr": null, "dependsOn": [], "waitsFor": "The next red run, whose log now names the test case that asked for each start.", "complexity": "standard", "gate": "none" },
+    { "task": "7.22", "ticket": "CAI-7022", "noPr": null, "dependsOn": [], "waitsFor": "The same case fails a second time.", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": ["8.9"], "complexity": "judgment", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for it, or a planned restart of the host loses work again.", "complexity": "judgment", "gate": "none" },
