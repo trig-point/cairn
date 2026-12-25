@@ -446,7 +446,7 @@
         "reason": "child: spawn launches a child process in a unit test."
       },
       "packages/movement/test/movement.test.mts": {
-        "count": 6,
+        "count": 2,
         "reason": "test \"a publish crash cannot expose an incomplete transcript\": executeFile(...) (child launch); test \"CLI emits rewrite, hash, model, and resume output\": executeFile(...) (child launch)."
       },
       "packages/movement/test/pre-push-windows.test.mts": {

@@ -518,6 +518,8 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "model-not-served": "Gemini is not served by the gateway.",
   "key-rejected": "Gateway rejected this machine's key.",
   "start-refused": "Gateway refused the Gemini start.",
+  "agy-settings-unwritten": "Cairn could not write agy's gateway settings.",
+  "agy-option-unsupported": "Update Cairn to use this agy version.",
   "agy-unregistered": "agy path is not registered.",
   "agy-never-opened": "agy was never opened on this machine.",
   "gateway-key-missing": "Gateway key missing.",
@@ -556,6 +558,12 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "This conversation does not run on that paid key.",
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
   "A paid key runs only on this machine's Claude gateway route.",
+  "A paid Codex key needs this machine's Gemini gateway route.",
+  "A paid Codex agent needs a model and a recorded session.",
+  "This paid agent's session could not be recorded.",
+  "A paid Codex agent cannot use a pinned profile.",
+  "This Codex session ran on a paid key that has no record.",
+  "This Codex session's file was not found or cannot be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
@@ -1525,6 +1533,8 @@ type SessionListEntry = Readonly<{
   title: string;
   lastActiveAt: string;
   profileStatus?: ClaudeResumeProfileStatus;
+  /** The paid key a resume of this conversation bills. */
+  paidKey?: string;
 }>;
 
 /**
@@ -3594,7 +3604,8 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
     const profileStatus = CLAUDE_RESUME_PROFILE_STATUSES.find(status => status === entry.profileStatus);
     if (profileStatus === undefined && entry.profileStatus !== undefined) throw new UplinkWireError("Unknown Claude profile status");
     return { sessionId: requiredString(entry, "sessionId"), title: requiredString(entry, "title"), lastActiveAt,
-      ...(profileStatus === undefined ? {} : { profileStatus }) };
+      ...(profileStatus === undefined ? {} : { profileStatus }),
+      ...(entry.paidKey === undefined ? {} : { paidKey: requiredString(entry, "paidKey") }) };
   });
   return {
     entries,

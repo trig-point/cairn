@@ -1,3 +1,4 @@
+import { agyAcpFolder } from "@cairn/host-service";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -175,6 +176,19 @@ export async function installedConfigFiles(paths: Paths, includePublisher: boole
   return files;
 }
 
+/** Cairn's settings folder inside agy's home, which a person may have linked elsewhere or keep in Git: then it stays, and only it. */
+async function agyFolderEntry(home: string, kept: KeptPath[]): Promise<StateEntry[]> {
+  const path = agyAcpFolder(home);
+  try {
+    if (await entryAt(path) === undefined) return [];
+    await qualifyPath(dirname(path), []);
+    return [{ path, kind: "tree" }];
+  } catch (error) {
+    kept.push({ path, reason: error instanceof Error ? error.message : String(error), removable: true });
+    return [];
+  }
+}
+
 /** Every path setup and install write outside the install record, by name; nothing else under these folders is touched. */
 export async function stateLayout(paths: Paths, environment: UninstallEnvironment, platform: NodeJS.Platform, protectedRoots: readonly string[],
   runningProgram: string, recordedPaths: readonly string[], producerKeys: boolean, proofs: readonly KeptPath[], configured: ConfiguredState = {}): Promise<StateLayout> {
@@ -204,6 +218,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     ...legacyProducerEntries(paths, platform, producerKeys),
     { path: join(home, SETUP_PROBE_DIRECTORY), kind: "tree" },
     { path: cacheFolder(home), kind: "tree" },
+    ...await agyFolderEntry(home, kept),
     { path: join(cairnState, MCP_REGISTRATION_FILE), kind: "file" },
     ...namespaces.map((name) => ({ path: join(home, ".cm", name), kind: "tree" as const })),
     ...recordedPaths.map((path) => ({ path, kind: "tree" as const })),

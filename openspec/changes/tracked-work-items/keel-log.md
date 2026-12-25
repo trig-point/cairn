@@ -42,3 +42,7 @@
 - 2026-12-25 | 9.8 | dependency | split | It runs the function on the facts that 9.23 gathers.
 - 2026-12-25 | 9.24 | added | split | Split from 9.22: the machine's answer and the host's use of it are two pull requests.
 - 2026-12-25 | 9.22 | dependency | split | The machine's answer needs nothing from the page's line, so it can be built now.
+- 2026-12-25 | 9.17 | dependency | other | The Cairn release it waited for is installed.
+- 2026-12-25 | 9.25 | added | split | Split from 9.8: the setting and its writers are a pull request of their own.
+- 2026-12-25 | 9.26 | added | split | Split from 9.8: the approach check found old reads that would become wrong steps in the record.
+- 2026-12-25 | 9.8 | dependency | split | It reads the setting of 9.25 and the facts that 9.26 repairs.

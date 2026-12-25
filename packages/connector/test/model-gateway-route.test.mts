@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
 import { launchArgsWith, SubscriptionRoute as GatewayLaunchRoute } from "./support/subscription-launch.mts";
@@ -1876,6 +1876,46 @@ void test("a paid lane's port names its key only while its marker is there, also
   assert.equal(existsSync(join(`${paths.routeDirectory}.ran`, basename(resumed.flags[1] ?? ""))), false);
 });
 
+void test("the feed marks a Claude as paid from its pane's open port and its recorded session, and no other", async (context) => {
+  const paths = scratch(context);
+  const open = paidRoute(context, paths, 18456);
+  let route = open();
+  const paid = await route.launchArgs("work", "claude", "w1:p1");
+  assert.ok(paid.accepted);
+  assert.ok((await route.launchArgs(null, "claude", "w1:p2")).accepted);
+  const marker = join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? ""));
+  const recorded = "11111111-1111-4111-8111-111111111111";
+  mkdirSync(paidConversationsPath(paths.root), { recursive: true });
+  writeFileSync(join(paidConversationsPath(paths.root), recorded), "work");
+  const marks = () => {
+    const rows = [["w1:p1", recorded], ["w1:p1", "22222222-2222-4222-8222-222222222222"], ["w1:p2", recorded]] as const;
+    const listed: RawFeedEvent = { event: "agent.list", agents: rows.map(([pane, value]) =>
+      ({ ...agentIn(pane), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value } })) };
+    let carried: (string | undefined)[] = [];
+    route.tapFeed({ nodeId: "node-a", subscribe: (listener) => { listener(listed); return () => undefined; } }).subscribe((event) => {
+      if (event.event === "agent.list") carried = event.agents.map((agent) => agent.paid_key);
+    }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
+    return carried;
+  };
+  assert.deepEqual(marks(), [undefined, undefined, undefined], "a closed port bills nothing");
+  mkdirSync(dirname(marker), { recursive: true });
+  writeFileSync(marker, "");
+  assert.deepEqual(marks(), ["work", undefined, undefined]);
+
+  paid.settle?.();
+  for (const [held, expected] of [[true, undefined], [false, "work"]] as const) {
+    route.stop();
+    const holder = createServer().listen(portOf(paid.flags), "127.0.0.1");
+    await once(holder, "listening");
+    if (!held) await new Promise((done) => holder.close(done));
+    route = open();
+    route.recover();
+    await route.prepare();
+    assert.deepEqual(marks(), [expected, undefined, undefined], held ? "a port that cannot reopen bills nothing" : "reopened");
+    if (held) await new Promise((done) => holder.close(done));
+  }
+});
+
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
   const paths = scratch(context);
   const open = paidRoute(context, paths, 18456);
@@ -1900,4 +1940,59 @@ void test("a paid launch with no gateway route or with a pinned profile is refus
     const outcome = await launchArgsBilling("work", table, route, "claude", "w1:p1", 1000, paths.files, paths.root, undefined, undefined, profile);
     assert.equal(outcome.accepted ? "accepted" : outcome.reason, PAID_ROUTE_REFUSAL, name);
   }
+});
+
+void test("a paid Codex lane keeps its port's number across a restart, and takes no other", async (context) => {
+  const paths = scratch(context);
+  const portPath = join(paths.root, "state", "paid-codex-ingress-port");
+  const routeAt = () => new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    paidCodexIngressPortPath: portPath, platform: "linux", readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+  const flags = async (route: GatewayLaunchRoute) => {
+    route.geminiUpstreamBound();
+    return await route.launchArgs("work", "codex", "w1:p1");
+  };
+  const port = (values: readonly string[]) => Number(/127\.0\.0\.1:(\d+)\/paid\/work\/v1/u.exec(values.join(" "))?.[1]);
+
+  const first = routeAt();
+  const before = port(flagsOf(await flags(first)));
+  assert.ok(before > 0);
+  assert.equal(readFileSync(portPath, "utf8"), `${String(before)}\n`);
+  first.stop();
+
+  const holder = createServer().listen(before, "127.0.0.1");
+  await once(holder, "listening");
+  const taken = routeAt();
+  context.after(() => taken.stop());
+  assert.equal((await flags(taken)).accepted, false);
+  assert.equal(readFileSync(portPath, "utf8"), `${String(before)}\n`, "the number running agents hold is kept");
+  holder.close();
+  await once(holder, "close");
+  assert.equal(port(flagsOf(await flags(taken))), before, "a later start gets the port once it is free");
+
+  writeFileSync(portPath, "not a port\n");
+  const unreadable = routeAt();
+  context.after(() => unreadable.stop());
+  assert.equal((await flags(unreadable)).accepted, false);
+});
+
+void test("a paid Codex launch waits for the Gemini port and asks only whether its balancer answers", async (context) => {
+  const paths = scratch(context);
+  const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    paidCodexIngressPortPath: join(paths.root, "state", "paid-codex-ingress-port"), platform: "linux",
+    readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+  context.after(() => route.stop());
+  const probes: unknown[] = [];
+  const gateway = { route,
+    probe: (kind: string, _waitMs: number, reachOnly?: boolean) => { probes.push([kind, reachOnly]); return Promise.resolve({ reachable: true } as const); },
+    waitForGeminiPort: () => { route.geminiUpstreamBound(); return Promise.resolve(); } };
+  const outcome = await launchArgsBilling("work", new LaunchRouteTable(undefined), gateway, "codex", "w1:p1", 1_000, paths.files, paths.root);
+  assert.equal(outcome.accepted, true);
+  assert.deepEqual(probes, [["gemini", true]]);
+});
+
+void test("a paid Codex launch without a gateway route is refused, never sent to a configured route or own login", async (context) => {
+  const paths = scratch(context);
+  const table = new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } });
+  const outcome = await launchArgsBilling("work", table, undefined, "codex", "w1:p1", 1_000, paths.files, paths.root);
+  assert.deepEqual([outcome.accepted, outcome.accepted ? "" : outcome.reason], [false, "A paid Codex key needs this machine's Gemini gateway route."]);
 });

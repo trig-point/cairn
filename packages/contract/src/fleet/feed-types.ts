@@ -90,6 +90,8 @@ export type RawAgentSnapshot = Readonly<{
   cairn_agent_id_status?: RawCairnAgentIdStatus;
   // Stamped from the agent's launch record; present only for an agent launched in bypass.
   permission_mode?: "bypass";
+  /** The paid key the Claude in this pane bills, read from the pane's open proxy port. */
+  paid_key?: string;
   /** Present only for a Gemini lane on the gateway. */
   gemini_route?: "gateway";
   live_permission_mode?: LivePermissionMode;

@@ -26,6 +26,21 @@ export function codexProviderSettings(port: number, provider: string = LANE_PROV
   ];
 }
 
+/** A paid lane's own id: a resume by hand then finds no provider, and never goes on with a subscription. */
+export const PAID_CODEX_PROVIDER = "cairn-gateway-paid";
+
+export function codexPaidProviderSettings(port: number, name: string): readonly Setting[] {
+  const table = `model_providers.${PAID_CODEX_PROVIDER}`;
+  return [
+    // The lower-case name keeps compaction an ordinary model request.
+    [`${table}.name`, "'openai'"],
+    [`${table}.base_url`, `'http://127.0.0.1:${String(port)}/paid/${name}/v1'`],
+    [`${table}.wire_api`, "'responses'"],
+    [`${table}.supports_websockets`, "false"],
+    ["model_provider", `'${PAID_CODEX_PROVIDER}'`],
+  ];
+}
+
 /** `entry` is the installing release's own CLI: it exists during a first install and knows the check command. */
 export type CodexDefault = Readonly<{ port: number; node: string; entry: string }>;
 
