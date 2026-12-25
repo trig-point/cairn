@@ -171,7 +171,6 @@ Each waits for the trigger on its ticket.
 - [ ] 8.7 CAI-2441 A machine flagged as drifted can be brought up to date from the web
 - [ ] 8.8 CAI-7009 Builds are read only from the shared "Builds" pre-release, and the old "Build <sha>" entries and tags are gone (depends on: 8.2)
 - [ ] 8.9 CAI-7013 The bootstrap downloads a build named with `--ref` without a GitHub sign-in
-- [ ] 8.10 CAI-7014 Each real release carries its own installer files, and the guides point there instead of the old downloads page (depends on: 8.2)
 
 ## 9. Tickets of the AWS install route
 
@@ -317,7 +316,6 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "8.7", "ticket": "CAI-2441", "noPr": null, "dependsOn": [], "waitsFor": "An old Claude Code or Codex on a fleet machine causes trouble and is updated by hand.", "complexity": "judgment", "gate": "none" },
     { "task": "8.8", "ticket": "CAI-7009", "noPr": null, "dependsOn": ["8.2"], "waitsFor": "Every fleet machine runs a build that contains CAI-6034, and an install run has passed on such a build.", "complexity": "standard", "gate": "none" },
     { "task": "8.9", "ticket": "CAI-7013", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "8.10", "ticket": "CAI-7014", "noPr": null, "dependsOn": ["8.2"], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-4735", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-4742", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4739", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
