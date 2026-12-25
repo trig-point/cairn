@@ -581,27 +581,16 @@ export class StartAttempts {
     return row === undefined ? undefined : row.unrouted === 1 ? "unrouted" : "unread";
   }
 
-  /** The ticket the newest earlier launch of this gateway conversation reads now; never an older one's. */
-  public geminiConversationTicket(sessionId: string, exceptAttempt: string): string | undefined {
+  /** The ticket of this gateway conversation's lane whose counting launch is latest; never an older lane's. */
+  public geminiConversationTicket(sessionId: string): string | undefined {
     const database = this.open();
-    const ticket = database.prepare("PRAGMA table_info(start_attempts)").all().some(column => column.name === "ticket")
-      ? "attempt.ticket" : "NULL";
-    const newest = database.prepare(`
-      SELECT json_extract(receipt.result, '$.cairnAgentId') AS agent, COALESCE(settlement.rowid, 0) AS launch,
-        settlement.outcome, ${ticket} AS ticket
-      FROM start_attempts AS attempt JOIN start_receipts AS receipt USING (id)
-        LEFT JOIN launch_settlements AS settlement ON settlement.attempt = attempt.id
-      WHERE attempt.started = 1 AND receipt.refusal IS NULL AND attempt.id <> ?
-        AND (settlement.outcome IS NULL OR settlement.outcome <> 'no-write')
-        AND json_type(receipt.result, '$.launch.childEnv') = 'object'
-        AND (${RECEIPT_HOLDS} OR attempt.id IN (SELECT start FROM gemini_conversations WHERE session = ?))
-      ORDER BY attempt.rowid DESC LIMIT 1
-    `).get(exceptAttempt, sessionId, sessionId);
-    if (typeof newest?.agent !== "string") return undefined;
-    const change = database.prepare("SELECT ticket, settlement FROM lane_ticket_changes WHERE agent = ?").get(newest.agent);
-    const read = change !== undefined && Number(change.settlement) >= Number(newest.launch) ? change.ticket
-      : newest.outcome === "ready" ? newest.ticket : undefined;
-    return isLaneTicketKey(read) ? read : undefined;
+    const agents = database.prepare(`
+      SELECT DISTINCT json_extract(result, '$.cairnAgentId') AS agent FROM start_attempts JOIN start_receipts USING (id)
+      WHERE started = 1 AND refusal IS NULL AND json_type(result, '$.launch.childEnv') = 'object'
+        AND (${RECEIPT_HOLDS} OR id IN (SELECT start FROM gemini_conversations WHERE session = ?))
+    `).all(sessionId, sessionId).flatMap(({ agent }) => typeof agent === "string" ? [agent] : []);
+    const newest = [...readLaneReadings(database, agents).values()].sort((left, right) => right.launch - left.launch)[0];
+    return newest?.ticket;
   }
 
   public geminiLaneHolds(id: string, sessionId: string): boolean {
@@ -799,12 +788,18 @@ export function startAttemptsPath(stateRoot: string, nodeId: string): string {
  * A changed ticket wins until such a launch is journaled after the change.
  */
 export function readLaneTickets(database: DatabaseSync, cairnAgentIds: readonly string[]): ReadonlyMap<string, string> {
-  const tickets = new Map<string, string>();
+  return new Map([...readLaneReadings(database, cairnAgentIds)]
+    .flatMap(([agent, { ticket }]) => ticket === undefined ? [] : [[agent, ticket] as const]));
+}
+
+/** The one rule for which launch counts: each agent's newest, by journal order, and the ticket it reads now. */
+function readLaneReadings(database: DatabaseSync, cairnAgentIds: readonly string[]) {
+  const readings = new Map<string, Readonly<{ launch: number; ticket: string | undefined }>>();
   const names = new Set(database.prepare(`
     SELECT name FROM pragma_table_info('start_attempts') UNION ALL SELECT name FROM sqlite_schema WHERE name = 'lane_ticket_changes'
   `).all().map(row => row.name));
   // A store file its writer has not filled yet holds no launches.
-  if (cairnAgentIds.length === 0 || !names.has("id")) return tickets;
+  if (cairnAgentIds.length === 0 || !names.has("id")) return readings;
   // The first ticketed start adds the ticket column, and only a writer adds the change table.
   const launchTicket = names.has("ticket") ? "attempt.ticket" : "NULL";
   const changes = names.has("lane_ticket_changes") ? "lane_ticket_changes" : "(SELECT NULL AS agent, NULL AS ticket, NULL AS settlement)";
@@ -820,15 +815,15 @@ export function readLaneTickets(database: DatabaseSync, cairnAgentIds: readonly 
       WHERE (settlement.outcome IS NULL OR settlement.outcome = 'ready')
         AND json_extract(receipt.result, '$.cairnAgentId') IN (SELECT agent FROM asked)
     )
-    SELECT asked.agent, CASE
+    SELECT asked.agent, COALESCE(launches.launch, 0) AS launch, CASE
       WHEN change.settlement >= COALESCE(launches.launch, 0) THEN change.ticket
       WHEN launches.outcome = 'ready' THEN launches.ticket
     END AS ticket
     FROM asked LEFT JOIN launches ON launches.agent = asked.agent AND newest = 1
       LEFT JOIN ${changes} AS change ON change.agent = asked.agent
   `).all(JSON.stringify([...new Set(cairnAgentIds)]));
-  for (const { agent, ticket } of rows) {
-    if (typeof agent === "string" && isLaneTicketKey(ticket)) tickets.set(agent, ticket);
+  for (const { agent, launch, ticket } of rows) {
+    if (typeof agent === "string") readings.set(agent, { launch: Number(launch), ticket: isLaneTicketKey(ticket) ? ticket : undefined });
   }
-  return tickets;
+  return readings;
 }

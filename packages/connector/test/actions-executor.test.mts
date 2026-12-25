@@ -4965,14 +4965,19 @@ async function endedGatewayLane(context: TestContext) {
   await identities.record({ cairnAgentId: EARLIER_AGENT_ID, agentKind: "gemini", herdrSession: "default",
     tuple: { agent: session.agent, source: session.source, kind: "id", value: session.value },
     launchPaneId: pane.pane_id, launchTerminalId: "term-ended", launchId: randomUUID(), launchedAtMs: 1 }, []);
-  const lane = (id: string, ticket: string, ready: boolean) => {
+  const lane = (id: string, ticket: string, ready: boolean, { agent = EARLIER_AGENT_ID as string | null, journal = true } = {}) => {
     store.consumeCreate(id, DAEMON_GENERATION);
     store.bind(id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
-    store.journalLaunch(`launch-${id}`, DAEMON_GENERATION, pane.pane_id, target.name, () => store.consumeStart(id, DAEMON_GENERATION,
-      pane.pane_id, pane.terminal_id, { result: { paneId: pane.pane_id, agentId: pane.terminal_id, sessionId: target.sessionId },
-        cairnAgentId: EARLIER_AGENT_ID, launch: { childEnv, folder: cwd } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]), id);
-    if (ready) store.settleLaunch(`launch-${id}`, "ready");
-    store.recordTicket(id, ticket);
+    const journaled = () => {
+      store.journalLaunch(`launch-${id}`, DAEMON_GENERATION, pane.pane_id, target.name, () => store.consumeStart(id, DAEMON_GENERATION,
+        pane.pane_id, pane.terminal_id, { result: { paneId: pane.pane_id, agentId: pane.terminal_id, sessionId: target.sessionId },
+          ...(agent === null ? {} : { cairnAgentId: agent }), launch: { childEnv, folder: cwd } } as unknown as
+          Parameters<StartAttempts["consumeStart"]>[4]), id);
+      if (ready) store.settleLaunch(`launch-${id}`, "ready");
+      store.recordTicket(id, ticket);
+    };
+    if (journal) journaled();
+    return journaled;
   };
   const client = new FakeDaemonClient();
   const unroutedGemini = new UnroutedGemini({
@@ -5051,10 +5056,22 @@ void test("a gateway start without a host attempt records a full one and reuses 
 void test("a resume that names no ticket takes the newest earlier launch's, as it reads then", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async context => {
-  for (const [row, expected] of [["kept", "CAI-1"], ["changed", "CAI-2"], ["removed", null], ["newest unconfirmed", null]] as const) {
+  for (const [row, expected] of [["kept", "CAI-1"], ["changed", "CAI-2"], ["removed", null], ["newest unconfirmed", null],
+    ["newest fenced", "CAI-1"], ["journaled last", "CAI-1"], ["newest without an agent ID", "CAI-1"]] as const) {
     await context.test(row, async nested => {
       const { store, world, lane, launchesAs, reopen, newest } = await endedGatewayLane(nested);
-      lane("first", "CAI-1", true);
+      const other = "44444444-4444-4444-8444-444444444444";
+      if (row === "journaled last") {
+        // Created first and journaled last, so it is the newer launch.
+        const first = lane("first", "CAI-1", true, { journal: false });
+        lane("second", "CAI-3", true, { agent: other });
+        first();
+      } else lane("first", "CAI-1", true);
+      if (row === "newest without an agent ID") lane("second", "CAI-3", true, { agent: null });
+      if (row === "newest fenced") {
+        lane("second", "CAI-3", false, { agent: other });
+        store.settleLaunch("launch-second", "fenced");
+      }
       if (row === "changed") store.setLaneTicket(EARLIER_AGENT_ID, "CAI-2");
       if (row === "removed") store.setLaneTicket(EARLIER_AGENT_ID, "");
       if (row === "newest unconfirmed") lane("second", "CAI-3", false);

@@ -427,6 +427,9 @@ void test("a second conversation is recorded as a gateway one only inside a veri
   assert.equal(await check(second), undefined);
   assert.equal(await check(ownLogin), "unrouted-agy");
   marked = false;
+  const unwritten = context.mock.method(attempts, "recordUnclearGeminiConversation", () => { throw new Error("disk full"); });
+  assert.equal(await check(unverified), "unrouted-agy");
+  unwritten.mock.restore();
   assert.equal(await check(unverified), "unrouted-agy");
   marked = true;
   assert.equal(await check(unverified), undefined);

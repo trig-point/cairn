@@ -5419,10 +5419,10 @@ export class ActionExecutor {
 
   /** A resume that names no ticket keeps the one its gateway conversation has now. */
   private laneTicketFor(store: StartAttempts | undefined,
-    { requestId, payload }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): string | undefined {
-    const { kind, ticket, resumeSessionId, attempt } = payload;
+    { payload }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): string | undefined {
+    const { kind, ticket, resumeSessionId } = payload;
     if (ticket !== undefined || store === undefined || kind !== "gemini" || resumeSessionId === undefined) return ticket;
-    try { return store.geminiConversationTicket(resumeSessionId, attempt?.id ?? requestId); }
+    try { return store.geminiConversationTicket(resumeSessionId); }
     catch (error: unknown) {
       this.onDiagnostic("Lane ticket not recorded; the lane reads Ticket unknown", error);
       return undefined;

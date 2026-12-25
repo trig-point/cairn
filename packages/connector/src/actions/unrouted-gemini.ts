@@ -164,7 +164,11 @@ export class UnroutedGemini {
     } finally {
       // Whatever begins here while the lane is not verified has no route that can be trusted yet.
       if (status !== "verified" && lane.terminalId === terminalId && seen !== undefined) {
-        attempts.recordUnclearGeminiConversation(seen, status === UNROUTED);
+        // A mark that cannot be written must not replace the verdict, which may stop an unrouted agy.
+        try { attempts.recordUnclearGeminiConversation(seen, status === UNROUTED); }
+        catch (error: unknown) {
+          this.options.diagnose(`Gemini gateway conversation mark was not recorded: ${String(error)}`);
+        }
       }
     }
   }
