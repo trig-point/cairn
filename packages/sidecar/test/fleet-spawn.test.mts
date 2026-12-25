@@ -1615,6 +1615,30 @@ void test("a pane closes while another agent's lease is held, and not while its 
   }
 });
 
+void test("a Gemini start on a host with no placement policy is reserved and confirmed by the settlement", async context => {
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(() => pool.close());
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
+  for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+  const agy = idleClaude({ agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: READY_SESSION } });
+  harness.dispatcher.onDispatch = action => {
+    if (action !== "agent.start") return;
+    const { id } = (harness.dispatcher.payloads.at(-1) as { attempt?: { id: string } }).attempt ?? { id: "none" };
+    harness.dispatcher.queue("agent.start.attempt", ready({ attemptId: id }));
+    harness.records.emit(harness.observation(agy));
+  };
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, reservations: pool });
+  const requester: SpawnRequester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", profile: null, profileException: "gemini" };
+  const message = { ...spawnMessage(), name: "agent-one", kind: "gemini" as const, parentAgentId: null };
+  harness.dispatcher.queue("agent.start", { outcome: "ok", result: { paneId: READY_PANE.paneId, agentId: READY_PANE.terminalId, sessionId: READY_SESSION } });
+  const reply = await handler.handleClientMessage(message, requester);
+  assert.equal(reply.type, "agent.spawned", JSON.stringify(reply));
+  const claim = { nodeId: SPAWN_NODE_ID, name: "other" };
+  assert.equal(pool.claim({ ...claim, requestId: "claude", kind: "claude" }, requester), undefined);
+  assert.equal(pool.claim({ ...claim, requestId: "nameless", kind: "gemini" }, SPAWN_REQUESTER), undefined, "a caller with no identity starts as before");
+});
+
 void test("a gateway machine's Gemini route refuses no caller that names none, and no resume", async () => {
   const gateway = { route: "configured", label: "Gemini gateway" } as const;
   const unusable = { route: "unusable", reason: "Provider mode cannot be read." } as const;

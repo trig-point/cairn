@@ -269,7 +269,7 @@ export class StartAttempts {
     this.open().prepare("UPDATE launch_settlements SET acknowledged = 1 WHERE request = ?").run(requestId);
   }
 
-  public settleLaunch(id: string, outcome: "ready" | "fenced" | "no-write"): boolean {
+  public settleLaunch(id: string, outcome: "ready" | "fenced" | "no-write", ran = false): boolean {
     return this.writeReceipt(database => {
       const deleted = database.prepare(`
         DELETE FROM unresolved_launches WHERE id = ?
@@ -277,6 +277,7 @@ export class StartAttempts {
       `).run(id, id);
       if (deleted.changes !== 1) return false;
       database.prepare("UPDATE launch_settlements SET outcome = ? WHERE request = ?").run(outcome, id);
+      if (ran) database.prepare(MARK_LAUNCH_RAN).run(id);
       return true;
     });
   }
@@ -309,8 +310,8 @@ export class StartAttempts {
   }
 
   /** For a launch only this connector settles, once its process has ended or never ran. */
-  public settleEndedLaunch(requestId: string): void {
-    if (!this.closed) this.settleLaunch(requestId, "fenced");
+  public settleEndedLaunch(requestId: string, ran: boolean): void {
+    if (!this.closed) this.settleLaunch(requestId, "fenced", ran);
   }
 
   /** Settles ready with its proof, or returns the matching proof an earlier settle committed. */
@@ -783,6 +784,9 @@ function launchCandidate(id: string, result: string, value: string, proof: Candi
   return { id, marker, process };
 }
 
+// A launch that ran may have made a conversation, which must stay unknown rather than read as own sign-in.
+const MARK_LAUNCH_RAN = "UPDATE start_receipts SET result = json_set(result, '$.launch.ran', 1) WHERE id = ?";
+
 export function startAttemptsPath(stateRoot: string, nodeId: string): string {
   return join(stateRoot, `start-attempts-${createHash("sha256").update(nodeId).digest("hex")}.sqlite`);
 }
@@ -836,8 +840,7 @@ function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnost
     try {
       const end = launcherEnd(folder);
       if (end === undefined) continue;
-      // It may have made a conversation before it ended, which must stay unknown rather than read as own sign-in.
-      if (end === "ran") database.prepare("UPDATE start_receipts SET result = json_set(result, '$.launch.ran', 1) WHERE id = ?").run(String(attempt));
+      if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(String(attempt));
       rmSync(folder, { recursive: true, force: true });
       database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
     } catch (error: unknown) {

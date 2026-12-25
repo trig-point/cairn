@@ -5362,14 +5362,14 @@ export class ActionExecutor {
       const onError = (error: unknown) => this.onDiagnostic("Managed launch claim retirement failed", error);
       if (onlyOurs && sent && store !== undefined) {
         // No host reads this attempt back, so its end is settled here, now or when the process exits.
-        const ended = () => {
-          try { store.settleEndedLaunch(requestId); }
+        const ended = (ran: boolean) => {
+          try { store.settleEndedLaunch(requestId, ran); }
           catch (error) { onError(error); }
         };
         await launcher.finish(pid, fenced => {
-          if (fenced) ended();
+          if (fenced) ended(false);
           return true;
-        }, onError, ended);
+        }, onError, () => ended(true));
       } else {
         await launcher.finish(pid, !launcher.durable || store === undefined || attemptId === undefined ? undefined : fenced =>
           !sent || (fenced && store.settleFencedLaunch(requestId, attemptId, launcher.marker))

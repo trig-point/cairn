@@ -4902,6 +4902,9 @@ void test("a Gemini resume journals an unconfirmed launch and clears a disarmed 
     // A launcher that may still run stays journaled, as for any managed start.
     const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
     try {
+      // Only a launcher seen ending after it ran is marked; one fenced before it ran made no conversation.
+      assert.equal(database.prepare("SELECT json_extract(result, '$.launch.ran') AS ran FROM start_receipts ORDER BY rowid DESC LIMIT 1").get()?.ran,
+        result === "exited" ? 1 : null, result);
       assert.equal(database.prepare("SELECT count(*) AS rows FROM unresolved_launches").get()?.rows,
         result === "live" ? 1 : 0, result);
     } finally { database.close(); }
