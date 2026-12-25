@@ -2393,7 +2393,7 @@ const SWITCH_OFF = ["-c", "hooks.state={}"];
 for (const [name, verdict, started] of [
   ["starts a Codex that has nothing to ask, without the trust bypass", { flags: SWITCH_OFF, message: "none", reviewNotNeeded: true as const }, 1],
   ["starts nothing for a Codex that would ask about hooks", { flags: ["--dangerously-bypass-hook-trust"], message: "home hook" }, 0],
-] as const) void test(`the restart sweep ${name}`, async context => {
+] as const) void test(`the restart sweep ${name}`, { skip: process.platform === "win32" && "the sweep starts no Codex on Windows" }, async context => {
   const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, codexHookTrust: () => Promise.resolve(verdict) });
   harness.daemon.cwd = harness.directory;
   // The fake pane answers no command lookup, so the lookup's answer is given here.
