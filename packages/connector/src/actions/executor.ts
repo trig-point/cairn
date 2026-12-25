@@ -4832,11 +4832,8 @@ export class ActionExecutor {
     // Herdr's own agent.start inherits the pane shell, so an unmarked start carries its environment there.
     if (!setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const local = this.localResumes.get(request.requestId)?.target;
-    const resume = (local?.duringUpgrade === true || local?.unasked === true) && kind === "codex" ? local : undefined;
-    // Windows gets the pane's program from the version reading, so there the reading comes first.
-    let checked = resume !== undefined && this.platform !== "win32" ? await this.confirmResumeHookTrust(entry, resume, args) : undefined;
-    const probe = await this.checkCodexVersion(entry, { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
-    if (resume !== undefined && this.platform === "win32") checked = await this.confirmResumeHookTrust(entry, resume, args, probe);
+    const { probe, checked } = await this.checkFallbackVersion(entry, local, args,
+      { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
     // A second listing could fail and drop the switch-off the first one passed with, and Codex would ask.
     const unaskedArgs = local?.unasked === true && checked !== undefined ? [...args, ...checked] : undefined;
     const launchArgs = unaskedArgs ?? (kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args);
@@ -4909,6 +4906,17 @@ export class ActionExecutor {
         posixAgentStartEnvironment(this.startEnvironment(entry, request.payload)), ...setup].join("\n"),
       this.launcherRoot(entry), route.childEnv);
     return await this.writeMarkedLaunch(entry, request, launch, receipt, launcher, undefined, verifyRoute);
+  }
+
+  /** The version reading, and for an unattended or upgrade Codex resume the hook check on the side of it that has the program. */
+  private async checkFallbackVersion(entry: PendingAction, local: PlacedResume | undefined, args: readonly string[],
+    start: Parameters<ActionExecutor["checkCodexVersion"]>[1]) {
+    const resume = (local?.duringUpgrade === true || local?.unasked === true) && start.kind === "codex" ? local : undefined;
+    // Windows gets the pane's program from the version reading, so there the reading comes first.
+    const before = resume !== undefined && this.platform !== "win32" ? await this.confirmResumeHookTrust(entry, resume, args) : undefined;
+    const probe = await this.checkCodexVersion(entry, start);
+    const checked = resume !== undefined && this.platform === "win32" ? await this.confirmResumeHookTrust(entry, resume, args, probe) : before;
+    return { probe, checked };
   }
 
   /** The flags the passing verdict needs, which never include the trust bypass. */
@@ -5281,12 +5289,7 @@ export class ActionExecutor {
     const terminal = terminalId ?? local?.terminalId ?? await this.readPaneTerminalId(entry, paneId);
     const params = { pane_id: paneId };
     const { process_info } = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", undefined, { readOnly: true });
-    if (unrecognizedPaneCliShell(this.platform, process_info)) {
-      // No later read of this shell can succeed, so an unattended resume leaves it to a person.
-      if (local?.unasked !== true) throw new CodexVersionRefusalError(CODEX_VERSION_UNREADABLE);
-      this.noteAsks(entry.request.requestId);
-      throw new ActionRefusalError("launch-precondition-failed", "Codex version cannot be read in this shell.");
-    }
+    if (unrecognizedPaneCliShell(this.platform, process_info)) this.refuseUnknownShell(entry, local?.unasked);
     const shell = await this.waitForIdleCodexShell(entry, paneId, terminal);
     const family = shell.kind;
     const directory = await mkdtemp(join(tmpdir(), "cairn-codex-version-"));
@@ -5327,11 +5330,16 @@ export class ActionExecutor {
     }
     const found = codexProbeRefusalValue(reading);
     this.onDiagnostic(`Codex version probe: ${reading?.kind === "file" ? `${reading.path} answered ${found}` : reading?.kind ?? "timed out"}`);
-    if (local?.unasked === true && reading === undefined) throw new ActionRefusalError("budget-expired", "Codex version was not read in time.");
-    // The restart list names another version only for a version that was read.
-    if (local?.unasked === true && !isHarnessVersion(found)) throw new ActionRefusalError("launch-precondition-failed", "Codex version unread.");
+    if (local?.unasked === true) refuseUnreadVersion(reading, found);
     if (reading?.kind !== "file" || !isSupportedManagedCodexVersion(found)) throw new CodexVersionRefusalError(found);
     return { family, reading, verify: this.paneCliBinding(entry, paneId, terminal, daemonIdentity, reading.cwd, shell) };
+  }
+
+  /** No later read of this shell can succeed, so an unattended resume leaves it to a person. */
+  private refuseUnknownShell(entry: PendingAction, unasked: boolean | undefined): never {
+    if (unasked !== true) throw new CodexVersionRefusalError(CODEX_VERSION_UNREADABLE);
+    this.noteAsks(entry.request.requestId);
+    throw new ActionRefusalError("launch-precondition-failed", "Codex version cannot be read in this shell.");
   }
 
   private paneCliBinding(entry: PendingAction, paneId: string, terminal: string, daemonIdentity: string | undefined, cwd: string, shell?: PaneCliShell) {
@@ -7780,6 +7788,12 @@ function isShellAlone(processInfo: Record<string, unknown> | undefined): boolean
     return false;
   }
   return isShellProcess(foregroundProcesses[0], shellPid);
+}
+
+/** The restart list names another version only for a version that was read; a slow read is tried again. */
+function refuseUnreadVersion(reading: PaneCliReading | undefined, found: string): void {
+  if (reading === undefined) throw new ActionRefusalError("budget-expired", "Codex version was not read in time.");
+  if (!isHarnessVersion(found)) throw new ActionRefusalError("launch-precondition-failed", "Codex version unread.");
 }
 
 function codexPaneContext(reading: Extract<PaneCliReading, { kind: "file" }>) {
