@@ -67,6 +67,26 @@ const directorWaitOf = (peer: DirectorPeer | undefined, expectsReply: boolean | 
   return expectsReply ? "asked" : "no-answer";
 };
 
+/** Rows in delivery order: what is still open by asker, the waits that ended since `since`, and the messages of that time it cannot judge. */
+function pairQuestions(rows: readonly Readonly<Record<string, unknown>>[], since: number): Readonly<{ open: ReadonlyMap<string, number[]>; waits: number[]; notJudged: number }> {
+  const open = new Map<string, number[]>();
+  const waits: number[] = [];
+  let notJudged = 0;
+  for (const row of rows) {
+    const asker = typeof row.asker_ref === "string" ? row.asker_ref : undefined;
+    const at = Number(row.recorded_at);
+    if (row.director_wait === "asked" && asker !== undefined) {
+      open.set(asker, [...open.get(asker) ?? [], at]);
+    } else if (row.director_wait === "asked" || row.director_wait === "unsaid") {
+      if (at >= since) notJudged += 1;
+    } else if (row.director_wait === "from-director" && asker !== undefined) {
+      if (at >= since) waits.push(...(open.get(asker) ?? []).map(askedAt => Math.max(0, at - askedAt)));
+      open.delete(asker);
+    }
+  }
+  return { open, waits, notJudged };
+}
+
 export function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
   return {
     nodeId, agentId: message.agentId, name: message.name, agentKind: message.agentKind,
@@ -336,25 +356,10 @@ export class SenderIdentityStore {
         && this.#store().prepare("SELECT 1 FROM agent_roles WHERE role = 'director' LIMIT 1").get() === undefined) return { state: "no-director" };
       const now = this.#nowMs();
       const since = now - DIRECTOR_WAIT_WINDOW_MS;
-      const open = new Map<string, number[]>();
-      const waits: number[] = [];
-      let notJudged = 0;
-      // rowid is the order of delivery, which a clock cannot change.
       // The clean-up can keep a question longer than its answer, so both are read only up to the retention time.
       const rows = this.#store().prepare("SELECT asker_ref, director_wait, recorded_at FROM prompt_deliveries WHERE director_wait IS NOT NULL AND recorded_at >= ? ORDER BY rowid")
         .all(now - DELIVERY_RETENTION_MS);
-      for (const row of rows) {
-        const asker = typeof row.asker_ref === "string" ? row.asker_ref : undefined;
-        const at = Number(row.recorded_at);
-        if (row.director_wait === "asked" && asker !== undefined) {
-          open.set(asker, [...open.get(asker) ?? [], at]);
-        } else if (row.director_wait === "asked" || row.director_wait === "unsaid") {
-          if (at >= since) notJudged += 1;
-        } else if (row.director_wait === "from-director" && asker !== undefined) {
-          if (at >= since) waits.push(...(open.get(asker) ?? []).map(askedAt => Math.max(0, at - askedAt)));
-          open.delete(asker);
-        }
-      }
+      const { open, waits, notJudged } = pairQuestions(rows, since);
       const openSince = [...open.values()].flat();
       return { state: "read", answered: waits.length,
         medianMs: waits.length === 0 ? null : medianOf(waits),
