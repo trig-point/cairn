@@ -4,19 +4,19 @@ import type { TicketAsk } from "./operator-asks.ts";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
 import { ReservationRefused, type LaneReservations } from "./spawn/reservations.ts";
 import type { BoardInput, PlanTask, Read } from "./tracked-work-board-step.ts";
-import { currentKeelReads, keelObservation, keelSnapshot } from "./tracked-work-keel-notes.ts";
+import { currentKeelReads, keelObservation } from "./tracked-work-keel-notes.ts";
 import { PR_STATUS_MAX_AGE_MS, REVIEWS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { outsideCategories } from "./tracked-work-outside-tickets.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { deliveryReader, LINK_SWEEP_MS, PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { boardOf, laneDoubt, lanesOn, machinesOff, pullRequestsOf, readinessOf, ticketNames } from "./tracked-work-ready-waits.ts";
-import { isCurrentRead, isOpen, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { isCurrentRead, isOpen, keelLinkUnreadable, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { closedSinceReader } from "./tracked-work-status.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { requirementsOfTickets, ticketsWithRequirements } from "./tracked-work-ticket-requirements.ts";
 
-/** Leaves room for two late or failed reads of the review store. */
+/** Leaves room for two late reads of the review store. */
 const REVIEWS_MAX_AGE_MS = 3 * REVIEWS_INTERVAL_MS;
 /** Linear's Urgent, the one rank that may start without a place in the plan. */
 const URGENT_RANK = 1;
@@ -41,8 +41,8 @@ type Entry = Readonly<{ item: TrackedItem; evidence: ItemEvidence }>;
 type Found = Readonly<{ member: Member; entry: Entry }>;
 /** `keys` are the key Linear has now and the one the plan uses, in upper case. */
 type Ticket = Readonly<{ issueRef: ExternalRef; ref: string; key: string; planKey: string; keys: readonly string[]; found: Found | undefined }>;
-/** `named` holds the keys of the plan's last accepted read, also when that read no longer counts. */
-type PlanRead = Readonly<{ doubt: string | null; none: boolean; readAt: string | null; named: ReadonlySet<string>; tasks: ReadonlyMap<string, PlanTask>; tickets: readonly Readonly<{ issueRef: ExternalRef; planKey: string }>[]; outside: NonNullable<ReturnType<typeof readinessOf>["outside"]> }>;
+/** `named` holds the keys of the plan's last accepted read, also when that read no longer counts; null when there may be a plan and none was ever read. */
+type PlanRead = Readonly<{ doubt: string | null; none: boolean; readAt: string | null; named: ReadonlySet<string> | null; tasks: ReadonlyMap<string, PlanTask>; tickets: readonly Readonly<{ issueRef: ExternalRef; planKey: string }>[]; outside: NonNullable<ReturnType<typeof readinessOf>["outside"]> }>;
 type Work = Pick<BoardInput, "pullRequests" | "delivery">;
 
 /**
@@ -53,7 +53,8 @@ export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: s
 
 /**
  * What `boardStep` needs for each ticket of one project's plan, each open member, and each finished one with something
- * left. A row whose newest read failed gives a doubt, however young its last good read is. It writes and sends nothing.
+ * left. After a failed newest read the last good answer does not count, except a ticket's requirements while the ticket
+ * is unchanged. It writes and sends nothing.
  */
 export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardFacts {
   const { store, fleet, questions, now, startedAt } = sources;
@@ -89,15 +90,15 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const isLeft = (ticket: Ticket) => {
     const { delivery } = work.get(ticket.ref)!;
     return ("value" in delivery && delivery.value.open.length > 0) || lanesOn(ticket.issueRef, { fleet, ...names }).length > 0
-      || (sessionsOf(ticket) ?? []).some(({ nodeId, open }) => open && off.has(nodeId));
+      || (sessionsOf(ticket) ?? []).some(({ open }) => open);
   };
   const tickets = [...planned.values(), ...unplanned.filter((ticket) => !isFinished(ticket) || isLeft(ticket))];
   const ticketless = unlessRefused(() => sources.starts?.openStartsWithoutTicket());
   const known = new Set(tickets.flatMap(({ keys }) => keys));
   return {
     inputs: tickets.map(inputOf),
-    incomplete: !current.has(item.itemId) ? "tickets-not-read" : plan.doubt ?? ([...plan.named].some((key) => !known.has(key)) ? "plan-ticket-not-read"
-      : sessionsByKey === undefined && off.size > 0 ? "sessions-not-read" : null),
+    incomplete: !current.has(item.itemId) ? "tickets-not-read" : plan.doubt ?? ([...plan.named ?? []].some((key) => !known.has(key)) ? "plan-ticket-not-read"
+      : sessionsByKey === undefined ? "sessions-not-read" : null),
     finishedNotRead: unplanned.filter((ticket) => isFinished(ticket) && "doubt" in work.get(ticket.ref)!.delivery && !isLeft(ticket)).map(({ key }) => key),
   };
 
@@ -112,10 +113,11 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const { issueRef, ref, key, keys } = ticket;
     const seen = lanesOn(issueRef, { fleet, ...names });
     const past = sessionsOf(ticket);
-    const lastSeen = new Set((past ?? []).filter(({ nodeId, open }) => open && off.has(nodeId)).map(({ nodeId }) => nodeId));
-    // Without the table, a machine that is off may be the one that had this ticket's lane.
-    const doubt = laneDoubt(issueRef, waits.get(ref), { fleet, ...names, now, startedAt }) ?? (past === undefined && off.size > 0 ? "last-lane-machine-not-reporting" : null);
-    const machines = (wanted: boolean) => [...off].filter(([node]) => lastSeen.has(node) === wanted).map(([, machine]) => machine).sort();
+    const open = new Set((past ?? []).flatMap((session) => session.open ? [session.nodeId] : []));
+    // A session still open on a connected machine that shows no lane of this ticket may be a lane whose ticket got lost.
+    const unseen = past === undefined || [...open].some((node) => !off.has(node) && !seen.some(({ nodeId }) => nodeId === node));
+    const doubt = laneDoubt(issueRef, waits.get(ref), { fleet, ...names, now, startedAt }) ?? (unseen ? "lane-ticket-not-read" : null);
+    const machines = (wanted: boolean) => [...off].filter(([node]) => open.has(node) === wanted).map(([, machine]) => machine).sort();
     return {
       now, key, ticket: ticketOf(ticket), plan: plansOf(ticket), unconfirmed: unconfirmedOf(keys, past && new Set([...past, ...seen].map(({ nodeId }) => nodeId))),
       lanes: { seen: seen.map(({ nodeId: node, message: { name, state, activeRun } }) => ({ node, name, state, onRun: waitingOnRun(state === "waiting", activeRun) !== undefined })),
@@ -146,13 +148,17 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const keel = keelObservation(tracked, evidence);
     const read = readinessOf(tracked, evidence, [], board, outside, { now, staleAfterMs, holderIsCurrent: (holder) => current.has(holder.itemId) });
     const [project] = evidence.project;
+    const lastProject = newestConfirmed(evidence.project);
+    // A deleted project names no plan any more, so its last one is looked up.
+    const accepted = keel === undefined ? read.plan === "no-plan" ? null : newestConfirmed(evidence.keel ?? []) : "latest" in keel ? keel.confirmed : null;
+    const neverRead = accepted === null && (keel !== undefined || lastProject === null || keelLinkUnreadable(tracked, lastProject));
     // The project's link names the plan, unless the item stores its own.
     const linkFailed = tracked.keelSource === null && project?.latest.outcome === "failed";
     const reads = keel === undefined ? undefined : currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
     return {
       doubt: linkFailed ? "project-failed" : reads === undefined ? read.plan === "no-plan" ? null : "keel-link-not-read" : reads.kind === "current" ? null : `${reads.notes[0]!.read}-${reads.notes[0]!.reason}`,
-      none: keel === undefined, readAt: keel !== undefined && "latest" in keel ? keel.confirmed?.readAt ?? null : null,
-      named: new Set((keelSnapshot(tracked, evidence)?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()])),
+      none: keel === undefined, readAt: accepted?.readAt ?? null,
+      named: neverRead ? null : new Set((accepted?.snapshot?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()])),
       tasks: new Map(read.readiness.flatMap(({ issueRef, ready, inPlan }) => inPlan === undefined ? [] : [[refKey(issueRef), {
         task: inPlan.task.task, ticketClass: inPlan.task.complexity, noPr: inPlan.task.noPr !== null, hold: inPlan.hold ?? (ready === null ? "not-read" : null) }] as const])),
       tickets: read.readiness, outside: read.outside ?? [],
@@ -176,8 +182,8 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   function plansOf({ ref, keys }: Ticket): BoardInput["plan"] {
     if (plan.doubt !== null) return { doubt: plan.doubt };
     const naming = [plan, ...otherPlans].filter(({ doubt, tasks }) => doubt === null && tasks.has(ref));
-    // An unread plan hides a hold when it named the ticket before, and may do so when no plan is known to name it.
-    const hidden = otherPlans.find(({ doubt, named }) => doubt !== null && (naming.length === 0 || keys.some((key) => named.has(key))));
+    // An unread plan hides a hold when it named the ticket before; one that was never read may name a ticket without a plan.
+    const hidden = otherPlans.find(({ doubt, named }) => doubt !== null && (named === null ? naming.length === 0 : keys.some((key) => named.has(key))));
     if (hidden !== undefined) return { doubt: hidden.doubt! };
     const [readAt = plan.readAt] = naming.map((read) => read.readAt).sort();
     return { value: naming.length === 0 && plan.none ? null : naming.map(({ tasks }) => tasks.get(ref)!), readAt };
@@ -200,21 +206,21 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     }
     const reads = ticketPrReads(store, issueRef, statusOf);
     const readAt = reads.confirmed?.readAt ?? null;
-    const all = (reads.confirmed?.pullRequests ?? []).map((pullRequest) => ({ id: pullRequest.prRef.externalId, status: confirmedPrStatus(pullRequest.row), failed: "latest" in pullRequest.row && pullRequest.row.latest.outcome === "failed",
-      doubt: pullRequestsOf({ latest: "read", confirmed: { ...reads.confirmed!, pullRequests: [pullRequest] } }, now).doubt }));
+    const rows = reads.confirmed?.pullRequests ?? [];
+    const all = rows.map(({ prRef, row }) => ({ id: prRef.externalId, status: confirmedPrStatus(row) }));
     // A known open pull request ends a wait, but a failed read or a doubt about a second one still counts here.
-    const doubt = reads.latest === "failed" ? "pull-requests-failed" : reads.latest === "refused" ? "pull-requests-refused"
-      : all.find((pullRequest) => pullRequest.doubt !== null)?.doubt ?? pullRequestsOf(reads, now).doubt;
-    const open = all.flatMap(({ id, status, failed }) => status?.snapshot.state === "open" ? [openPullRequest(id, status, failed)] : []);
+    const doubt = reads.latest === "failed" || rows.some(({ row }) => "latest" in row && row.latest.outcome === "failed") ? "pull-requests-failed" : reads.latest === "refused" ? "pull-requests-refused"
+      : rows.map((pullRequest) => pullRequestsOf({ latest: "read", confirmed: { ...reads.confirmed!, pullRequests: [pullRequest] } }, now).doubt).find((found) => found !== null) ?? pullRequestsOf(reads, now).doubt;
+    const open = all.flatMap(({ id, status }) => status?.snapshot.state === "open" ? [openPullRequest(id, status)] : []);
     const closed = all.every(({ status }) => status?.snapshot.state === "closed") ? all[0]?.id ?? null : null;
-    return { pullRequests: { open, closed, doubt, readAt }, delivery: all.some(({ failed }) => failed) ? { doubt: "failed" } : doubt === null ? { value: { open: open.map(({ id }) => id), merged: null }, readAt } : { doubt } };
+    return { pullRequests: { open, closed, doubt, readAt }, delivery: doubt === null ? { value: { open: open.map(({ id }) => id), merged: null }, readAt } : { doubt } };
   }
 
-  function openPullRequest(id: string, { snapshot: { headOid: head, draft, checks }, readAt }: NonNullable<ReturnType<typeof confirmedPrStatus>>, failed: boolean): BoardInput["pullRequests"]["open"][number] {
+  function openPullRequest(id: string, { snapshot: { headOid: head, draft, checks }, readAt }: NonNullable<ReturnType<typeof confirmedPrStatus>>): BoardInput["pullRequests"]["open"][number] {
     const match = PULL_REQUEST_REF.exec(id);
     const review = match === null ? { doubt: "not-read" } as const
       : fromReviews(reviews, now, pullRequestReview(reviews, { repository: `${match[1]!}/${match[2]!}`, number: Number(match[3]) }, head, now), (answer) => answer.state === "round" ? answer.round : null);
-    return { id, head, draft, checks: failed || now - Date.parse(readAt) > PR_STATUS_MAX_AGE_MS ? "unknown" : checks, readAt, review };
+    return { id, head, draft, checks: now - Date.parse(readAt) > PR_STATUS_MAX_AGE_MS ? "unknown" : checks, readAt, review };
   }
 
   /** Tickets can share a pull request, and its row is read once. */

@@ -30,6 +30,7 @@ const PROJECT: ExternalRef = { connectionId: "linear", externalId: "board" };
 const nameOf = (input: BoardInput) => { const answer = boardStep(input, SETTINGS); return answer.kind === "step" ? answer.step : answer.type; };
 const SETTINGS = { operatorFromRound: 4, operatorSteps: new Set<never>(), clearedCauses: new Set<string>() };
 
+const OTHER: ExternalRef = { connectionId: "linear", externalId: "other" };
 type Off = Readonly<Record<string, NotReportingReason>>;
 const fleetOf = (roster: readonly AttributedAgentStateMessage[] = [], off: Off = {}, on: readonly string[] = ["box"]): FleetReading =>
   ({ roster, stamping: new Set(on), notReporting: new Map(Object.entries(off).map(([node, reason]) => [node, { machine: `${node} machine`, reason }])) });
@@ -37,6 +38,8 @@ const laneOn = (node: string, ticket: string, state: "running" | "waiting" = "ru
   const lane = agent({ id, ticket, node, state });
   return { ...lane, message: { ...lane.message, sessionId: `session-${id}` } } as AttributedAgentStateMessage;
 };
+/** The same lane after its connector lost the ticket. */
+const unstamped = ({ nodeId, message: { ticket: _lost, ...message } }: AttributedAgentStateMessage) => ({ nodeId, message }) as AttributedAgentStateMessage;
 
 /** One host with real stores and its own clock. The project's plan names CAI-1; every read lands at the clock's time. */
 function host(context: TestContext, members: Readonly<Record<string, WorkflowCategory>> = { "CAI-1": "unstarted" }, planned: readonly string[] = ["CAI-1"]) {
@@ -83,11 +86,11 @@ function host(context: TestContext, members: Readonly<Record<string, WorkflowCat
   const see = (fleet: FleetReading) => { run.fleet = fleet; run.sessions.record(fleet, run.now); };
   const start = (nodeId: string, ticket?: string) => { pool.claim({ requestId: `${nodeId}-${ticket}`, nodeId, name: "lane", kind: "claude" }, { admissionOwner: "operator", ...ticket === undefined ? {} : { ticket } }); };
   const refuseStarts = () => { run.refuses = true; pool.close(); };
-  const load = (sources: Partial<BoardSources> = {}) => loadBoardFacts(store.listItems()[0]!, { store, evidenceOf: (item) => loadItemEvidence(store, item), fleet: run.fleet, sessions: run.sessions, starts: pool,
+  const load = (sources: Partial<BoardSources> = {}) => loadBoardFacts(store.listItems().find(({ projectRef }) => projectRef.externalId === "board")!, { store, evidenceOf: (item) => loadItemEvidence(store, item), fleet: run.fleet, sessions: run.sessions, starts: pool,
     questions: [], staleAfterMs: () => 60 * MINUTE, now: run.now, startedAt: START - 60 * MINUTE, ...sources });
   const facts = (key = "CAI-1", sources?: Partial<BoardSources>): BoardInput => load(sources).inputs.find((input) => input.key === key) ?? assert.fail(`${key} has no input`);
   const reopenSessions = () => { run.sessions.close(); run.sessions = openSessions(); };
-  return Object.assign(run, { poll, links, status, reviews, merged, fail, outside, see, start, refuseStarts, load, facts, reopenSessions });
+  return Object.assign(run, { poll, links, status, reviews, merged, commit, fail, outside, see, start, refuseStarts, load, facts, reopenSessions });
 }
 
 void test("each ticket of the plan or the project gives one input, and a finished one is listed while something is left on it", (context) => {
@@ -126,9 +129,9 @@ void test("a machine that is off is named for a ticket only while a session of i
     const afterRestart = expected || name === "the machine's last list was empty";
     assert.deepEqual(lanes().lastSeenOn, afterRestart ? ["laptop machine"] : []);
     run.sessions.close();
-    assert.equal(lanes().doubt, "last-lane-machine-not-reporting");
+    assert.equal(lanes().doubt, "lane-ticket-not-read");
     run.fleet = fleetOf();
-    assert.equal(lanes().doubt, null);
+    assert.equal(lanes().doubt, "lane-ticket-not-read");
   });
 });
 
@@ -152,7 +155,7 @@ void test("an old or never read fact says so and is never handed over as none", 
 
 void test("a read that failed after a good one leaves no clear answer standing", async (context) => {
   const rows: Readonly<Record<string, readonly [stop: string, fail: (run: ReturnType<typeof host>) => void]>> = {
-    "the pull request": ["checks-not-read", (run) => run.fail(pull(7), { role: "pr-status" })],
+    "the pull request": ["pull-requests-not-read", (run) => run.fail(pull(7), { role: "pr-status" })],
     "the ticket's links": ["pull-requests-not-read", (run) => run.fail(issue("CAI-1"), { role: "open-links" })],
     "the reviews": ["review-not-read", (run) => run.fail(REVIEWS_SUBJECT, { role: "reviews" })],
     "the project's tickets": ["tickets-not-read", (run) => run.fail(PROJECT, { role: "membership" })],
@@ -209,18 +212,62 @@ void test("whether the ticket holds the requirements of its approach check comes
   assert.deepEqual([nameOf(run.facts()), run.facts().requirements], ["approach-not-read", "not-recorded"]);
 });
 
-void test("a finished ticket outside the plan stays listed when the machine of its open session goes offline", (context) => {
+void test("a lane that lost its ticket still counts, and one that ended does not", async (context) => {
+  for (const [category, free] of [["started", "clear-to-merge"], ["unstarted", "start-build"]] as const) await context.test(category, (inner) => {
+    const run = host(inner, { "CAI-1": category });
+    run.links("CAI-1", ...category === "started" ? [7] : []);
+    run.status(7);
+    run.reviews(7);
+    const lane = laneOn("box", "CAI-1");
+    run.see(fleetOf([lane]));
+    assert.equal(nameOf(run.facts()), "nothing-to-do");
+    run.see(fleetOf([unstamped(lane)]));
+    assert.deepEqual([nameOf(run.facts()), run.facts().lanes.doubt], ["lanes-not-read", "lane-ticket-not-read"]);
+    run.see(fleetOf());
+    assert.deepEqual([nameOf(run.facts()), run.facts().lanes.doubt], [free, null]);
+  });
+});
+
+void test("another project's unread plan holds a ticket only when it named the ticket or was never read", async (context) => {
+  type Run = ReturnType<typeof host>;
+  const project = (run: Run, link: object = {}, ref = OTHER) => run.commit(ref, { role: "project" }, { snapshot: { name: ref.externalId, url: `${LINEAR}/cai/project/${ref.externalId}`, ...link } });
+  const plan = (run: Run, ticket: string) => { project(run, { keelSource: KEEL_SOURCE }); run.commit(OTHER, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }],
+    tasks: [{ task: "1.1", section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard" }] } }); };
+  const failed = (run: Run) => run.fail(OTHER, { role: "keel", ...KEEL_SOURCE });
+  const deleted = (run: Run) => run.commit(OTHER, { role: "project" }, { outcome: "absent" });
+  const rows: Readonly<Record<string, readonly [held: boolean, change: (run: Run) => void]>> = {
+    "it named the ticket and failed since": [true, (run) => { plan(run, "CAI-1"); failed(run); }],
+    "it did not name the ticket and failed since": [false, (run) => { plan(run, "CAI-9"); failed(run); }],
+    "it was never read": [true, (run) => project(run, { keelSource: KEEL_SOURCE })],
+    "its link cannot be read": [true, (run) => project(run, { keelLinkUnreadable: true })],
+    "its project was never read": [true, () => {}],
+    "it named the ticket and its project was deleted": [true, (run) => { plan(run, "CAI-1"); deleted(run); }],
+    "it did not name the ticket and its project was deleted": [false, (run) => { plan(run, "CAI-9"); deleted(run); }],
+    "its project had no plan and was deleted": [false, (run) => { project(run); deleted(run); }],
+  };
+  for (const [name, [held, change]] of Object.entries(rows)) await context.test(name, (inner) => {
+    const run = host(inner, { "CAI-1": "unstarted", "CAI-2": "unstarted" }, ["CAI-2"]);
+    assert.ok(run.store.register({ projectRef: OTHER, words: "other", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
+    change(run);
+    assert.equal(nameOf(run.facts()), held ? "plan-not-read" : "not-in-plan");
+  });
+  const run = host(context, { "CAI-1": "unstarted" }, ["CAI-9"]);
+  assert.equal(run.load().incomplete, "plan-ticket-not-read");
+  project(run, {}, PROJECT);
+  assert.equal(run.load().incomplete, null, "a plan whose link was taken away names nothing");
+});
+
+void test("a finished ticket outside the plan stays listed while a session of it may still be open", (context) => {
   const run = host(context, { "CAI-1": "unstarted", "CAI-4": "completed" });
   run.merged("CAI-4", 4, "merged");
   run.see(fleetOf([laneOn("laptop", "CAI-4", "waiting")], {}, ["box", "laptop"]));
   assert.equal(nameOf(run.facts("CAI-4")), "clean-up");
   run.fleet = fleetOf([], { laptop: "offline" });
   assert.equal(nameOf(run.facts("CAI-4")), "lane-not-visible");
+  run.fleet = fleetOf([], { laptop: "roster-stale" });
+  assert.equal(nameOf(run.facts("CAI-4")), "lanes-not-read");
   run.sessions.close();
   assert.equal(run.load().incomplete, "sessions-not-read");
-  run.fleet = fleetOf();
-  assert.equal(run.load().incomplete, null);
-  run.fleet = fleetOf([], { laptop: "offline" });
   run.fail(PROJECT, { role: "membership" });
   assert.equal(run.load().incomplete, "tickets-not-read");
 });
