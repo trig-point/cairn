@@ -1587,7 +1587,7 @@ export class ActionExecutor {
     }
     const { kind, workingDirectory, sessionId } = request.payload;
     if (kind === "claude" && sessionId !== undefined) {
-      return await this.answerResume(entry, sessionLister, sessionId, workingDirectory);
+      return await this.answerResume(entry, sessionId, workingDirectory);
     }
     if (kind === "muse" || kind === "gemini") {
       throw new ActionRefusalError("unsupported-action", `This connector lists no past ${kind} conversations`);
@@ -5535,14 +5535,10 @@ export class ActionExecutor {
     if ((kind !== "claude" && kind !== "codex" && kind !== "muse" && kind !== "gemini") || workingDirectory === undefined) {
       throw new ActionRefusalError("invalid-payload", "a resume needs a Claude Code, Codex, muse or gemini kind and a working directory");
     }
-    const sessionLister = this.sessionLister;
-    if (sessionLister === undefined) {
-      throw new ActionRefusalError("unsupported-action", "This connector cannot resume a conversation");
-    }
     let found: boolean;
     try {
       const gatewayRoute = route?.childEnv === undefined ? undefined : route;
-      found = await this.checkResume(entry, sessionLister, { kind, sessionId, workingDirectory, gatewayRoute }, verifiedCodex);
+      found = await this.checkResume(entry, { kind, sessionId, workingDirectory, gatewayRoute }, verifiedCodex);
     } catch (error: unknown) {
       throw error instanceof ActionRefusalError ? error : sessionFindFailure(error);
     }
@@ -5554,10 +5550,14 @@ export class ActionExecutor {
   }
 
   /** Shared by a start and the question a switch asks before it closes the agent. */
-  private async checkResume(entry: PendingAction, sessionLister: SessionLister,
+  private async checkResume(entry: PendingAction,
     { kind, sessionId, workingDirectory, gatewayRoute }: Pick<SessionFindRequest, "kind" | "sessionId" | "gatewayRoute"> & { workingDirectory: string },
     verifiedCodex = false): Promise<boolean> {
     if (!verifiedCodex) await this.assertProfileCanResume(entry, kind, sessionId);
+    const sessionLister = this.sessionLister;
+    if (sessionLister === undefined) {
+      throw new ActionRefusalError("unsupported-action", "This connector cannot resume a conversation");
+    }
     if (gatewayRoute !== undefined) {
       await verifyGeminiRoute(gatewayRoute);
       this.assertRunnable(entry);
@@ -5574,11 +5574,11 @@ export class ActionExecutor {
   }
 
   /** Answers a switch before it closes the agent, so every refusal of the start must show here. */
-  private async answerResume(entry: PendingAction, sessionLister: SessionLister, sessionId: string,
+  private async answerResume(entry: PendingAction, sessionId: string,
     workingDirectory: string): Promise<AgentSessionsListActionResult> {
     let conversation: ConversationCheck;
     try {
-      conversation = isResumeSessionId(sessionId) && await this.checkResume(entry, sessionLister,
+      conversation = isResumeSessionId(sessionId) && await this.checkResume(entry,
         { kind: "claude", sessionId, workingDirectory, gatewayRoute: undefined }) ? "held" : "not-held";
     } catch (error: unknown) {
       if (error instanceof SessionSavedTwice) conversation = "saved-twice";
