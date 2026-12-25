@@ -175,6 +175,9 @@ class FakePort implements RestartPort {
 
   /** The answers to successive starts; startStep answers once these run out. */
   startSteps: RestartStep[] = [];
+  readonly startLimits: unknown[] = [];
+  /** The attempt, counted from one, whose start rejects after it was sent. */
+  throwOnStart: number | undefined;
   run = 1;
   emptyPane = true;
 
@@ -228,12 +231,14 @@ class FakePort implements RestartPort {
   }
 
   public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void, onSent?: () => void): Promise<RestartStep> {
+    beforeDispatch?: () => void, onSent?: () => void, limits?: unknown): Promise<RestartStep> {
+    this.startLimits.push(limits);
     if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
     this.calls.push({ write: "start", payload });
     if (effect?.admit() === false) return Promise.resolve({ kind: "refused", code: "not-authorized" });
     beforeDispatch?.();
     onSent?.();
+    if (this.throwOnStart === this.startLimits.length) return Promise.reject(new Error("reply lost"));
     return Promise.resolve(this.startSteps.shift() ?? this.startStep);
   }
 
@@ -1779,4 +1784,25 @@ void test("a relaunch with no answer is not repeated", async (context) => {
   await until(() => starts().length === 1, "the relaunch");
   target.timers.fireAll();
   assert.deepEqual([resultOf(await pending).outcome, starts().length], ["start-unconfirmed", 1]);
+});
+
+void test("a repeated relaunch with no answer or an error ends unconfirmed, with no third attempt", async (context) => {
+  for (const lost of ["no answer", "an error"] as const) {
+    await context.test(lost, async (caseContext) => {
+      const { target, pending, starts } = await switchRefused(caseContext, [FENCED, { kind: "unknown" }],
+        (world) => { if (lost === "an error") world.port.throwOnStart = 2; });
+      await until(() => starts().length === 2, "the second relaunch");
+      target.timers.fireAll();
+      assert.deepEqual([resultOf(await pending).outcome, starts().length], ["start-unconfirmed", 2]);
+    });
+  }
+});
+
+void test("each attempt gets what is left of the start wait, and a repeat a minimum", async (context) => {
+  let now = 0;
+  const { target, pending } = await switchRefused(context, [FENCED, { kind: "refused", code: "session-live" }],
+    (world) => { world.port.paneEmpty = () => { now = 5_000; return Promise.resolve(true); }; }, { now: () => now });
+  await pending;
+  assert.deepEqual(target.port.startLimits,
+    [{ leftMs: WAITS.startWaitMs, minimumMs: 0 }, { leftMs: WAITS.startWaitMs - 5_000, minimumMs: RELAUNCH_REPEAT_MIN_MS }]);
 });

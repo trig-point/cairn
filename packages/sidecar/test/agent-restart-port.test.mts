@@ -16,6 +16,8 @@ import { LeaseRegistry } from "../src/lease/index.ts";
 import { RemoteRestartPort } from "../src/restart/remote-port.ts";
 import { Launches } from "../src/spawn/launches.ts";
 import { composeRestartLaunches } from "../src/compose.ts";
+import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { LaneReservations } from "../src/spawn/reservations.ts";
 
 const NODE_ID = "office-mac";
 const OPERATOR = "operator-browser";
@@ -235,8 +237,16 @@ void test("a relaunch names a fence raise or an expired fence wait, not a lost r
   const raised = target.port.start(NODE_ID, CALLER, payload, undefined, () => { target.raiseFence(); });
   assert.deepEqual(await raised, { kind: "refused", code: "stale-fence" });
   assert.deepEqual(target.sentFrames, []);
-  const waiting = target.port.start(NODE_ID, CALLER, payload, undefined, undefined, undefined, 1);
+  const waiting = target.port.start(NODE_ID, CALLER, payload, undefined, undefined, undefined, { leftMs: 1, minimumMs: 0 });
   assert.deepEqual(await waiting, { kind: "refused", code: "fence-wait-expired" });
+  assert.deepEqual(target.sentFrames, []);
+});
+
+void test("a repeat with too little time left after the fence wait is not sent", async () => {
+  const target = world();
+  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], resumeSessionId: SESSION_ID };
+  const late = target.port.start(NODE_ID, CALLER, payload, undefined, undefined, undefined, { leftMs: 19_999, minimumMs: 20_000 });
+  assert.deepEqual(await late, { kind: "refused", code: "fence-wait-expired" });
   assert.deepEqual(target.sentFrames, []);
 });
 
@@ -247,4 +257,15 @@ void test("only a pane the machine reads as empty counts as empty for a repeat",
     target.reply(await nextFrame(target, count), { outcome: "ok", result: { status } });
     assert.equal(await read, empty, status);
   }
+});
+
+void test("a refused relaunch gives its launch slot back", (context) => {
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const tracking = composeRestartLaunches(reservations, (nodeId) => ({ nodeId, generation: 1, management: true }));
+  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], cairnAgentId: "0f8f5d9e-3c2b-4a1d-9e8f-7a6b5c4d3e2f" };
+  tracking.trackLaunch?.(NODE_ID, payload, "terminal", "old")?.(undefined, undefined, true);
+  assert.doesNotThrow(() => tracking.requireLaunchSlot?.(NODE_ID));
+  tracking.trackLaunch?.(NODE_ID, payload, "terminal", "old")?.(undefined);
+  assert.throws(() => tracking.requireLaunchSlot?.(NODE_ID), "a start with no answer keeps the slot");
 });

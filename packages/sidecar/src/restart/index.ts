@@ -60,6 +60,9 @@ export type RestartScreenRead =
 /** Whether the machine holds the conversation for the folder; unknown when its list cannot say. */
 export type ConversationHeld = "held" | "not-held" | "unknown";
 
+/** What is left of the start wait, and the least of it a start may still be sent with. */
+export type RestartStartLimits = Readonly<{ leftMs: number; minimumMs: number }>;
+
 /** The machine writes and reads a switch makes, each bounded by the port's own call deadline. */
 export interface RestartPort {
   readScreen(nodeId: string, paneId: string): Promise<RestartScreenRead>;
@@ -73,7 +76,7 @@ export interface RestartPort {
   sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep>;
   sendText(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
   start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void, onSent?: () => void, budgetMs?: number): Promise<RestartStep>;
+    beforeDispatch?: () => void, onSent?: () => void, limits?: RestartStartLimits): Promise<RestartStep>;
 }
 
 export interface RestartFeedView {
@@ -112,7 +115,7 @@ export type RestartHandlerOptions = Readonly<{
   launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
   requireLaunchSlot?: (nodeId: string) => void;
   trackLaunch?: (nodeId: string, payload: AgentStartActionPayload, terminalId: string, priorOccurrence: string) =>
-    ((confirmedIdentity: string | null | undefined, launched?: AgentStartActionResult) => void) | undefined;
+    ((confirmedIdentity: string | null | undefined, launched?: AgentStartActionResult, refused?: boolean) => void) | undefined;
   /** How long a working agent has to finish its step before the switch gives up, stopping nothing. */
   wrapUpWaitMs: number;
   stopWaitMs: number;
@@ -763,11 +766,12 @@ export class AgentRestartHandler {
         const sent = payload ??= this.#startPayload(target);
         started = await this.#options.port.start(message.nodeId, target.caller, sent, effect, () => {
           finishLaunch = this.#options.trackLaunch?.(message.nodeId, sent, message.agentId, message.occurrenceId);
-        }, () => { progress.relaunchSent = true; }, deadline - this.#now());
+        }, () => { progress.relaunchSent = true; },
+          { leftMs: deadline - this.#now(), minimumMs: attempt === 1 ? 0 : RELAUNCH_REPEAT_MIN_MS });
         if (started.kind !== "refused") break;
         // A refused start runs nothing, so its record ends here and nothing counts as sent.
         progress.relaunchSent = false;
-        finishLaunch?.(undefined);
+        finishLaunch?.(undefined, undefined, true);
         finishLaunch = undefined;
         const fenced = started.code === "stale-fence" || (started.code === "busy" && previous === "stale-fence");
         if (!fenced || attempt === RELAUNCH_ATTEMPTS || !await this.#canRepeat(target, admission, prior, herdrRun, deadline)) {

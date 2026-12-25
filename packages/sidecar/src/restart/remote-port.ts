@@ -16,7 +16,7 @@ import type {
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import { RemoteKillObservationPort } from "../kill/observation-port.ts";
 import type { RestartEffect, RestartProcess } from "./holds.ts";
-import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStep } from "./index.ts";
+import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStartLimits, type RestartStep } from "./index.ts";
 
 export type RemoteRestartPortOptions = Readonly<{
   authority: MachineAuthorityRegistry;
@@ -169,9 +169,10 @@ export class RemoteRestartPort implements RestartPort {
   }
 
   public async start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void, onSent?: () => void, leftMs = Number.POSITIVE_INFINITY): Promise<RestartStep> {
+    beforeDispatch?: () => void, onSent?: () => void, limits?: RestartStartLimits): Promise<RestartStep> {
+    const leftMs = limits?.leftMs ?? Number.POSITIVE_INFINITY;
     const budgetMs = Math.max(1, Math.floor(Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS, leftMs)));
-    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect, beforeDispatch, onSent);
+    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect, beforeDispatch, onSent, limits?.minimumMs);
   }
 
   public herdrRun(nodeId: string): number | undefined {
@@ -195,6 +196,7 @@ export class RemoteRestartPort implements RestartPort {
     effect: RestartEffect | undefined,
     beforeDispatch?: () => void,
     onSent?: () => void,
+    minimumMs = 0,
   ): Promise<RestartStep> {
     const startedAt = this.#clock();
     const deadline = Deadline.after(budgetMs, this.#clock);
@@ -204,6 +206,8 @@ export class RemoteRestartPort implements RestartPort {
       deadline,
       timer: this.#timer,
       runReady: () => caller.operatorCurrent?.() === false ? RESTART_OPERATOR_REQUIRED
+        // The fence wait is over here, so this is what the start would really get.
+        : deadline.remainingMs() < minimumMs ? FENCE_WAIT_EXPIRED
         : this.#options.authority.dispatch(nodeId, caller, action, payload as never, { deadline, mutation: true,
           ...(effect === undefined ? {} : { restartEffect: effect }),
           ...(beforeDispatch === undefined ? {} : { beforeDispatch }),
