@@ -673,37 +673,38 @@ void test("a panel already waiting is admitted when the connector holding the ma
   assert.equal(fixture.panel("old"), undefined);
 });
 
+void test("a reviewer left by a dead owner is stopped by the next caller", noLaunchOptions, async context => {
+  const fixture = await paidFixture(context);
+  const connector = paidConnector(context, fixture, { stop: "keep running" });
+  await connector.until(() => existsSync(connector.marker));
+  const orphanPid = connector.childPid();
+  context.after(() => { if (!preparationGroupGone(orphanPid)) process.kill(-orphanPid, "SIGKILL"); });
+  connector.owner.close();
+  await connector.owner.exited;
+  const admission = await panelAdmission(context, fixture.directory, panelHost());
+  await admission.reserve("panel", "fixture:fixture", context.signal);
+  await connector.until(() => preparationGroupGone(orphanPid));
+});
+
 for (const recorded of [true, false]) {
-  const outcome = recorded ? "is stopped by the next caller" : "is left alone when its identity is not the recorded one";
-  void test(`a reviewer left by a dead owner ${outcome}`, noLaunchOptions, async context => {
-    const fixture = await paidFixture(context);
-    const connector = paidConnector(context, fixture, { stop: "keep running" });
-    await connector.until(() => existsSync(connector.marker));
-    const orphanPid = connector.childPid();
-    context.after(() => { if (!preparationGroupGone(orphanPid)) process.kill(-orphanPid, "SIGKILL"); });
-    connector.owner.close();
-    await connector.owner.exited;
-    if (!recorded) fixture.database.exec("UPDATE launches SET birth='another'");
-    const admission = await panelAdmission(context, fixture.directory, panelHost());
-    await admission.reserve("panel", "fixture:fixture", context.signal);
-    if (recorded) await connector.until(() => preparationGroupGone(orphanPid));
-    else assert.equal(preparationGroupGone(orphanPid), false);
+  const outcome = recorded ? "is stopped when the round gives up its place" : "is left alone when its identity is not the recorded one";
+  void test(`a round's reviewer that leads its group ${outcome}`, posix, async context => {
+    const { directory, database } = await paidFixture(context);
+    const owner = await panelAdmission(context, directory, panelHost());
+    const reviewer = spawn(process.execPath, ["-e", 'new (require("node:worker_threads").MessageChannel)().port1.on("message", () => {})'],
+      { detached: true, stdio: "ignore", windowsHide: true });
+    context.after(() => reviewer.kill("SIGKILL"));
+    const exited = once(reviewer, "exit");
+    await once(reviewer, "spawn");
+    await owner.reserve("round", "fixture:fixture", context.signal);
+    await owner.launch("round", context.signal, record => record(reviewer.pid));
+    if (!recorded) database.exec("UPDATE launches SET birth='another'");
+    await owner.finish("round", false);
+    // A SIGKILL already sent would be what ends it, not this later signal.
+    if (!recorded) reviewer.kill("SIGTERM");
+    assert.deepEqual(await exited, [null, recorded ? "SIGKILL" : "SIGTERM"]);
   });
 }
-
-void test("a round's reviewer that leads its group is stopped when the round gives up its place", posix, async context => {
-  const { directory } = await paidFixture(context);
-  const owner = await panelAdmission(context, directory, panelHost());
-  const reviewer = spawn(process.execPath, ["-e", 'new (require("node:worker_threads").MessageChannel)().port1.on("message", () => {})'],
-    { detached: true, stdio: "ignore", windowsHide: true });
-  context.after(() => reviewer.kill("SIGKILL"));
-  const exited = once(reviewer, "exit");
-  await once(reviewer, "spawn");
-  await owner.reserve("round", "fixture:fixture", context.signal);
-  await owner.launch("round", context.signal, record => record(reviewer.pid));
-  await owner.finish("round", false);
-  assert.deepEqual(await exited, [null, "SIGKILL"]);
-});
 
 void test("a seat POST gives curl a time limit just past what is left of its budget", posix, async context => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-post-limit-")));
