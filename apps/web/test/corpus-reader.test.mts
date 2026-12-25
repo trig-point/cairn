@@ -15,6 +15,7 @@ import type {
 } from "../src/features/corpus/inbox-state.ts";
 import type * as LinkedDocumentModule from "../src/features/corpus/linked-document.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { corpusScriptedFeedStatus } from "./corpus-scripted-server.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -329,6 +330,25 @@ void test("a link that could not be read or looked for is not called missing", (
   }
 });
 
+interface HarnessRoute {
+  addChildren(children: readonly HarnessRoute[]): HarnessRoute;
+}
+
+interface PageHarness extends LinkedHarness {
+  readonly QueryClient: new () => unknown;
+  readonly QueryClientProvider: unknown;
+  readonly FleetSourceProvider: unknown;
+  readonly LiveFleetSource: new () => { receive(message: unknown): void };
+  readonly CorpusPage: unknown;
+  readonly CorpusSessionProvider: unknown;
+  readonly Outlet: unknown;
+  readonly RouterProvider: unknown;
+  readonly createMemoryHistory: (options: { initialEntries: string[] }) => unknown;
+  readonly createRootRoute: () => HarnessRoute;
+  readonly createRoute: (options: Record<string, unknown>) => HarnessRoute;
+  readonly createRouter: (options: { routeTree: HarnessRoute; history: unknown }) => { load(): Promise<void> };
+}
+
 interface LinkedHarness {
   readonly act: (callback: () => void) => void;
   readonly createElement: (type: unknown, props: unknown, ...children: unknown[]) => unknown;
@@ -340,81 +360,218 @@ interface LinkedHarness {
   readonly useLinkedDocument: typeof LinkedDocumentModule.useLinkedDocument;
 }
 
-void test("an open link asks for each answer it lacks, once, and keeps its text while asking", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+void test("an unreachable host connector is named above the open document, which stays mounted", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     await page.goto(`${sharedWebTestServerUrl()}/`);
-    const steps = await page.evaluate(async ({ origin, entry }) => {
-      const harness = await import(`${origin}/linked-document-browser-harness.js`) as unknown as LinkedHarness;
+    const seen = await page.evaluate(async ({ origin, feed }) => {
+      const harness = await import(`${origin}/linked-document-browser-harness.js`) as unknown as PageHarness;
+      const path = "notes/written-later.md";
       const store = new harness.CorpusStateStore();
-      const inboxStore = new harness.CorpusInboxStore();
-      const sent: string[] = [];
-      let readId = "";
-      let inboxId = "";
-      let count = 0;
+      store.beginListing("listing", "node-a");
+      store.receiveListing({ type: "corpus.listing", requestId: "listing", documents: [], truncated: false, source: "host-folder", readAt: new Date().toISOString() });
       const transport = {
-        store, hostNodeId: "node-a", ready: true, requestStatus: () => null,
-        readDocument: (node: string, path: string) => {
-          sent.push("read");
-          readId = `read-${String(count += 1)}`;
-          store.beginDocument(readId, node, path);
-          return readId;
+        store, hostNodeId: "node-a", ready: true, requestStatus: () => null, requestListing: () => null,
+        readDocument: (node: string, relativePath: string) => {
+          store.beginDocument("read", node, relativePath);
+          return "read";
         },
       };
-      const inbox = {
-        store: inboxStore, ready: true,
-        requestInbox: (node: string) => {
-          sent.push("inbox");
-          inboxId = `inbox-${String(count += 1)}`;
-          inboxStore.beginListing(inboxId, node);
-          return inboxId;
-        },
-      };
+      const source = new harness.LiveFleetSource();
+      const root = harness.createRootRoute();
+      const session = harness.createRoute({
+        getParentRoute: () => root, id: "_authenticated",
+        component: () => harness.createElement(harness.CorpusSessionProvider, null, harness.createElement(harness.Outlet, null)),
+      });
+      const corpus = harness.createRoute({ getParentRoute: () => session, path: "/corpus", component: harness.CorpusPage, validateSearch: (search: unknown) => search });
+      const router = harness.createRouter({
+        routeTree: root.addChildren([session.addChildren([corpus])]),
+        history: harness.createMemoryHistory({ initialEntries: [`/corpus?relativePath=${encodeURIComponent(path)}`] }),
+      });
+      await router.load();
       const container = document.createElement("div");
-      const machine = { nodeId: "node-a", known: true };
-      const Probe = ({ path }: { path: string | null }): unknown => {
-        const view = harness.useLinkedDocument(path, true, machine);
-        return view?.kind === "shown" ? view.body : view?.text;
+      harness.act(() => harness.createRoot(container).render(harness.createElement(harness.QueryClientProvider, { client: new harness.QueryClient() },
+        harness.createElement(harness.FleetSourceProvider, { source },
+          harness.createElement(harness.CorpusProvider, { value: transport }, harness.createElement(harness.RouterProvider, { router }))))));
+      harness.act(() => {
+        store.receive({ type: "corpus.document", requestId: "read", relativePath: path, content: "Live text.", source: "host-folder", readAt: new Date().toISOString() });
+      });
+      const reader = (): Element | null => container.querySelector('[data-walk="corpus-reader-content"]');
+      const before = reader();
+      const connector = (state: string | null): void => harness.act(() => {
+        source.receive({ ...feed, corpusHost: state === null ? null : { nodeId: "node-a", state } });
+      });
+      const look = () => {
+        const line = [...container.querySelectorAll('[role="status"]')].find((node) => node.textContent === "host-unreachable · node-a");
+        const now = reader();
+        return {
+          sameReader: before !== null && now === before,
+          line: line === undefined ? "none" : now !== null && line.compareDocumentPosition(now) === Node.DOCUMENT_POSITION_FOLLOWING ? "above" : "instead",
+        };
       };
-      const seen: string[] = [];
-      const step = (change: () => void): void => {
-        harness.act(change);
-        seen.push(`${sent.splice(0).join("+")}: ${container.textContent ?? ""}`);
-      };
-      const notFound = (): void => {
-        store.receive({ type: "error", requestId: readId, code: "not-found", message: "no" });
-      };
-      const listed = (): void => {
-        inboxStore.receive({ type: "corpus.inbox.listing", requestId: inboxId, entries: [entry] });
-      };
-      const root = harness.createRoot(container);
-      const open = (path: string | null) => (): void => root.render(harness.createElement(harness.CorpusProvider, { value: transport },
-        harness.createElement(harness.CorpusInboxProvider, { value: inbox }, harness.createElement(Probe, { path }))));
-      step(open(entry.promotesTo));
-      step(notFound);
-      step(listed);
-      step(() => store.invalidate());
-      step(notFound);
-      step(listed);
-      step(open(null));
-      step(open(entry.promotesTo));
-      step(notFound);
-      return seen;
-    }, { origin: sharedWebTestServerUrl(), entry: waitingEntry(waitingPath) });
-    assert.deepEqual(steps, [
-      "read: Opening new-choice",
-      "inbox: Opening new-choice",
-      ": Text that waits.",
-      "read: Text that waits.",
-      "inbox: Text that waits.",
-      ": Text that waits.",
-      ": ",
-      "read: Text that waits.",
-      "inbox: Text that waits.",
-    ]);
+      connector("host-unreachable");
+      const gone = look();
+      connector(null);
+      return [gone, look()];
+    }, { origin: sharedWebTestServerUrl(), feed: corpusScriptedFeedStatus("member", false) });
+    assert.deepEqual(seen, [{ sameReader: true, line: "above" }, { sameReader: true, line: "none" }]);
   } finally {
     await browser.close();
   }
+});
+
+/** One step of a link's life, as the stores see it; each yields "<requests sent>: <reader text>". */
+type LinkedStep =
+  | "open" | "close" | "not-found" | "live-document" | "live-failed" | "live-forbidden" | "listed" | "listed-changed" | "listed-empty"
+  | "list-refused" | "list-forbidden" | "list-lost" | "drop" | "sign-out" | "machine-gone" | "machine-back";
+
+async function runLinked(scripts: readonly (readonly LinkedStep[])[]): Promise<string[][]> {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`);
+    return await page.evaluate(async ({ origin, entry, all }) => {
+      const harness = await import(`${origin}/linked-document-browser-harness.js`) as unknown as LinkedHarness;
+      return all.map((script) => {
+        const store = new harness.CorpusStateStore();
+        const inboxStore = new harness.CorpusInboxStore();
+        const sent: string[] = [];
+        let readId = "";
+        let inboxId = "";
+        let count = 0;
+        const transport = {
+          store, hostNodeId: "node-a", ready: true, requestStatus: () => null,
+          readDocument: (node: string, path: string) => {
+            sent.push("read");
+            readId = `read-${String(count += 1)}`;
+            store.beginDocument(readId, node, path);
+            return readId;
+          },
+        };
+        const inbox = {
+          store: inboxStore, ready: true,
+          requestInbox: (node: string) => {
+            sent.push("inbox");
+            inboxId = `inbox-${String(count += 1)}`;
+            inboxStore.beginListing(inboxId, node);
+            return inboxId;
+          },
+        };
+        const container = document.createElement("div");
+        const root = harness.createRoot(container);
+        let path: string | null = null;
+        let machine: { nodeId: string | undefined; known: boolean } = { nodeId: "node-a", known: true };
+        const Probe = (props: { path: string | null; machine: typeof machine }): unknown => {
+          const view = harness.useLinkedDocument(props.path, true, props.machine);
+          return view?.kind === "shown" ? view.body : view?.text;
+        };
+        const render = (): void => root.render(harness.createElement(harness.CorpusProvider, { value: transport },
+          harness.createElement(harness.CorpusInboxProvider, { value: inbox }, harness.createElement(Probe, { path, machine }))));
+        const readError = (code: string): void => {
+          store.receive({ type: "error", requestId: readId, code: code as "not-found", message: "no" });
+        };
+        const listed = (entries: (typeof entry)[]): void => {
+          inboxStore.receive({ type: "corpus.inbox.listing", requestId: inboxId, entries });
+        };
+        const refused = (code: string): void => {
+          inboxStore.receive({ type: "error", requestId: inboxId, code: code as "not-found", message: "no" });
+        };
+        const changes: Record<LinkedStep, () => void> = {
+          open: () => { path = entry.promotesTo; render(); },
+          close: () => { path = null; render(); },
+          "not-found": () => readError("not-found"),
+          "live-document": () => {
+            store.receive({
+              type: "corpus.document", requestId: readId, relativePath: entry.promotesTo, content: "Live text.",
+              source: "host-folder", readAt: entry.modifiedAt ?? "",
+            });
+          },
+          "live-failed": () => readError("internal"),
+          "live-forbidden": () => readError("operator-session-required"),
+          listed: () => listed([entry]),
+          "listed-changed": () => listed([{ ...entry, stagedBody: "Changed text." }]),
+          "listed-empty": () => listed([]),
+          "list-refused": () => refused("machine-not-connected"),
+          "list-forbidden": () => refused("operator-session-required"),
+          "list-lost": () => inboxStore.markRequestUnknown(inboxId, "lost"),
+          drop: () => store.invalidate(),
+          "sign-out": () => store.clear(),
+          "machine-gone": () => { machine = { nodeId: undefined, known: true }; render(); },
+          "machine-back": () => { machine = { nodeId: "node-a", known: true }; render(); },
+        };
+        return script.map((step) => {
+          harness.act(changes[step]);
+          return `${sent.splice(0).join("+")}: ${container.textContent ?? ""}`;
+        });
+      });
+    }, { origin: sharedWebTestServerUrl(), entry: waitingEntry(waitingPath), all: scripts });
+  } finally {
+    await browser.close();
+  }
+}
+
+/** Runs each named script and compares every script's steps at once, so a failure names the script. */
+async function assertLinked(table: Readonly<Record<string, readonly (readonly [LinkedStep, string])[]>>): Promise<void> {
+  const rows = Object.values(table);
+  const seen = await runLinked(rows.map((row) => row.map(([step]) => step)));
+  const named = (values: string[][]) => Object.fromEntries(Object.keys(table).map((name, index) => [name, values[index]]));
+  assert.deepEqual(named(seen), named(rows.map((row) => row.map(([, expected]) => expected))));
+}
+
+const text = ": Text that waits.";
+const opened = [["open", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"], ["listed", text]] as const;
+const reread = [["drop", "read: Text that waits."], ["not-found", "inbox: Text that waits."]] as const;
+
+void test("an open link asks for each answer it lacks, once, and keeps its text while asking", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await assertLinked({
+    "a reconnect, then a second visit": [
+      ...opened, ...reread, ["listed", text],
+      ["close", ": "], ["open", "read: Text that waits."], ["not-found", "inbox: Text that waits."],
+    ],
+  });
+});
+
+void test("an open link's text is replaced only by an answer about the document", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await assertLinked({
+    "the machine goes and comes back": [
+      ...opened, ["machine-gone", text], ["drop", "read: Text that waits."], ["not-found", text],
+      ["machine-back", "read: Text that waits."], ["not-found", "inbox: Text that waits."], ["listed", text],
+    ],
+    "approved while the machine was gone": [
+      ...opened, ["machine-gone", text], ["machine-back", "read: Text that waits."], ["live-document", ": Live text."],
+    ],
+    "removed while the machine was gone": [
+      ...opened, ["machine-gone", text], ["machine-back", "read: Text that waits."],
+      ["not-found", "inbox: Text that waits."], ["listed-empty", ": Not found: new-choice"],
+    ],
+    "the list is refused": [...opened, ...reread, ["list-refused", text]],
+    "the list is lost": [...opened, ...reread, ["list-lost", text]],
+    "the live read fails": [...opened, ["drop", "read: Text that waits."], ["live-failed", text]],
+    "the document was removed, and stays removed": [
+      ...opened, ...reread, ["listed-empty", ": Not found: new-choice"], ["drop", "read: Opening new-choice"],
+    ],
+    "the text changed": [...opened, ...reread, ["listed-changed", ": Changed text."]],
+    "the list may no longer be read": [...opened, ...reread, ["list-forbidden", ": Couldn't open new-choice"]],
+    "the live read may no longer be made": [
+      ...opened, ["drop", "read: Text that waits."], ["live-forbidden", ": Couldn't open new-choice"],
+    ],
+    "a sign-out": [...opened, ["sign-out", "read: Opening new-choice"]],
+  });
+});
+
+void test("a link that could not be looked for asks again when the machine comes back", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await assertLinked({
+    "no machine at the first opening": [
+      ["machine-gone", ": "], ["open", "read: Opening new-choice"], ["not-found", ": Couldn't open new-choice"],
+      ["machine-back", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"], ["listed", text],
+    ],
+    "the machine refused on its way out": [
+      ["open", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"],
+      ["list-refused", ": Couldn't open new-choice"], ["machine-gone", ": Couldn't open new-choice"],
+      ["machine-back", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"], ["listed", text],
+    ],
+  });
 });
