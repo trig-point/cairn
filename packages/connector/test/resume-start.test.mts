@@ -424,7 +424,6 @@ async function world(t: test.TestContext, options: Readonly<{
   const passDeadline = () => { nowMs += 600_000; for (const fire of [...timers.keys()]) fire(); };
   const clock = steppedClock(timers, () => nowMs, stepMs => { nowMs += stepMs; });
   const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
-  /** The paid key each launch's settings file names; a lane on the subscriptions names none. */
   const launchedKeys = async (): Promise<unknown[]> => (await readdir(directory)).filter((name) => /^claude-.*\.json$/u.test(name))
     .map((name) => (JSON.parse(readFileSync(join(directory, name), "utf8")) as { cairnPaidKey?: unknown }).cairnPaidKey);
   return { clock, directory, launchedKeys, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
@@ -2618,7 +2617,6 @@ void test("every path that launches a paid conversation bills its key, and a sub
     await harness.replied();
     assert.equal(harness.reply().outcome, "ok", `${name}: ${JSON.stringify(harness.reply())}`);
     assert.deepEqual(await harness.launchedKeys(), keys, name);
-    // Claude's own hook writes a new session down; a launch adds nothing to the records.
     const records = await readdir(paidConversationsPath(harness.directory)).catch(() => []);
     assert.deepEqual(records.sort(), Object.keys(listed).sort(), name);
     const markers = await readdir(`${harness.directory}.ran`).catch(() => []);

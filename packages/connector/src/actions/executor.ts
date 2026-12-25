@@ -3927,9 +3927,8 @@ export class ActionExecutor {
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
     const route = gemini ?? await resolveRoute();
-    this.requirePaidRoute(account, route, request.requestId);
+    this.requirePaidRoute(account, route, request.requestId, resume !== undefined);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
-    if (resume !== undefined && "resumesRecorded" in route) route.resumesRecorded?.();
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
     let releaseProfile: (() => void) | undefined;
@@ -4003,8 +4002,12 @@ export class ActionExecutor {
     if (account !== null && pinned) throw this.paidRefusal(requestId);
   }
 
-  private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string): void {
-    if (account === null || (route.accepted && route.gateway === true)) return;
+  private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string, resumed: boolean): void {
+    if (account === null) return;
+    if (route.accepted && route.gateway === true) {
+      if (resumed) route.resumesRecorded?.();
+      return;
+    }
     if (route.accepted) route.release?.();
     throw this.paidRefusal(requestId, route.accepted ? undefined : route);
   }

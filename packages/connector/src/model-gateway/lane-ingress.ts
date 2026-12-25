@@ -9,7 +9,6 @@ import { createGeminiIngressServer, GEMINI_BODY_LIMIT } from "./gemini-ingress.t
 const MAX_HEAD_BYTES = 16 * 1024;
 /** A refused upload that has not arrived by this long after the refusal is cut. */
 const REFUSED_UPLOAD_MILLISECONDS = 10_000;
-/** A new paid start's first connections wait this long for its hook to run. */
 const HOOK_WAIT_MILLISECONDS = 10_000;
 const HOOK_LOOK_MILLISECONDS = 100;
 const MODEL_DOMAIN = "anthropic.com";
@@ -27,7 +26,6 @@ export type LaneIngressOptions = Readonly<{
   upstreamPort: number;
   /** The connector's key for the current model request. */
   readKey: () => string | undefined;
-  /** The TeamClaude row this port's requests are billed to; omitted leaves them on the subscriptions. */
   row?: string;
   /** Nothing is billed to the row until this file is there: its hook has run, so sessions get written down. */
   marker?: string;

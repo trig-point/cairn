@@ -209,7 +209,6 @@ export class ClaudeSettingsFiles {
     return `claude-${Buffer.from(paneId, "utf8").toString("hex")}-${randomBytes(6).toString("hex")}.json`;
   }
 
-  /** Left by a paid file's hook once it has run; it goes when the file goes. */
   protected markerPath(name: string): string {
     return join(`${this.options.routeDirectory}.ran`, name);
   }

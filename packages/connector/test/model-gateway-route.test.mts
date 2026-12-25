@@ -1540,7 +1540,6 @@ void test("only a plain port number in a regular file is taken back", posixOnly,
   }
 });
 
-/** Windows hands the key out only once its ACL has been judged private. */
 const privatePaths = (): WindowsPrivacy => fakePrivacy({ file: true, directory: true }, { files: [], directories: [] });
 
 const TUNNEL = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n";
@@ -1557,7 +1556,6 @@ function paidRoute(context: TestContext, paths: Scratch, upstreamPort: number, c
   } };
 }
 
-/** Runs the hook as Claude does: its own argv and stdin, judged by the code it exits with. */
 async function runHook(program: string, args: readonly string[], input: Readonly<Record<string, string>>) {
   const worker = new Worker(program, { argv: [...args], stdin: true, stderr: true });
   let said = "";

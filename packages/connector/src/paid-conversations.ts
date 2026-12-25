@@ -10,7 +10,7 @@ export function paidConversationsPath(stateRoot: string): string {
 }
 
 /** A record is there and cannot be trusted, so what it names must not be guessed. */
-export class PaidRecordUnreadable extends Error {}
+class PaidRecordUnreadable extends Error {}
 
 export function paidAccount(folder: string | undefined, sessionId: string): LaunchAccount {
   if (folder === undefined || !isResumeSessionId(sessionId)) return null;
@@ -30,7 +30,7 @@ export function paidAccount(folder: string | undefined, sessionId: string): Laun
  * The hook Claude runs on a paid port. It writes the session down before the prompt is sent and then leaves
  * the marker the port waits for. A session opened by /resume is written at its first prompt, not before.
  */
-export const PAID_HOOK_PROGRAM = `import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+const PAID_HOOK_PROGRAM = `import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 const [folder, name, marker] = process.argv.slice(2);
 const stop = (cause) => { process.stderr.write("Cairn did not send this: the paid key could not be recorded (" + cause + ").\\n"); process.exit(2); };

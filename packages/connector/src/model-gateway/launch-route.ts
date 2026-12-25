@@ -22,7 +22,6 @@ import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance
 
 /** Names a paid key in a lane's settings file, outside `env`, so a restarted connector reopens the port as it was. */
 const PAID_KEY_SETTING = "cairnPaidKey";
-/** Long enough that the hook's own deadline, not Claude's, ends a slow one. */
 const PAID_HOOK_TIMEOUT_SECONDS = 600;
 
 /** Loopback stays direct, as the Mac's claude shim leaves it. */
@@ -108,7 +107,6 @@ export type GatewayLaunchRouteOptions = Readonly<{
   readKey?: (path: string) => ClientKeyRead;
   now?: () => number;
   paidConversationsPath?: string;
-  /** Times a paid port's wait for its hook; a test steps its own. */
   clock?: RelayClock;
   /** Receives a line when a recovered lane's proxy port cannot be reopened. */
   onDiagnostic?: (message: string) => void;
@@ -198,7 +196,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     try {
       const key = settingsPaidKey(path);
       if (key !== undefined) paid = { key, marker: this.markerPath(basename(path)) };
-      // Written again so lanes that outlived an update run its hook.
       if (paid !== undefined && this.gatewayOptions.paidConversationsPath !== undefined) writePaidHook(this.gatewayOptions.paidConversationsPath);
     } catch (error: unknown) {
       this.gatewayOptions.onDiagnostic?.(`model gateway: a paid Claude lane's proxy port stays closed (${error instanceof Error ? error.message : String(error)})`);
@@ -263,7 +260,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (name === undefined) return refuse("route-target-invalid");
     const outcome = await this.settingsOutcome(name, profileSettings === undefined ? undefined : settings);
     if (outcome === undefined) return refuse("route-target-unreadable");
-    // A conversation on record is written down already, so its port need not wait for the hook.
     return { ...outcome, ...routeField(key.key), ...(paid === undefined ? {} : { resumesRecorded: () => leaveMarker(paid.marker) }) };
   }
 
