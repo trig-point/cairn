@@ -8,7 +8,7 @@ import { PAID_KEY_PREFIX, paidKeyName, SUPPORTED_AGENT_KINDS, type LaunchRoute, 
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
-import { writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
+import { PAID_HOOK_WAIT_MILLISECONDS, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
 import { hookCommand } from "../claude-profile-probe.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
@@ -22,8 +22,8 @@ import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance
 
 /** Names a paid key in a lane's settings file, outside `env`, so a restarted connector reopens the port as it was. */
 const PAID_KEY_SETTING = "cairnPaidKey";
-/** Just above the hook's own 10 seconds: Claude stops the prompt of a hook it had to end. */
-const PAID_HOOK_TIMEOUT_SECONDS = 11;
+/** Just above the hook's own deadline: Claude stops the prompt of a hook it had to end. */
+const PAID_HOOK_TIMEOUT_SECONDS = PAID_HOOK_WAIT_MILLISECONDS / 1000 + 1;
 const PAID_MARKER_SETTING = "cairnPaidMarker";
 
 /** Loopback stays direct, as the Mac's claude shim leaves it. */

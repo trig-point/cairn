@@ -8,7 +8,7 @@ import { createConnection, createServer, Server, type AddressInfo, type Socket }
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
@@ -1717,12 +1717,32 @@ function paidRoute(context: TestContext, paths: Scratch, upstreamPort: number, c
 }
 
 async function runHook(program: string, args: readonly string[], input: Readonly<Record<string, string>>) {
-  const worker = new Worker(program, { argv: [...args], stdin: true, stderr: true });
-  let said = "";
+  // Notes each write reaching the disk in the order the program makes it.
+  const worker = new Worker(`
+    const fs = require("node:fs"), { basename } = require("node:path"), { parentPort, workerData } = require("node:worker_threads");
+    const names = new Map(), note = (name, act) => { parentPort.postMessage(name); return act(); };
+    const { openSync, fsyncSync, renameSync, writeFileSync, writeSync } = fs;
+    fs.openSync = (path, ...rest) => { const descriptor = openSync(path, ...rest); names.set(descriptor, basename(String(path))); return descriptor; };
+    fs.fsyncSync = (descriptor) => note("fsync " + names.get(descriptor), () => fsyncSync(descriptor));
+    fs.renameSync = (from, to) => note("rename " + basename(to), () => renameSync(from, to));
+    fs.writeFileSync = (path, ...rest) => path === process.argv[4] ? note("marker", () => writeFileSync(path, ...rest)) : writeFileSync(path, ...rest);
+    fs.writeSync = (descriptor, text, ...rest) => descriptor > 2 ? writeSync(descriptor, text, ...rest)
+      : (descriptor === 1 ? process.stdout : process.stderr).write(text);
+    require("node:module").syncBuiltinESMExports();
+    import(workerData);`, { eval: true, workerData: pathToFileURL(program).href, argv: [...args], stdin: true, stdout: true, stderr: true });
+  let said = "", answered = "";
+  const writes: string[] = [];
+  worker.on("message", (name: string) => writes.push(name));
+  worker.stdout.on("data", (chunk: Buffer) => { answered += chunk.toString("utf8"); });
   worker.stderr.on("data", (chunk: Buffer) => { said += chunk.toString("utf8"); });
   worker.stdin?.end(JSON.stringify(input));
   const [code] = await once(worker, "exit") as [number];
-  return { code, said };
+  if (answered !== "") {
+    const { decision, reason } = JSON.parse(answered) as { decision: string; reason: string };
+    assert.equal(decision, "block");
+    said += `${reason}\n`;
+  }
+  return { code, said, blocked: answered !== "", writes };
 }
 
 void test("a paid lane's settings hook every way a prompt is sent and keep that hook on, and a subscription lane's have none", async (context) => {
@@ -1761,6 +1781,10 @@ void test("the paid hook marks the pane only for a session on record, and stops 
     runHook(program, [store, name, marker], { session_id: sessionId, hook_event_name: event, source });
   const unrecorded = "Cairn: this conversation is not recorded on this paid key. Type /clear or start a new agent on it.\n";
   const otherKey = "Cairn: this conversation runs on another paid key. Start a new agent on it.\n";
+  const first = await run(id("1"), "SessionStart", "startup");
+  const folderFlushes = process.platform === "win32" ? [] : [`fsync ${basename(folder)}`, `fsync ${basename(paths.root)}`];
+  assert.deepEqual(first.writes.map((write) => write.replace(/(\.json)?\.\d+$/u, "")),
+    [`fsync ${id("1")}`, `rename ${id("1")}`, ...folderFlushes, "marker"], "the record is on disk before the marker");
   for (const [sessionId, event, source, name, recorded, marked, said] of [
     [id("1"), "SessionStart", "startup", "work", "work", true, ""],
     [id("2"), "SessionStart", "fork", "work", "work", true, ""],
@@ -1775,7 +1799,8 @@ void test("the paid hook marks the pane only for a session on record, and stops 
     [id("1"), "SessionStart", "startup", "other", "work", false, ""],
   ] as const) {
     const row = `${sessionId} ${event} ${source} ${name}`;
-    assert.deepEqual(await run(sessionId, event, source, name), { code: said === "" ? 0 : 2, said }, row);
+    const ran = await run(sessionId, event, source, name);
+    assert.deepEqual([ran.code, ran.said, ran.blocked], [0, said, said !== ""], row);
     assert.deepEqual([paidAccount(folder, sessionId), existsSync(marker)], [recorded, marked], row);
   }
   const blocked = join(paths.root, "a-file");

@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { Transform } from "node:stream";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
+import { PAID_HOOK_WAIT_MILLISECONDS } from "../paid-conversations.ts";
 import { teamClaudeConnectHead } from "./acceptance.ts";
 import { createGeminiIngressServer, GEMINI_BODY_LIMIT } from "./gemini-ingress.ts";
 
@@ -10,7 +11,6 @@ import { createGeminiIngressServer, GEMINI_BODY_LIMIT } from "./gemini-ingress.t
 const MAX_HEAD_BYTES = 16 * 1024;
 /** A refused upload that has not arrived by this long after the refusal is cut. */
 const REFUSED_UPLOAD_MILLISECONDS = 10_000;
-const HOOK_WAIT_MILLISECONDS = 10_000;
 const HOOK_LOOK_MILLISECONDS = 100;
 const MODEL_DOMAIN = "anthropic.com";
 const MODEL_PORT = 443;
@@ -120,7 +120,7 @@ function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOp
 }
 
 function whenHookRan(lane: Socket, { marker, clock = systemClock }: LaneIngressOptions, open: () => void, refused: () => void): void {
-  const until = clock.now() + HOOK_WAIT_MILLISECONDS;
+  const until = clock.now() + PAID_HOOK_WAIT_MILLISECONDS;
   const look = (): void => {
     if (lane.destroyed) return;
     if (marker === undefined || existsSync(marker)) return open();

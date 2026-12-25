@@ -81,6 +81,7 @@ import { codexConfigurationPath } from "../src/trust/codex-trust.ts";
 import { fakeThreadServers, standardReply } from "./support/fake-app-server.mts";
 import { readWindowsProcessTable } from "../src/windows-process-end.ts";
 import { seedClaudePolicyTrust } from "../src/claude-profile-policy.ts";
+import { paidConversationsPath } from "../src/paid-conversations.ts";
 import { canonicalClaudeDirectory, claudeTrustStorageKey, resolvePinnedClaudeTrustKey } from "../src/trust/claude-trust.ts";
 
 const vector = JSON.parse(readFileSync(new URL("../../contract/test/fixtures/review-round-receipt.json", import.meta.url), "utf8")) as {
@@ -312,6 +313,7 @@ function actionWorld(
     githubLane?: Pick<ActionExecutorOptions, "githubLaneCommands" | "githubLaneReady" | "processTable" | "supportsStartRefusalCause"> | undefined;
     verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
     claudeResume?: ActionExecutorOptions["claudeResume"];
+    paidConversationsPath?: string;
     workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust">;
     authorizeSpawnProfile?: ActionExecutorOptions["authorizeSpawnProfile"];
     codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
@@ -344,6 +346,7 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
+    ...(options.paidConversationsPath === undefined ? {} : { paidConversationsPath: options.paidConversationsPath }),
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,
     maxOutstandingActions: options.maxOutstandingActions ?? MAX_OUTSTANDING_ACTIONS,
@@ -2100,7 +2103,7 @@ async function seedClaudeIdentity(identitiesPath: string, githubRepo: string, se
 }
 
 async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
-  launch: Readonly<{ model?: string; effort?: "high" }> = {}) {
+  launch: Readonly<{ model?: string; effort?: "high" }> = {}, paidKey?: string) {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-claude-windows-path-"));
   context.after(() => rmSync(cwd, { recursive: true, force: true }));
   const laneBin = savedRepo === undefined ? "C:\\fixture\\lane-bin\\launcher" : join(cwd, "bin", "launcher");
@@ -2108,6 +2111,11 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
   const sessionId = "11111111-1111-4111-8111-111111111111";
   const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
   const identitiesPath = resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json"));
+  const records = paidConversationsPath(cwd);
+  if (paidKey !== undefined) {
+    mkdirSync(records);
+    writeFileSync(join(records, sessionId), paidKey);
+  }
   if (savedRepo !== undefined) {
     await gitHubFixture(cwd, context.signal);
     mkdirSync(laneBin, { recursive: true });
@@ -2131,7 +2139,7 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
   const diagnostics: string[] = [];
   const paths: Array<string | undefined> = [];
   const placements: Array<readonly (string | undefined)[]> = [];
-  const world = actionWorld(client, { platform: "win32", diagnostics, githubLane: { githubLaneCommands: laneBin,
+  const world = actionWorld(client, { platform: "win32", diagnostics, paidConversationsPath: records, githubLane: { githubLaneCommands: laneBin,
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4 * 1024 * 1024,
       read: () => Promise.resolve({ kind: "ok", durationMs: 0, rows: [
         { kind: "valid", pid: shell.shell_pid, parentPid: 100, basename: "powershell.exe", startedAtMs: 1, state: undefined },
@@ -2163,6 +2171,11 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
     args: [], workingDirectory: cwd, resumeSessionId: sessionId, agentRole: "director", ...launch,
   }, "resume"), world.link);
   await until(() => replies(world.link).length === 2);
+  if (paidKey !== undefined) {
+    assert.equal(replies(world.link)[1]?.outcome, "refused");
+    assert.deepEqual(paths, [], "the profile's own login was never launched");
+    return;
+  }
   assert.equal(replies(world.link)[1]?.outcome, "ok", diagnostics.join("\n"));
   assert.deepEqual(paths, [`${laneBin};${nativePath}`]);
   assert.deepEqual(placements, [["director", undefined]]);
@@ -2178,6 +2191,10 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
 void test("a pinned Claude resume replies with the model and effort it starts with", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, context => provePinnedClaudeStart(context, undefined, { model: "opus", effort: "high" }));
+
+void test("a resume held for a pinned profile refuses a conversation on a paid key", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, context => provePinnedClaudeStart(context, undefined, {}, "work"));
 
 void test("a pinned Claude resume reports its recorded repository", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,

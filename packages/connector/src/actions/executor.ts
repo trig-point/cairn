@@ -363,8 +363,8 @@ export type ActionExecutorOptions = Readonly<{
    */
   /** `waitMs` is how long the route may take before the action's own reply would be late. */
   launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
-  /** The canonical machine's publisher. Absent, corpus.write is neither offered nor run. */
   paidConversationsPath?: string;
+  /** The canonical machine's publisher. Absent, corpus.write is neither offered nor run. */
   corpusPublisher?: CorpusPublisherPort;
   reviewRoundCheckpoint?: ReviewRoundCheckpointQuery | undefined;
   reviewRoundWrite?: (((payload: ReviewRoundWrite, now: () => number) => ReviewRoundWriteResult) & { available?: () => boolean }) | undefined;
@@ -3934,7 +3934,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
-    const held = this.takeClaudeResume(entry, request);
+    const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
@@ -3953,7 +3953,7 @@ export class ActionExecutor {
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
     const route = gemini ?? await resolveRoute();
-    this.requirePaidRoute(account, route, request.requestId, resume !== undefined, held !== undefined);
+    this.requirePaidRoute(account, route, request.requestId, resume !== undefined);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
@@ -3966,7 +3966,7 @@ export class ActionExecutor {
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
       const result = await this.launchWithIdentity(entry, launch, route, [...launchFlags.flags, ...permissionFlags,
-        ...settingsFlags.flags], corpusMcpFlags.flags, resume, github, account, pinned);
+        ...settingsFlags.flags], corpusMcpFlags.flags, resume, github, pinned);
       mayHaveStarted = true;
       return result;
     } catch (error: unknown) {
@@ -4023,9 +4023,9 @@ export class ActionExecutor {
     return kind === "claude" ? listed : null;
   }
 
-  private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string, resumed: boolean, pinned: boolean): void {
+  private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string, resumed: boolean): void {
     if (account === null) return;
-    if (route.accepted && route.gateway === true && !pinned) {
+    if (route.accepted && route.gateway === true) {
       try {
         if (resumed && "resumesRecorded" in route) route.resumesRecorded?.();
       } catch (error: unknown) {
@@ -4382,7 +4382,7 @@ export class ActionExecutor {
   }
 
   private takeClaudeResume(
-    entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>, account: LaunchAccount,
   ) {
     const { paneId, kind, resumeSessionId, workingDirectory, model, effort, permissionMode = "default" } = request.payload;
     const held = this.claudeResumePanes.get(paneId);
@@ -4393,7 +4393,10 @@ export class ActionExecutor {
       throw new ActionRefusalError("profile-unverified", "Claude resume does not match its workspace.");
     }
     this.claudeResumePanes.delete(paneId);
-    return held.identity === undefined ? undefined : { ...held, identity: held.identity };
+    if (held.identity === undefined) return undefined;
+    // A pinned profile launches on its own login, never on the gateway.
+    if (account !== null) throw this.paidRefusal(request.requestId);
+    return { ...held, identity: held.identity };
   }
 
   private async startPinnedClaude(
@@ -4622,7 +4625,6 @@ export class ActionExecutor {
     corpusFlags: readonly string[],
     resume: ResumeTarget | undefined,
     github: GitHubLaneDecision,
-    account: LaunchAccount,
     pinned?: CheckedCodexLaunch,
   ): Promise<AgentStartActionResult> {
     const request = entry.request;
