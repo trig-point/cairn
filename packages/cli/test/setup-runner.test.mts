@@ -337,7 +337,7 @@ await test("CAI-4909: a cancelled setup still prints that the old Herdr could no
   const lines: string[] = [];
   const controller = new AbortController();
   const answers: SetupAnswers = { version: 1, role: "member", nodeId: "member-node", agents: ["codex"], gatewayKinds: [],
-    destination: { hostNodeId: "host", uplinkUrl: "wss://localhost/connector", reviewResearchHost: "host", corpusRepository: "git@github.com:tester/corpus.git", modelGatewayMachine: null } };
+    destination: { hostNodeId: "host", uplinkUrl: "ws://127.0.0.1:8422/connector", reviewResearchHost: "host", corpusRepository: REPOSITORY, modelGatewayMachine: null } };
   const runtime = { check: () => Promise.resolve(absent), install: () => { controller.abort(); return Promise.resolve({ status: "refused", reason }); } } as unknown as SetupMemberRuntime;
   const install = setupMemberSteps({ print: line => lines.push(line), runtime: () => runtime }).find(step => step.id === "member-install")!;
   await assert.rejects(install.action({ environment: {}, platform: "darwin", repositoryRoot: ".", answers }, {} as SetupHandoffs, controller.signal), { name: "AbortError" });

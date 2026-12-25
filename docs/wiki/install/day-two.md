@@ -165,8 +165,8 @@ as the first setup did, to add the relay's DNS record. Confirm the summary and l
 - If the host runs the gateway, Docker must be running on it. Setup starts the gateways
   and ends with the address where you [add accounts](reference.md#gateway-sign-in).
 - If a member runs it, Docker must be running on that member. Setup prints the host's address
-  and waits. On that member, run `cairn setup --join <address>` and complete the gateway sign-in
-  there.
+  and waits at `Finish setup on <member>.` On that member, run `cairn setup --join <address>`. It
+  asks for no account and ends with the address where you [add accounts](reference.md#gateway-sign-in).
 
 The host's tunnel restarts to add the relay, so the web app and members drop for a moment. New
 agents on the host can't start until the gateway has an account for their kind. After that, run

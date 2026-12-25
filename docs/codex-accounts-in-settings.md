@@ -22,7 +22,7 @@ The host install also writes the two settings that let Settings use these logins
 
 The install writes the settings only in the run that makes the host the Codex gateway, and only if codex-lb is new or has Cairn's logins. If either setting is already there, it writes neither. Later runs never change them, so a setting you removed or turned off stays that way. With `--check`, the install prints a line only when it would add them.
 
-Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Set those up by hand, as described below.
+Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Setup counts such a gateway as ready, but Settings can't show its Codex accounts until you set the logins up by hand, as described below.
 
 Uninstalling Cairn deletes the three files together with codex-lb's Docker volume. If the volume stays, for example because Docker is stopped, uninstall keeps `codex-lb-logins.json` and names it: without it nobody can sign in to that codex-lb again. A later install uses the same file. Once the volume is gone, the next uninstall deletes the file.
 

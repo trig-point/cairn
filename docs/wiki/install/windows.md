@@ -46,7 +46,7 @@ After downloading and verifying the archive, it prints the Cairn commit it insta
 1. The Windows OpenSSH Client. If it's missing, setup says `Install Windows OpenSSH Client`. Add it from Optional features in Settings, and setup goes on once it sees it.
 2. Docker, only if this machine runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. If Docker runs inside WSL, setup adds the WSL task it needs itself.
 3. The host install. If this machine runs the gateway, setup starts it here and asks for no account.
-4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If Windows Firewall asks about cloudflared, choose Cancel: the tunnel only connects out. If this machine runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
+4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If Windows Firewall asks about cloudflared, choose Cancel: the tunnel only connects out. If this machine runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Finish setup on <member>.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
 
 Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. If this machine runs the gateway, setup then says where to [add accounts](reference.md#gateway-sign-in). The installer can print more lines after that. Once every member has joined, run the [final check](final-check.md).
 
@@ -67,7 +67,8 @@ The bootstrap asks for your permanent node ID (`Node ID (permanent)?`) and which
 1. The Windows OpenSSH Client, the same as on the host.
 2. Docker, if this machine runs the gateway, the same as on the host.
 3. Browser approval: Setup prints `Approve this machine at <origin>`, then `Code: <comparison code>`. Open that address, sign in, and approve the machine whose code matches the one on this screen. Setup waits up to ten minutes for you to approve, then carries on. No secret or code is copied between machines. If setup prints `Approve this machine in the host's Cairn web app.`, open the host's web address and match the code there.
-4. [Gateway sign-in](reference.md#gateway-sign-in), if this machine runs the gateway.
+
+If this machine runs the gateway, setup starts it, asks for no account, and waits up to three minutes for its key. At the end it says where to [add accounts](reference.md#gateway-sign-in).
 
 Setup then reads the [corpus](corpus.md) once through the host to check that it can. Once every member is done, run the [final check](final-check.md) on the host.
 

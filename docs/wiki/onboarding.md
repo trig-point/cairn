@@ -23,11 +23,11 @@ Agents either use each machine's own logins or reach models through a gateway on
 2. To run agents on another machine, add a member: [macOS](install/macos.md#member) or [Windows](install/windows.md#member). Run the same script with `--join` and the host's uplink hostname, which the host prints at the end. Start once the host's run has finished, because each member checks that it can read the corpus through the host.
 3. Run the [final check](install/final-check.md) on the host.
 
-If a member runs the gateway, the host's run waits partway through for that member to sign in. Set that member up then. If the host gives up waiting before setup finishes, rerun the installer from the unpacked bundle on the host with the same options.
+If a member runs the gateway, the host's run waits partway through at `Finish setup on <member>.` Set that member up then. If the host gives up waiting before setup finishes, rerun the installer from the unpacked bundle on the host with the same options.
 
 ## After `Setup complete.`
 
-On your phone or computer, open the HTTPS address you entered at **Browser hostname?**. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. If the host runs the gateway, open Settings and [add an account](install/reference.md#gateway-sign-in) first. Select a running agent or start one on your Mac from the agent list.
+On your phone or computer, open the HTTPS address you entered at **Browser hostname?**. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. With a gateway, open Settings and [add an account](install/reference.md#gateway-sign-in) first. Select a running agent or start one on your Mac from the agent list.
 
 ## More
 

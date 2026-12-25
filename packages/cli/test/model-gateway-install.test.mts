@@ -16,7 +16,7 @@ import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
 import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
 import type { InstallRecord, InstallOutcome } from "../src/install-shared-types.ts";
-import { SteppedAdmissionClock, memberFixture, memberRequest } from "./member-install-fixture.mts";
+import { SteppedAdmissionClock, memberFixture, memberRequest, memberUninstallContext } from "./member-install-fixture.mts";
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
 import { checkSetupGateway, setupGatewayTools } from "../src/setup-gateway-runtime.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
@@ -46,6 +46,7 @@ import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/con
 import { readInstallRecord, writeInstallRecord } from "../src/host-install-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { checkSetupMember } from "../src/setup-member-runtime.ts";
+import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
 import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
@@ -1948,6 +1949,11 @@ void test("CAI-6887 a member becomes the gateway machine without a sign-in", asy
     assert.equal(outcome.status, "written", JSON.stringify(outcome));
     assert.deepEqual([["teamclaude", "codex-lb", "teamclaude-login"].map((name) => adapter.containers.get(name)?.running), accountRows(adapter), opens], [[true, true, undefined], [PLACEHOLDER_ROW], []]);
     assert.ok(lines.includes("Gateways running. Add accounts with: cairn model-gateway login"), lines.join("\n"));
+    const folder = join(fixture.paths.cairnState, "model-gateway");
+    assert.deepEqual((await readdir(folder)).filter((name) => name !== "client-key").sort(), ["codex-lb-guest.json", "codex-lb-logins.json", "codex-lb-operator.json", "teamclaude-ca.pem"]);
+    await runUninstallCommand(["--yes"], { ...memberUninstallContext(fixture), docker: adapter, print });
+    assert.deepEqual([adapter.containers.size, adapter.volumes.size], [0, 0], lines.join("\n"));
+    await assert.rejects(readdir(folder), { code: "ENOENT" });
   } finally { await fixture.close(); }
 });
 
