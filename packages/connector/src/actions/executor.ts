@@ -4251,7 +4251,7 @@ export class ActionExecutor {
     const info = asOptionalRecord((await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
       "pane_process_info", undefined, { readOnly: true })).process_info);
     if (this.platform === "win32") {
-      // Herdr lists the shell alone while its command runs, and agy sits below the starter: any child keeps the terminal.
+      // The shell's own children are enough: Node puts agy in a job that ends with its starter, so agy never outlives it.
       const shellPid = info?.shell_pid;
       return typeof shellPid === "number" && this.processTable !== undefined
         && windowsShellState(await this.readTable(entry, this.processTable), shellPid).kind === "idle";

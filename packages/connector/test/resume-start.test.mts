@@ -44,6 +44,7 @@ import { startSpawnRelayListener } from "../src/spawn-relay.ts";
 import { GITHUB_HOST, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { createTrustSeeder } from "../src/bin.ts";
 import { FleetConnector, readLegacyLaunchSettings } from "../src/index.ts";
+import type { FleetConnectorOptions } from "../src/connector.ts";
 import { claudeProjectKey } from "../src/sessions/claude.ts";
 import { CodexSessionElsewhere, createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
