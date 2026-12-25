@@ -510,7 +510,8 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   gateway ??= await qualifyGatewayBeforeReplacement(context, request, planned, materials.credential);
   const routed = planGatewayRoute(planned, request, gateway);
   const plan = corpusNode === undefined ? routed : withCorpusNode(routed, corpusNode);
-  setRestartResume(plan.config, plan.paths, herdr);
+  // An external Herdr keeps its recorded program, however a rerun names it.
+  setRestartResume(plan.config, plan.paths, plan.record.member?.externalHerdr?.programPath ?? herdr);
   const config = configSchema.parse(plan.config);
   const retainedAdmission = plan.record.member?.retainedAdmission !== undefined;
   const text = renderMemberConfig(plan.config, plan.priorText, plan.paths.configPath);

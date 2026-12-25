@@ -33,6 +33,8 @@ import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mt
 import { receiptPath } from "@cairn/contract/install-receipt";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeAttachedRecords } from "./support/attached-records.mts";
+import { herdrUpgradeLockPath, HerdrRestoreGate } from "@cairn/connector";
+import type { AgentNotBack } from "@cairn/contract/fleet";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects macOS launchd service definitions" : false };
@@ -650,6 +652,86 @@ void test("member reruns keep edits made during a restart and one first value", 
   assert.partialDeepStrictEqual(JSON.parse(await readFile(`${herdrConfig}.cairn-member-restore.json`, "utf8")), { original, kept: true });
   assert.equal((await stat(herdrConfig)).mode & 0o777, 0o640);
 }));
+
+void test("a member install leaves the switch on and the Gemini gate reads it as good", launchdOnly, async () => sandbox(async fixture => {
+  await admitted(fixture);
+  const restart = configSchema.parse(await config(fixture)).connector!.restartResume;
+  assert.ok(restart !== undefined);
+  assert.equal(restart.configPath, join(fixture.paths.herdr, "config.toml"));
+  const gate = new HerdrRestoreGate(() => restart, path => Promise.resolve({ path }), () => Promise.resolve(true));
+  gate.generationChanged(1);
+  assert.equal(await gate.verify(), undefined, gate.detail);
+}));
+
+/** An upgrade that restarts Herdr under three recorded agents' records and one agent Cairn never recorded. */
+async function upgradeUnderAgents(context: test.TestContext, afterRestart: (agents: readonly ReturnType<typeof attachedAgent>[]) => readonly ReturnType<typeof attachedAgent>[],
+  entries: readonly AgentNotBack[]) {
+  const fixture = await memberFixture("darwin", SOCKET_FIXTURE_PARENT);
+  context.after(fixture.close);
+  await admitted(fixture);
+  const cwd = fixture.paths.home;
+  const worker = attachedAgent("worker", "w1:p1", "claude", cwd);
+  const stuck = attachedAgent("stuck", "w1:p2", "codex", cwd, "22222222-2222-4222-8222-222222222222");
+  const stray = attachedAgent("stray", "w1:p3", "claude", cwd, "33333333-3333-4333-8333-333333333333");
+  const saved = configSchema.parse(await config(fixture));
+  await writeAttachedRecords(saved.fleet.dispatchRosterPath, fixture.context.environment, [worker, stuck]);
+  const lockPath = herdrUpgradeLockPath(saved.connector!.paths.stateRoot);
+  const lockState = async () => {
+    const attempt = await tryTakeRunLock(lockPath);
+    if (attempt.kind === "held") attempt.lock.release();
+    return attempt.kind;
+  };
+  const seen: string[] = [];
+  let restarted = false;
+  fixture.launchctl.control.afterBootstrap = async name => {
+    if (name !== "cairn.herdr") return;
+    restarted = true;
+    seen.push(`at boot ${await lockState()}`);
+  };
+  await startRestoreRelay(context, fixture, { agentRestarts: async () => {
+    seen.push(`asked ${await lockState()}`);
+    return { state: "listed", since: "2026-12-24T12:00:00.000Z", entries };
+  } });
+  const herdrRead: MemberHerdrRead = (method, paneId) => restoredHerdr(restarted ? afterRestart([worker, stuck, stray]) : [worker, stuck, stray])(method, paneId);
+  const install = async () => await runMemberInstall(await herdrUpgrade(fixture), { ...fixture.context,
+    repositoryRoot: await nextMemberRelease(fixture), member: { ...fixture.context.member, herdrRead } });
+  return { fixture, install, lockPath, lockState, seen };
+}
+
+void test("a member upgrade waits for each recorded agent and names the one the connector does not start", launchdOnly, async context => {
+  const { fixture, install, seen } = await upgradeUnderAgents(context, ([worker]) => [worker!], [{
+    cairnAgentId: "00000000-0000-4000-8000-000000000002", name: "stuck", kind: "codex", paneId: "w1:p2", reason: "waiting for you", working: false,
+    command: "codex resume 22222222-2222-4222-8222-222222222222" }]);
+  const result = await install();
+  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
+  const command = installCommandResult(result);
+  assert.equal(command.exitCode, 5);
+  assert.equal(command.stderr, "herdr-resume-unconfirmed (w1:p2): stuck: waiting for you\n1 agent needs a manual resume.\n");
+  for (const line of ["stray in w1:p3 comes back as a shell (session 33333333-3333-4333-8333-333333333333).", "worker is back.", "codex resume 22222222-2222-4222-8222-222222222222"]) {
+    assert.ok(fixture.output.includes(line), fixture.output.join("\n"));
+  }
+  assert.deepEqual(seen, ["at boot busy", "asked held"]);
+});
+
+void test("a member upgrade names every agent that is not back in 300 seconds", launchdOnly, async context => {
+  const { install, lockState } = await upgradeUnderAgents(context, () => [], []);
+  const result = await install();
+  assert.equal(installCommandResult(result).stderr, ["worker", "stuck"].map((name, index) =>
+    `herdr-resume-unconfirmed (w1:p${String(index + 1)}): ${name}: not back in 300 s\n`).join("") + "2 agents need a manual resume.\n");
+  assert.equal(await lockState(), "held");
+});
+
+void test("a member upgrade leaves Herdr running while the connector is still restarting agents", launchdOnly, async context => {
+  const { fixture, install, lockPath, seen } = await upgradeUnderAgents(context, agents => agents, []);
+  const sweep = await tryTakeRunLock(lockPath);
+  assert.equal(sweep.kind, "held");
+  const stops = fixture.launchctl.calls.filter(call => call[1] === "bootout").length;
+  try {
+    assert.match(refusalReason(await install()), /Cairn is still restarting agents\. Retry in a few minutes\./u);
+  } finally { if (sweep.kind === "held") sweep.lock.release(); }
+  assert.equal(fixture.launchctl.calls.filter(call => call[1] === "bootout").length, stops);
+  assert.deepEqual(seen, []);
+});
 
 void test("member upgrade of stopped Herdr starts it with the restore already off", launchdOnly, async () => sandbox(async fixture => {
   await admitted(fixture);

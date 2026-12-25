@@ -25,7 +25,7 @@ const RETURN_POLL_MILLISECONDS = 1_000;
 // Room for hundreds of saved workspaces: 347 took Herdr about 40 s to rebuild.
 export const HERDR_RESTORE_CEILING_MILLISECONDS = 300_000;
 // The connector holds the upgrade lock while any start of it runs, one resume budget at a time.
-const UPGRADE_LOCK_CEILING_MILLISECONDS = 3 * LOCAL_RESUME_BUDGET_MS;
+export const UPGRADE_LOCK_CEILING_MILLISECONDS = 3 * LOCAL_RESUME_BUDGET_MS;
 const UPGRADE_INTERRUPTED = "Upgrade interrupted";
 const UPGRADE_LOCK_BUSY = "Cairn is still restarting agents. Retry in a few minutes.";
 const TOML_READ = { integersAsBigInt: "asNeeded" } as const;

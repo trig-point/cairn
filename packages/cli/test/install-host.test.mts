@@ -40,6 +40,7 @@ import { agentDesk } from "./member-install-fixture.mts";
 import { checkSetupHost } from "../src/setup-host-runtime.ts";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeAttachedRecords } from "./support/attached-records.mts";
+import { HerdrRestoreGate } from "@cairn/connector";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
@@ -526,6 +527,15 @@ void test("the host check reads only the agent list and changes nothing", () => 
   assert.deepEqual(reads, ["agent.list"]);
   assert.deepEqual(await treeBytes(fixture.root), before);
   assert.equal(herdrStopCount(fixture), stops);
+}));
+
+void test("a host install leaves the switch on and the Gemini gate reads it as good", () => sandbox(async fixture => {
+  await installedGatewayHost(fixture);
+  const restart = configSchema.parse(await rawConfig(fixture)).connector!.restartResume;
+  assert.ok(restart !== undefined);
+  const gate = new HerdrRestoreGate(() => restart, path => Promise.resolve({ path }), () => Promise.resolve(true));
+  gate.generationChanged(1);
+  assert.equal(await gate.verify(), undefined, gate.detail);
 }));
 
 async function withHostResume(fixture: Fixture,
