@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { monotonicNowMs } from "@cairn/herdr-client";
 import type { DaemonFeedSource, RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import type { LaunchRouteOutcome } from "../actions/launch-flags.ts";
+import { errorText, writeFileDurably } from "../durable-write.ts";
 import type { WindowsPrivacy } from "./windows-privacy.ts";
 
 /**
@@ -11,6 +12,9 @@ import type { WindowsPrivacy } from "./windows-privacy.ts";
  * for its launch attempt, so a second start on a busy pane never touches the running agent's file.
  */
 const SETTINGS_FILE = /^claude-((?:[0-9a-f]{2}){1,120})-[0-9a-f]{12}\.json$/u;
+
+/** Beside a settings file, so a restarted connector still knows the agent after its pane ID changed. */
+const AGENT_RECORD = ".agent";
 
 /** A typed `claude` can wait behind a slow shell (CAI-4477), so listings cannot remove a file during this grace period. */
 const SETTINGS_READ_GRACE_MS = 5 * 60_000;
@@ -20,9 +24,15 @@ export type ClaudeSettingsFilesOptions = Readonly<{
   platform?: NodeJS.Platform;
   windowsPrivacy?: WindowsPrivacy;
   now?: () => number;
+  onDiagnostic?: (message: string) => void;
 }>;
 
-type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: (removed?: boolean) => void };
+type AgentRecord = Readonly<{ terminalId: string; sessionId?: string }>;
+
+type SettingsFile = {
+  paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: (removed?: boolean) => void;
+  agent?: AgentRecord; savedRecord?: string; saveFailureSaid?: boolean;
+};
 
 /** Where the connector writes the settings files it passes to Claude outside the gateway route. */
 export function claudeSettingsDirectory(stateRoot: string): string {
@@ -126,6 +136,10 @@ export class ClaudeSettingsFiles {
     const nowMs = this.now();
     for (const name of this.settingsNames()) {
       const path = join(this.options.routeDirectory, name);
+      if (name.endsWith(AGENT_RECORD)) {
+        if (modifiedAtMs(path.slice(0, -AGENT_RECORD.length)) === undefined) rmSync(path, { force: true });
+        continue;
+      }
       const paneId = SETTINGS_FILE.exec(name)?.[1];
       if (paneId === undefined) {
         rmSync(path, { force: true });
@@ -133,11 +147,13 @@ export class ClaudeSettingsFiles {
       }
       const adopted = this.adopt?.(path);
       if (adopted === "retire") {
-        rmSync(path, { force: true });
+        this.deleteFiles(name);
         continue;
       }
       const ageMs = Math.min(Math.max(Date.now() - (modifiedAtMs(path) ?? Date.now()), 0), SETTINGS_READ_GRACE_MS);
-      this.settingsFiles.set(name, { paneId: Buffer.from(paneId, "hex").toString("utf8"), settledAtMs: nowMs - ageMs, seen: true, missed: 0,
+      const record = this.readAgentRecord(`${path}${AGENT_RECORD}`);
+      this.settingsFiles.set(name, { paneId: record?.paneId ?? Buffer.from(paneId, "hex").toString("utf8"), settledAtMs: nowMs - ageMs, seen: true, missed: 0,
+        ...(record === undefined ? {} : { agent: record.agent }),
         ...(adopted === undefined ? {} : { onRemove: adopted }) });
     }
   }
@@ -156,21 +172,42 @@ export class ClaudeSettingsFiles {
 
   /**
    * Before Claude is seen, only a `claude` row counts as the launch: a shell integration's agent,
-   * such as kiro-cli, can hold the pane first. Once seen, any row in the pane keeps the file. After
+   * such as kiro-cli, can hold the pane first. Once seen, any row in its terminal keeps the file. After
    * the grace, two listings in a row without it cover a launch that settled after the first was requested.
    */
   private listed(agents: readonly RawAgentSnapshot[]): void {
     const nowMs = this.now();
-    const panes = new Set(agents.map((agent) => agent.pane_id));
-    const claudePanes = new Set(agents.filter((agent) => agent.agent === "claude").map((agent) => agent.pane_id));
     for (const [name, file] of this.settingsFiles) {
       if (file.settledAtMs === undefined) continue;
-      if (claudePanes.has(file.paneId)) file.seen = true;
-      if (file.seen && panes.has(file.paneId)) {
+      const row = agentRow(agents, file);
+      if (row !== undefined) {
+        file.paneId = row.pane_id;
+        if (row.agent === "claude") {
+          file.seen = true;
+          const sessionId = row.agent_session?.value ?? file.agent?.sessionId;
+          file.agent = { terminalId: row.terminal_id, ...(sessionId === undefined ? {} : { sessionId }) };
+        }
+        this.save(name, file);
+      }
+      if (file.seen && row !== undefined) {
         file.missed = 0;
       } else if (nowMs - file.settledAtMs >= SETTINGS_READ_GRACE_MS && ++file.missed >= 2) {
         this.removeFile(name);
       }
+    }
+  }
+
+  /** Writes what changed, and tries again on the next listing until it is on disk. */
+  private save(name: string, file: SettingsFile): void {
+    if (file.agent === undefined) return;
+    const record = JSON.stringify({ ...file.agent, paneId: file.paneId });
+    if (record === file.savedRecord) return;
+    const written = writeFileDurably(join(this.options.routeDirectory, `${name}${AGENT_RECORD}`), record, 0o600);
+    if (written.written) {
+      file.savedRecord = record;
+    } else if (file.saveFailureSaid !== true) {
+      file.saveFailureSaid = true;
+      this.options.onDiagnostic?.(`A Claude lane's terminal could not be saved, so a move and a connector restart would lose its settings: ${written.error}`);
     }
   }
 
@@ -231,9 +268,43 @@ export class ClaudeSettingsFiles {
     if (file === undefined) return;
     this.settingsFiles.delete(name);
     file.onRemove?.(true);
-    rmSync(join(this.options.routeDirectory, name), { force: true });
+    this.deleteFiles(name);
   }
 
+  private readAgentRecord(path: string): Readonly<{ agent: AgentRecord; paneId?: string }> | undefined {
+    try {
+      const { terminalId, sessionId, paneId } = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      if (typeof terminalId !== "string") return undefined;
+      return {
+        agent: { terminalId, ...(typeof sessionId === "string" ? { sessionId } : {}) },
+        ...(typeof paneId === "string" ? { paneId } : {}),
+      };
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.options.onDiagnostic?.(`A Claude lane's saved terminal could not be read: ${errorText(error)}`);
+      }
+      return undefined;
+    }
+  }
+
+  private deleteFiles(name: string): void {
+    rmSync(join(this.options.routeDirectory, name), { force: true });
+    rmSync(join(this.options.routeDirectory, `${name}${AGENT_RECORD}`), { force: true });
+  }
+
+}
+
+/**
+ * A move changes the pane ID and keeps the terminal, so a known agent is followed by its terminal.
+ * A Herdr handoff changes the terminal and keeps the pane ID: there only a known, different session
+ * ends it, because a file removed too early cuts off a running agent.
+ */
+function agentRow(agents: readonly RawAgentSnapshot[], file: SettingsFile): RawAgentSnapshot | undefined {
+  const known = file.agent;
+  const inPane = agents.filter((agent) => agent.pane_id === file.paneId);
+  if (known === undefined) return inPane.find((agent) => agent.agent === "claude") ?? inPane[0];
+  return agents.find((agent) => agent.terminal_id === known.terminalId)
+    ?? inPane.find((agent) => known.sessionId === undefined || (agent.agent_session?.value ?? known.sessionId) === known.sessionId);
 }
 
 function directoryIdentity(path: string): string | undefined {

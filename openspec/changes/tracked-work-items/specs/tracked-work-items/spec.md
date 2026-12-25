@@ -528,6 +528,52 @@ Item input updates SHALL compare the caller's item version with the stored versi
 - **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
 - **THEN** the update is rejected and the stored item is unchanged
 
+### Requirement: The board shows how long merged pull requests took
+
+The Tracked work page SHALL show, above the projects, one line for each number over the last seven days, and no line for a number that has no source. The first number SHALL be the time from opening to merge, as the median and the slowest tenth (nearest rank), over every tracked project and not only the selected one. It SHALL count the pull requests linked to a ticket, finished or not, each one once by its repository and number, and only those whose merge time is within the seven days before the page was built. It SHALL come from stored observations: opening the page SHALL send no request to GitHub. The page, `cairn tracked-work show`, its JSON and both answers of the director's board read SHALL carry the same values, in the same words where they show words. On the page the line SHALL open to its detail, on a phone too.
+
+The line SHALL say how many of the pull requests it could measure, and why the others are left out: no opening time, times not known, in a repository without access, or not read. It SHALL say that it is incomplete when a membership, link, merge or status read that can still change the last seven days is unread, failed or past its limit, and SHALL give the time of the oldest good one of those reads. A ticket done before the window SHALL count for neither, and its pull request SHALL count only when it was read as merged inside the window. While a done ticket's pull request has no good merge read, a stored status read that saw it merged SHALL stand in for it. A done ticket's links SHALL be settled, at any age, once a good read of them began after the ticket was done. A pull request in a repository that the host may not read, and never read, SHALL be left out as "in a repository without access" and SHALL NOT make the line incomplete; one that was read before keeps that read, and its refusal is a failure.
+
+#### Scenario: Fewer than ten pull requests have a duration
+
+- **WHEN** nine merged pull requests in the window have both times
+- **THEN** the line says that there are too few to tell and gives no median or percentile
+
+#### Scenario: Nothing merged, or nothing read
+
+- **WHEN** no pull request merged in the window and every read is current
+- **THEN** the line says "none merged"
+- **AND** when a read is missing instead, it says "not read"
+
+#### Scenario: A pull request has no opening time
+
+- **WHEN** a merge was stored before the opening time was read, or GitHub's opening time is unusable
+- **THEN** the merge evidence stands and the pull request is counted as having no opening time
+- **AND** the merge is not read again for it
+
+#### Scenario: Reads of one pull request disagree
+
+- **WHEN** one read says merged and another says open or closed
+- **THEN** the pull request counts once, as merged
+- **AND** when two reads give different merge times, its times are not known
+
+#### Scenario: A ticket leaves the started and ready ones while its pull request is open
+
+- **WHEN** no poll reads the pull request any more
+- **THEN** the project's next pass reads it again, within the budget for status reads, until it is merged or closed
+- **AND** while its last read is past the limit it counts as not read
+- **AND** one whose status was never read is read by such a pass too
+
+#### Scenario: Old history cannot change the window
+
+- **WHEN** a ticket was done before the window and its links or pull requests are old, unread or refused
+- **THEN** the line is not incomplete because of them, and they are not in its count or its oldest read
+
+#### Scenario: The host may not read a repository
+
+- **WHEN** a ticket done inside the window links a pull request whose repository refused every read
+- **THEN** the pull request is counted as "in a repository without access" and the line is not incomplete because of it
+
 ### Requirement: The host keeps each open pull request's last review round
 
 While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
@@ -596,6 +642,68 @@ From the agent lists it already holds, the host SHALL store one row per machine,
 
 - **WHEN** a run names three asked seats and only one of them ran and approved
 - **THEN** the check reads "not approved", with 1 of 3 seats approving
+
+### Requirement: The host keeps whether a ticket holds the requirements of its approach check
+
+The host SHALL read the description of a ticket only while the ticket is open, is of class judgment, has a category before started, and its last approach check is `approved-with-requirements`. Up to ten tickets SHALL go in one request, under the hourly limits and outside the share kept for the polls. No text of a description SHALL be stored, logged or put into an error. The host SHALL keep only the verdict: the run the heading names, the outcome, the missing `<seat> <number>`, whether the list under the heading is empty, the seats without a count, the time of the read and the run of the check it was judged against.
+
+The requirements stand under a heading of any level with the text `Approach requirements, run <run id>`, in list entries that begin with `<seat> <number>`, several separated by commas, seat names compared without case; a bare number after a comma belongs to the seat before it, and emphasis marks around an entry do not count. The run id is one the contract allows, and a colon after it is not part of it. The first such heading that names the last check's run SHALL count, up to the next heading of the same or a higher level; a heading or a list inside a code fence SHALL NOT count. The outcomes SHALL stay apart: `in-ticket`; `not-in-ticket` with what is missing; `older-run` when the headings name only other runs; `not-read` with the reason. A ticket SHALL be `in-ticket` only when every number of every seat with a count is named. For a seat whose count is `not-numbered` or `not-recorded`, one entry that names the seat is enough, and the answer SHALL say which of the two it was. A verdict older than the limit that the outside tickets use, or for another run than the last check, SHALL read as `not-read`, and so SHALL a verdict read before the ticket last changed. A `not-read` answer SHALL carry the failure of the newer read when there is one, and the earlier verdict with its time.
+
+The host SHALL read after a membership read and after the read of review rounds and checks, with no schedule of its own, and SHALL ask again only when the ticket changed since the read, the last check has another run, the last read failed, or the verdict has aged. A ticket that leaves this set SHALL lose its stored verdict, and so SHALL every ticket of a removed connection.
+
+#### Scenario: A requirement was not copied
+
+- **WHEN** the last check gave `codex` three requirements and the list under its heading names `codex 1` and `codex 3`
+- **THEN** the ticket is `not-in-ticket`, with `codex 2` missing
+
+#### Scenario: The ticket holds an earlier check's requirements
+
+- **WHEN** the only requirements heading names a run that is not the last check's
+- **THEN** the ticket is `older-run`
+
+#### Scenario: A description could not be read
+
+- **WHEN** one ticket's description read fails
+- **THEN** the other tickets keep their verdicts, and that ticket is asked again on the next pass
+
+#### Scenario: A ticket is started
+
+- **WHEN** a ticket with a stored verdict moves to a started state
+- **THEN** its description is not read again and the verdict is dropped
+
+### Requirement: Each ticket on the board has one next step or one stop
+
+For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used.
+
+A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
+
+When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds, builds or cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
+
+#### Scenario: Main was merged into a pull request after it shipped
+
+- **WHEN** the last round is SHIP with only a low finding open, and the head is another commit
+- **THEN** the answer is the stop "head not reviewed", with the round's result and its worst finding
+- **AND** it names as not judged whether the new commits only merge main
+
+#### Scenario: A lane works on a pull request with findings
+
+- **WHEN** the last round is HOLD and the ticket's only lane is working
+- **THEN** the answer is nothing to do
+
+#### Scenario: The ticket's lane was on a machine that is asleep now
+
+- **WHEN** a pull request has open findings, no lane is seen, and the ticket's lane was last seen on a machine that is not connected
+- **THEN** the answer is the stop "lane not visible" with that machine's name, never a new lane
+
+#### Scenario: Another machine is asleep
+
+- **WHEN** a ticket is ready and the only machine that is not connected never had a lane of it
+- **THEN** the answer is start build, and it names the silent machines as not judged
+
+#### Scenario: The lanes could not be read
+
+- **WHEN** a ticket is ready and a machine's list of lanes is missing
+- **THEN** the answer is a stop that says the lanes were not read, never a step that starts a build
 
 ### Requirement: Agent delivery uses the store-first channel
 

@@ -44,6 +44,7 @@ function linear(source: Source, options: Options = {}) {
     teamKeys: () => driver.readTeamKeys(new AbortController().signal),
     ticket: (key: string) => driver.readTicket(key, new AbortController().signal),
     tickets: (keys: readonly string[], signal = new AbortController().signal) => driver.readTickets(keys, signal),
+    descriptions: (ids: readonly string[]) => driver.readDescriptions(ids, new AbortController().signal),
     webhook: () => driver.readWebhook("webhook-1", new AbortController().signal),
   };
 }
@@ -905,6 +906,24 @@ void test("plan tickets are asked twenty-five to a request, archived ones answer
   assert.deepEqual(keys.slice(0, 5).map((key) => { const read = reads.get(key); return read?.kind === "answered" ? read.ticket && [read.ticket.key, read.ticket.category] : read?.reason; }),
     [null, null, "malformed-response", ["OPS-4", "started"], ["PER-5", "completed"]]);
   assert.equal([...reads.values()].filter((read) => read.kind === "answered").length, 9);
+});
+
+void test("descriptions are asked ten to a request and nothing else is, and a missing or unreadable one leaves the others", async () => {
+  const ids = Array.from({ length: 11 }, (_, index) => `issue-${index}`);
+  const rows: Record<string, object> = Object.fromEntries(ids.map((id) => [id, { description: `text of ${id}` }]));
+  Object.assign(rows, { "issue-1": { description: null }, "issue-2": { description: 7 } });
+  delete rows["issue-3"];
+  const { descriptions, calls } = linear({ issues: [], respond: (call) => {
+    const asked = Object.entries(call.variables).map(([variable, id]) => [variable.replace("id", "issue"), rows[String(id)]] as const);
+    const gone = asked.find(([, row]) => row === undefined);
+    return gone === undefined ? { data: Object.fromEntries(asked) } : { errors: [notFound(gone[0])], data: null };
+  } });
+  const { reads } = await descriptions(ids);
+  assert.deepEqual([calls[0]!.name, Object.keys(calls[0]!.variables).length, /fragment Fields on Issue \{ description \}/u.test(calls[0]!.query)], ["IssueDescriptions", 10, true]);
+  assert.deepEqual(["issue-0", "issue-1", "issue-2", "issue-3", "issue-10"].map((id) => reads.get(id)), [
+    { kind: "answered", found: true, description: "text of issue-0" }, { kind: "answered", found: true, description: null }, { kind: "failed", reason: "malformed-response" },
+    { kind: "answered", found: false, description: null }, { kind: "answered", found: true, description: "text of issue-10" },
+  ]);
 });
 
 void test("a plan ticket read leaves the follow-up reserve alone and sends nothing once aborted", async () => {
