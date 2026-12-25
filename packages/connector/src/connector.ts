@@ -1,3 +1,4 @@
+import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
@@ -1964,12 +1965,19 @@ export class FleetConnector {
     };
   }
 
+  /** Said only where a pasted code cannot be read on the way, so the host holds the step back otherwise. */
+  private googleSignInHello(control: boolean): Readonly<{ googleSignIn?: true }> {
+    return control && this.options.providerAccounts?.gemini !== undefined && isSecretSafeLink(this.options.uplinkUrl) && !transportDebugEnabled()
+      ? { googleSignIn: true } : {};
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
       ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
+      ...this.googleSignInHello(control),
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: this.options.daemon.forkCommit,
       daemonProtocolVersion: this.options.daemon.protocolVersion,

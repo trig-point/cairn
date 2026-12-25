@@ -295,18 +295,19 @@ void test("the host sends neither balancer a key of another provider", async () 
     { status: "unavailable", reason: "not-anthropic-key" });
 });
 
-void test("with debug output on, the host sends no Google sign-in and still lists and removes", async () => {
-  const sent: unknown[] = [];
-  const dispatch = createProviderAccountsDispatch({
-    relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never, usage: undefined, debugEnabled: () => true, onAccountsAdded: () => undefined,
-    authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "refused" }; } }) as never,
-    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
-  });
-  for (const request of [{ balancer: "gemini", op: "add" }, { balancer: "gemini", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up-pasted-address" }] as const) {
-    assert.deepEqual(await dispatch(request, () => true), { status: "unavailable", reason: "unsafe-link" });
+void test("the host sends a Google sign-in only to a connector that can take it, with debug off, and still lists and removes", async () => {
+  const steps = [{ balancer: "gemini", op: "add" }, { balancer: "gemini", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up-pasted-address" }] as const;
+  for (const [debug, takes] of [[true, true], [false, false]] as const) {
+    let sent = 0;
+    const dispatch = createProviderAccountsDispatch({
+      relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never, usage: undefined, debugEnabled: () => debug, onAccountsAdded: () => undefined,
+      authority: () => ({ dispatch: () => { sent += 1; return { kind: "refused" }; } }) as never,
+      uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never, takesGoogleSignIn: () => takes }),
+    });
+    for (const request of steps) assert.deepEqual(await dispatch(request, () => true), { status: "unavailable", reason: "unsafe-link" });
+    assert.equal(sent, 0);
+    await dispatch({ balancer: "gemini", op: "list" }, () => true);
+    await dispatch({ balancer: "gemini", op: "remove", handle: "h".repeat(43) }, () => true);
+    assert.equal(sent, 2);
   }
-  assert.deepEqual(sent, []);
-  await dispatch({ balancer: "gemini", op: "list" }, () => true);
-  await dispatch({ balancer: "gemini", op: "remove", handle: "h".repeat(43) }, () => true);
-  assert.equal(sent.length, 2);
 });

@@ -14,7 +14,11 @@ function object(value: unknown, message: string): Record<string, unknown> {
 
 function parsed(body: string, message: string): unknown {
   try { return JSON.parse(body) as unknown; }
-  catch (cause) { throw Object.assign(new CliproxyReadError(message, "malformed-response"), { cause }); }
+  catch (error) {
+    // The parser's own words can quote the body, which holds raw keys.
+    if (error instanceof SyntaxError) throw new CliproxyReadError(message, "malformed-response");
+    throw error;
+  }
 }
 
 function stateOf(entry: Record<string, unknown>): GoogleAccountState {

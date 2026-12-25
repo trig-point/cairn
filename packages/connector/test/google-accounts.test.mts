@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ProviderAccountsResult } from "@cairn/contract";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import type { CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import { CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { createGoogleAccounts, refusingSignIn } from "../src/uplink/google-accounts.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
@@ -21,7 +21,7 @@ const signal = () => AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS);
 function balancer(held: Entry[] = [geminiKey]) {
   const world = {
     files: held, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
-    cancel: 200, now: 0, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
+    cancel: 200, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
   };
   let links = 0;
   const answer = (request: Parameters<CliproxyManagement>[0]) => {
@@ -36,6 +36,7 @@ function balancer(held: Entry[] = [geminiKey]) {
     if (path === "/credentials") { world.files = world.files.filter((file) => file.name !== new URLSearchParams(request.path.split("?")[1]).get("name")); return ok({ status: "ok" }); }
     if (path === "/oauth/auth-url") {
       links += 1;
+      world.asked = new URLSearchParams(request.path.split("?")[1]).get("name");
       world.state = `made-up-state-${links}`;
       const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
       url.search = new URLSearchParams({ redirect_uri: "http://localhost:51121/oauth-callback", scope: "https://www.googleapis.com/auth/cloud-platform", state: world.state }).toString();
@@ -108,7 +109,7 @@ void test("a pasted address that is not this sign-in's callback is refused and n
 
 void test("what the balancer answers to a paste decides what the page is told, and a code is never sent twice", async () => {
   for (const [callback, waited, told] of [
-    [404, 0, "sign-in-expired"], [409, 0, "unconfirmed"], [409, 300_000, "sign-in-expired"], [400, 0, "paste-refused"], [500, 0, "unconfirmed"],
+    [404, 0, "sign-in-expired"], [409, 0, "unconfirmed"], [409, 300_000, "sign-in-expired"], [400, 0, "unconfirmed"], [500, 0, "unconfirmed"],
     ["lost", 0, "unconfirmed"],
   ] as const) {
     const rig = balancer();
@@ -140,6 +141,31 @@ void test("a sign-in is done only when the balancer ends it well and the account
   const unchanged = balancer([google()]);
   const { attemptId } = await unchanged.start();
   assert.equal(reasonOf(await unchanged.paste(attemptId)), "unconfirmed", "ok with the list as it was is no proof");
+});
+
+void test("signing in again names the account, another one is refused, and two changes name none", async () => {
+  const rig = balancer([google()]);
+  const [row] = await rig.rows();
+  const again = async (end: Entry, saves: Entry) => {
+    const link = await rig.port.signIn({ balancer: "gemini", op: "sign-in", handle: row!.handle }, signal());
+    assert.ok(link.status === "link");
+    Object.assign(rig.world, { statuses: [end], saves });
+    return reasonOf(await rig.paste(link.attemptId));
+  };
+  assert.equal(await again({ status: "error", error: "Authenticated account does not match target credential" }, google()), "wrong-account");
+  assert.equal(rig.world.asked, FILE);
+  assert.equal(await again({ status: "ok" }, google({ updated_at: "2" })), "done");
+  const added = await rig.start();
+  Object.assign(rig.world, { saves: google({ name: "made-up-second.json" }) });
+  rig.world.files = [google({ updated_at: "3" })];
+  assert.equal(reasonOf(await rig.paste(added.attemptId)), "unconfirmed");
+});
+
+void test("a stopped balancer reads as failed with its reason in the log", async () => {
+  const logged: string[] = [];
+  const port = createGoogleAccounts({ open: () => Promise.reject(new CliproxyReadError("stopped", "container-stopped")), onDiagnostic: (message) => logged.push(message) });
+  assert.equal(reasonOf(await port.list(signal())), "read-failed");
+  assert.ok(logged.some((line) => line.includes("(container-stopped)")));
 });
 
 void test("no sign-in starts or takes its paste while a Gemini key is in the pool", async () => {

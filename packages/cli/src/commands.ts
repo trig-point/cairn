@@ -173,7 +173,7 @@ async function changeInstalledGeminiKey(command: GeminiKeyCommand, record: Param
   if (!keys.includes(command.fingerprint)) throw geminiKeyNotFound();
   const { changeGeminiKey } = await import("./cliproxy-install.ts");
   if (command.action === "replace") {
-    if (await refusedForAccount(pool, context)) return 1;
+    if (await refusedForAccount(pool, context, progress)) return 1;
     const fingerprint = await withHiddenGeminiKey(context, key => installWait({ progress }, "replacing Gemini API key", admissionClock,
       () => changeGeminiKey(pool, { action: "rotate", fingerprint: command.fingerprint, key })))
       .catch((error: unknown) => {
@@ -198,8 +198,8 @@ async function changeInstalledGeminiKey(command: GeminiKeyCommand, record: Param
 
 /** Said before the key is asked for: the pool refuses the write either way. */
 async function refusedForAccount(pool: NonNullable<Awaited<ReturnType<typeof openGeminiPool>>>,
-  context: Parameters<typeof runModelGatewayLoginCommand>[1]): Promise<boolean> {
-  if (!await pool.holdsAccount(context.signal)) return false;
+  context: Parameters<typeof runModelGatewayLoginCommand>[1], progress: ReturnType<typeof bindInstallProgress>): Promise<boolean> {
+  if (!await installWait({ progress }, "reading Google accounts", admissionClock, () => pool.holdsAccount(context.signal))) return false;
   context.print(PROVIDER_KEYS_REASON_TEXT["google-account"]);
   return true;
 }
@@ -226,7 +226,7 @@ async function withHiddenGeminiKey(context: Parameters<typeof runModelGatewayLog
 async function loginGemini(record: Awaited<ReturnType<typeof readInstallRecord>>["modelGateway"],
   context: Parameters<typeof runModelGatewayLoginCommand>[1], progress: ReturnType<typeof bindInstallProgress>): Promise<number> {
   const pool = await openGeminiPool(record, context, progress);
-  if (pool === undefined || await refusedForAccount(pool, context)) return 1;
+  if (pool === undefined || await refusedForAccount(pool, context, progress)) return 1;
   const { addGeminiLoginKey } = await import("./cliproxy-install.ts");
   const fingerprint = await withHiddenGeminiKey(context,
     key => installWait({ progress }, "saving Gemini API key", admissionClock, () => addGeminiLoginKey(pool, key)));

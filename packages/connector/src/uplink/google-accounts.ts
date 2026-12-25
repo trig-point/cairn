@@ -30,6 +30,7 @@ const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
 const balancerCode = async () => ({
   ...await import("@cairn/host-service/cliproxy-google"),
   ...await import("@cairn/host-service/cliproxy-gemini-pool"),
+  ...await import("@cairn/host-service/cliproxy-management"),
 });
 
 /** The state and the answer in a pasted address, or undefined unless it is this attempt's own callback. */
@@ -122,6 +123,8 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
     if (handle !== undefined && target === undefined) return unavailable("unknown-account");
     if (attempt !== undefined) await cancel(current, attempt.state);
     attempt = undefined;
+    // Taken before the call: the balancer's own wait begins no later than its reply.
+    const began = clock();
     const query = new URLSearchParams({ provider: "antigravity", ...(target === undefined ? {} : { name: target.name }) });
     const reply = await current.manage({ method: "GET", path: `/oauth/auth-url?${query.toString()}` });
     const { url, state } = json(reply.body);
@@ -130,7 +133,7 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
       return unavailable("sign-in-failed");
     }
     const id = randomBytes(16).toString("base64url");
-    attempt = { id, state, began: clock(), target: target?.name, before: new Map(held.map((account) => [account.name, account.stamp])) };
+    attempt = { id, state, began, target: target?.name, before: new Map(held.map((account) => [account.name, account.stamp])) };
     return { status: "link", attemptId: id, url: link.data, wrongAccount: false };
   }
 
@@ -139,6 +142,7 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
     while (current.left() > READ_RESERVE_MILLISECONDS) {
       const reply = await current.manage({ method: "GET", path: `/oauth/status?${new URLSearchParams({ state }).toString()}` });
       const { status, error } = json(reply.body);
+      if (reply.status !== 200) return unconfirmed;
       if (status === "ok") return "ok";
       if (status === "error") return error === "unknown or expired state" ? unconfirmed : unavailable(endedReason(error));
       await pause(500);
@@ -150,7 +154,8 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
   async function judged(current: Step, held: Attempt): Promise<ProviderAccountsResult> {
     const changed = (await accounts(current)).filter((account) => account.state === "active" && held.before.get(account.name) !== account.stamp
       && (held.target === undefined || account.name === held.target));
-    return changed.length > 0 ? { status: "done", handle: handleOf(changed[0]!.name) } : unconfirmed;
+    // Two changes at once can't say which one this sign-in made.
+    return changed.length === 1 ? { status: "done", handle: handleOf(changed[0]!.name) } : unconfirmed;
   }
 
   /** The paste has left this machine, so every unclear end from here is "Not confirmed". */
@@ -159,7 +164,6 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
       const reply = await current.manage({ method: "POST", path: "/oauth/callback", body: { provider: "antigravity", state: held.state, ...answer } });
       // The balancer knows no such link, or stopped waiting for it: nothing was stored.
       if (reply.status === 404 || (reply.status === 409 && clock() - held.began >= LINK_MILLISECONDS)) return unavailable("sign-in-expired");
-      if (reply.status === 400) return unavailable("paste-refused");
       if (reply.status !== 200) return unconfirmed;
       const end = await ended(current, held.state);
       return end === "ok" ? await judged(current, held) : end;
@@ -192,9 +196,14 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
     try {
       const reply = await current.manage({ method: "DELETE", path: `/credentials?${new URLSearchParams({ name: target.name }).toString()}` });
       if (reply.status === 400 || reply.status === 403) return unavailable("write-refused");
+    } catch (error) {
+      // The list says whether it went.
+      onDiagnostic(`provider accounts: gemini removal had no clear answer (${error instanceof Error ? error.name : "unknown"})`);
+    }
+    try {
       return (await accounts(current)).some((account) => account.name === target.name) ? unconfirmed : { status: "done" };
     } catch (error) {
-      onDiagnostic(`provider accounts: gemini removal had no clear answer (${error instanceof Error ? error.name : "unknown"})`);
+      onDiagnostic(`provider accounts: gemini removal could not read the list (${error instanceof Error ? error.name : "unknown"})`);
       return unconfirmed;
     }
   }
@@ -208,7 +217,8 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
       outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason : result.status;
       return result;
     } catch (error) {
-      onDiagnostic(`provider accounts: gemini ${label} failed (${error instanceof Error ? error.name : "unknown"})`);
+      const { cliproxyReadFailure } = await balancerCode();
+      onDiagnostic(`provider accounts: gemini ${label} failed (${cliproxyReadFailure(error)})`);
       outcome = "read-failed";
       return unavailable("read-failed");
     } finally {
