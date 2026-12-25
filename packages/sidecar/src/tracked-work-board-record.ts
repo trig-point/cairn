@@ -31,7 +31,7 @@ export type BoardSubject = Readonly<{ kind: "ticket" | "project"; ref: ExternalR
 export type BoardFinding = Readonly<{ subject: BoardSubject; ticketKey: string | null; projects: readonly ExternalRef[]; answer: StoredAnswer; firstSeenMs: number }>;
 /**
  * One pass, written whole or not at all. `answers` holds only answers that count by now; one that is already the
- * subject's open entry adds nothing. A subject in neither list keeps its entry, and `cleared` names causes.
+ * subject's open entry adds no second one, only projects that the entry does not name yet. A subject in neither list keeps its entry, and `cleared` names causes.
  */
 export type BoardPass = Readonly<{
   atMs: number;
@@ -150,8 +150,6 @@ const OPEN_OF_SUBJECT = "kind = ? AND connection_id = ? AND external_id = ? AND 
 
 /** Runs inside the caller's write transaction, with a pass from `checkedPass`. A throw must roll the whole pass back. */
 export function writePass(database: Database, { atMs, recorded, rulesVersion, setting, answers, ended, cleared }: BoardPass): void {
-  database.prepare("DELETE FROM board_entries WHERE ended_ms < ?").run(atMs - BOARD_RECORD_KEEP_MS);
-  database.prepare("DELETE FROM board_recorded WHERE until_ms < ?").run(atMs - BOARD_RECORD_KEEP_MS);
   // An open entry is never cleared, so ending a damaged one must not turn it into a cleared one.
   const end = database.prepare(`UPDATE board_entries SET ended_ms = ?, cleared_ms = NULL WHERE ${OPEN_OF_SUBJECT}`);
   for (const subject of ended) end.run(atMs, ...subjectValues(subject));
@@ -171,6 +169,14 @@ export function writePass(database: Database, { atMs, recorded, rulesVersion, se
     database.prepare("UPDATE board_entries SET cleared_ms = ? WHERE cause = ? AND cleared_ms IS NULL").run(atMs, cause);
   }
   if (recorded !== null) recordTime(database, recorded, atMs);
+  deleteOld(database, atMs - BOARD_RECORD_KEEP_MS);
+}
+
+/** Last in the pass, so a stop returning in the same pass keeps the entries with its cause: without them a cleared one would read as new. */
+function deleteOld(database: Database, beforeMs: number): void {
+  database.prepare(`DELETE FROM board_entries WHERE ended_ms < ?
+    AND NOT EXISTS (SELECT 1 FROM board_entries AS still WHERE still.cause = board_entries.cause AND still.ended_ms IS NULL)`).run(beforeMs);
+  database.prepare("DELETE FROM board_recorded WHERE until_ms < ?").run(beforeMs);
 }
 
 function insertEntry(database: Database, { subject, ticketKey, projects, answer, firstSeenMs }: BoardFinding, rulesVersion: number, setting: number): void {

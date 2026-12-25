@@ -1085,6 +1085,14 @@ void test("the board record gets one entry each time a ticket's answer changes, 
   savePass(store, 6, { answers: [finding("CAI-1", stopOf("CAI-1"), 6)] });
   savePass(store, 7, { answers: [finding("CAI-1", stopOf("CAI-1", "draft", "another-head"), 7)] });
   assert.deepEqual(store.boardRecord().open.map(({ entryId, answer }) => [entryId, answer]), [[3, stopOf("CAI-1")]], "other facts, the same stop");
+  const differing: readonly BoardAnswer[] = [
+    stopOf("CAI-1", "same-stop-again"), { ...stopOf("CAI-1", "same-stop-again"), cause: "another cause" }, buildStep("CAI-1", "run-2"),
+    { kind: "step", step: "copy-requirements", target: { ticket: "CAI-1", run: "run-2" }, notJudged: [], oldestReadMs: null },
+  ];
+  differing.forEach((answer, index) => {
+    savePass(store, 8 + index, { answers: [finding("CAI-1", answer, 8 + index)] });
+    assert.deepEqual(store.boardRecord().open.map((open) => [open.entryId, open.answer]), [[4 + index, answer]], "one part differs from the answer before");
+  });
   store.close();
 });
 
@@ -1240,6 +1248,16 @@ void test("ended board entries and old intervals go after 90 days, also in a pas
   assert.deepEqual(left(), [["CAI-2", "CAI-1"], 0]);
   savePass(store, 4, { recorded: null, answers: [finding("CAI-1", stopOf("CAI-1"), 4)] });
   assert.deepEqual(store.boardRecord().open.map(({ ticketKey, firstEntryId }) => [ticketKey, firstEntryId]), [["CAI-2", null], ["CAI-1", 1]], "the first entry is still named");
+  const { cause } = stopOf("CAI-3");
+  savePass(store, 5, { answers: [finding("CAI-3", stopOf("CAI-3"), 5)] });
+  savePass(store, 6, { ended: [ticketSubject("issue-CAI-3")], cleared: [cause] });
+  const clearedAfter = (lateMs: number, change: Partial<BoardPass>) => {
+    assert.equal(store.saveBoardPass({ ...boardPass(6, { recorded: null, ...change }), atMs: minuteMs(6) + BOARD_RECORD_KEEP_MS + lateMs }).kind, "saved");
+    return [...store.boardRecord().clearedCauses];
+  };
+  assert.deepEqual(clearedAfter(1, { answers: [finding("CAI-3", stopOf("CAI-3", "same-stop-again"), 6)] }), [cause], "the pass that brings the stop back");
+  assert.deepEqual(clearedAfter(2, {}), [cause], "while the stop is open");
+  assert.deepEqual(clearedAfter(3, { ended: [ticketSubject("issue-CAI-3")] }), [], "once it ended");
   store.close();
 });
 
