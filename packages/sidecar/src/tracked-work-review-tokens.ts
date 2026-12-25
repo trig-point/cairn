@@ -34,10 +34,12 @@ function gapOf({ rounds, counted, newInput }: ReviewTokenCounts): ReviewTokenGap
 function rowsOf(read: TokenRead, merged: readonly MergedPull[]): ReviewTokenRow[] {
   const answers = new Map(confirmedTokens(read)?.snapshot.pullRequests.map((counts) => [pullKey(counts), counts]));
   return merged.map(({ repository, number, mergedAt }) => {
-    const { recorded: _recorded, ...counts } = answers.get(pullKey({ repository, number })) ?? {};
-    return !("rounds" in counts)
-      ? { repository, number, mergedAt, rounds: null, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, gap: "not-read" }
-      : { ...counts as ReviewTokenCounts, repository, mergedAt, gap: gapOf(counts as ReviewTokenCounts) };
+    const answer = answers.get(pullKey({ repository, number }));
+    if (answer === undefined) return { repository, number, mergedAt, rounds: null, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, gap: "not-read" };
+    // The rounds behind the merge count are no part of a row.
+    const counts: ReviewTokenCounts & { recorded?: unknown } = { ...answer };
+    delete counts.recorded;
+    return { ...counts, repository, mergedAt, gap: gapOf(counts) };
   });
 }
 
