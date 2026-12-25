@@ -81,8 +81,8 @@ function NextStep({ detail, fleetAgents, onOpenTask, lanesSetUp }: ViewInput): R
       {view.kind === "step" && (
         <>
           <KeelCellView keel={view.keel} onOpenTask={onOpenTask} />
-          {view.member === null ? <code>{view.identifier}</code> : <TicketLink identifier={view.identifier} url={view.member.url} />}
-          {view.member !== null && <TitleButton request={view.request} title={view.member.title} onOpenTask={onOpenTask} />}
+          {view.url === null ? <code>{view.identifier}</code> : <TicketLink identifier={view.identifier} url={view.url} />}
+          {view.title !== null && <TitleButton request={view.request} title={view.title} onOpenTask={onOpenTask} />}
           {view.why !== undefined && <span className="tracked-issues__muted">{view.why}</span>}
           {view.lane === null ? lanesSetUp && <span className="tracked-issues__muted">No lane</span> : <LaneName view={view.lane} />}
         </>

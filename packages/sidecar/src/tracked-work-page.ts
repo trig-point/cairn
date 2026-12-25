@@ -499,10 +499,16 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
   const reads = keel === undefined ? undefined : currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" },
     now: input.evaluatedAt, staleAfterMs: input.policyFor(item.projectRef.connectionId).staleAfterMs });
   const own = new Map((selection.present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
+  const { connectionId } = item.projectRef;
+  const outside: OutsideEntries = input.outsideTickets?.(connectionId) ?? new Map();
+  const outsideMember = (key: string) => {
+    const ticket = outside.get(key)?.answer?.ticket;
+    return ticket ? { issueRef: { connectionId, externalId: ticket.issueId }, identifier: ticket.key } : undefined;
+  };
   return planNextStep({
     current: reads?.kind === "current", keel: selection.keel, next: keelSnapshot(item, evidence)?.next ?? [], answer, readyTickets,
-    memberOf: (key) => own.get(key.toUpperCase()) ?? selection.resolvedTickets.get(key.toUpperCase())?.member,
-    held: attention.assignments.map(({ issueRef }) => issueRef),
+    memberOf: (key) => own.get(key.toUpperCase()) ?? selection.resolvedTickets.get(key.toUpperCase())?.member ?? outsideMember(key.toUpperCase()),
+    held: new Set(input.claims.filter((claim) => claim.live && claim.connectionId === connectionId).map((claim) => claim.ticketKey.toUpperCase())),
   });
 }
 

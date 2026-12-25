@@ -961,7 +961,7 @@ const answer = (waits: readonly string[], cannotTell: readonly string[] = [], ju
   waits: waits.map((id) => ({ issueRef: ref(id), planKey: id, since: iso(0) })),
   cannotTell: cannotTell.map((id) => ({ issueRef: ref(id), planKey: id, reason: "lanes-not-read" })), switchedOff: [], judged,
 });
-type NextSetup = Readonly<{ ready?: Waits; next?: readonly string[]; plan?: ReturnType<typeof planOf>; tracked?: TrackedItem; policyFor?: () => ConnectionPolicy; claims?: readonly AssignmentClaim[] }>;
+type NextSetup = Readonly<{ outsideTickets?: () => OutsideEntries; items?: Parameters<typeof page>[0]; ready?: Waits; next?: readonly string[]; plan?: ReturnType<typeof planOf>; tracked?: TrackedItem; policyFor?: () => ConnectionPolicy; claims?: readonly AssignmentClaim[] }>;
 const nextOf = (members: readonly Member[], { ready, next, plan = planOf(["1.1", "CAI-1"]), tracked = keeled, ...input }: NextSetup = {}) => {
   const keel = next === undefined ? plan : plan.map((read) => {
     const snapshot = { ...read.confirmed!.snapshot!, next: [...next] };
@@ -986,6 +986,9 @@ void test("a ticket that waits for an earlier task is never next, and ready tick
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-3"]) }), "CAI-3 0", "a ticket somebody is on is not in the waits");
   assert.equal(nextOf(members, { plan, next: ["1.1"] }), "CAI-3 listed");
   assert.equal(nextOf(members, { plan, next: ["1.3"] }), "CAI-1 1", "listing a ticket that waits does not make it ready");
+  const outside: OutsideEntries = answeredAt(0, "unstarted");
+  const across = planOf(["1.1", "PER-1"], ["1.2", "CAI-1"]);
+  assert.equal(nextOf(members, { plan: across, outsideTickets: () => outside }), "PER-1 0", "a ready ticket that no tracked project holds");
 });
 
 void test("a next step that could not be checked names no ticket", () => {
@@ -998,6 +1001,8 @@ void test("a next step that could not be checked names no ticket", () => {
   assert.deepEqual(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-1"]) }), notRead, "one it cannot judge is ahead");
   assert.deepEqual(nextOf(members, { plan, ready: answer([], ["CAI-3"]) }), notRead, "not everything is read");
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-3"]) }), "CAI-2 0", "one behind changes nothing");
+  assert.deepEqual(nextOf(members, { plan: planOf(["1.1", "PER-9"], ["1.2", "CAI-1"]) }), notRead, "without lanes, an unread ticket ahead");
+  assert.equal(nextOf(members, { plan: planOf(["1.1", "CAI-1"], ["1.2", "PER-9"]) }), "CAI-1 0", "without lanes, an unread ticket behind");
 });
 
 void test("with nothing ready the next step names what the first open task waits for", () => {
@@ -1009,6 +1014,12 @@ void test("with nothing ready the next step names what the first open task waits
   const event = planOf(["6.50", "CAI-1"], ["6.51", "CAI-2", [], { waitsFor: "three green nights" }]);
   assert.deepEqual(nextOf(members, { plan: event, ready: answer([]) }), { state: "nothing-ready", task: "6.51", after: [], event: "three green nights" });
   assert.equal(nextOf(members, { plan: chain, ready: answer([]), claims: [claim("CAI-2", "working")] }), null, "every open task is being worked on");
+  const elsewhere = planOf(["6.50", "CAI-1"], ["6.51", "CAI-70", ["6.50"]]);
+  const holding = { items: [{ item: keeled, evidence: { ...evidence(members), keel: elsewhere } }, projectHolding("owner", [member("CAI-70", "todo")], "later")] };
+  assert.equal(nextOf(members, { plan: elsewhere, ready: answer([]), claims: [claim("CAI-70", "working")], ...holding }), null, "a lane holds another project's ticket");
+  const two = planOf(["6.48", "CAI-1"], ["6.49", "CAI-4", ["6.48"]], ["6.50", "CAI-3"], ["6.51", "CAI-2", ["6.49", "6.50"]]);
+  assert.deepEqual(nextOf([...members, member("CAI-4", "done")], { plan: two, ready: answer([]), claims: [claim("CAI-3", "working")] }),
+    { state: "nothing-ready", task: "6.51", after: ["6.50", "6.48"] }, "every open task directly in the way");
   assert.equal(nextOf([member("CAI-1", "done")], { ready: answer([]) }), null, "no open task");
 });
 
