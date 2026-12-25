@@ -131,6 +131,8 @@ async function adoptedMember(testContext: TestContext, gatewayMode: "client" | "
   gateway.mode = gatewayMode;
   gateway.clientKeyPath = clientKey;
   if (gateway.claude !== undefined) gateway.claude.caCertPath = configuredCa;
+  // As an install of this adopted member writes it: the external Herdr's own program.
+  config.connector!.restartResume!.executable = externalJob?.program ?? fixture.installContext.member!.nodeProgram!;
   const configText = effectiveMemberConfigText(config, fixture.paths.configPath);
   record.memberApplication!.configDigest = digest(configText);
   const release = connectorReleaseDigest(fixture.installContext, []);
