@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -2507,8 +2507,11 @@ void test("a gateway `agy acp` runs from a settings folder of Cairn's own, and t
   const route = { accepted: true, flags: ["--no-server"], managedRoute: { label: "Gemini gateway", revision: "fixture" },
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) } as const;
   const started: (readonly string[])[] = [];
+  let isPrivate = true;
+  const windowsPrivacy = { makePrivateDirectory: () => Promise.resolve(isPrivate) };
+  const said: string[] = [];
   const open = async (gateway: typeof route | undefined, help = "  --cli_dir_name  Subdirectory") => {
-    const client = await createGeminiAcpClient(home, () => {}, environment, gateway, { platform: "linux",
+    const client = await createGeminiAcpClient(home, message => { said.push(message); }, environment, gateway, { platform: "linux", windowsPrivacy,
       readHelp: () => Promise.resolve(help), startChild: args => { started.push(args); throw new Error("no child"); } });
     await assert.rejects(client.call({ method: "initialize", params: {}, signal: context.signal,
       remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }));
@@ -2525,11 +2528,37 @@ void test("a gateway `agy acp` runs from a settings folder of Cairn's own, and t
   assert.deepEqual((await readdir(join(folder, "log"))).sort().map(name => name.slice(11, 19)),
     ["20260103", "20260104", "20260105", "20260106", "20260107"]);
   await assert.rejects(open(route, "Usage of acp"), { message: "Update Cairn to use this agy version." });
+  // Only Windows asks for the access list, and a folder it can't make private is not written.
+  if (process.platform === "win32") {
+    isPrivate = false;
+    await writeFile(settings, "{}");
+    await assert.rejects(open(route), { message: "Cairn could not write agy's gateway settings." });
+    assert.equal(await readFile(settings, "utf8"), "{}");
+    isPrivate = true;
+  }
   // A folder where the file belongs cannot be written over.
   await rm(settings);
   await mkdir(join(settings, "held"), { recursive: true });
   await assert.rejects(open(route), { message: "Cairn could not write agy's gateway settings." });
   assert.deepEqual(started, []);
+  // The refusal names no folder, so the log does.
+  assert.ok(said.some(message => message.includes(folder)), said.join("\n"));
+});
+
+void test("a gateway `agy acp` on Windows runs only the installed agy, found by the resolver", {
+  skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-windows-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const installed = join(root, "AppData", "Local", "agy", "bin", "agy.exe");
+  await mkdir(dirname(installed), { recursive: true });
+  await copyFile(process.execPath, installed);
+  const route = { accepted: true, flags: [], managedRoute: { label: "Gemini gateway", revision: "fixture" },
+    childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) } as const;
+  const create = (found: string) => createGeminiAcpClient(root, () => {}, { HOME: root, USERPROFILE: root }, route,
+    { resolveAgy: () => Promise.resolve(found), windowsPrivacy: { makePrivateDirectory: () => Promise.resolve(true) }, readHelp: () => Promise.resolve("--cli_dir_name") });
+  await assert.doesNotReject(create(installed));
+  await assert.rejects(create(process.execPath), { message: "Gemini gateway ACP unavailable" });
 });
 
 void test("agy's help counts only when the call ended cleanly", { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }, async context => {

@@ -382,10 +382,10 @@ void test("the reported Gemini route is what a new start does under the saved mo
   await writeRecord(fleetModeRecordPath(directory), gatewayFleet("gateway-a"));
   const table = { claude: { route: "none" }, gemini: { route: "configured", label: "gemini key" } } as const;
   const gateway = { route: "configured", label: "Gemini gateway" } as const;
-  const reported = (mode: "cli" | "api" | "unreadable" | undefined, member: Route | undefined, platform: NodeJS.Platform = "linux") => {
+  const reported = (mode: "cli" | "api" | "unreadable" | undefined, member: Route | undefined) => {
     const follower = follow(directory, member, { now: () => CA_A_EXPIRED - 2_000 });
     follower.acknowledged({ ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] }, mode);
-    return follower.launchRoutes(table, () => gateway, platform);
+    return follower.launchRoutes(table, () => gateway);
   };
   // The wire takes a code; a sentence there drops the whole entry.
   const unusable = (reason: string) => {
@@ -399,7 +399,7 @@ void test("the reported Gemini route is what a new start does under the saved mo
   assert.deepEqual(reported("cli", route), { ...table, gemini: { route: "none" } });
   assert.deepEqual(reported("api", route), { ...table, gemini: gateway });
   assert.deepEqual(reported("api", undefined), unusable("route-missing"));
-  assert.deepEqual(reported("api", route, "win32"), unusable("gemini-marked-platform-unsupported"));
+  // Windows reads the route like any other system; the route itself refuses the systems it can't serve.
   assert.deepEqual(reported("unreadable", route), unusable("mode-unreadable"));
 }));
 

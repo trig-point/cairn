@@ -71,11 +71,11 @@ export class FleetGatewayFollower {
   }
 
   /** The Gemini entry says what a new start does now; with no saved mode the route table's entry stands. */
-  public launchRoutes(routes: LaunchRoutes, gatewayReading: () => LaunchRoute | undefined, platform: NodeJS.Platform): LaunchRoutes {
+  public launchRoutes(routes: LaunchRoutes, gatewayReading: () => LaunchRoute | undefined): LaunchRoutes {
     if (this.#geminiMode === undefined) return routes;
     if (this.#geminiMode === "cli") return { ...routes, gemini: { route: "none" } };
     const refusal = this.#geminiMode === "unreadable" ? "mode-unreadable"
-      : this.#geminiRefusalReason() ?? (platform === "win32" ? "gemini-marked-platform-unsupported" as const : undefined);
+      : this.#geminiRefusalReason();
     const gemini = refusal === undefined ? gatewayReading() : undefined;
     // The wire takes the table's key; who shows it looks the sentence up.
     return { ...routes, gemini: gemini ?? { route: "unusable", reason: refusal ?? "route-missing" } };

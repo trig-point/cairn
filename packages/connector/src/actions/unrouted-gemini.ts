@@ -4,9 +4,10 @@ import { Deadline, type DaemonRequestOptions, type MonotonicClock } from "@cairn
 import type { ProcessIdentity } from "../agent-identities.ts";
 import type { ProcessReadBounds } from "../agent-process-reader.ts";
 import { readGeminiChildEnvironment } from "../gemini-launch-env.ts";
-import { isMarkedGeminiAgent } from "../gemini-agent-proof.ts";
+import { isMarkedGeminiAgent, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { agentProcessId, harnessArgv, programName } from "../launch-readback.ts";
+import { windowsShellState } from "../process-capture.ts";
 import type { ProcessTableRead } from "../process-table.ts";
 import { markedProcess } from "../managed-pane-launch.ts";
 import type { GeminiGatewayLane, StartAttempts } from "./start-attempts.ts";
@@ -14,14 +15,19 @@ import type { GeminiGatewayLane, StartAttempts } from "./start-attempts.ts";
 const UNROUTED = "unrouted-agy";
 const UNREAD = "agy-could-not-check";
 const GRACE_MS = 2_000;
+/** A Windows proof is two access list reads in PowerShell, about a second warm and two cold. */
+const WINDOWS_PROOF_MS = 5_000;
 type Refusal = typeof UNROUTED | typeof UNREAD;
-type Verdict = { status: "clear" | "verified" | Refusal; process?: ProcessIdentity; laneId?: string; terminalId?: string };
+/** `pid` names the process a proven verdict was about, so a slow read of the same one keeps it. */
+type Verdict = { status: "clear" | "verified" | Refusal; process?: ProcessIdentity; laneId?: string; terminalId?: string; pid?: number };
 type Options = {
   attempts: StartAttempts;
   read: (method: string, params: { pane_id: string }, expected: string, options: DaemonRequestOptions) =>
     Promise<Readonly<Record<string, unknown>>>;
   coverage: () => { served: boolean | undefined; baseUrl: string | undefined };
   daemonIdentity: () => string | undefined;
+  /** Windows only: reads which Herdr is running, and checks the starter's record. */
+  windows?: Readonly<{ privacy: StarterRecordPrivacy; prepare: (paneId: string, generation: number, deadline: Deadline) => Promise<void> }>;
   listedAgent: (paneId: string) => Pick<RawAgentSnapshot, "agent" | "agent_session"> | undefined;
   generation: () => number | undefined;
   readBirth: (pid: number, bounds: ProcessReadBounds) => Promise<ProcessIdentity | undefined>;
@@ -58,7 +64,7 @@ export class UnroutedGemini {
       const lane = this.lane(target, geminiSessionOf(agent.agent_session));
       if (this.observing.get(paneId) !== generation) {
         this.observing.set(paneId, generation);
-        void this.refusal(paneId, generation, Deadline.after(GRACE_MS, this.options.clock), undefined, undefined, agent.terminal_id).finally(() => {
+        void this.refusal(paneId, generation, Deadline.after(this.options.windows === undefined ? GRACE_MS : WINDOWS_PROOF_MS, this.options.clock), undefined, undefined, agent.terminal_id).finally(() => {
           if (this.observing.get(paneId) === generation) this.observing.delete(paneId);
         });
       }
@@ -120,6 +126,7 @@ export class UnroutedGemini {
     const request = { expectedGeneration: generation, deadline };
     let terminalId: string | undefined;
     try {
+      await this.options.windows?.prepare(paneId, generation, deadline);
       const { pane: rawPane } = await this.options.read("pane.get", params, "pane_info", request);
       const pane = asRecord(rawPane);
       if (pane?.pane_id !== paneId || typeof pane.terminal_id !== "string" || typeof pane.workspace_id !== "string") throw new Error("Unreadable pane");
@@ -149,7 +156,10 @@ export class UnroutedGemini {
     const { read, readTable } = this.options;
     if (readTable === undefined) return false;
     const info = foreground ?? (await read("pane.process_info", { pane_id: paneId }, "pane_process_info", request)).process_info;
-    return noAgyUnderShell(info, await readTable());
+    if (this.options.windows === undefined) return noAgyUnderShell(info, await readTable());
+    // The shell's own children are enough: agy ends with its starter, so it never outlives it.
+    const shellPid = asRecord(info)?.shell_pid;
+    return typeof shellPid === "number" && windowsShellState(await readTable(), shellPid).kind === "idle";
   }
 
   private async inspectForeground(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, recorded: GeminiGatewayLane | undefined,
@@ -193,23 +203,33 @@ export class UnroutedGemini {
     const { expectedGeneration, deadline } = request;
     if (this.options.coverage().served !== true) return { status: UNREAD, terminalId };
     const birth = await readBirth(pid, { timeoutMs: deadline.remainingMs(), signal });
-    if (birth === undefined || deadline.expired() || this.options.generation() !== expectedGeneration) return { status: UNREAD, terminalId };
-    const marked = lane.terminalId === terminalId ? await this.verifyMark(lane, info, pid, expectedGeneration, request, signal) : "unmarked";
-    if (marked === "unread") return { status: UNREAD, terminalId };
+    if (this.options.generation() !== expectedGeneration) return { status: UNREAD, terminalId };
+    if (birth === undefined || deadline.expired()) return this.slow(target, pid, deadline);
+    const marked = lane.terminalId === terminalId ? await this.verifyMark(lane, info, birth, expectedGeneration, request, signal) : "unmarked";
+    if (marked === "unread") return this.slow(target, pid, deadline);
     if (marked === "stale") return { status: UNROUTED, terminalId };
-    if (marked === "verified") return verifiedConversation(attempts, lane, terminalId, conversation ?? reported);
+    if (marked === "verified") return { ...verifiedConversation(attempts, lane, terminalId, conversation ?? reported), pid };
     return conversation !== undefined && attempts.geminiLaneHolds(lane.id, conversation)
       ? { status: UNROUTED, process: birth, laneId: lane.id, terminalId } : { status: UNROUTED, terminalId };
   }
 
-  private async verifyMark(lane: GeminiGatewayLane, info: unknown, pid: number, generation: number,
+  /** A read that ran out of time says nothing new about a process already proven; any other failure does. */
+  private slow(target: Pick<GeminiGatewayLane, "paneId" | "terminalId">, pid: number, deadline: Deadline): Verdict {
+    const { terminalId } = target;
+    const proven = this.lastStatus.get(target.paneId);
+    return this.options.windows !== undefined && deadline.expired() && this.options.coverage().served === true
+      && proven?.status === "verified" && proven.terminalId === terminalId && proven.pid === pid ? proven : { status: UNREAD, terminalId };
+  }
+
+  private async verifyMark(lane: GeminiGatewayLane, info: unknown, birth: ProcessIdentity, generation: number,
     request: DaemonRequestOptions & { deadline: Deadline }, signal?: AbortSignal): Promise<"verified" | "unmarked" | "stale" | "unread"> {
+    const { pid } = birth;
+    const { windows } = this.options;
     const expected = lane.marker.childEnv;
     if (expected === undefined || markedProcess(info, lane.marker) !== pid) return "unmarked";
-    // This detector runs on macOS and Linux only, where the proof takes no start time.
-    const matches = await isMarkedGeminiAgent({ ...lane.marker, childEnv: expected }, { pid, startedAtMs: Number.NaN }, {
-      platform: "linux", readEnvironment: this.options.readEnvironment ?? readGeminiChildEnvironment,
-      windowsPrivacy: undefined, onDiagnostic: this.options.diagnose,
+    const matches = await isMarkedGeminiAgent({ ...lane.marker, childEnv: expected }, birth, {
+      platform: windows === undefined ? "linux" : "win32", readEnvironment: this.options.readEnvironment ?? readGeminiChildEnvironment,
+      windowsPrivacy: windows?.privacy, onDiagnostic: this.options.diagnose,
       bounds: { timeoutMs: request.deadline.remainingMs(), signal },
     });
     if (matches === undefined || request.deadline.expired() || this.options.generation() !== generation) return "unread";

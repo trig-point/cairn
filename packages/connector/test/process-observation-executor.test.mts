@@ -1676,3 +1676,42 @@ for (const gone of GONE_AFTER) {
     }
   });
 }
+
+void test("the Windows unrouted check proves agy from the starter's record and keeps that through a slow read", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const { root, argv, marker, stores } = await windowsGeminiMark(context);
+  const attempts = new StartAttempts(root, NODE_ID);
+  stores.push(attempts);
+  attempts.consumeCreate("attempt", 7);
+  attempts.bind("attempt", 7, WINDOWS_PANE);
+  assert.equal(attempts.consumeStart("attempt", 7, WINDOWS_PANE.paneId, WINDOWS_PANE.terminalId,
+    { result: { paneId: WINDOWS_PANE.paneId, agentId: WINDOWS_PANE.terminalId, sessionId: null },
+      launch: { ...marker, leg: "leg", notBeforeMs: 10_000 }, daemonIdentity: "windows:5:5000" }), true);
+  const clock = new StepClock();
+  let pid = 11;
+  let slow = false;
+  const detector = new UnroutedGemini({
+    attempts, clock: clock.clock, processStartResolutionMs: 0.001, generation: () => 7,
+    coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "windows:5:5000",
+    listedAgent: () => undefined, timer: () => {}, diagnose: () => {}, signal: () => assert.fail("nothing is stopped"),
+    windows: { prepare: () => Promise.resolve(),
+      privacy: { makePrivateDirectory: () => Promise.resolve(true), fileIsPrivate: () => Promise.resolve(true) } },
+    read: method => Promise.resolve(method === "pane.get"
+      ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy" } }
+      : { process_info: { shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, name: "agy.exe", argv }] } }),
+    readBirth: target => {
+      if (slow) clock.advance(6_000);
+      return Promise.resolve({ pid: target, startedAtMs: 11_000 });
+    },
+  });
+  const check = () => detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock));
+  assert.equal(await check(), undefined);
+  slow = true;
+  assert.equal(await check(), undefined);
+  // Another process gets no credit for the first one's proof.
+  pid = 12;
+  assert.equal(await check(), "agy-could-not-check");
+  slow = false;
+  assert.equal(await check(), "unrouted-agy");
+});

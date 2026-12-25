@@ -47,10 +47,10 @@ import {
 } from "../src/actions/executor.ts";
 import { PaneResizeDebouncer } from "../src/actions/pane-resize.ts";
 import { ConnectorFence } from "../src/actions/fence.ts";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { loginShellAgent } from "../../../test-support/agent-cli.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
 import { isolateProbeGit } from "./support/probe-git-isolation.mts";
@@ -58,6 +58,7 @@ import { reviewRoundDestination } from "../src/review-round-destination.ts";
 import { configuredReviewRoundCheckpoint } from "../src/review-round-checkpoint.ts";
 import { configuredReviewRoundWriter, reviewRoundBasename, reviewRoundWriter } from "../src/review-round-writer.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, type DurableWriteOperations } from "../src/durable-write.ts";
+import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
 import { GatewayLaunchRoute } from "../src/model-gateway/launch-route.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import type { LocalResume } from "../src/local-resume.ts";
@@ -6095,10 +6096,15 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
 function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false, instead?: () => void,
   protect: (path: string) => void = path => { mkdirSync(path, { recursive: true }); },
   also: Readonly<{ prefix?: string; laneCommands?: boolean; running?: string; diagnostics?: string[]; recordLate?: boolean;
-    startsAfterMs?: number; proofMs?: number; slowStartReads?: number }> = {}) {
+    startsAfterMs?: number; proofMs?: number; slowStartReads?: number;
+    gateway?: (root: string) => Pick<ActionExecutorOptions, "launchRoute" | "identities" | "windowsPrivacy"> }> = {}) {
   const root = mkdtempSync(join(tmpdir(), also.prefix ?? "cairn-gemini-windows-"));
   const previous = process.env.CAIRN_AGY_PATH;
-  process.env.CAIRN_AGY_PATH = process.execPath;
+  // Only the installed agy is accepted, so this Node is linked under that spelling.
+  const agy = join(root, "AppData", "Local", "agy", "bin", "agy.exe");
+  mkdirSync(dirname(agy), { recursive: true });
+  copyFileSync(process.execPath, agy);
+  process.env.CAIRN_AGY_PATH = agy;
   const store = new StartAttempts(root, NODE_ID);
   context.after(() => {
     if (previous === undefined) delete process.env.CAIRN_AGY_PATH;
@@ -6174,6 +6180,7 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
     windowsPrivacy: { fileIsPrivate: () => { clock.advance(also.proofMs ?? 0); return Promise.resolve(true); },
       makePrivateDirectory: path => { protect(path); return Promise.resolve(true); } },
     ...(also.diagnostics === undefined ? {} : { diagnostics: also.diagnostics }),
+    sessionLister: { list: () => assert.fail(), find: () => Promise.resolve(true) },
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
     launchClock: { readLaunchProcessClockMs: () => Promise.resolve(1) },
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined),
@@ -6187,10 +6194,13 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
         { kind: "valid", pid: shell.pid, parentPid: 5, startedAtMs: 2, state: undefined, basename: shellName },
         ...(child === undefined ? [] : [{ kind: "valid" as const, pid: 50, parentPid: shell.pid, startedAtMs: 3, state: undefined, basename: child }])] }) } },
     launchRoute: () => ({ accepted: true, flags: ["--no-server"], childEnv: geminiChildEnvironment("http://127.0.0.1:18470"),
-      managedRoute: { label: "Gemini gateway", revision: "fixture" }, verify: () => Promise.resolve(undefined) }),
+      managedRoute: { label: "Gemini gateway", revision: "fixture" }, verify: () => Promise.resolve(undefined), launchRoot: launches }),
+    ...also.gateway?.(root),
   });
-  const run = async () => {
-    world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "gemini-lane", kind: "gemini", args: [] }, "gemini-windows-start", 60_000),
+  // Stands for the protection the launch route makes of the folder it names.
+  protect(launches);
+  const run = async (ticket: Readonly<Record<string, unknown>> = {}) => {
+    world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "gemini-lane", kind: "gemini", args: [], ...ticket }, "gemini-windows-start", 60_000),
       world.link);
     while (replies(world.link).length === 0) await new Promise(setImmediate);
     return world.link.frames.map(frame => JSON.parse(frame) as { outcome?: string; reason?: { cause?: string } }).at(-1)!;
@@ -6202,11 +6212,81 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
     next.hasGeminiGatewayLane(pane.pane_id);
     next.close();
   };
-  return { restart, world, typed, run, begin, writeLimit: () => writeLimitMs, sampled: () => ran !== undefined,
+  const resume = () => world.executor.resumeInPane({ type: "session.resume", kind: "gemini", name: "gemini-lane",
+    paneId: pane.pane_id, terminalId: pane.terminal_id, cwd: root, sessionId: "22222222-2222-4222-8222-222222222222" }, 3);
+  /** The pane is back at its shell, as after agy and its starter have ended. */
+  const ended = () => { ran = undefined; launching = undefined; processReads = 0; };
+  return { restart, world, typed, pane, run, resume, ended, store, begin, writeLimit: () => writeLimitMs, sampled: () => ran !== undefined,
     left: () => existsSync(launches) ? readdirSync(launches) : [] };
 }
 
 const windowsStarts = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
+
+void test("one Windows gateway start with an agent ID makes three PowerShell starts and two for each proof of agy", windowsStarts, async context => {
+  const counted: string[] = [];
+  // Each of these is one PowerShell start on a real machine.
+  const windowsPrivacy = {
+    fileIsPrivate: (path: string) => { counted.push(`check ${basename(path)}`); return Promise.resolve(true); },
+    makePrivateDirectory: (path: string) => { counted.push(`protect ${basename(path)}`); mkdirSync(path, { recursive: true }); return Promise.resolve(true); },
+    writePrivateFile: () => assert.fail("a Gemini start writes no file through PowerShell"),
+  };
+  let route!: GatewayLaunchRoute;
+  const restore = { ready: Promise.resolve() };
+  const unexpected = () => assert.fail("a Gemini start used another identity operation");
+  const { run, store, pane, world, typed } = windowsGeminiStart(context, "powershell.exe", false, undefined, undefined, { gateway: root => {
+    const configPath = join(root, "herdr.toml");
+    const clientKeyPath = join(root, "client-key");
+    writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
+    writeFileSync(clientKeyPath, "fixture-key", { mode: 0o600 });
+    // The folder of `agy acp` already stands, as after this machine's first start.
+    const acp = join(root, ".gemini", "antigravity-cli", "cairn-acp");
+    mkdirSync(acp, { recursive: true });
+    writeFileSync(join(acp, "settings.json"), `${JSON.stringify({ modelProvider: "gemini" })}\n`);
+    const gate = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: root }),
+      path => Promise.resolve({ path }), () => Promise.resolve(true));
+    route = new GatewayLaunchRoute({ ports: { gemini: 1 }, clientKeyPath, routeDirectory: join(root, "gateway-routes"),
+      geminiIngressPortPath: join(root, "port"), geminiRestoreGate: gate, platform: "win32", windowsPrivacy });
+    context.after(() => route.stop());
+    gate.generationChanged(DAEMON_GENERATION);
+    restore.ready = route.prepare().then(() => route.startGeminiIngress()).then(() => undefined);
+    return {
+      launchRoute: (_account, _kind, paneId) => route.launchArgs(null, "gemini", paneId),
+      windowsPrivacy,
+      identities: { herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
+        record: () => Promise.resolve({ kind: "recorded" as const }), forget: () => Promise.resolve(true), relaunch: unexpected,
+        newClaudeSessionId: unexpected, openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected,
+        openGeminiSession: async request => {
+          await createGeminiAcpClient(root, () => {}, { HOME: root, USERPROFILE: root }, request.gatewayRoute, {
+            windowsPrivacy, resolveAgy: () => Promise.resolve(process.env.CAIRN_AGY_PATH),
+            readHelp: () => Promise.resolve("--cli_dir_name") });
+          return { sessionId: "33333333-3333-4333-8333-333333333333", reap: () => Promise.resolve() };
+        } },
+    };
+  } });
+  await restore.ready;
+  // The gateway key is checked once for each connector run, not for each start.
+  await route.launchArgs(null, "gemini", "pane-b");
+  counted.length = 0;
+  const attempt = { id: "attempt", terminalId: pane.terminal_id };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
+  // Readiness proves agy again until Herdr lists it, which this fake never does; the count ends at the first proof.
+  let sample!: Promise<Readonly<{ proven: boolean; starts: readonly string[] }>>;
+  const real = world.executor["sampleMarkedStart"].bind(world.executor);
+  world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => {
+    const found = real(...args);
+    sample = found.then(value => ({ proven: value !== undefined, starts: [...counted] }));
+    return found;
+  };
+  const reply = await run({ attempt, cairnAgentId: "22222222-2222-4222-8222-222222222222", workingDirectory: pane.cwd });
+  assert.equal(typed.length, 1, JSON.stringify(reply));
+  const { proven, starts } = await sample;
+  assert.equal(proven, true);
+  // Three to type the line: the route's folder, then the settings before the conversation and before the line.
+  // Two for the proof of agy: the folder again, then its record.
+  assert.deepEqual(starts.map(name => name.replace(/[0-9a-f-]{36}/u, "launch")), ["protect gemini-windows",
+    "check agy-gateway-settings.json", "check agy-gateway-settings.json", "protect gemini-windows", "check launch.record.json"]);
+});
 
 void test("a Windows Gemini launch types the launcher's line and samples the process of its record", windowsStarts, async context => {
   const { typed, run, left } = windowsGeminiStart(context, "powershell.exe");
@@ -6349,4 +6429,27 @@ void test("a restart cancels a Windows launch of the connector's own whose line 
   await run();
   assert.equal(typed.length, 1);
   assert.deepEqual(atRestart, []);
+});
+
+void test("a Windows agy outside its own AppData folder is refused by name", windowsStarts, async context => {
+  const { typed, run, left } = windowsGeminiStart(context, "powershell.exe");
+  process.env.CAIRN_AGY_PATH = process.execPath;
+  const reply = await run();
+  assert.equal(reply.reason?.cause, GEMINI_GATEWAY_REFUSALS["agy-location-unsupported"], JSON.stringify(reply));
+  assert.deepEqual(typed, []);
+  assert.deepEqual(left(), []);
+});
+
+void test("a Windows pane with an ended gateway launch is typed into again for a resume", windowsStarts, async context => {
+  const { typed, run, resume, ended, store, pane } = windowsGeminiStart(context, "powershell.exe");
+  await run();
+  ended();
+  // The conversation that agy held is the gateway's, as capture records it.
+  const lane = store.geminiGatewayLane({ paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id }, "windows:5:1")!;
+  assert.equal(store.recordGeminiGatewayConversation(lane.id, "22222222-2222-4222-8222-222222222222"), true);
+  // The lister finds no conversation, so the resume goes on to type and then cannot confirm it.
+  await assert.rejects(resume(), { message: "Session resume is unconfirmed." });
+  assert.equal(typed.length, 2);
+  assert.notEqual(typed[1], typed[0]);
+  assert.match(typed[1]!, /\.args\.json'$/u);
 });

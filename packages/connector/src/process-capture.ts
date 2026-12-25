@@ -6,6 +6,7 @@
  *
  * Uses no built workspace packages, so the probe can run it without a build.
  */
+import { isWindowsAgyInstall } from "./gemini-windows-agy.ts";
 import { userInfo } from "node:os";
 import { posix } from "node:path";
 import type { ProcessTableRead, ProcessTableRow } from "./process-table.ts";
@@ -327,7 +328,7 @@ function isAgentEntry(process: ForegroundProcess, kind: CaptureAgentKind, platfo
   }
   if (kind === "gemini" && platform === "windows") {
     return process.name?.toLowerCase() === "agy.exe"
-      && executable.toLowerCase().endsWith("/appdata/local/agy/bin/agy.exe");
+      && isWindowsAgyInstall(executable);
   }
   return false;
 }

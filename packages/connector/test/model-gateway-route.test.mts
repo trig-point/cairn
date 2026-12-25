@@ -1,3 +1,4 @@
+import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { paidAccount, paidConversationsPath, writePaidHook } from "../src/paid-conversations.ts";
 import { Worker } from "node:worker_threads";
@@ -1090,14 +1091,10 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "gateway-key-unsafe" });
   chmodSync(paths.keyPath, 0o600);
-  const windows = new GatewayLaunchRoute({ ...options, platform: "win32", windowsPrivacy: {
-    fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true),
-    writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
-  } });
-  await windows.prepare();
-  assert.deepEqual(windows.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
-  assert.partialDeepStrictEqual(await windows.launchArgs("gemini", "pane"),
-    { accepted: false, startCause: "Gemini gateway does not support Windows yet." });
+  const elsewhere = new GatewayLaunchRoute({ ...options, platform: "freebsd" });
+  assert.deepEqual(elsewhere.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
+  assert.partialDeepStrictEqual(await elsewhere.launchArgs("gemini", "pane"),
+    { accepted: false, startCause: "Gemini gateway needs macOS, Linux or Windows." });
 });
 
 type GeminiMachine = Readonly<{ platform?: NodeJS.Platform; registered?: string | undefined; onboarding?: string;
@@ -1126,7 +1123,7 @@ async function geminiMachine(context: TestContext, machine: GeminiMachine) {
 
 void test("each reason this machine refuses a Gemini gateway start has its own cause", async context => {
   for (const [name, machine, expected] of [
-    ["Windows", { platform: "win32" }, { startCause: "Gemini gateway does not support Windows yet." }],
+    ["another system", { platform: "freebsd" }, { startCause: "Gemini gateway needs macOS, Linux or Windows." }],
     ["agy path", { registered: undefined }, { startCause: "agy path is not registered." }],
     ["no first-run file", { onboarding: "" }, { code: "gemini-never-opened" }],
     ["first run unfinished", { onboarding: '{"onboardingComplete":false}' }, { code: "gemini-never-opened" }],
@@ -1995,4 +1992,35 @@ void test("a paid Codex launch without a gateway route is refused, never sent to
   const table = new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } });
   const outcome = await launchArgsBilling("work", table, undefined, "codex", "w1:p1", 1_000, paths.files, paths.root);
   assert.deepEqual([outcome.accepted, outcome.accepted ? "" : outcome.reason], [false, "A paid Codex key needs this machine's Gemini gateway route."]);
+});
+
+void test("on Windows the Gemini settings sit in the protected launch folder and must stay private", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const paths = scratch(context);
+  const configPath = join(paths.root, "herdr.toml");
+  writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
+  const restore = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
+    (path) => Promise.resolve({ path }), () => Promise.resolve(true));
+  let settingsArePrivate = true;
+  const protectedFolders: string[] = [];
+  const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port"), geminiRestoreGate: restore, platform: "win32",
+    windowsPrivacy: {
+      fileIsPrivate: path => Promise.resolve(!path.endsWith("agy-gateway-settings.json") || settingsArePrivate),
+      makePrivateDirectory: path => { protectedFolders.push(path); mkdirSync(path, { recursive: true }); return Promise.resolve(true); },
+      writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+    } });
+  context.after(() => route.stop());
+  await route.prepare();
+  await route.startGeminiIngress();
+  restore.generationChanged(7);
+  const launch = await route.launchArgs("gemini", "pane");
+  assert.ok(launch.accepted && launch.childEnv !== undefined, JSON.stringify(launch));
+  const folder = join(dirname(paths.routeDirectory), "gemini-windows");
+  assert.deepEqual(launch.flags, ["--no-server", "--settings", join(folder, "agy-gateway-settings.json")]);
+  assert.ok(protectedFolders.includes(folder));
+  assert.equal(await launch.verify(), undefined);
+  settingsArePrivate = false;
+  assert.equal(await launch.verify(), GEMINI_GATEWAY_REFUSALS["route-target-invalid"]);
 });
