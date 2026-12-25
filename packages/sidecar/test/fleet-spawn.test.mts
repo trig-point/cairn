@@ -1678,7 +1678,7 @@ void test("a paid Codex start skips the machine's route comparison and sends its
   const route = { label: "paid-work", revision: "a".repeat(64) };
   const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => ({ label: "Cairn gateway", revision: "b".repeat(64) }) });
   const unrouted: SpawnRequester = { ...SPAWN_REQUESTER, paidCodexKey: "work" };
-  await assert.rejects(harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, unrouted), { message: /A paid Codex start needs its launch route/u });
+  await assert.rejects(harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, unrouted), { message: /A paid Codex agent needs its launch route/u });
   assert.deepEqual(harness.dispatcher.actions, []);
   const requester: SpawnRequester = { ...unrouted, expectedRoute: { kind: "codex", route } };
   const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);

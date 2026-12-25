@@ -452,7 +452,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     // A paid route is not among those the machine reports, so its machine compares it.
     if (paidCodexKey !== undefined) {
       if (expected !== undefined) return;
-      throw new SpawnAdapterFailure("A paid Codex start needs its launch route", { agentPresent: false, dispatch: "not dispatched" });
+      throw new SpawnAdapterFailure("A paid Codex agent needs its launch route", { agentPresent: false, dispatch: "not dispatched" });
     }
     if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {
       const line = expected.route.label === "Gemini gateway" ? GEMINI_GATEWAY_REFUSALS["route-changed"] : "Launch route changed";

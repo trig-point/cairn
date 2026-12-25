@@ -2904,7 +2904,7 @@ void test("a paid Codex start asks again, so a key removed or unreadable since t
 });
 
 void test("a start with the route of another key, or a paid Codex start with no route, is refused, and a paid Claude start needs none", async (context) => {
-  const unrouted = /A paid Codex start needs its launch route/u;
+  const unrouted = /A paid Codex agent needs its launch route/u;
   const rows: readonly (readonly [string, Readonly<Record<string, unknown>>, boolean, RegExp])[] = [
     ["another key's route", startPayload("codex", { paidKey: "other", model: "gpt-5.5" }), true, /invalid-payload/u],
     ["no paid key, a paid route", startPayload("codex", { model: "gpt-5.5" }), true, /invalid-payload/u],
