@@ -74,7 +74,9 @@ const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 function standingAtMerge({ mergedAt, headOid }: MergedPull, rounds: readonly RecordedRound[]) {
   // Without the merge time no round can be placed before it, but with no round at all it was never reviewed.
   if (mergedAt === null) return rounds.length === 0 ? "neverReviewed" : "commitNotKnown";
-  const before = rounds.filter(({ recordedAt }) => Date.parse(recordedAt) <= Date.parse(mergedAt));
+  // GitHub names the merge to the second, so a round recorded within that second counts as before it.
+  const second = (time: string) => Math.floor(Date.parse(time) / 1000);
+  const before = rounds.filter(({ recordedAt }) => second(recordedAt) <= second(mergedAt));
   const last = before.toSorted((first, second) => Date.parse(first.recordedAt) - Date.parse(second.recordedAt)).at(-1);
   if (last === undefined) return "neverReviewed";
   if (!last.judged) return "resultNotRecorded";
@@ -87,7 +89,7 @@ function standingAtMerge({ mergedAt, headOid }: MergedPull, rounds: readonly Rec
 export function reviewedAtMergeOf(read: TokenRead, { merged, noAccess, notRead, incomplete }: MergedWindow): ReviewedAtMerge {
   const gaps = { noAccess, notRead, incomplete };
   const answers = new Map(confirmedTokens(read)?.snapshot.pullRequests.map((answer) => [pullKey(answer), answer.recorded]));
-  const unanswered = merged.length > 0 && (lastReadFailed(read) || merged.some((pull) => answers.get(pullKey(pull)) === undefined));
+  const unanswered = lastReadFailed(read) || merged.some((pull) => answers.get(pullKey(pull)) === undefined);
   // With nothing seen to merge, a missing merge read cannot be told from a week without merges.
   if (unanswered || (merged.length === 0 && (noAccess + notRead > 0 || incomplete))) return { state: "not-read", ...gaps };
   const counts = { atReviewed: 0, atOther: 0, neverReviewed: 0, commitNotKnown: 0, resultNotRecorded: 0 };

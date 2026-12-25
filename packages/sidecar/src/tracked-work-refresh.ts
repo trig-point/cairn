@@ -1029,7 +1029,7 @@ export class TrackedWorkRefresher {
   }
 
   /**
-   * 0 when an open PR is due again, 1 when a scope was never read, 2 when a failed or absent one is due, null otherwise; a final read is due only while it lacks the merge's head.
+   * 0 when an open PR is due again, 1 when a scope was never read, 2 when a failed or absent one is due, null otherwise; a final read is never due.
    * Open and absent rows wait the link sweep and a failure waits longer each time; a written refusal is skipped, so rank and age read the last send.
    */
   #mergeRank(group: MergeGroup, intervalMs: number): 0 | 1 | 2 | null {
@@ -1050,10 +1050,7 @@ export class TrackedWorkRefresher {
       const wait = Math.min(intervalMs * 2 ** (this.#mergeFailures.get(refKey(prRef)) ?? 0), LINK_SWEEP_MS);
       return this.#aged(attempt.startedAt, wait, intervalMs) ? 2 : null;
     }
-    if (row.confirmed?.outcome === "read" && isFinalMergeSnapshot(row.confirmed.snapshot)) {
-      // A merge stored before its head was read is asked for once more.
-      return row.confirmed.snapshot.state === "merged" && row.confirmed.snapshot.headOid === undefined ? 2 : null;
-    }
+    if (row.confirmed?.outcome === "read" && isFinalMergeSnapshot(row.confirmed.snapshot)) return null;
     if (!this.#aged(attempt.startedAt, LINK_SWEEP_MS, intervalMs)) return null;
     return row.confirmed?.outcome === "read" ? 0 : 2;
   }

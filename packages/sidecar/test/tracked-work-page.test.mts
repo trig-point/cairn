@@ -1254,6 +1254,7 @@ void test("each pull request merged in the window is in one count, by the last r
   const cases: readonly [string, string | null | undefined, Recorded, keyof typeof none][] = [
     ["reviewed", HEAD_A, [recordedAt(-90, HEAD_B), recordedAt(-70)], "atReviewed"],
     ["recorded at the merge", HEAD_A, [recordedAt(-60)], "atReviewed"],
+    ["recorded in the second GitHub names for the merge", HEAD_A, [recordedAt(-60 + 1 / 120)], "atReviewed"],
     ["listed out of order", HEAD_A, [recordedAt(-70), recordedAt(-90, HEAD_B)], "atReviewed"],
     ["pushed after the review", HEAD_B, [recordedAt(-70)], "atOther"],
     ["a later round judged another commit", HEAD_A, [recordedAt(-90), recordedAt(-70, HEAD_B)], "atOther"],
@@ -1290,6 +1291,22 @@ void test("a review store or a merge that cannot be read is said, and never coun
   assert.deepEqual(reviewedAtMerge([...items, refused], good), { state: "read", ...none, atReviewed: 1, ...complete, noAccess: 1 });
   assert.deepEqual(reviewedAtMerge([refused], good), { state: "not-read", ...complete, noAccess: 1 });
   assert.deepEqual(reviewedAtMerge([delivered("a", [])]), { state: "read", ...none, ...complete }, "nothing merged");
+  assert.deepEqual(reviewedAtMerge([delivered("a", [])], aged(good, -10, { at: 0, failure: "timeout" })), notRead, "nothing merged and the newest read failed");
+});
+
+void test("a status read's head never stands in for the merge's own", () => {
+  const openTicketReads: PageInput["openTicketReads"] = () => ({ ready: false, links: row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref("trig-point/cairn#90", "github") }] }) });
+  const built = buildTrackedWorkSummary({ request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], mergeReader: true,
+    items: [delivered("a", [], [member("open-1", "doing")])], openTicketReads, prStatusOf: () => statusRow("merged", { mergedAt: iso(-60) }),
+    reviewTokens: reviewsOf([["trig-point/cairn#90", [recordedAt(-70)]]]) });
+  assert.deepEqual(built.numbers?.reviewedAtMerge, { state: "read", ...none, commitNotKnown: 1, ...complete });
+});
+
+void test("a row of the review token list carries no recorded rounds", () => {
+  const input = { request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], mergeReader: true, items: [delivered("a", pulls(1))] };
+  const list = reviewTokensList(reviewsOf([["trig-point/cairn#1", [recordedAt(-70)]]]), mergedInWindow(input), T0);
+  assert.equal("recorded" in list.rows[0]!, false);
+  assert.equal(encodeReviewTokensList(list).ok, true);
 });
 
 void test("the build tokens count a merged pull request that is the only one of its only ticket, and name why another is left out", () => {
