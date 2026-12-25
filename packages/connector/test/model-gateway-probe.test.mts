@@ -1,3 +1,4 @@
+import type { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -42,8 +43,9 @@ function scratch(): Scratch {
 const WAIT_MS = 10_000;
 
 function gatewayFor(paths: Scratch, clock: StepClock, config: GatewayConfig, secret: string,
-  onDiagnostic: (message: string) => void = () => undefined): ModelGateway {
+  onDiagnostic: (message: string) => void = () => undefined, geminiRestoreGate?: HerdrRestoreGate): ModelGateway {
   return new ModelGateway({
+    ...(geminiRestoreGate === undefined ? {} : { geminiRestoreGate }),
     config,
     secret,
     nodeId: "probe-node",
@@ -638,7 +640,8 @@ void test("Gemini spawn reports that the gateway needs reinstall when the pool h
   const paths = scratch();
   const harness = await startRelay(2, undefined, ["gemini"]);
   const member = gatewayFor(paths, harness.clock, { mode: "client", relayUrl: harness.relayUrl,
-    clientKeyPath: paths.keyPath, gemini: { port: await freePort() } }, FLEET_SECRET);
+    clientKeyPath: paths.keyPath, gemini: { port: await freePort() } }, FLEET_SECRET, undefined,
+    { report: () => undefined, verify: () => Promise.resolve(undefined) } as unknown as HerdrRestoreGate);
   const pool = new GatewayStreamPool({ relayUrl: harness.relayUrl, secret: GATEWAY_SECRET, ports: {}, clock: harness.clock });
   try {
     pool.start();
