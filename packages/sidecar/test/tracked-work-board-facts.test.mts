@@ -1,117 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
-import { REVIEWS_SUBJECT, type ApproachCheck, type ExternalRef, type RefreshScope, type WorkflowCategory } from "@cairn/contract/tracked-work";
-import type { NotReportingReason } from "@cairn/contract/tracked-work-page";
-import type { AttributedAgentStateMessage } from "../src/feed/types.ts";
-import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
-import { SessionTicketStore } from "../src/session-ticket-store.ts";
-import { LaneReservations } from "../src/spawn/reservations.ts";
+import { REVIEWS_SUBJECT, type ApproachCheck, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import { loadBoardFacts, type BoardSources } from "../src/tracked-work-board-facts.ts";
 import { boardStep, type BoardInput } from "../src/tracked-work-board-step.ts";
-import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
-import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 import { withRequirementReads, type DescriptionReads } from "../src/tracked-work-ticket-requirements.ts";
-import { agent } from "./tracked-work-fleet-fixture.mts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
-
-const START = Date.parse("2026-12-24T12:00:00.000Z");
-const MINUTE = 60_000;
-const LINEAR = new URL(LINEAR_GRAPHQL_ENDPOINT).origin;
-const HEAD = "a".repeat(40);
-const at = (epoch: number) => new Date(epoch).toISOString();
-const issue = (key: string): ExternalRef => ({ connectionId: "linear", externalId: `id-${key}` });
-const pull = (number: number): ExternalRef => ({ connectionId: "github", externalId: `o/r#${number}` });
-const PROJECT: ExternalRef = { connectionId: "linear", externalId: "board" };
-const nameOf = (input: BoardInput) => { const answer = boardStep(input, SETTINGS); return answer.kind === "step" ? answer.step : answer.type; };
-const SETTINGS = { operatorFromRound: 4, operatorSteps: new Set<never>(), clearedCauses: new Set<string>() };
-
-const OTHER: ExternalRef = { connectionId: "linear", externalId: "other" };
-type Off = Readonly<Record<string, NotReportingReason>>;
-const fleetOf = (roster: readonly AttributedAgentStateMessage[] = [], off: Off = {}, on: readonly string[] = ["box"]): FleetReading =>
-  ({ roster, stamping: new Set(on), notReporting: new Map(Object.entries(off).map(([node, reason]) => [node, { machine: `${node} machine`, reason }])) });
-const laneOn = (node: string, ticket: string, state: "running" | "waiting" = "running", id = `${node}-${ticket}`, changedAt: string | undefined = at(START - MINUTE)) => {
-  const lane = agent({ id, ticket, node, state });
-  return { ...lane, message: { ...lane.message, sessionId: `session-${id}`, changedAt } } as AttributedAgentStateMessage;
-};
-/** The same lane after its connector lost the ticket. */
-const unstamped = (lane: AttributedAgentStateMessage) => ({ ...lane, message: { ...lane.message, ticket: undefined } }) as AttributedAgentStateMessage;
-
-/** One host with real stores and its own clock. The project's plan names CAI-1; every read lands at the clock's time. */
-function host(context: TestContext, members: Readonly<Record<string, WorkflowCategory>> = { "CAI-1": "unstarted" }, planned: readonly string[] = ["CAI-1"]) {
-  const folder = mkdtempSync(join(tmpdir(), "tracked-work-board-facts-"));
-  const opened = TrackedWorkStore.open(join(folder, "tracked-work.sqlite"), { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
-  assert.ok(opened.kind === "opened");
-  const { store } = opened;
-  const openSessions = () => new SessionTicketStore({ path: join(folder, "session-tickets.sqlite") });
-  const pool = LaneReservations.open(":memory:", { ceilings: { box: 9, laptop: 9 }, loadAllowsStart: () => true },
-    () => ({ nodes: { box: { slotOccupancy: 0, launchCredits: [] }, laptop: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<typeof readFleetOccupancy>);
-  const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false, blocker: undefined as string | undefined, classes: ["standard"], check: undefined as ApproachCheck | undefined, changed: START, readTakes: 0, renamed: {} as Readonly<Record<string, string>> };
-  context.after(() => { run.sessions.close(); if (!run.refuses) pool.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
-  const commit = (subject: ExternalRef, scope: RefreshScope, result: object) => {
-    const begun = store.beginRefresh(subject, scope, at(run.now));
-    assert.ok(begun.kind === "begun");
-    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", readAt: at(run.now + run.readTakes), sourceChangedAt: null, ...result } as never).kind, "accepted");
-  };
-  assert.ok(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
-  const poll = () => {
-    commit(PROJECT, { role: "project" }, { snapshot: { name: "board", url: `${LINEAR}/cai/project/board`, keelSource: KEEL_SOURCE } });
-    commit(PROJECT, { role: "membership" }, { snapshot: { members: Object.entries(members).map(([key, category]) => ({
-      issueRef: issue(key), presence: "present", identifier: run.renamed[key] ?? key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category, category,
-      priorityRank: null, transitions: [], blockedBy: run.blocker === undefined ? [] : [{ issueRef: issue(run.blocker), identifier: run.blocker, category: "started", stateName: "started" }], classLabels: run.classes, sourceChangedAt: at(run.changed), completedAt: category === "completed" ? at(START) : null })) } });
-    commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: planned.map((ticket, index) =>
-      ({ task: `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard" })) } });
-  };
-  poll();
-  const links = (key: string, ...numbers: readonly number[]) => commit(issue(key), { role: "open-links" }, { snapshot: { links: numbers.map((number) => ({ prRef: pull(number) })) } });
-  const status = (number: number, state = "open", mergedAt?: string) => commit(pull(number), { role: "pr-status" }, { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state, draft: false, checks: "passed", headOid: HEAD, ...mergedAt === undefined ? {} : { mergedAt } } });
-  const reviews = (...numbers: readonly number[]) => commit(REVIEWS_SUBJECT, { role: "reviews" }, { snapshot: { tickets: run.check === undefined ? [] : [{ ticket: "CAI-1", check: run.check }],
-    pullRequests: numbers.map((number) => ({ repository: "o/r", number, round: { number: 1, result: "SHIP", commit: HEAD, at: at(run.now), worst: "none", touches: [] } })) } });
-  const merged = (key: string, number: number, state: "merged" | "open") => {
-    const row = store.readObservation(PROJECT, { role: "membership" });
-    const member = "latest" in row ? row.confirmed!.snapshot!.members.find(({ issueRef }) => issueRef.externalId === `id-${key}`)! : assert.fail();
-    const completion = member.presence === "present" ? member.completion! : assert.fail();
-    commit(issue(key), { role: "links", completion }, { snapshot: { links: [{ prRef: pull(number) }] } });
-    commit(pull(number), { role: "merge", memberRef: issue(key), completion, linkGeneration: store.listObservations("links", issue(key))[0]!.confirmed!.snapshot!.links[0]!.linkGeneration },
-      { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state, ...state === "merged" ? { deliveredRevision: HEAD } : {} } });
-  };
-  const fail = (subject: ExternalRef, scope: RefreshScope) => commit(subject, scope, { outcome: "failed", failure: "source-error" });
-  const outside = (key: string, category: WorkflowCategory, failed = false) => store.saveOutsideTickets("linear", new Map([[key, {
-    answer: { readAt: at(run.now), ticket: { issueId: `id-${key}`, key, url: `${LINEAR}/cai/issue/${key}`, statusName: category, category } }, failure: failed ? { at: at(run.now), reason: "source-error" } : null }]]));
-  /** The lanes as they are now, as the host's own pass stores them. */
-  const see = (fleet: FleetReading) => { run.fleet = fleet; run.sessions.record(fleet, run.now); };
-  const start = (nodeId: string, ticket?: string) => {
-    const claimed = pool.claim({ requestId: `${nodeId}-${ticket}`, nodeId, name: "lane", kind: "claude" }, { admissionOwner: "operator", ...ticket === undefined ? {} : { ticket } });
-    return claimed !== undefined && "reserve" in claimed ? claimed : assert.fail();
-  };
-  /** A start whose answer never came. */
-  const loseStart = (nodeId: string, ticket: string) => {
-    const hold = start(nodeId, ticket).reserve();
-    hold.beforeCreate();
-    hold.bind({ paneId: "pane", terminalId: "terminal", workspaceId: "workspace" });
-    hold.beforeStart({ cairnAgentId: "identity" });
-    hold.finish();
-  };
-  const refuseStarts = () => { run.refuses = true; pool.close(); };
-  const load = (sources: Partial<BoardSources> = {}) => loadBoardFacts(store.listItems().find(({ projectRef }) => projectRef.externalId === "board")!, { store, evidenceOf: (item) => loadItemEvidence(store, item), fleet: run.fleet, sessions: run.sessions, starts: pool,
-    questions: [], staleAfterMs: () => 60 * MINUTE, now: run.now, startedAt: START - 60 * MINUTE, ...sources });
-  const facts = (key = "CAI-1", sources?: Partial<BoardSources>): BoardInput => load(sources).inputs.find((input) => input.key === key) ?? assert.fail(`${key} has no input`);
-  const reopenSessions = () => { run.sessions.close(); run.sessions = openSessions(); };
-  return Object.assign(run, { poll, links, status, reviews, merged, commit, fail, outside, see, start, loseStart, refuseStarts, load, facts, reopenSessions });
-}
+import { at, fleetOf, host, issue, laneOn, LINEAR, MINUTE, nameOf, OTHER, PROJECT, pull, SETTINGS, START, unstamped } from "./support/tracked-work-board-host.mts";
 
 void test("each ticket of the plan or the project gives one input, and a finished one is listed while something is left on it", (context) => {
   const run = host(context, { "CAI-1": "unstarted", "CAI-2": "started", "CAI-3": "completed", "CAI-4": "completed", "CAI-5": "completed", "CAI-6": "completed", "CAI-7": "completed", "CAI-8": "canceled", "CAI-9": "canceled" }, ["CAI-1", "CAI-3", "CAI-9", "CAI-10"]);
   run.outside("CAI-10", "completed");
   for (const [key, number, state] of [["CAI-3", 3, "merged"], ["CAI-4", 4, "merged"], ["CAI-5", 5, "open"], ["CAI-6", 6, "merged"]] as const) run.merged(key, number, state);
   run.see(fleetOf([laneOn("box", "CAI-4", "waiting")]));
-  const { inputs, incomplete, finishedNotRead, finishedNoLongerRead } = run.load();
+  const { inputs, incomplete, finishedNotRead, finishedNoLongerRead, finished } = run.load();
   assert.deepEqual(inputs.map(({ key }) => key).sort(), ["CAI-1", "CAI-10", "CAI-2", "CAI-3", "CAI-4", "CAI-5", "CAI-9"]);
   assert.deepEqual([incomplete, finishedNotRead, finishedNoLongerRead], [null, ["CAI-7"], ["CAI-8"]]);
+  assert.deepEqual([...finished], [["CAI-6", "nothing-left"], ["CAI-7", "not-read"], ["CAI-8", "no-longer-read"]].map(([key, left]) => [`["linear","id-${key}"]`, left]));
   assert.deepEqual(["CAI-9", "CAI-10"].map((key) => run.facts(key).delivery), [{ doubt: "no-longer-read" }, { doubt: "no-longer-read" }]);
   assert.deepEqual(["CAI-4", "CAI-5"].map((key) => nameOf(run.facts(key))), ["clean-up", "open-after-finish"]);
   run.now += 121 * MINUTE;
@@ -273,6 +178,9 @@ void test("another project's unread plan holds a ticket only when it named the t
   assert.equal(run.load().incomplete, "plan-ticket-not-read");
   project(run, {}, PROJECT);
   assert.equal(run.load().incomplete, null, "a plan whose link was taken away names nothing");
+  const blind = host(context, { "CAI-1": "unstarted" }, ["CAI-9"]);
+  blind.sessions.close();
+  assert.equal(blind.load().incomplete, "sessions-not-read", "it covers every ticket, so it goes before one that is missing");
 });
 
 void test("a finished ticket outside the plan stays listed while a session of it may still be open", (context) => {

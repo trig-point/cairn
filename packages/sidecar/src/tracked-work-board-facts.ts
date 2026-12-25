@@ -50,9 +50,10 @@ type Work = Pick<BoardInput, "pullRequests" | "delivery"> & Readonly<{ mergedMs:
  * `incomplete` is the reason why a ticket may be missing, so no inputs are never taken for a project without tickets.
  * The last two name the finished tickets outside the plan that may still have an open pull request: `finishedNotRead` those
  * that a later read will answer (completed ones, also while their project's tickets are not read), and
- * `finishedNoLongerRead` those whose pull requests nobody reads again (cancelled ones).
+ * `finishedNoLongerRead` those whose pull requests nobody reads again (cancelled ones). `finished` gives, by issue, what is
+ * known of each finished ticket that is in no input.
  */
-export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: string | null; finishedNotRead: readonly string[]; finishedNoLongerRead: readonly string[] }>;
+export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: string | null; finishedNotRead: readonly string[]; finishedNoLongerRead: readonly string[]; finished: ReadonlyMap<string, "nothing-left" | "not-read" | "no-longer-read"> }>;
 
 /**
  * What `boardStep` needs for each ticket of one project's plan, each open member, and each finished one with something
@@ -98,15 +99,18 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   };
   const tickets = [...planned.values(), ...unplanned.filter((ticket) => !isFinished(ticket) || isLeft(ticket))];
   const ticketless = unlessRefused(() => sources.starts?.openStartsWithoutTicket());
-  const finishedInDoubt = unplanned.filter((ticket) => isFinished(ticket) && "doubt" in work.get(ticket.ref)!.delivery && !isLeft(ticket));
+  const finished = unplanned.filter((ticket) => isFinished(ticket) && !isLeft(ticket));
+  const isInDoubt = (ticket: Ticket) => "doubt" in work.get(ticket.ref)!.delivery;
+  const finishedInDoubt = finished.filter(isInDoubt);
   const willBeRead = ({ found }: Ticket) => found!.member.category === "completed";
   const known = new Set(tickets.flatMap(({ keys }) => keys));
   return {
     inputs: tickets.map(inputOf),
-    incomplete: !current.has(item.itemId) ? "tickets-not-read" : plan.doubt ?? ([...plan.named ?? []].some((key) => !known.has(key)) ? "plan-ticket-not-read"
-      : sessionsByKey === undefined ? "sessions-not-read" : null),
+    incomplete: !current.has(item.itemId) ? "tickets-not-read" : plan.doubt ?? (sessionsByKey === undefined ? "sessions-not-read"
+      : [...plan.named ?? []].some((key) => !known.has(key)) ? "plan-ticket-not-read" : null),
     finishedNotRead: finishedInDoubt.filter(willBeRead).map(({ key }) => key),
     finishedNoLongerRead: finishedInDoubt.filter((ticket) => !willBeRead(ticket)).map(({ key }) => key),
+    finished: new Map(finished.map((ticket) => [ticket.ref, !isInDoubt(ticket) ? "nothing-left" : willBeRead(ticket) ? "not-read" : "no-longer-read"])),
   };
 
   function ticketNamed(issueRef: ExternalRef, planKey: string): Ticket {

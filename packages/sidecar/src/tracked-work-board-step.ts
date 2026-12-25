@@ -67,11 +67,14 @@ export const BOARD_STOPS = {
   "not-covered": { group: "decision", action: "judge-ticket", unread: false },
 } as const;
 
+/** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
+export const BOARD_RULES_VERSION = 1;
+
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
 type NotJudged = (typeof BOARD_STEPS)[StepKind][number] | "unconfirmed-start-or-message" | "question-without-ticket" | "may-need-no-pull-request" | "merges-main-only" | "silent-machines";
 /** These come back in normal work, so a second one is no sign that the first was not cleared. */
-const RETURNING_STOPS: ReadonlySet<StopType> = new Set(["lane-asks", "lane-blocked", "operator-question", "round-needs-operator", "step-needs-operator"]);
+export const RETURNING_STOPS: ReadonlySet<string> = new Set(["lane-asks", "lane-blocked", "operator-question", "round-needs-operator", "step-needs-operator"]);
 type Lane = Readonly<{ node: string; name: string }>;
 /** `start` marks a lane start that is on its way. */
 type Target = Readonly<{ ticket: string; start?: "sending"; pullRequest?: string; commit?: string; round?: number; lane?: Lane; run?: string; checks?: "failed" }>;
@@ -308,7 +311,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
   }
 }
 
-const groupAndAction = (type: StopType) => ({ group: BOARD_STOPS[type].group, action: BOARD_STOPS[type].action });
+export const groupAndAction = (type: StopType) => ({ group: BOARD_STOPS[type].group, action: BOARD_STOPS[type].action });
 const laneRef = ({ node, name }: Lane): Lane => ({ node, name });
 const works = ({ state, onRun }: BoardInput["lanes"]["seen"][number]): boolean => state === "running" || state === "starting" || (state === "waiting" && onRun);
 
