@@ -278,7 +278,11 @@ void test("a Windows approach launcher is the program behind an npm shim", { ski
 });
 
 void test("a Claude approach reviewer with a repository view keeps the machine's own login folder", context => {
-  const { home, scratch, workspace, repo } = codexProfileFixture(context);
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-claude-seat-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  // A home with no settings folder: Windows looks no higher than the home, other systems look above it too.
+  const home = join(root, "home"), scratch = join(home, "scratch"), workspace = join(scratch, "workspace"), repo = join(root, "checkout");
+  for (const directory of [workspace, repo]) mkdirSync(directory, { recursive: true });
   const configured = process.env.CLAUDE_CONFIG_DIR;
   context.after(() => { if (configured !== undefined) process.env.CLAUDE_CONFIG_DIR = configured; });
   delete process.env.CLAUDE_CONFIG_DIR;
