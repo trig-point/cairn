@@ -135,7 +135,7 @@ export class RemoteRestartPort implements RestartPort {
       return "unknown";
     }
     const listing = settlement.result;
-    if (listing.held !== undefined) return listing.held ? "held" : "not-held";
+    if (listing.conversation !== undefined) return listing.conversation;
     if (listing.entries.some((entry) => entry.sessionId === sessionId)) {
       return "held";
     }

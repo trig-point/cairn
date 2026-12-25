@@ -4,7 +4,7 @@ import { withoutSenderLine } from "@cairn/contract";
 import { matchesAnyAlias, samePath } from "./aliases.ts";
 import {
   SESSION_LIST_LIMIT,
-  SessionListRefusal,
+  SessionListRefusal, SessionSavedTwice,
   sessionTitle,
   type SessionListEntry,
   type SessionListResult,
@@ -382,10 +382,14 @@ export async function findResumableClaudeSession(
         throw error;
       });
       if (stats === undefined) continue;
-      if (found !== undefined || !stats.isFile()) throw new SessionListRefusal("Claude conversation is saved more than once");
+      if (found !== undefined) throw new SessionSavedTwice();
+      if (!stats.isFile()) throw new SessionListRefusal("Claude Code conversations could not be read");
       found = path;
     }
-    return found !== undefined;
+    if (found === undefined) return false;
+    // A file that cannot be read still passes a stat.
+    await (await fileSystem.open(found, "r")).close();
+    return true;
   } catch (error: unknown) {
     options.signal.throwIfAborted();
     if (error instanceof SessionListRefusal) throw error;
