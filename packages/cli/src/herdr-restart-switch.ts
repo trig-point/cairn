@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { CairnConfigInput } from "@cairn/contract/config";
+import { parseExistingConfig, type CairnConfigInput } from "@cairn/contract/config";
 import { keepHerdrRestoreOff, putHerdrRestoreBack, type HerdrSettingPaths } from "./herdr-restore-setting.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
 
@@ -26,4 +26,9 @@ export async function turnHerdrRestoreOff(paths: HerdrSettingPaths, context: Swi
 export async function returnHerdrRestore(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
   try { await putHerdrRestoreBack(paths, context.platform, context.writeOperations); }
   catch (error) { context.print?.(error instanceof Error ? error.message : String(error)); }
+}
+
+/** After a rollback to `configText`: a config without the switch leaves agents to Herdr, so Herdr gets its setting back. */
+export async function returnHerdrRestoreFor(configText: string, configPath: string, paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
+  if (parseExistingConfig(configText, configPath).connector?.restartResume === undefined) await returnHerdrRestore(paths, context);
 }

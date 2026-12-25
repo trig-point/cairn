@@ -41,6 +41,7 @@ import { checkSetupHost } from "../src/setup-host-runtime.ts";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeAttachedRecords } from "./support/attached-records.mts";
 import { HerdrRestoreGate } from "@cairn/connector";
+import { returnHerdrRestoreFor } from "../src/herdr-restart-switch.ts";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
@@ -536,6 +537,20 @@ void test("a host install leaves the switch on and the Gemini gate reads it as g
   const gate = new HerdrRestoreGate(() => restart, path => Promise.resolve({ path }), () => Promise.resolve(true));
   gate.generationChanged(1);
   assert.equal(await gate.verify(), undefined, gate.detail);
+}));
+
+void test("a config rolled back to one without the switch gets Herdr's restore back", () => sandbox(async fixture => {
+  await installedGatewayHost(fixture);
+  const config = join(fixture.paths.herdr, "config.toml");
+  const off = await readFile(config, "utf8");
+  const current = await readFile(fixture.paths.configPath, "utf8");
+  const context = { platform: process.platform, writeOperations: nodeConfigWriteOperations };
+  await returnHerdrRestoreFor(current, fixture.paths.configPath, fixture.paths, context);
+  assert.equal(await readFile(config, "utf8"), off);
+  const before = JSON.parse(current) as { connector: { restartResume?: unknown } };
+  delete before.connector.restartResume;
+  await returnHerdrRestoreFor(JSON.stringify(before), fixture.paths.configPath, fixture.paths, context);
+  await assert.rejects(readFile(config, "utf8"), { code: "ENOENT" });
 }));
 
 async function withHostResume(fixture: Fixture,
