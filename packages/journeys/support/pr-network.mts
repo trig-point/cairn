@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 import type { Page, WebSocketRoute } from "playwright";
 import {
   parseClientMessage, parseServerMessage, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN,
-  PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema,
   SIDECAR_WEBSOCKET_PATH, type AgentStateMessage, type ClientMessage, type ServerMessage,
   type CorpusInboxListingMessage,
 } from "@cairn/contract";
@@ -20,11 +19,6 @@ const contentTypes = new Map([
   [".html", "text/html"], [".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"],
   [".woff2", "font/woff2"], [".png", "image/png"], [".ico", "image/x-icon"],
 ]);
-
-function isClaudeList(body: string | null): boolean {
-  const request = providerAccountsRequestSchema.safeParse(JSON.parse(body ?? "null"));
-  return request.success && request.data.op === "list" && request.data.balancer === "claude";
-}
 
 export function encodeReply(reply: ServerMessage): string {
   return JSON.stringify(parseServerMessage(reply));
@@ -52,11 +46,6 @@ export class PrNetwork {
     page.on("pageerror", error => this.failures.push(error.message));
     await page.route("**/*", async route => {
       const url = new URL(route.request().url());
-      if (route.request().method() === "POST" && url.href === `${PR_ORIGIN}${PROVIDER_ACCOUNTS_PATH}`
-        && isClaudeList(route.request().postData())) {
-        await route.fulfill({ json: providerAccountsResultSchema.parse({ status: "available", observedAt: fixtureTime, accounts: [] }) });
-        return;
-      }
       const asset = url.pathname === "/" || extname(url.pathname) === "" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
       const path = resolve(dist, asset);
       if (route.request().method() !== "GET" || url.origin !== PR_ORIGIN || !path.startsWith(`${resolve(dist)}${sep}`)) {

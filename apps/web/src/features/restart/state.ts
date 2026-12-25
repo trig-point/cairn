@@ -95,11 +95,10 @@ function failureWords(errorCode: RestartRecord["errorCode"]): string {
 }
 
 /** A row whose key is named, or cannot be read, never gets a resume-by-hand line. */
-function onPaidKey(subject: Readonly<{ paidKey?: string | undefined; paidRecord?: AgentRow["paidRecord"] }> | undefined): boolean {
+function onPaidKey(subject: Readonly<{ paidKey?: string | undefined; paidRecord?: "unreadable" | undefined }> | undefined): boolean {
   return subject?.paidKey !== undefined || subject?.paidRecord !== undefined;
 }
 
-/** The agent a switch names: its launch and its session, which picks the lease. */
 export interface RestartSubject {
   readonly machine: string;
   readonly id: string;
@@ -108,7 +107,7 @@ export interface RestartSubject {
   readonly agentKind?: SupportedAgentKind | undefined;
   readonly name: string;
   readonly paidKey: string | undefined;
-  readonly paidRecord: AgentRow["paidRecord"];
+  readonly paidRecord: "unreadable" | undefined;
 }
 
 /** What a switch needs from a fleet row. The paid fields are required keys, so no hand-off can leave one out. */
