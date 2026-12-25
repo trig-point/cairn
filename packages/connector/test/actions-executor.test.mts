@@ -4960,12 +4960,12 @@ async function endedGatewayLane(context: TestContext) {
   context.after(() => store.close());
   const settings = join(cwd, "agy.json");
   const childEnv = geminiChildEnvironment("http://127.0.0.1:18470");
-  const session = { agent: "agy", kind: "id", source: "herdr:antigravity_cli", value: target.sessionId } as const;
+  const session = { agent: "agy", kind: "id", source: "herdr:antigravity_cli", value: target.sessionId };
   const identities = fileIdentities(resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json")));
   await identities.record({ cairnAgentId: EARLIER_AGENT_ID, agentKind: "gemini", herdrSession: "default",
     tuple: { agent: session.agent, source: session.source, kind: "id", value: session.value },
     launchPaneId: pane.pane_id, launchTerminalId: "term-ended", launchId: randomUUID(), launchedAtMs: 1 }, []);
-  const lane = (id: string, ticket: string, ready: boolean, { agent = EARLIER_AGENT_ID as string | null, journal = true } = {}) => {
+  const lane = (id: string, ticket: string, ready: boolean, { agent = EARLIER_AGENT_ID, journal = true }: { agent?: string | null; journal?: boolean } = {}) => {
     store.consumeCreate(id, DAEMON_GENERATION);
     store.bind(id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
     const journaled = () => {

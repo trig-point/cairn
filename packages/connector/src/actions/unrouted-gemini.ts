@@ -28,7 +28,7 @@ type Options = {
   clock: MonotonicClock;
   wallClock?: () => number;
   timer: (callback: () => void, milliseconds: number) => void;
-  diagnose: (message: string) => void;
+  diagnose: (message: string, error?: unknown) => void;
   signal?: (pid: number, signal: 0 | "SIGTERM" | "SIGKILL") => void;
   readEnvironment?: typeof readGeminiChildEnvironment;
 };
@@ -167,7 +167,8 @@ export class UnroutedGemini {
         // A mark that cannot be written must not replace the verdict, which may stop an unrouted agy.
         try { attempts.recordUnclearGeminiConversation(seen, status === UNROUTED); }
         catch (error: unknown) {
-          this.options.diagnose(`Gemini gateway conversation mark was not recorded: ${String(error)}`);
+          const { diagnose: onDiagnostic } = this.options;
+          onDiagnostic("Gemini gateway conversation mark was not recorded.", error);
         }
       }
     }
