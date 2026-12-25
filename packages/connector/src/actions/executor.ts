@@ -7,7 +7,7 @@ import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_REFUSALS, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -849,11 +849,8 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
-  if (kind === "gemini" && reason.code === "launch-precondition-failed" && reason.cause !== undefined
-    && (reason.cause.startsWith("Gemini gateway ") || reason.cause.startsWith("the gemini launch route is unusable: ")
-      || GEMINI_CONVERSATION_REFUSALS.has(reason.cause))) {
-    return reason.cause;
-  }
+  if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
+    && Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause)) return reason.cause;
   if (reason.code === "gateway-unreachable") {
     const name = kind.slice(0, 1).toUpperCase() + kind.slice(1);
     return reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`;
@@ -3969,12 +3966,12 @@ export class ActionExecutor {
     const requested = payload.expectedRoute?.label === "Gemini gateway";
     if (payload.resumeSessionId === undefined) return requested;
     const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId, folder);
-    if (conversation === "unreadable") throw geminiLaunchRefused("Conversation records cannot be read.");
-    if (conversation === "unrecorded") throw geminiLaunchRefused("Gateway conversation was not recorded.");
+    if (conversation === "unreadable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversations-unreadable"]);
+    if (conversation === "unrecorded") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversation-unrecorded"]);
     if (conversation === "gateway" && payload.expectedRoute !== undefined && !requested) {
-      throw geminiLaunchRefused("Conversation runs on the gateway.");
+      throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversation-on-gateway"]);
     }
-    if (conversation === "own-login" && requested) throw geminiLaunchRefused("Conversation runs on its own sign-in.");
+    if (conversation === "own-login" && requested) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversation-on-own-sign-in"]);
     return conversation === "gateway";
   }
 
@@ -4052,7 +4049,7 @@ export class ActionExecutor {
       return operation();
     } catch (error: unknown) {
       this.onDiagnostic("Gemini conversation records could not be read.", error);
-      throw geminiLaunchRefused("Conversation records cannot be read.");
+      throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversations-unreadable"]);
     }
   }
 
@@ -4060,7 +4057,7 @@ export class ActionExecutor {
     asksGateway: boolean, resolveRoute: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>): Promise<Extract<LaunchRouteOutcome, { accepted: true }>> {
     const route = await resolveRoute();
     if (!route.accepted) throw launchRouteRefusal(route, restoring);
-    if (route.childEnv === undefined && asksGateway) throw geminiLaunchRefused("Gateway route missing.");
+    if (route.childEnv === undefined && asksGateway) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-missing"]);
     assertManagedRoute(route.managedRoute, payload.expectedRoute);
     return route;
   }
@@ -4713,12 +4710,12 @@ export class ActionExecutor {
     launch: LaunchProgress, args: readonly string[], receipt: AttemptReceipt | undefined, route: GeminiGatewayLaunchRoute,
     repo: string | undefined, announce: boolean) {
     const { paneId } = request.payload;
-    if (receipt === undefined) throw geminiLaunchRefused("Gemini gateway launch receipt unavailable");
-    if (!this.supportsMarkedStart(entry)) throw geminiLaunchRefused("Gemini gateway marked launch unavailable");
+    if (receipt === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["receipt-unavailable"]);
+    if (!this.supportsMarkedStart(entry)) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
     const registered = process.env[AGY_PATH_KEY];
     const target = registered === undefined ? undefined : await nativeLaunchTarget(registered);
-    if (target?.kind === "script") throw geminiLaunchRefused("Gemini gateway agy resolved to a script");
-    if (target === undefined) throw geminiLaunchRefused("Gemini gateway agy executable unavailable");
+    if (target?.kind === "script") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-script"]);
+    if (target === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-unavailable"]);
     const verifyRoute = () => verifyGeminiRoute(route);
     await verifyRoute();
     const directory = this.githubLaneCommands;
@@ -5524,7 +5521,12 @@ export class ActionExecutor {
         return refusal;
       },
       openMuseSession: async (workingDirectory) => await this.openServeSession(entry, identities, workingDirectory, "muse"),
-      museSessionRefusal: (error) => museSessionRefusal(error, kind === "gemini" ? "gemini" : "muse"),
+      museSessionRefusal: (error) => {
+        if (route.childEnv !== undefined && error instanceof MuseSessionError) {
+          this.onDiagnostic(`Gemini gateway session refused: ${error.reason} ${error.rpcCode ?? ""} ${withoutKeys(error.message)}`);
+        }
+        return museSessionRefusal(error, kind === "gemini" ? "gemini" : "muse", route.childEnv !== undefined);
+      },
       openGeminiSession: async (workingDirectory) => await this.openServeSession(entry, identities, workingDirectory, "gemini",
         route.childEnv === undefined ? undefined : route),
       listTuples: async () => await this.readListedTuples(entry),
@@ -7171,10 +7173,10 @@ function resumeReadinessTimeoutMs(remainingMs: number): number {
   return Math.min(300_000, timeoutMs);
 }
 
-const GEMINI_CONVERSATION_REFUSALS: ReadonlySet<StartRefusalCause> = new Set([
-  "Conversation runs on the gateway.", "Conversation runs on its own sign-in.", "Gateway conversation was not recorded.",
-  "Conversation records cannot be read.",
-]);
+/** agy's own words can carry a sign-in address or a key. */
+function withoutKeys(message: string): string {
+  return message.replace(/https?:\/\/\S+/gu, "<url>").replace(/[\w+/=.-]{20,}/gu, "<redacted>");
+}
 
 function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
   return new ActionRefusalError("launch-precondition-failed", reason, reason);
@@ -7186,7 +7188,7 @@ async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void>
 }
 
 function launchRouteRefusal(route: Extract<LaunchRouteOutcome, { accepted: false }>, restoring: boolean): ActionRefusalError {
-  if (restoring && route.code === "gateway-unreachable") {
+  if (restoring && route.code === "gateway-unreachable" && !route.geminiGateway) {
     const cause = route.gatewayFailure === "configuration" ? GATEWAY_CONFIGURATION_CAUSE : GATEWAY_UNAVAILABLE_CAUSE;
     return new ActionRefusalError(route.code, cause, cause);
   }
@@ -7373,13 +7375,15 @@ function asOptionalRecord(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
-function museSessionRefusal(error: unknown, kind: "muse" | "gemini" = "muse"): ActionRefusalError {
+function museSessionRefusal(error: unknown, kind: "muse" | "gemini" = "muse", gateway = false): ActionRefusalError {
   if (error instanceof ActionRefusalError) {
     return error;
   }
   if (error instanceof GeminiGatewayAcpRefusal) return geminiLaunchRefused(error.refusal);
   // agy has no status command; its "Authentication required" reply to session/new is the signed-out answer.
   if (kind === "gemini" && error instanceof MuseSessionError && error.rpcCode === -32000) {
+    // On the gateway there is no Google sign-in to fix.
+    if (gateway) return geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["start-refused"]);
     return new ActionRefusalError("gemini-signed-out", "gemini is not signed in");
   }
   const reason = error instanceof MuseSessionError ? error.reason : "malformed-reply";

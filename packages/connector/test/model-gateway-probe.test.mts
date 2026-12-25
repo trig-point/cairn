@@ -42,8 +42,9 @@ function scratch(): Scratch {
 const WAIT_MS = 10_000;
 
 function gatewayFor(paths: Scratch, clock: StepClock, config: GatewayConfig, secret: string,
-  onDiagnostic: (message: string) => void = () => undefined): ModelGateway {
+  onDiagnostic: (message: string) => void = () => undefined, geminiRestoreGate?: HerdrRestoreGate): ModelGateway {
   return new ModelGateway({
+    ...(geminiRestoreGate === undefined ? {} : { geminiRestoreGate }),
     config,
     secret,
     nodeId: "probe-node",
@@ -460,15 +461,18 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
   const restoreGate = new HerdrRestoreGate(generation => generation === 1 ? {
     configPath, executable: process.execPath, installConfigDirectory: paths.root,
   } : undefined, (path) => Promise.resolve({ path }), () => Promise.resolve(true));
+  const diagnostics: string[] = [];
   const member = new ModelGateway({ config: { ...common, mode: "client", gemini: { port: await freePort() } },
     secret: FLEET_SECRET, nodeId: "probe-node", stateRoot: join(paths.root, "member-state"), clock: harness.clock,
-    geminiRestoreGate: restoreGate, onDiagnostic: () => undefined });
+    geminiRestoreGate: restoreGate, onDiagnostic: message => { diagnostics.push(message); } });
   member.daemonGenerationChanged(1);
   assert.equal(await restoreGate.verify(), undefined);
   try {
     await (await member.start()).geminiReady;
     assert.match(JSON.stringify(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true)),
-      /gateway-offline/u);
+      // Test contract corrected because: a person reads one sentence, and the hop's own words go to the diagnostics.
+      /Model gateway unreachable\./u);
+    assert.match(diagnostics.join("\n"), /gateway-offline/u);
     await (await gateway.start()).geminiReady;
     const baseUrl = gateway.route.geminiBaseUrl;
     assert.ok(baseUrl);
@@ -638,15 +642,18 @@ void test("Gemini spawn reports that the gateway needs reinstall when the pool h
   const paths = scratch();
   const harness = await startRelay(2, undefined, ["gemini"]);
   const member = gatewayFor(paths, harness.clock, { mode: "client", relayUrl: harness.relayUrl,
-    clientKeyPath: paths.keyPath, gemini: { port: await freePort() } }, FLEET_SECRET);
+    clientKeyPath: paths.keyPath, gemini: { port: await freePort() } }, FLEET_SECRET, undefined,
+    { report: () => undefined, verify: () => Promise.resolve(undefined) } as unknown as HerdrRestoreGate);
   const pool = new GatewayStreamPool({ relayUrl: harness.relayUrl, secret: GATEWAY_SECRET, ports: {}, clock: harness.clock });
   try {
     pool.start();
     await until(() => harness.relay.counts().idlePool === 2);
-    // Test contract corrected because: the gateway route is built only for a start that asks for it.
+    // Test contract corrected because: the local port is checked before the probe.
+    await member.route.startGeminiIngress();
     assert.deepEqual(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true),
       { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", geminiGateway: true,
-        reason: "Gateway lacks gemini; rerun the gateway install with gemini." });
+        reason: "Gateway lacks gemini; rerun the gateway install with gemini.",
+        startCause: "Gateway lacks gemini; rerun the gateway install with gemini." });
   } finally {
     await pool.stop();
     await harness.close();
