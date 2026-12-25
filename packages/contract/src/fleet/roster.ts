@@ -1,9 +1,9 @@
 import type { AgentStateMessage, ServerMessage } from "../generated/types.ts";
 import { resolveFleetParentRef } from "./parent-ref.ts";
 
-export type FleetAgent = AgentStateMessage & { nodeId: string };
+type FleetAgent = AgentStateMessage & { nodeId: string };
 
-export function liveAgents(messages: readonly ServerMessage[]): FleetAgent[] {
+function liveAgents(messages: readonly ServerMessage[]): FleetAgent[] {
   const agents = new Map<string, FleetAgent>();
   for (const message of messages) {
     if (message.type === "agent.feed.status" && message.status === "feed-unavailable") {

@@ -10,7 +10,7 @@ import {
   type SentId, type SentImage, sentImageId, type ToolsReconnectNotice, type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import { itemIdFor } from "@cairn/connector";
+import { toolsReconnectedItemId } from "@cairn/connector";
 import { isLiveOperator } from "./access/index.ts";
 import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
@@ -43,7 +43,7 @@ const DELIVERY_ID_BYTES = 8;
 /** An agent that hears of a reconnect later than this has long since seen its effect. */
 const NOTICE_AGE_MS = 60 * 60 * 1_000;
 /** How long a chat page waits for a running command to save which entry it made. */
-export const COMMAND_SENDER_WAIT_MS = 2_000;
+const COMMAND_SENDER_WAIT_MS = 2_000;
 /** The agent that ran a start, and the fleet around it, as they were when the start was admitted. */
 type StartedBy = Readonly<{ agent: FleetGroupableAgent; name: string; role: AgentRole; roster: readonly FleetGroupableAgent[] }>;
 const refKeyOf = (ref: AgentRoleRef): string => fleetParentRefKey(fleetParentRefFromWire(ref));
@@ -410,7 +410,7 @@ export class SenderIdentityStore {
   #commandSenders(nodeId: string): Map<string, PromptSender> {
     try {
       return new Map(this.#store().prepare("SELECT sender_json, entry_id FROM agent_commands WHERE node_id = ? AND entry_id IS NOT NULL").all(nodeId)
-        .map(row => [itemIdFor(`tools-reconnected:${String(row.entry_id)}`), (JSON.parse(String(row.sender_json)) as AgentCommandRecord["caller"]).sender]));
+        .map(row => [toolsReconnectedItemId(String(row.entry_id)), (JSON.parse(String(row.sender_json)) as AgentCommandRecord["caller"]).sender]));
     } catch (error: unknown) {
       this.#logStoreFailure("read who sent a command", error);
       return new Map();
@@ -420,7 +420,7 @@ export class SenderIdentityStore {
   public toolsNotice(deliveryId: string): ToolsReconnectNotice | undefined {
     try {
       const row = this.#store().prepare("SELECT sender_json, outcome FROM agent_command_notices JOIN agent_commands USING (request_id) "
-        + "WHERE delivery_id = ? AND recorded_at >= ? ORDER BY agent_command_notices.rowid DESC LIMIT 1").get(deliveryId, this.#nowMs() - NOTICE_AGE_MS);
+        + "WHERE delivery_id = ? AND recorded_at >= ? ORDER BY agent_commands.rowid DESC LIMIT 1").get(deliveryId, this.#nowMs() - NOTICE_AGE_MS);
       if (row === undefined) return undefined;
       const { sender } = JSON.parse(String(row.sender_json)) as AgentCommandRecord["caller"];
       return { by: sender.name ?? sender.kind, confirmed: row.outcome === "done" };

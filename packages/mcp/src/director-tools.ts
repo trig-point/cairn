@@ -4,10 +4,8 @@
  */
 import {randomUUID} from "node:crypto";
 
-import {z} from "zod";
-
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandRequestSchema, agentRestartsRequestSchema, askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
@@ -167,13 +165,7 @@ function startupAsksAnswer(reply: ServerMessage) {
 const readStartupAsks = (options: SessionToolOptions) => askAsSession(
 	paneId => ({type: "director.startup-asks.request", requestId: randomUUID(), paneId}), startupAsksAnswer, "no-answer", {undoable: true}, options);
 
-const agentCommandInput = z.object({
-	agent: z.string().min(1),
-	command: agentCommandRequestSchema.shape.command,
-	machine: z.string().min(1).optional(),
-	sendId: agentCommandRequestSchema.shape.requestId.optional(),
-});
-type AgentCommandInput = z.infer<typeof agentCommandInput>;
+type AgentCommandInput = ReturnType<typeof agentCommandToolInputSchema.parse>;
 
 /** The text is the CLI's: an outcome, its reason and the send ID. */
 function commandAnswer(reply: ServerMessage) {
@@ -206,10 +198,11 @@ async function findTarget(options: DirectorToolOptions, {agent, machine, sendId}
 }
 
 async function commandAgent(options: SessionToolOptions, input: AgentCommandInput) {
-	const {agent, command, sendId} = input;
+	const {agent, command, machine, sendId} = input;
 	// The shared server of a Mac host cannot prove which session asks.
 	if (options.environment.MCPMUX_ENGINE === "1") {
-		return {...line(`[pane-proof-needed] Run \`cairn agent command ${agent} ${command}\` instead.`), isError: true as const};
+		const named = (machine === undefined ? "" : ` --machine ${machine}`) + (sendId === undefined ? "" : ` --send-id ${sendId}`);
+		return {...line(`[pane-proof-needed] Run \`cairn agent command ${agent} ${command}${named}\` instead.`), isError: true as const};
 	}
 	const requestId = sendId ?? `agent-command-${randomUUID()}`;
 	const target = await findTarget(options, input);
@@ -220,8 +213,8 @@ async function commandAgent(options: SessionToolOptions, input: AgentCommandInpu
 		reply => reply.type === "error" || reply.type === "agent.command.result");
 	const text = answer.content[0].text;
 	// With a send ID an earlier send may have typed, so only the host may say "refused".
-	const unsure = sendId !== undefined && text.startsWith("[") ? "not-confirmed: " : "";
-	return {...answer, content: [{type: "text" as const, text: `${unsure}${text} (send ID ${requestId})`}]};
+	const said = sendId === undefined ? text : text.replace(/^\[[^\]]*\] (?:Not confirmed; )?/u, "not-confirmed: ");
+	return {...answer, content: [{type: "text" as const, text: `${said} (send ID ${requestId})`}]};
 }
 
 function usageAnswer(reply: ServerMessage) {
@@ -560,7 +553,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: `Types one fixed command into another agent's session, the same as cairn agent command. reconnect-tools runs ${AGENT_COMMANDS["reconnect-tools"].text}. ` +
 			"An orchestrator may send to the agents under it, the director to the crews it directs. " +
 			"The answer is done, refused (nothing typed) or not-confirmed (do not send it again). agent is the agent's exact name; machine defaults to this one.",
-		inputSchema: agentCommandInput,
+		inputSchema: agentCommandToolInputSchema,
 	}, input => commandAgent(options, input));
 	registrar.registerTool("tracked_work_may_start", {
 		roles: LANE_STARTERS,

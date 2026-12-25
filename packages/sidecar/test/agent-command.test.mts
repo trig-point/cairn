@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { AgentStateMessage, ServerMessage } from "@cairn/contract";
 
-import { itemIdFor } from "@cairn/connector";
+import { toolsReconnectedItemId } from "@cairn/connector";
 
 import { agentCommandDisposition, type AgentCommandOptions } from "../src/agent-command.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
@@ -264,7 +264,19 @@ void test("a delivery that typed nothing gives the notice back, only the newest 
   assert.equal(deliver(identities).notice, undefined);
 });
 
-const reconnect = (entryId: string) => ({ kind: "divider", reason: "tools-reconnected", itemId: itemIdFor(`tools-reconnected:${entryId}`), revision: 0, recordedAt: null }) as const;
+void test("of two waiting commands the one begun last is told, also when it finishes first", async context => {
+  const { identities } = await host(context);
+  const target = { nodeId: NODE, sessionId: "session-lor-x-m1" };
+  for (const [requestId, name] of [["older", "lanes-orch"], ["newer", "cairn-director"]] as const) {
+    identities.beginAgentCommand({ requestId, command: "reconnect-tools", nodeId: NODE, occurrenceId: "occurrence-lor-x-m1",
+      caller: { nodeId: NODE, paneId: `pane-${name}`, sender: { kind: "orchestrator", name } } });
+  }
+  identities.finishAgentCommand("newer", { outcome: "done" }, "entry-newer", target);
+  identities.finishAgentCommand("older", { outcome: "done" }, "entry-older", target);
+  assert.equal(deliver(identities).notice?.by, "cairn-director");
+});
+
+const reconnect = (entryId: string) => ({ kind: "divider", reason: "tools-reconnected", itemId: toolsReconnectedItemId(entryId), revision: 0, recordedAt: null }) as const;
 const senderNames = (identities: SenderIdentityStore, ...items: ReturnType<typeof reconnect>[]) =>
   identities.annotateTranscriptItems(NODE, "session-lor-x-m1", items, "after").map(item => (item.kind === "divider" ? item.sender?.name : "not a divider"));
 

@@ -8,15 +8,16 @@ import { promisify } from "node:util";
 import { isLoopbackBind, isValidAgentName, type AgentSpawnPlacementMessage, type AgentStateMessage } from "@cairn/contract";
 import { resolveAgentConfigToolingDirectory, type CairnConfig } from "@cairn/contract/config";
 import {
-  findNamedParent, fleetParentRefFromWire, LANE_UPLINK_PATH, liveAgents, machineSubprotocols, readFleetRoster, resolveFleetParentRef,
-  type FleetAgent, type MachineCredential, type SpawnRelayReply,
+  findNamedParent, fleetParentRefFromWire, LANE_UPLINK_PATH, machineSubprotocols, readFleetRoster, resolveFleetParentRef,
+  type MachineCredential, type SpawnRelayReply,
 } from "@cairn/contract/fleet";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { openPlaneConnectionWithRetry, type PlaneConnection, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
 
 export { findNamedParent, readFleetRoster };
-export type { FleetAgent, FleetRoster, NamedParentSearch } from "@cairn/contract/fleet";
+export type FleetRoster = ReturnType<typeof readFleetRoster>;
+export type FleetAgent = FleetRoster["agents"][number];
 
 const execute = promisify(execFile);
 const APPROVAL_TIMEOUT_MS = 45_000;
@@ -215,7 +216,7 @@ async function confirmGrouping(
     if (isChild(message)) sawChild = true;
     else if (!isParentUpdate(message)) return undefined;
     if (!sawChild) return undefined;
-    const agents = liveAgents(plane.history());
+    const agents = readFleetRoster(plane.history(), "").agents;
     const child = agents.find(isChild);
     if (child?.parentRef === undefined) return undefined;
     const observed = resolveFleetParentRef(agents, fleetParentRefFromWire(child.parentRef));

@@ -27,6 +27,7 @@ import {
   inputSummaryOf,
   isRecord,
   itemIdFor,
+  toolsReconnectedKey,
   itemRoom,
   kindName,
   makeCursorCodec,
@@ -261,7 +262,7 @@ class ClaudeSessionIndex {
       case "reconnect-done":
         // Keyed by the command's own entry, which is what the host saved for the agent that sent it.
         if (record.parentKey !== undefined && this.reconnectsSent.has(record.parentKey)) {
-          this.addItem(record, 0, "tools-reconnected", `tools-reconnected:${record.parentKey}`, turn);
+          this.addItem(record, 0, "tools-reconnected", toolsReconnectedKey(record.parentKey), turn);
         }
         break;
       case "none":

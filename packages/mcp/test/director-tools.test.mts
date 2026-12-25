@@ -619,9 +619,18 @@ void test("agent_command sends the caller's pane and answers done, refused or no
 	}
 });
 
+void test("agent_command with a send ID words a failure of its own as not-confirmed alone", async context => {
+	const sidecar = await host(context, commandPlane({type: "error", code: "internal", message: "broke"}));
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call({...COMMAND, arguments: {...COMMAND.arguments, sendId: "send-1"}}),
+		{text: "not-confirmed: do not send it again. (send ID send-1)", isError: true});
+});
+
 void test("agent_command behind a Mac host's shared process names the CLI command and connects nowhere", async context => {
 	const sidecar = await host(context, commandPlane({outcome: "done"}));
 	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
 	assert.deepEqual(await call(COMMAND), {text: "[pane-proof-needed] Run `cairn agent command lane-one reconnect-tools` instead.", isError: true});
+	assert.deepEqual(await call({name: "agent_command", arguments: {...COMMAND.arguments, machine: "alpha", sendId: "send-1"}}),
+		{text: "[pane-proof-needed] Run `cairn agent command lane-one reconnect-tools --machine alpha --send-id send-1` instead.", isError: true});
 	assert.equal(sidecar.connections.length, 0);
 });
