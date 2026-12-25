@@ -1544,8 +1544,8 @@
     "reason": "track: silent rejection handler."
   },
   "packages/critic-harness/src/review-admission/platform.ts": {
-    "count": 2,
-    "reason": "processSignal: caught error not rethrown, returned or recorded; posixProcessIdentity: catch without a binding."
+    "count": 1,
+    "reason": "posixProcessIdentity: catch without a binding."
   },
   "packages/critic-harness/src/review-admission/profile.ts": {
     "count": 1,
@@ -1683,6 +1683,10 @@
     "count": 2,
     "reason": "openPlaneConnection: catch without a binding (x2)."
   },
+  "packages/host-service/src/process-signal.ts": {
+    "count": 1,
+    "reason": "processSignal: caught error not rethrown, returned or recorded."
+  },
   "packages/host-service/src/profile-confirmation.ts": {
     "count": 1,
     "reason": "requireSeparation: silent rejection handler."
@@ -1700,8 +1704,8 @@
     "reason": "stage: silent rejection handler; writeUnitFiles: silent rejection handler; inspectAntigravity: silent rejection handler."
   },
   "packages/host-service/src/windows-atomic-client.ts": {
-    "count": 14,
-    "reason": "cutoffWithin: catch without a binding; startWorker: catch without a binding (x3); openAtomicSession: catch without a binding (x3); absent: silent rejection handler; settle: catch without a binding; arm: catch without a binding (x2); permitWorker: caught error not rethrown, returned or recorded; permitWorker: catch without a binding; ended: silent rejection handler."
+    "count": 13,
+    "reason": "cutoffWithin: catch without a binding; startWorker: catch without a binding (x3); openAtomicSession: catch without a binding (x3); absent: silent rejection handler; settle: catch without a binding; arm: catch without a binding (x2); permitWorker: catch without a binding; ended: silent rejection handler."
   },
   "packages/host-service/src/windows-atomic-frame.ts": {
     "count": 1,
