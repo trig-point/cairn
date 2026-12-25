@@ -63,6 +63,7 @@ import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, herdrResumeLines, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume } from "./install-herdr-lanes.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
+import { setRestartResume, turnHerdrRestoreOff } from "./herdr-restart-switch.ts";
 
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { installStep, installWait, timeInstallOperation, type ProgressContext } from "./install-progress.ts";
@@ -516,6 +517,7 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const linkRefusal = await linked.reconcile(true);
   if (linkRefusal !== undefined) return { refusal: { status: "refused" as const, reason: linkRefusal } };
   const currentTunnel = await checkSavedTunnel(paths, configPlan.tunnelText, record.tunnelDigest, request.overwrite, problems, context);
+  setRestartResume(configPlan.config, paths, programs.herdr);
   const { plannedConfig, passphrase, minting } = planSidecarPassphrase(configPlan.config);
   const text = serializeConfig(plannedConfig, paths.configPath);
   const config = configSchema.parse(plannedConfig);
@@ -590,6 +592,8 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     requireHostFleetMode(config, configPlan.fleetModelGateway);
     await mkdir(paths.home, { recursive: true, mode: 0o700 });
     await mkdir(paths.logDirectory, { recursive: true, mode: 0o700 });
+    step = "Herdr restore setting";
+    await turnHerdrRestoreOff(paths, context);
     step = "service registration";
     const restoreGuard = linked.restoreGuards((linkTarget) => hostRestoreGuard(config, paths, context, backup, record, linkTarget),
       linkRollbackCheck(config, context.environment, context.platform));

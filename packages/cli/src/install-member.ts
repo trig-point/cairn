@@ -36,6 +36,7 @@ import { installStep, installWait } from "./install-progress.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
 import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr, withOwnCommandGroup, withTakeOverSignal } from "./member-herdr-take-over.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
+import { setRestartResume, turnHerdrRestoreOff } from "./herdr-restart-switch.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { requestMemberJoin } from "./member-join.ts";
 import { decodeConfigBytes, MemberConfigCopyError, readOptionalBytes, saveMemberConfigCopy } from "./member-config-copy.ts";
@@ -509,6 +510,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   gateway ??= await qualifyGatewayBeforeReplacement(context, request, planned, materials.credential);
   const routed = planGatewayRoute(planned, request, gateway);
   const plan = corpusNode === undefined ? routed : withCorpusNode(routed, corpusNode);
+  setRestartResume(plan.config, plan.paths, herdr);
   const config = configSchema.parse(plan.config);
   const retainedAdmission = plan.record.member?.retainedAdmission !== undefined;
   const text = renderMemberConfig(plan.config, plan.priorText, plan.paths.configPath);
@@ -535,6 +537,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
     clock: context.clock, progress: context.progress, phases: context.phases, print: line => context.print?.(line),
   });
   const settled = await settledRetainedMember(plan, context, request, steady, async () => {
+    await turnHerdrRestoreOff(plan.paths, context);
     await verifyPair();
     await setHerdrUserVariables(context, services);
     reportExternalHerdrRegistration(context, plan, services);
@@ -572,6 +575,8 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   plan.movedLines.forEach((line) => context.print?.(line));
   await mkdir(plan.paths.logDirectory, { recursive: true, mode: 0o700 });
   let winners: readonly string[] = [];
+  // Herdr reads the setting only when it starts, so it is off before any service here does.
+  await turnHerdrRestoreOff(plan.paths, context);
   try {
     winners = await applyMemberServices(context, plan, services, checkHerdrRestart, consent);
     await setHerdrUserVariables(context, services);
