@@ -35,6 +35,12 @@ void test("ruling validation accepts each entry kind and refuses invalid stored 
   assert.equal(v2EntryProblem({ ...standing, rule: "Changed after confirmation" }), "has a card that does not match its fields");
   assert.equal(v2EntryProblem({ ...standing, scope: ["global", "crew-a"] }), "has an invalid scope");
   assert.equal(v2EntryProblem(null), "is not an object");
+  const earlier = { confirmed: standing.confirmed };
+  const scope = ["crew-a"];
+  const rescoped = { ...standing, scope, confirmed: { ...confirmation, card: cardDigest({ ...standing, scope }) }, earlierScopes: [earlier] };
+  assert.equal(v2EntryProblem(rescoped), undefined);
+  assert.equal(v2EntryProblem({ ...rescoped, earlierScopes: [{ ...earlier, scope: ["crew-b"] }] }), "has an invalid earlier scope list");
+  assert.equal(v2EntryProblem({ ...migrated, earlierScopes: [] }), "has an invalid earlier scope list");
   assert.equal(legacyEntryProblem(legacy), undefined);
   assert.equal(legacyEntryProblem({ ...legacy, text: "" }), "has no text");
 });
@@ -53,7 +59,8 @@ void test("ruling wire messages round trip actions, paging, provenance and refus
     { action: "list", includeEnded: false }, { action: "list", includeEnded: true, cursor },
     { action: "add", entry: standing }, { action: "clear", id: temporary.id, setAt: at, clearedAt: at, clearedReason: "Done" },
     { action: "retire", id: standing.id, retired: confirmation }, { action: "scope", id: standing.id, scope: ["crew-a"] },
-    { action: "import", entries: [migrated, ended, retired, workBound] },
+    { action: "scope", id: standing.id, scope: ["crew-a"], confirmed: standing.confirmed },
+    { action: "import", entries: [migrated, ended, retired, workBound, { ...standing, earlierScopes: [{ confirmed: standing.confirmed }] }] },
   ]) assert.deepEqual(parseClientMessage({ ...request, operation }), { ...request, operation });
   assert.throws(() => parseClientMessage({ ...request, operation: { action: "list", includeEnded: true, cursor: { storeId: cursor.storeId, offset: 1 } } }));
   assert.throws(() => parseClientMessage({ ...request, operation: { action: "list", includeEnded: true, cursor: { ...cursor, offset: 0 } } }));

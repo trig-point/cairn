@@ -791,6 +791,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "terminal.run": new Map([["pane_not_found", "not-found"]]),
   "terminal.run.read": new Map([["pane_not_found", "not-found"]]),
 };
+const PANE_FOLDER_MILLISECONDS = 2_000;
 const INBOX_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["corpus.inbox", "corpus.promote", "corpus.discard"]);
 const TRANSCRIPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["transcript.read", "transcript.item.read"]);
 const GATEWAY_KEY_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile"]);
@@ -815,8 +816,10 @@ function unconfirmedPublisherCause(code: string, message: string): string {
   return code === "internal" ? "The relay reported an internal error" : `${code}: ${message}`;
 }
 
+/** A resume whose folder is settled. */
+type PlacedResume = LocalResume & Readonly<{ cwd: string }>;
 type LocalResumeAttempt = {
-  target: LocalResume;
+  target: PlacedResume;
   priorLaunch?: AgentIdentityRecord;
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
@@ -1148,7 +1151,8 @@ export class ActionExecutor {
     this.fence = fence;
   }
 
-  public async resumeInPane(target: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
+  public async resumeInPane(request: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
+    const target = { ...request, cwd: request.cwd ?? await this.paneFolder(request.paneId) };
     const connection = this.currentLaunchConnection?.();
     if (!this.accepting || connection === undefined) {
       throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
@@ -1175,7 +1179,8 @@ export class ActionExecutor {
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
-          ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }) },
+          ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
+          ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
       // Unset means receive() refused before admitting the action, so nothing was sent.
@@ -1189,7 +1194,9 @@ export class ActionExecutor {
     if (reason.code === "stale-fence" && unwritten) throw new UnwrittenResumeFenceError();
     const refusal = resumeRefusalLine(target.kind, reason);
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing);
+    const argumentsRefused = reason.code === "daemon-refused"
+      && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -4143,7 +4150,18 @@ export class ActionExecutor {
     return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
   }
 
-  private async checkLocalResumePane(entry: PendingAction, local: LocalResume): Promise<void> {
+  /** The folder a resume runs in when its command names none: the one the pane's shell is in. */
+  private async paneFolder(paneId: string): Promise<string> {
+    const generation = this.currentLaunchConnection?.()?.generation;
+    if (generation === undefined) throw new LocalResumeRefusal("Session resume refused: the pane could not be read.", "not-authorized", true);
+    const reply = await this.client.request(this.nodeId, "pane.get", { pane_id: paneId }, "pane_info",
+      { expectedGeneration: generation, deadline: Deadline.after(PANE_FOLDER_MILLISECONDS, this.clock) });
+    const cwd = asOptionalRecord(reply.pane)?.cwd;
+    if (typeof cwd === "string" && (this.platform === "win32" ? win32 : posix).isAbsolute(cwd)) return cwd;
+    throw new LocalResumeRefusal("Session resume refused: the pane has no folder.", "not-authorized", true);
+  }
+
+  private async checkLocalResumePane(entry: PendingAction, local: PlacedResume): Promise<void> {
     let cwd: unknown;
     const terminal = await this.readPaneTerminalId(entry, local.paneId, pane => { cwd = pane.cwd; });
     const directory = (path: string) => this.platform === "win32" && local.duringUpgrade === true
@@ -4617,7 +4635,7 @@ export class ActionExecutor {
     }
   }
 
-  private async confirmResumeHookTrust(entry: PendingAction, local: LocalResume, args: readonly string[]): Promise<void> {
+  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[]): Promise<void> {
     const check = this.identities?.codexHookTrust;
     await this.checkLocalResumePane(entry, local);
     const target = this.platform === "win32" ? undefined : await this.resolvePaneExecutable(entry, local.paneId, "codex");

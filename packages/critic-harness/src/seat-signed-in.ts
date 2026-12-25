@@ -57,6 +57,8 @@ export interface SignedInReviewSeatInput {
   readonly codexRoute?: CodexGatewayRoute;
   /** A Claude seat on the account pool; absent means the machine's own login. */
   readonly claudeRoute?: ClaudeGatewayRoute;
+  /** Told why when a Windows job's exit could not be verified. */
+  readonly unverifiedDrain?: (words: string) => void;
   readonly observeCredentials?: (reading: ReviewPreflight, launcher: string, observedAt: number, store: ReviewCodexStore | undefined) => void;
 }
 
@@ -218,13 +220,13 @@ export function removeEndedSeatScratch(root: string): void {
   } catch (error) { warn("root", error); }
 }
 
-function snapshotPreparationGate(gate: SeatProcessGate | undefined, deadline: number, retainScratch: () => void): SeatProcessGate | undefined {
+function snapshotPreparationGate(gate: SeatProcessGate | undefined, deadline: number, retainScratch: (words: string) => void): SeatProcessGate | undefined {
   const preparation = gate?.windowsPreparation;
   if (!gate || !preparation) return gate;
   const start: SeatProcessGate = action => gate(action, "preparation");
   return Object.assign(start, { windowsPreparation: {
     deadline: Math.min(preparation.deadline, deadline),
-    unverifiedDrain: () => { retainScratch(); preparation.unverifiedDrain(); },
+    unverifiedDrain: (words: string) => { preparation.unverifiedDrain(words); retainScratch(words); },
   } });
 }
 
@@ -239,7 +241,7 @@ function reviewAgent(pin: SeatPin, repo: string, paths: string[], codexCommand: 
 }
 
 async function seatView(discovery: SeatToolDiscovery | undefined, input: SignedInReviewSeatInput, repo: string,
-  scratch: string, signal: AbortSignal, unverified: () => void, gate: SeatProcessGate | undefined) {
+  scratch: string, signal: AbortSignal, unverified: (words: string) => void, gate: SeatProcessGate | undefined) {
   const view = discovery && await createApproachView({ path: repo, commit: input.head }, scratch, signal,
     gate ?? ungated, unverified, repo, input.operatorRules, { everyFile: true });
   const rulesGiven = view !== undefined && input.operatorRules !== undefined;
@@ -359,7 +361,10 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     const git = resolveReviewExecutable(repo, paths, "git");
     if (!git) return result({ status: "config_error", reason: "Git is unavailable for the CLI seat", usage: null });
     const gitEnv = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
-    const unverified = () => { preserveScratch = true; };
+    const unverified = (words: string) => {
+      preserveScratch = true;
+      if (words) input.unverifiedDrain?.(words);
+    };
     const preparationGate = snapshotPreparationGate(input.preparationGate, deadline, unverified);
     await resolveCheckout(input, deadline, gitEnv, git, reviewPreparation(preparationGate, signal));
     step = "create the seat scratch directory";
@@ -413,7 +418,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
       let codexStreamReset: { usage: SeatUsage | null } | undefined;
       const capture = captureSeatOutput(pin.command, pin.model, outputFile, profile.toolSurface, contributorMode,
         marker => { codexStreamReset = marker; }, path => { read.add(path); });
-      const launched = await runLocalSeat({ ...launch, readProcessRows, drainClock: input.drainClock, windowsDeadline: deadline }, signal, capture, input.processGate, launcher.check);
+      const launched = await runLocalSeat({ ...launch, unverifiedDrain: unverified, readProcessRows, drainClock: input.drainClock, windowsDeadline: deadline }, signal, capture, input.processGate, launcher.check);
       preserveScratch ||= !launched.canRemoveScratch;
       return { ...launched, read, codexStreamReset };
     };

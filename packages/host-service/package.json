@@ -8,6 +8,14 @@
       "types": "./dist/cliproxy-endpoints.d.ts",
       "import": "./dist/cliproxy-endpoints.js"
     },
+    "./cliproxy-gemini-pool": {
+      "types": "./dist/cliproxy-gemini-pool.d.ts",
+      "import": "./dist/cliproxy-gemini-pool.js"
+    },
+    "./gemini-key-errors": {
+      "types": "./dist/gemini-key-errors.d.ts",
+      "import": "./dist/gemini-key-errors.js"
+    },
     "./cliproxy-install": {
       "types": "./dist/cliproxy-install.d.ts",
       "import": "./dist/cliproxy-install.js"

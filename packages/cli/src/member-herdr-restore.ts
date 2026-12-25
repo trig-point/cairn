@@ -5,8 +5,9 @@ import { herdrAgentKindFor, herdrSessionSourceFor, isValidAgentName, supportedAg
 import { parseExistingConfig, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
-import { agentProcessId, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, parseLocalResume, readLegacyLaunchSettings, readPosixProcessStartedAtMs, readWindowsProcessStartedAtMs, requestLocalResume, UnwrittenResumeFenceError } from "@cairn/connector";
+import { agentProcessId, HERDR_CONFIG_BACKUP, isKeptHerdrBackup, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, parseLocalResume, readLegacyLaunchSettings, readPosixProcessStartedAtMs, readWindowsProcessStartedAtMs, requestLocalResume, UnwrittenResumeFenceError } from "@cairn/connector";
 import { decodeUnixSocketPath, HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
+import { herdrWindowsSocketPath } from "@cairn/host-service";
 import { parse, stringify, type TomlTable } from "smol-toml";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { FENCE_CEILING_MILLISECONDS, FENCE_NOT_READY, retryAfterFenceRefusal, waitForConnectorFence } from "./fence-retry.ts";
@@ -17,7 +18,7 @@ import type { ResolvedMemberContext } from "./member-install-types.ts";
 import type { HerdrResumeIssue, MemberHerdrRead } from "./install-shared-types.ts";
 import { quotePowerShell, shellCommandLine } from "./setup-tool-platform.ts";
 
-type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>>;
+type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>> & Readonly<{ cwd: string }>;
 type RestoreContext = Pick<ResolvedMemberContext, "clock" | "environment" | "herdrRead" | "phases" | "platform" | "print" | "progress" | "signal" | "writeOperations">;
 type RestorePaths = Pick<MemberPaths, "home" | "herdr" | "configPath">;
 const HERDR_READ_MILLISECONDS = 2_000;
@@ -27,7 +28,6 @@ export const HERDR_RESTORE_CEILING_MILLISECONDS = 300_000;
 const RESUME_BATCH_SIZE = 4;
 const UPGRADE_INTERRUPTED = "Upgrade interrupted";
 const TOML_READ = { integersAsBigInt: "asNeeded" } as const;
-const HERDR_CONFIG_BACKUP = "config.toml.cairn-member-restore.json";
 
 export class MemberHerdrConfigRecoveryError extends Error {}
 
@@ -59,8 +59,9 @@ function targetFrom(agent: RawAgentSnapshot, platform: NodeJS.Platform): Restore
     || session?.agent !== agent.agent || session.kind !== "id" || session.source !== herdrSessionSourceFor(kind)
     || agent.name == null || !isValidAgentName(agent.name) || agent.cwd == null
     || !(platform === "win32" ? win32.isAbsolute(agent.cwd) : isAbsolute(agent.cwd))) return;
-  return parseLocalResume({ type: "session.resume", name: agent.name, kind, paneId: agent.pane_id,
+  const target = parseLocalResume({ type: "session.resume", name: agent.name, kind, paneId: agent.pane_id,
     terminalId: agent.terminal_id, cwd: agent.cwd, sessionId: session.value, duringUpgrade: true });
+  return target && { ...target, cwd: agent.cwd };
 }
 
 function agentLabel(agent: RawAgentSnapshot): string {
@@ -146,7 +147,8 @@ async function readNativeRestore(paths: RestorePaths) {
   await checkHerdrDirectory(paths);
   const path = join(paths.herdr, "config.toml");
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
-  if (await herdrConfigFile(backup) !== undefined) return { problem: "Rerun the install to recover the Herdr restore backup." };
+  const unfinished = await herdrConfigFile(backup) !== undefined && !isKeptHerdrBackup(await readHerdrConfig(backup) ?? "");
+  if (unfinished) return { problem: "Rerun the install to recover the Herdr restore backup." };
   const previous = await herdrConfigFile(path);
   if (previous !== undefined && previous.nlink !== 1) return { problem: "Herdr config is hard-linked." };
   const original = await readHerdrConfig(path);
@@ -229,8 +231,7 @@ function runningRestoreProblem(priorText: string | undefined, paths: RestorePath
   if (before?.daemon.stateFeedUrl !== config.daemon.stateFeedUrl) return "Herdr socket would change. Stop Herdr and retry.";
   const { HERDR_PANE_ID: pane, HERDR_SOCKET_PATH: socket } = context.environment;
   if (context.platform === "win32" && pane && socket
-    && decodeUnixSocketPath(config.daemon.stateFeedUrl).replaceAll("/", "\\").toLowerCase()
-      === (socket.startsWith("\\\\.\\pipe\\") ? socket : `\\\\.\\pipe\\${socket}`).toLowerCase()) {
+    && herdrWindowsSocketPath(config.daemon.stateFeedUrl)?.toLowerCase() === socket.replace(/^\\\\\.\\pipe\\/iu, "").toLowerCase()) {
     return "Run the installer outside this Herdr session.";
   }
   return undefined;
@@ -267,7 +268,7 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     const socket = decodeUnixSocketPath(config.daemon.stateFeedUrl);
     const command = shellCommandLine(context.platform, ["herdr", "pane", "get", paneId]);
     return context.platform === "win32"
-      ? `$env:HERDR_SOCKET_PATH=${quotePowerShell(socket.replaceAll("/", "\\").replace(/^\\\\\.\\pipe\\/u, ""))}; ${command}`
+      ? `$env:HERDR_SOCKET_PATH=${quotePowerShell(herdrWindowsSocketPath(config.daemon.stateFeedUrl) ?? socket)}; ${command}`
       : `HERDR_SOCKET_PATH=${shellCommandLine(context.platform, [socket])} ${command}`;
   };
   // null: Herdr answered and the pane is not a confirmed restored shell. undefined: Herdr did not say.

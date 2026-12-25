@@ -154,9 +154,10 @@ async function acceptedOwnersOnce(connection: Connection, account: number, remai
  * connection, and that no holder visible to this account belongs to anyone else. Another account's
  * process is invisible to an unprivileged reader, so its connection is never confirmed.
  */
-export async function confirmAcceptedOwner(
-  connection: Connection, account: number, stillOpen: () => boolean, ownerCeilingMs: number,
-  readOwners = acceptedOwnersOnce, now = () => performance.now(), pause = () => delay(POLL_MS),
+export async function confirmAcceptedOwner<Owner = number>(
+  connection: Connection, account: Owner, stillOpen: () => boolean, ownerCeilingMs: number,
+  readOwners: (connection: Connection, account: Owner, remainingMs: number) => Promise<Owner[] | undefined> =
+    acceptedOwnersOnce as unknown as (connection: Connection, account: Owner, remainingMs: number) => Promise<Owner[] | undefined>, now = () => performance.now(), pause = () => delay(POLL_MS),
 ): Promise<boolean> {
   const deadline = now() + ownerCeilingMs;
   for (;;) {

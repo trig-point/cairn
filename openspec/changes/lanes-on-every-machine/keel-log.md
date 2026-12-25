@@ -33,3 +33,5 @@
 - 2026-12-24 | 12.63 | added | split | What 12.57 leaves open, for the day it is seen.
 - 2026-12-24 | 12.64 | added | split | The older ways to send a slash command, once 12.56 is in use.
 - 2026-12-24 | 12.65 | added | operator | A machine had to be emptied by hand before its update.
+- 2026-12-24 | 12.66 | added | split | The Gemini half of 12.32, which can't be tried before a sign-in.
+- 2026-12-24 | 12.6 | dependency | split | It also waits for 12.66, the Gemini half of 12.32.

@@ -43,7 +43,7 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  Muse and Gemini (agy) use this machine when neither --machine nor --managed is given. Muse cannot use --bypass.\n"
   + "  Resume and Claude or Codex starts without --managed require --machine.\n"
   + "  --keep-open keeps the lane open after its report is delivered.\n"
-  + "  cairn lane resume <name> --kind claude|codex|gemini|agy --pane <id> --terminal <id> --cwd <dir> --session <uuid>\n"
+  + "  cairn lane resume <name> --kind claude|codex|gemini|agy --pane <id> --terminal <id> [--cwd <dir>] --session <uuid> [--permission-mode default|bypass]\n"
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
@@ -727,11 +727,13 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
   try {
     const { positionals, values } = parseArgs({ args: [...args], allowPositionals: true, options: {
       kind: { type: "string" }, pane: { type: "string" }, terminal: { type: "string" },
-      cwd: { type: "string" }, session: { type: "string" },
+      cwd: { type: "string" }, session: { type: "string" }, "permission-mode": { type: "string" },
     } });
-    if (positionals.length === 1 && values.cwd !== undefined) target = parseLocalResume({
+    if (positionals.length === 1) target = parseLocalResume({
       type: "session.resume", kind: supportedAgentKindFor(values.kind) ?? values.kind, name: positionals[0], paneId: values.pane, terminalId: values.terminal,
-      cwd: undoGitBashPathConversion(values.cwd, options.environment), sessionId: values.session,
+      sessionId: values.session,
+      ...(values.cwd === undefined ? {} : { cwd: undoGitBashPathConversion(values.cwd, options.environment) }),
+      ...(values["permission-mode"] === undefined ? {} : { permissionMode: values["permission-mode"] }),
     });
   } catch { target = undefined; }
   if (target === undefined) { options.warn(`Invalid lane resume command\n${LANE_START_USAGE}`); return 2; }
