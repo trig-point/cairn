@@ -52,3 +52,4 @@
 - 2026-12-25 | 9.29 | added | split | Split from 9.9: the director's waiting time comes from other stored facts than the board's record.
 - 2026-12-25 | 9.30 | added | split | Split from 9.9: the comparison needs its own approach check.
 - 2026-12-25 | 9.9 | dependency | split | The page shows what 9.28, 9.29 and 9.30 give.
+- 2026-12-25 | 9.31 | added | split | Split from 9.29: the sender's half is in another repository.

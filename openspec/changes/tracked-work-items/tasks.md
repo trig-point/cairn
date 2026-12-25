@@ -314,6 +314,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.9. Where the stored facts can't show what was looked up, the pull request says so and proposes how to measure it. Tests: a question that is still open; a message that needs no answer; a store that cannot be read.
 - [ ] 9.30 Each next step the board recorded is compared with what then happened to the ticket (CAI-7055)
   Split from 9.9. The decision on a second stage rests on it, so what cannot be told is never counted as matched. Tests: the same step; another step; a lane start out of the board's order; a step in time that was not recorded; a merge of a commit that nobody reviewed.
+- [ ] 9.31 agent-config: a message to another agent says whether it needs an answer (CAI-7056)
+  Split from 9.29, which counts only marked questions; until then every message reads as "could not be judged". Tests: a question; a text that ends with "[no answer needed]"; a message with neither; a host that does not know the field.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -475,7 +477,8 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.27", "ticket": "CAI-7046", "noPr": null, "dependsOn": ["9.23"], "complexity": "judgment", "gate": "none" },
     { "task": "9.28", "ticket": "CAI-7053", "noPr": null, "dependsOn": ["9.25", "9.27"], "complexity": "standard", "gate": "none" },
     { "task": "9.29", "ticket": "CAI-7054", "noPr": null, "dependsOn": ["9.18"], "complexity": "standard", "gate": "none" },
-    { "task": "9.30", "ticket": "CAI-7055", "noPr": null, "dependsOn": ["9.8", "9.28"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.30", "ticket": "CAI-7055", "noPr": null, "dependsOn": ["9.8", "9.28"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.31", "ticket": "CAI-7056", "noPr": null, "dependsOn": ["9.29"], "complexity": "standard", "gate": "none", "waitsFor": "the Cairn release with 9.29 is installed on the host" }
   ]
 }
 ```
