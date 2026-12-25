@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { paidAccount, paidConversationsPath, readPaidConversations } from "../src/paid-conversations.ts";
-import { PAID_ROUTE_REFUSAL } from "../src/model-gateway/index.ts";
+import { paidAccount, paidConversationsPath, readPaidConversations, recordPaidConversation } from "../src/paid-conversations.ts";
 import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
@@ -13,7 +12,8 @@ import { test, type TestContext } from "node:test";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
+import { launchArgsWith } from "./support/subscription-launch.mts";
+import { launchArgsWith as launchArgsBilling, launchRoutesWith, PAID_ROUTE_REFUSAL, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
 import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
 import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
@@ -67,7 +67,7 @@ function routeFor(
 void test("Windows Claude launch settings use a private file instead of inline JSON", async (context) => {
   const paths = scratch(context);
   writeFileSync(join(paths.root, "settings.json"), JSON.stringify({ tui: "fullscreen" }));
-  const outcome = await launchArgsWith(null, new LaunchRouteTable(undefined), undefined, "claude", "w1:p2", 1000, paths.files, paths.root);
+  const outcome = await launchArgsWith(new LaunchRouteTable(undefined), undefined, "claude", "w1:p2", 1000, paths.files, paths.root);
   const flags = flagsOf(outcome);
   assert.equal(flags[0], "--settings");
   assert.equal(flags[1]?.startsWith("{"), false);
@@ -259,7 +259,7 @@ void test("Claude lanes use the default renderer whatever the user's settings sa
     const settings = JSON.parse(readFileSync(flagsOf(outcome)[1] ?? "", "utf8")) as { tui?: unknown };
     assert.equal(settings.tui, preference.expected);
     for (const workingDirectory of [project, undefined]) {
-      const direct = await launchArgsWith(null, new LaunchRouteTable(undefined), undefined, "claude", "w1:p2", 1000, paths.files, paths.root,
+      const direct = await launchArgsWith(new LaunchRouteTable(undefined), undefined, "claude", "w1:p2", 1000, paths.files, paths.root,
         workingDirectory, () => Promise.resolve(project));
       assert.deepEqual(JSON.parse(readFileSync(flagsOf(direct)[1]!, "utf8")), { tui: preference.expected });
       if (direct.accepted) direct.release?.();
@@ -658,16 +658,16 @@ void test("with a gateway both CLIs take the gateway route over any configured o
       codex: { route: "configured", label: "model gateway" },
       muse: { route: "none" }, gemini: { route: "none" },
     });
-    const muse = await launchArgsWith(null, table, gateway, "muse", "w1:p1", 100, paths.files, undefined, undefined, undefined, undefined, true);
+    const muse = await launchArgsWith(table, gateway, "muse", "w1:p1", 100, paths.files, undefined, undefined, undefined, undefined, true);
     assert.partialDeepStrictEqual(muse, { accepted: true, flags: [], managedRoute: { label: "Own login", native: "muse" } });
     assert.deepEqual(muse.accepted && muse.managedRoute, launchRoutesWith(table, gateway, true).muse);
-    const codex = await launchArgsWith(null, table, gateway, "codex", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
+    const codex = await launchArgsWith(table, gateway, "codex", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
     assert.equal(codex.accepted && codex.flags.includes("model_provider='cairn-gateway'"), true);
-    const claude = await launchArgsWith(null, table, gateway, "claude", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
+    const claude = await launchArgsWith(table, gateway, "claude", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
     assert.equal(claude.accepted && claude.flags[1]?.startsWith(join(paths.root, "state", "gateway-routes")), true);
     assert.deepEqual(launchRoutesWith(table, undefined), table.report());
-    assert.deepEqual(await launchArgsWith(null, table, undefined, "claude", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files), table.launchArgs("claude"));
-    assert.deepEqual(await launchArgsWith(null, table, undefined, "codex", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files), table.launchArgs("codex"));
+    assert.deepEqual(await launchArgsWith(table, undefined, "claude", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files), table.launchArgs("claude"));
+    assert.deepEqual(await launchArgsWith(table, undefined, "codex", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files), table.launchArgs("codex"));
   } finally {
     await pool.stop();
     await Promise.all([balancer.close(), harness.close()]);
@@ -1019,7 +1019,7 @@ void test("a missing gateway balancer refuses instead of using the local route",
         secret: FLEET_SECRET, nodeId: "test-node", stateRoot: join(paths.root, "state"),
         onDiagnostic: () => undefined,
       });
-      const result = await launchArgsWith(null, new LaunchRouteTable({}), gateway, missing, "w1:p1", 100, paths.files);
+      const result = await launchArgsWith(new LaunchRouteTable({}), gateway, missing, "w1:p1", 100, paths.files);
       assert.equal(result.accepted, false);
       if (!result.accepted) assert.match(result.reason, /rerun.*gateway.*install/iu);
     }
@@ -1035,7 +1035,7 @@ void test("the managed route revision identifies the exact Claude settings snaps
   const current = launchRoutesWith(table, undefined, true).claude;
   assert.equal(current?.label, before?.label);
   assert.notEqual(current?.revision, before?.revision);
-  const launch = await launchArgsWith(null, table, undefined, "claude", "w1:p1", 1000, paths.files,
+  const launch = await launchArgsWith(table, undefined, "claude", "w1:p1", 1000, paths.files,
     undefined, undefined, undefined, undefined, true);
   assert.ok(launch.accepted);
   assert.deepEqual(launch.managedRoute, current);
@@ -1438,7 +1438,7 @@ void test("only a plain port number in a regular file is taken back", posixOnly,
   }
 });
 
-void test("a paid lane's port names its key, keeps naming it after a restart, and marks and records the lane's conversations", async (context) => {
+void test("a paid lane's port names its key, keeps naming it after a restart, and records the lane's conversations", async (context) => {
   const paths = scratch(context);
   const upstream = await recordingUpstream(context);
   const list = paidConversationsPath(paths.root);
@@ -1469,18 +1469,19 @@ void test("a paid lane's port names its key, keeps naming it after a restart, an
 
   const agent = (paneId: string, sessionId: string): RawAgentSnapshot =>
     ({ ...agentIn(paneId), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId } });
-  const marks = (agents: readonly RawAgentSnapshot[]) => {
-    const event = second.observe({ event: "agent.list", agents });
-    return event.event === "agent.list" ? event.agents.map((row) => row.paid_key) : [];
-  };
+  const seen = (...agents: readonly RawAgentSnapshot[]) => second.observe({ event: "agent.list", agents });
   const cleared = "9f0c1a52-3f55-4b0e-9a1a-1f6f2d0e7c11";
-  assert.deepEqual(marks([agent("w1:p1", cleared), agent("w1:p2", "5b1d3e88-7a21-4c5f-8a0e-2c9d4b6f1a33")]), ["work", undefined]);
+  seen(agent("w1:p1", cleared), agent("w1:p2", "5b1d3e88-7a21-4c5f-8a0e-2c9d4b6f1a33"));
   await until(() => paidAccount(list, cleared) === "work");
+  seen(agentIn("w1:p1", null));
+  seen(agentIn("w1:p1", null));
+  const typedLater = "0a7e4c19-6b2d-4f83-9c5a-7e1d3b9a2f44";
+  seen(agent("w1:p1", typedLater));
+  // The list's writes queue on one lock, so this one lands after any the pane caused.
+  assert.equal(await recordPaidConversation(list, "marker", "work", assert.fail), true);
   const recorded = readPaidConversations(list);
-  assert.deepEqual(recorded.kind === "ok" ? [...recorded.keys.keys()] : recorded, [cleared]);
-  marks([agentIn("w1:p1", null)]);
-  marks([agentIn("w1:p1", null)]);
-  assert.deepEqual(marks([agent("w1:p1", cleared)]), [undefined], "a claude typed there later is not on this port");
+  assert.deepEqual(recorded.kind === "ok" ? [...recorded.keys.keys()].sort() : recorded, [cleared, "marker"].sort(),
+    "a claude typed there later is not on this port");
 });
 
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
@@ -1504,7 +1505,7 @@ void test("a paid launch with no gateway route or with a pinned profile is refus
   const table = new LaunchRouteTable(undefined);
   const gateway = { route: routeFor(paths), probe: () => assert.fail("a refused launch probes nothing") };
   for (const [name, route, profile] of [["no gateway", undefined, undefined], ["pinned profile", gateway, { permissions: {} }]] as const) {
-    const outcome = await launchArgsWith("work", table, route, "claude", "w1:p1", 1000, paths.files, paths.root, undefined, undefined, profile);
+    const outcome = await launchArgsBilling("work", table, route, "claude", "w1:p1", 1000, paths.files, paths.root, undefined, undefined, profile);
     assert.equal(outcome.accepted ? "accepted" : outcome.reason, PAID_ROUTE_REFUSAL, name);
   }
 });

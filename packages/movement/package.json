@@ -12,10 +12,6 @@
     "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout \"test/*.test.mts\"",
     "typecheck": "tsc --project tsconfig.json --noEmit"
   },
-  "dependencies": {
-    "@cairn/connector": "workspace:*",
-    "@cairn/contract": "workspace:*"
-  },
   "devDependencies": {
     "fast-check": "4.8.0"
   }

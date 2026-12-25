@@ -114,7 +114,8 @@ export class ClaudeSettingsFiles {
       ...(source.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: source.heartbeatIntervalMs }),
       ...(source.refresh === undefined ? {} : { refresh: source.refresh.bind(source) }),
       subscribe: (listener, lifecycle) => source.subscribe((event) => {
-        listener(this.observe(event));
+        this.observe(event);
+        listener(event);
       }, lifecycle),
     };
   }
@@ -153,35 +154,32 @@ export class ClaudeSettingsFiles {
   /** Subclass policy: the paid key a recovered file's port bills. */
   protected filePaidKey?(path: string): string | undefined;
 
-  public observe(event: RawFeedEvent): RawFeedEvent {
+  public observe(event: RawFeedEvent): void {
     if (event.event === "pane.closed" || event.event === "pane.exited") {
       const paneId = event.data.pane_id;
       for (const [name, file] of this.settingsFiles) if (file.settledAtMs !== undefined && file.paneId === paneId) this.removeFile(name);
     } else if (event.event === "agent.list") {
       this.listed(event.agents);
-      return this.paid(event);
+      this.recordPaidSessions(event.agents);
     }
-    return event;
   }
 
-  /** A pane's newest file is the port its Claude runs on, so only that file's key marks the pane. */
-  private paid(event: Extract<RawFeedEvent, { event: "agent.list" }>): RawFeedEvent {
+  /** A pane's newest file is the port its Claude runs on, so only that file's key is the pane's. */
+  private recordPaidSessions(agents: readonly RawAgentSnapshot[]): void {
     const current = new Map<string, SettingsFile>();
     for (const file of this.settingsFiles.values()) current.set(file.paneId, file);
-    const claudePanes = new Set(event.agents.filter((agent) => agent.agent === "claude").map((agent) => agent.pane_id));
+    const claudePanes = new Set(agents.filter((agent) => agent.agent === "claude").map((agent) => agent.pane_id));
     for (const file of current.values()) {
       if (file.paidKey === undefined || !file.seen) continue;
       // Two lists without it: a claude typed there later uses its own route, not this port.
       file.gone = claudePanes.has(file.paneId) ? 0 : (file.gone ?? 0) + 1;
       if (file.gone >= 2) delete file.paidKey;
     }
-    return { ...event, agents: event.agents.map((agent) => {
+    for (const agent of agents) {
       const file = current.get(agent.pane_id);
-      const paidKey = agent.agent === "claude" && file?.settledAtMs !== undefined ? file.paidKey : undefined;
-      if (paidKey === undefined) return agent;
-      if (agent.agent_session?.kind === "id") this.paidSessionSeen?.(agent.agent_session.value, paidKey);
-      return { ...agent, paid_key: paidKey };
-    }) };
+      if (agent.agent !== "claude" || file?.settledAtMs === undefined || file.paidKey === undefined) continue;
+      if (agent.agent_session?.kind === "id") this.paidSessionSeen?.(agent.agent_session.value, file.paidKey);
+    }
   }
 
   protected paidSessionSeen?(sessionId: string, paidKey: string): void;

@@ -608,13 +608,6 @@ importers:
         version: 4.8.0
 
   packages/movement:
-    dependencies:
-      '@cairn/connector':
-        specifier: workspace:*
-        version: link:../connector
-      '@cairn/contract':
-        specifier: workspace:*
-        version: link:../contract
     devDependencies:
       fast-check:
         specifier: 4.8.0

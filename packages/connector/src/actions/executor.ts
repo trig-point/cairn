@@ -1618,16 +1618,11 @@ export class ActionExecutor {
         signal: entry.abort.signal,
         remainingMs: () => entry.deadline.remainingMs(),
       });
-      if (kind !== "claude") return result;
-      const listed = result.entries.map((session) => {
-        const paidKey = paidAccount(this.paidConversationsPath, session.sessionId);
-        return paidKey === null ? session : { ...session, paidKey };
-      });
-      if (this.agentProfileStateRoot === undefined) return { ...result, entries: listed };
+      if (kind !== "claude" || this.agentProfileStateRoot === undefined) return result;
       const entries = [];
       const verified = new Set<string>();
       const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.floor(entry.deadline.remainingMs() / 2))]);
-      for (const session of listed) {
+      for (const session of result.entries) {
         const profileStatus = await this.claudeListProfile(session.sessionId, resolved.absolutePath, signal, verified);
         entries.push({ ...session, profileStatus });
       }

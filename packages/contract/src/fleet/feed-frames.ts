@@ -150,7 +150,6 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
       ? {}
       : { observed_launch: parseObservedLaunch(asRecord(record.observed_launch, "observed_launch")) }),
     ...parseCairnAgentIdentity(record),
-    ...parsePaidKey(record),
     ...parsePermissionMode(record),
     ...parseLivePermissionMode(record),
     ...parseGitHubRepo(record.github_repo),
@@ -197,13 +196,6 @@ function parseLivePermissionMode(record: Record<string, unknown>): Pick<RawAgent
     throw new UplinkWireError("live_permission_mode is not a supported mode");
   }
   return { live_permission_mode: value as LivePermissionMode };
-}
-
-function parsePaidKey(record: Record<string, unknown>): Pick<RawAgentSnapshot, "paid_key"> {
-  const value = record.paid_key;
-  if (value === undefined) return {};
-  if (typeof value !== "string") throw new UplinkWireError("paid_key is not a string");
-  return { paid_key: value };
 }
 
 function parsePermissionMode(record: Record<string, unknown>): Pick<RawAgentSnapshot, "permission_mode"> {

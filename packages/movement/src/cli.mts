@@ -11,7 +11,6 @@ import {
   type ImportResult,
   type ReceiptObserver,
 } from "./movement.ts";
-import { bundleSessionId, refusePaidMove } from "./paid-refusal.ts";
 
 function requiredFlag(argumentsList: readonly string[], flagName: string): string {
   const matchingIndexes = argumentsList
@@ -113,7 +112,6 @@ async function run(argumentsList: readonly string[]): Promise<number> {
     if (sessionId === undefined) {
       throw new InvalidArgumentError("export requires a session id");
     }
-    await refusePaidMove(sessionId, process.env);
     const result = await exportSession({
       sessionId,
       claudeHome: requiredFlag(argumentsList.slice(2), "--claude-home"),
@@ -141,7 +139,6 @@ async function run(argumentsList: readonly string[]): Promise<number> {
     if (bundle === undefined) {
       throw new InvalidArgumentError("commit requires a bundle directory");
     }
-    await refusePaidMove(await bundleSessionId(bundle), process.env);
     const result = await commitSession({
       bundle,
       claudeHome: requiredFlag(argumentsList.slice(2), "--claude-home"),

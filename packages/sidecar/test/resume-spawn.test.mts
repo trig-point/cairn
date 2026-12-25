@@ -141,3 +141,13 @@ void test("a Codex resume with no model known is one line saying what to give, a
     assert.deepEqual(harness.world.startArgs, []);
   });
 });
+
+void test("a lane's relayed Claude resume reaches the machine marked as relayed, and a person's does not", async (context) => {
+  for (const [requester, relayed] of [[{ ...REQUESTER, profile: null, profileException: "relay-resume" as const }, true], [REQUESTER, undefined]] as const) {
+    await withHarness(() => true, async (harness) => {
+      const start = context.mock.method(harness.port, "startAgent");
+      spawned(await handlerFor(harness).handleClientMessage(spawnMessage("claude", "relayed-resume", ENDED_SESSION), requester));
+      assert.equal(start.mock.calls[0]?.arguments[2].relayed, relayed);
+    });
+  }
+});

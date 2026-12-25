@@ -16,10 +16,6 @@
       "types": "./dist/yo-adapter/setup.d.ts",
       "import": "./dist/yo-adapter/setup.js"
     },
-    "./paid-conversations": {
-      "types": "./dist/paid-conversations.d.ts",
-      "import": "./dist/paid-conversations.js"
-    },
     "./dispatch-roster": {
       "types": "./dist/dispatch-roster.d.ts",
       "import": "./dist/dispatch-roster.js"
