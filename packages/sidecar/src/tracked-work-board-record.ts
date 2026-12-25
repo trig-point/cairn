@@ -1,0 +1,215 @@
+import type { StatementSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import { externalRefSchema, type ExternalRef } from "@cairn/contract/tracked-work";
+
+export const BOARD_RECORD_KEEP_MS = 90 * 24 * 60 * 60_000;
+
+/** A migration step of the tracked work store, so an edit here never reaches a store that already applied it. */
+export const BOARD_RECORD_TABLES = `
+  CREATE TABLE board_entries (
+    entry_id INTEGER PRIMARY KEY, kind TEXT NOT NULL, connection_id TEXT NOT NULL, external_id TEXT NOT NULL, ticket_key TEXT,
+    projects TEXT NOT NULL, answer TEXT NOT NULL, cause TEXT, rules_version INTEGER NOT NULL, setting INTEGER NOT NULL,
+    first_seen_ms INTEGER NOT NULL, ended_ms INTEGER, cleared_ms INTEGER, first_entry_id INTEGER
+  ) STRICT;
+  CREATE UNIQUE INDEX board_entries_open ON board_entries (kind, connection_id, external_id) WHERE ended_ms IS NULL;
+  CREATE INDEX board_entries_by_cause ON board_entries (cause);
+  CREATE INDEX board_entries_by_end ON board_entries (ended_ms);
+  CREATE TABLE board_recorded (
+    connection_id TEXT NOT NULL, external_id TEXT NOT NULL, from_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL,
+    PRIMARY KEY (connection_id, external_id, from_ms)
+  ) STRICT;
+`;
+
+type AnswerFields = Readonly<Record<string, unknown>>;
+/** A `BoardAnswer` as stored. The names are plain text, because an old entry may hold a type that a later version no longer has. */
+type StoredAnswer = Readonly<{ notJudged: readonly string[]; oldestReadMs: number | null }> & (
+  | Readonly<{ kind: "step"; step: string; target: AnswerFields }>
+  | Readonly<{ kind: "stop"; type: string; group: string; action: string; facts: AnswerFields; cause: string }>);
+/** What an answer is about: a ticket by its issue, or a whole project that could not be judged. */
+export type BoardSubject = Readonly<{ kind: "ticket" | "project"; ref: ExternalRef }>;
+/** `ticketKey` is null for a project. `projects` are the tracked projects that hold the ticket, or the project itself. */
+export type BoardFinding = Readonly<{ subject: BoardSubject; ticketKey: string | null; projects: readonly ExternalRef[]; answer: StoredAnswer; firstSeenMs: number }>;
+/**
+ * One pass, written whole or not at all. `answers` holds only answers that count by now; one that is already the
+ * subject's open entry adds no second one, only projects that the entry does not name yet. A subject in neither list keeps its entry, and `cleared` names causes.
+ */
+export type BoardPass = Readonly<{
+  atMs: number;
+  /** The project looked at, and whether this pass goes on from its last one. Null when no project was looked at, which records no time. */
+  recorded: Readonly<{ project: ExternalRef; continues: boolean }> | null;
+  rulesVersion: number;
+  setting: number;
+  answers: readonly BoardFinding[];
+  ended: readonly BoardSubject[];
+  cleared: readonly string[];
+}>;
+/** `firstEntryId` names the first entry of a stop that came back without having been cleared; that one may be deleted by now. */
+type BoardEntry = BoardFinding & Readonly<{ entryId: number; rulesVersion: number; setting: number; endedMs: number | null; clearedMs: number | null; firstEntryId: number | null }>;
+/** The columns as stored, so a damaged entry can still be found and ended. */
+type UnreadableEntry = Readonly<{ entryId: number; kind: string; ref: ExternalRef; ticketKey: string | null; ended: boolean; reason: string }>;
+/** `uncleared` are the stops that ended and were not cleared. A cause can be in both, when its stop came back after it was cleared. */
+export type BoardRecord = Readonly<{ open: readonly BoardEntry[]; uncleared: readonly BoardEntry[]; clearedCauses: ReadonlySet<string>; unreadable: readonly UnreadableEntry[] }>;
+
+type Row = Record<string, unknown>;
+type Database = Readonly<{ prepare(sql: string): Pick<StatementSync, "get" | "run" | "all"> }>;
+
+export class BoardRecordError extends Error {}
+
+const refuse = (what: string): never => { throw new BoardRecordError(`${what} is not valid`); };
+const text = (value: unknown, what: string): string => (typeof value === "string" && value.trim() !== "" ? value : refuse(what));
+const whole = (value: unknown, what: string): number => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : refuse(what));
+const wholeOrNull = (value: unknown, what: string): number | null => (value === null ? null : whole(value, what));
+const list = (value: unknown, what: string): readonly unknown[] => (Array.isArray(value) ? value : refuse(what));
+const fields = (value: unknown, what: string): Row => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Row : refuse(what));
+
+function checkedRef(value: unknown, what: string): ExternalRef {
+  const parsed = externalRefSchema.safeParse(value);
+  return parsed.success ? parsed.data : refuse(what);
+}
+
+function checkedSubject(value: unknown): BoardSubject {
+  const { kind, ref } = fields(value, "subject");
+  return { kind: kind === "ticket" || kind === "project" ? kind : refuse("subject kind"), ref: checkedRef(ref, "subject") };
+}
+
+function checkedAnswer(value: unknown): StoredAnswer {
+  const answer = fields(value, "answer");
+  list(answer.notJudged, "not judged").forEach((name) => text(name, "not judged"));
+  if (answer.oldestReadMs !== null && !Number.isFinite(answer.oldestReadMs)) refuse("oldest read");
+  if (answer.kind === "stop") {
+    for (const name of ["type", "group", "action", "cause"]) text(answer[name], name);
+    fields(answer.facts, "facts");
+  } else if (answer.kind === "step") {
+    text(answer.step, "step");
+    fields(answer.target, "target");
+    if (answer.cause !== undefined) refuse("cause of a step");
+  } else refuse("answer kind");
+  return answer as StoredAnswer;
+}
+
+function checkedFinding(value: unknown): BoardFinding {
+  const finding = fields(value, "finding");
+  const subject = checkedSubject(finding.subject);
+  const projects = list(finding.projects, "projects").map((project) => checkedRef(project, "project"));
+  if (projects.length === 0) refuse("projects");
+  if (subject.kind === "project" && finding.ticketKey !== null) refuse("ticket key of a project");
+  return {
+    subject, projects, ticketKey: subject.kind === "project" ? null : text(finding.ticketKey, "ticket key"),
+    answer: checkedAnswer(finding.answer), firstSeenMs: whole(finding.firstSeenMs, "first seen"),
+  };
+}
+
+/** Throws a `BoardRecordError` for anything that could not be read back. */
+export function checkedPass(pass: BoardPass): BoardPass {
+  return {
+    atMs: whole(pass.atMs, "time"), rulesVersion: whole(pass.rulesVersion, "rules version"), setting: whole(pass.setting, "setting"),
+    recorded: pass.recorded === null ? null : { project: checkedRef(pass.recorded.project, "project"), continues: pass.recorded.continues },
+    // Through JSON first, so an answer compares as it will be read back.
+    answers: pass.answers.map((finding) => checkedFinding(JSON.parse(JSON.stringify(finding)) as unknown)),
+    ended: pass.ended.map(checkedSubject),
+    cleared: pass.cleared.map((cause) => text(cause, "cleared cause")),
+  };
+}
+
+function readEntry(row: Row): BoardEntry {
+  const finding = checkedFinding({
+    subject: { kind: row.kind, ref: { connectionId: row.connection_id, externalId: row.external_id } }, ticketKey: row.ticket_key,
+    projects: JSON.parse(String(row.projects)) as unknown, firstSeenMs: row.first_seen_ms,
+    answer: { ...fields(JSON.parse(String(row.answer)), "answer"), ...(row.cause === null ? {} : { cause: row.cause }) },
+  });
+  const endedMs = wholeOrNull(row.ended_ms, "end");
+  const clearedMs = wholeOrNull(row.cleared_ms, "clearing");
+  if (clearedMs !== null && (endedMs === null || finding.answer.kind !== "stop")) refuse("clearing");
+  return {
+    ...finding, entryId: whole(row.entry_id, "entry"), rulesVersion: whole(row.rules_version, "rules version"), setting: whole(row.setting, "setting"),
+    endedMs, clearedMs, firstEntryId: wholeOrNull(row.first_entry_id, "first entry"),
+  };
+}
+
+function entryOrDamage(row: Row): BoardEntry | UnreadableEntry {
+  try {
+    return readEntry(row);
+  } catch (error) {
+    return {
+      entryId: Number(row.entry_id), kind: String(row.kind), ref: { connectionId: String(row.connection_id), externalId: String(row.external_id) },
+      ticketKey: typeof row.ticket_key === "string" ? row.ticket_key : null, ended: row.ended_ms !== null, reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+const isRead = (entry: BoardEntry | UnreadableEntry): entry is BoardEntry => "answer" in entry;
+
+/** The facts of a stop may differ while it stays the same one; its cause names it. */
+function sameAnswer(left: StoredAnswer, right: StoredAnswer): boolean {
+  if (left.kind === "step") return right.kind === "step" && left.step === right.step && isDeepStrictEqual(left.target, right.target);
+  return right.kind === "stop" && left.type === right.type && left.cause === right.cause;
+}
+
+const subjectValues = ({ kind, ref }: BoardSubject) => [kind, ref.connectionId, ref.externalId] as const;
+const OPEN_OF_SUBJECT = "kind = ? AND connection_id = ? AND external_id = ? AND ended_ms IS NULL";
+
+/** Runs inside the caller's write transaction, with a pass from `checkedPass`. A throw must roll the whole pass back. */
+export function writePass(database: Database, { atMs, recorded, rulesVersion, setting, answers, ended, cleared }: BoardPass): void {
+  // An open entry is never cleared, so ending a damaged one must not turn it into a cleared one.
+  const end = database.prepare(`UPDATE board_entries SET ended_ms = ?, cleared_ms = NULL WHERE ${OPEN_OF_SUBJECT}`);
+  for (const subject of ended) end.run(atMs, ...subjectValues(subject));
+  for (const finding of answers) {
+    const row = database.prepare(`SELECT * FROM board_entries WHERE ${OPEN_OF_SUBJECT}`).get(...subjectValues(finding.subject));
+    const open = row === undefined ? undefined : entryOrDamage(row);
+    if (open !== undefined && isRead(open) && sameAnswer(open.answer, finding.answer)) {
+      const more = finding.projects.filter((project) => !open.projects.some((held) => isDeepStrictEqual(held, project)));
+      if (more.length > 0) database.prepare("UPDATE board_entries SET projects = ? WHERE entry_id = ?").run(JSON.stringify([...open.projects, ...more]), open.entryId);
+      continue;
+    }
+    end.run(finding.firstSeenMs, ...subjectValues(finding.subject));
+    insertEntry(database, finding, rulesVersion, setting);
+  }
+  for (const cause of cleared) {
+    if (database.prepare("SELECT 1 FROM board_entries WHERE cause = ? AND ended_ms IS NULL").get(cause) !== undefined) refuse("clearing a stop that has not ended");
+    database.prepare("UPDATE board_entries SET cleared_ms = ? WHERE cause = ? AND cleared_ms IS NULL").run(atMs, cause);
+  }
+  if (recorded !== null) recordTime(database, recorded, atMs);
+  deleteOld(database, atMs - BOARD_RECORD_KEEP_MS);
+}
+
+/** Last in the pass, so a stop returning in the same pass keeps the entries with its cause: without them a cleared one would read as new. */
+function deleteOld(database: Database, beforeMs: number): void {
+  database.prepare(`DELETE FROM board_entries WHERE ended_ms < ?
+    AND NOT EXISTS (SELECT 1 FROM board_entries AS still WHERE still.cause = board_entries.cause AND still.ended_ms IS NULL)`).run(beforeMs);
+  database.prepare("DELETE FROM board_recorded WHERE until_ms < ?").run(beforeMs);
+}
+
+function insertEntry(database: Database, { subject, ticketKey, projects, answer, firstSeenMs }: BoardFinding, rulesVersion: number, setting: number): void {
+  const { cause = null, ...rest } = answer.kind === "stop" ? answer : { ...answer, cause: null };
+  database.prepare(`INSERT INTO board_entries (kind, connection_id, external_id, ticket_key, projects, answer, cause, rules_version, setting, first_seen_ms, first_entry_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(...subjectValues(subject), ticketKey, JSON.stringify(projects), JSON.stringify(rest), cause, rulesVersion, setting, firstSeenMs, firstUncleared(database, cause));
+}
+
+function firstUncleared(database: Database, cause: string | null): number | null {
+  const row = database.prepare("SELECT * FROM board_entries WHERE cause = ? AND ended_ms IS NOT NULL ORDER BY entry_id").all(cause).find((earlier) => {
+    const entry = entryOrDamage(earlier);
+    return !isRead(entry) || entry.clearedMs === null;
+  });
+  return row === undefined ? null : Number(row.first_entry_id ?? row.entry_id);
+}
+
+/** With no interval left to go on from, a pass starts one: a gap too many is harmless, one that is missing is not. */
+function recordTime(database: Database, { project, continues }: NonNullable<BoardPass["recorded"]>, atMs: number): void {
+  const names = [project.connectionId, project.externalId] as const;
+  const extended = continues && database.prepare(`UPDATE board_recorded SET until_ms = max(until_ms, ?) WHERE connection_id = ? AND external_id = ?
+    AND from_ms = (SELECT max(from_ms) FROM board_recorded WHERE connection_id = ? AND external_id = ?)`).run(atMs, ...names, ...names).changes === 1;
+  if (!extended) database.prepare("INSERT INTO board_recorded VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING").run(...names, atMs, atMs);
+}
+
+/** What a restarted host needs to go on. Every entry is read, so a damaged one is named and never hides another. */
+export function readBoardRecord(database: Database): BoardRecord {
+  const read = database.prepare("SELECT * FROM board_entries ORDER BY entry_id").all().map(entryOrDamage);
+  const entries = read.filter(isRead);
+  return {
+    open: entries.filter(({ endedMs }) => endedMs === null),
+    uncleared: entries.filter(({ answer, endedMs, clearedMs }) => answer.kind === "stop" && endedMs !== null && clearedMs === null),
+    clearedCauses: new Set(entries.flatMap(({ answer, clearedMs }) => (answer.kind === "stop" && clearedMs !== null ? [answer.cause] : []))),
+    unreadable: read.filter((entry): entry is UnreadableEntry => !isRead(entry)),
+  };
+}

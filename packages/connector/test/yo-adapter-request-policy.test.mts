@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 
 import { REVIEW_MODEL_IDS } from "../src/yo-adapter/request-body-policy.ts";
 import { HANG_CEILING_MS, SteppedClock } from "./fixtures/yo-adapter/test-support.mts";
-import { createRequestPolicyServer, type ReviewUpstream } from "../src/yo-adapter/request-policy.ts";
+import { createRequestPolicyServer, REQUEST_LIMITS, type ReviewUpstream } from "../src/yo-adapter/request-policy.ts";
 
 const TOKEN = "review-token-for-tests";
 const HOST = "Host: 127.0.0.1:4242";
@@ -305,10 +305,11 @@ void test("a header block or body that is still incomplete when its deadline pas
   assert.deepEqual(upstream.calls, { models: 0, complete: 0 });
 });
 
-void test("a sixteenth idle connection is the last admitted, a sent request frees its slot once, and eight exchanges are the most in flight", { timeout: HANG_CEILING_MS }, async () => {
+void test("the last idle connection is admitted, a sent request frees its slot once, and the exchange limit is the most in flight", { timeout: HANG_CEILING_MS }, async () => {
   const { port, clock, upstream } = await start();
-  const idle = Array.from({ length: 16 }, () => open(port));
-  await clock.registered(16);
+  const { unauthenticated, active } = REQUEST_LIMITS;
+  const idle = Array.from({ length: unauthenticated }, () => open(port));
+  await clock.registered(unauthenticated);
   assert.equal(statusOf(await exchange(port, GET_MODELS)), 503);
   const first = idle[0] as Socket;
   const firstReply = readUntilClosed(first);
@@ -316,7 +317,7 @@ void test("a sixteenth idle connection is the last admitted, a sent request free
   assert.equal(statusOf(await firstReply), 200);
   const extra = open(port);
   const extraReply = readUntilClosed(extra);
-  await clock.registered(17);
+  await clock.registered(unauthenticated + 1);
   assert.equal(statusOf(await exchange(port, GET_MODELS)), 503);
   extra.write(GET_MODELS);
   assert.equal(statusOf(await extraReply), 200);
@@ -328,16 +329,16 @@ void test("a sixteenth idle connection is the last admitted, a sent request free
   }));
   let release = (): void => undefined;
   upstream.hold = new Promise((resolve) => (release = resolve));
-  const held = Array.from({ length: 8 }, () => exchange(port, post([JSON_TYPE])));
-  await upstream.reached(8);
+  const held = Array.from({ length: active }, () => exchange(port, post([JSON_TYPE])));
+  await upstream.reached(active);
   clock.step(5_001);
   assert.equal(statusOf(await exchange(port, post([JSON_TYPE]))), 503);
-  assert.equal(upstream.calls.complete, 8);
-  // The eight admitted connections hold no pre-auth slot, so sixteen more idle ones are all admitted.
-  const more = Array.from({ length: 16 }, () => open(port));
-  await clock.registered(clock.armed + 16);
+  assert.equal(upstream.calls.complete, active);
+  // The admitted connections hold no pre-auth slot, so a full set of idle ones is admitted.
+  const more = Array.from({ length: unauthenticated }, () => open(port));
+  await clock.registered(clock.armed + unauthenticated);
   release();
-  assert.deepEqual((await Promise.all(held)).map(statusOf), Array(8).fill(200));
+  assert.deepEqual((await Promise.all(held)).map(statusOf), Array(active).fill(200));
   const lastReply = readUntilClosed(more[0] as Socket);
   (more[0] as Socket).write(post([JSON_TYPE]));
   assert.equal(statusOf(await lastReply), 200);
@@ -348,18 +349,18 @@ void test("clients that disconnect after dispatch release their slots before yo 
   const { port, server, upstream } = await start();
   let release = (): void => undefined;
   upstream.hold = new Promise((resolve) => (release = resolve));
-  const clients = Array.from({ length: 8 }, () => {
+  const clients = Array.from({ length: REQUEST_LIMITS.active }, () => {
     const socket = open(port);
     socket.on("error", () => undefined);
     socket.write(post([JSON_TYPE]));
     return socket;
   });
-  await upstream.reached(8);
+  await upstream.reached(REQUEST_LIMITS.active);
   clients.forEach((socket) => socket.resetAndDestroy());
   await untilNoConnections(server);
   upstream.hold = undefined;
   assert.equal(statusOf(await exchange(port, post([JSON_TYPE]))), 200);
-  assert.equal(upstream.calls.complete, 9);
+  assert.equal(upstream.calls.complete, REQUEST_LIMITS.active + 1);
   release();
 });
 
