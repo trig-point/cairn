@@ -179,6 +179,11 @@ function claimRefusal(error: ReservationRefused): SpawnRelayReply {
   return relayRefusal("spawn-failed", error.message, error instanceof StartDispatched ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
 }
 
+/** A managed lane can never be reopened, so it would never close; refused before any spawn work. */
+function placedOneShotRefusal({ oneShot, kind, placement, ticket }: ManagedRelayFrame): string | undefined {
+  return oneShot ? oneShotRefusal({ kind, managed: isManagedLaneRow({ placement, ticket: ticket ?? null }), hasParent: true }) : undefined;
+}
+
 function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
   return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch) };
 }
@@ -384,8 +389,7 @@ export class SpawnRelay {
     ownerId: string, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, ...intent } = frame;
     void type;
-    // Refused before any spawn work: a managed lane can never be reopened, so it would never close.
-    const unclosable = oneShot ? oneShotRefusal({ kind: frame.kind, managed: isManagedLaneRow({ placement, ticket: ticket ?? null }), hasParent: true }) : undefined;
+    const unclosable = placedOneShotRefusal(frame);
     if (unclosable !== undefined) return relayRefusal("validation-failed", unclosable, NOT_DISPATCHED);
     const { resumeSessionId } = intent;
     const { confirmation } = placement;

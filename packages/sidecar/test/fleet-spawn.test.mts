@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { readLaneAttemptPage } from "@cairn/connector";
-import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
@@ -1607,7 +1607,7 @@ void test("a pane closes while another agent's lease is held, and not while its 
 const CLOSING_SESSION = "0d64dda8-17ab-4b62-85d7-726fb7ad7261";
 
 /** The real auto-close over the real store, told of one DONE; the feed, the pane close and the parent's prompt are the far side. */
-async function closeAfterDone(pool: LaneReservations, spawned: Extract<ServerMessage, { type: "agent.spawned" }>) {
+async function closeAfterDone(pool: LaneReservations, spawned: AgentSpawnedMessage) {
   const { nodeId, agentId, paneId, name } = spawned;
   const sessionId = CLOSING_SESSION;
   const lane = { type: "agent.state", nodeId, agentId, paneId, name, agentName: name, agentKind: spawnMessage().kind, sessionId,
@@ -1632,7 +1632,7 @@ async function closeAfterDone(pool: LaneReservations, spawned: Extract<ServerMes
       } },
     reports: { onReportAttempts: (listeners: { queued: typeof queued; written: typeof written }) => { ({ queued, written } = listeners); return () => undefined; },
       submitNotice: (_target: unknown, text: string) => told.resolve(text) },
-    reservations: pool, leases: new LeaseRegistry({ ttlMs: 20_000 }), diagnostics: line => { if (line.includes('"action":"skip"')) told.resolve(line); },
+    reservations: pool, leases: new LeaseRegistry({ ttlMs: 20_000 }), diagnostics: (line: string) => { if (line.includes('"action":"skip"')) told.resolve(line); },
     input: { runInAgentOrder: (_node: string, _session: string, _occurrence: string, run: () => Promise<void>) => run() },
     port: { closePane: (options: { onWriteAttempted: () => void }) => {
       options.onWriteAttempted();
