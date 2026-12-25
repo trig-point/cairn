@@ -35,6 +35,16 @@ export interface ApproachOptions {
 
 const listed = (values: readonly string[] = []) => values.flatMap(value => value.split(",").map(entry => entry.trim()));
 
+function askedButNotRun(option: readonly string[] | undefined, ids: readonly string[], required: boolean): string[] {
+  // A default would store one seat that ran alone as the whole check.
+  if (required && option === undefined) throw new Error("--round R2 requires --asked: name every asked seat, those of this run included");
+  const asked = option === undefined ? ids : listed(option);
+  if (ids.some(id => !asked.includes(id)) || new Set(asked).size !== asked.length || asked.some(id => !approachSeats.some(seat => seat.id === id))) {
+    throw new Error("--asked requires unique approach seat IDs, the --include seats among them");
+  }
+  return asked.filter(id => !ids.includes(id)).sort();
+}
+
 /** `stored` is false for an isolated run, whose result never reaches the review store. */
 export function parseApproachOptions(args: string[], stored = true): ApproachOptions | "help" {
   const { values } = parseArgs({ args, options: {
@@ -55,12 +65,7 @@ export function parseApproachOptions(args: string[], stored = true): ApproachOpt
   const seats = approachSeats.filter(seat => ids.includes(seat.id));
   if (!seats.length || seats.length !== ids.length) throw new Error("--include requires unique approach seat IDs");
   if (ids.includes("claude-opus") && ids.includes("claude-fable")) throw new Error("Choose one Claude seat");
-  // A default would store one seat that ran alone as the whole check.
-  if (stored && round === "R2" && values.asked === undefined) throw new Error("--round R2 requires --asked: name every asked seat, those of this run included");
-  const asked = values.asked === undefined ? ids : listed(values.asked);
-  if (ids.some(id => !asked.includes(id)) || new Set(asked).size !== asked.length || asked.some(id => !approachSeats.some(seat => seat.id === id))) {
-    throw new Error("--asked requires unique approach seat IDs, the --include seats among them");
-  }
+  const notRun = askedButNotRun(values.asked, ids, stored && round === "R2");
   const timeout = values["timeout-ms"];
   const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
   if (timeout !== undefined && (!/^\d+$/u.test(timeout) || timeoutMs < 1 || timeoutMs > apiStageBudgetMs)) {
@@ -76,7 +81,7 @@ export function parseApproachOptions(args: string[], stored = true): ApproachOpt
     repository = { path: resolve(repo), commit };
   }
   return { mode: "approach", requestId, promptFile: resolve(values["prompt-file"]), tickets: tickets.data, round, seats,
-    notRun: asked.filter(id => !ids.includes(id)).sort(), timeoutMs, ...(repository && { repository }) };
+    notRun, timeoutMs, ...(repository && { repository }) };
 }
 
 function digest(content: string | Buffer): string {
