@@ -196,6 +196,15 @@ void test("a finished ticket outside the plan stays listed while a session of it
   assert.equal(run.load().incomplete, "sessions-not-read");
   run.fail(PROJECT, { role: "membership" });
   assert.equal(run.load().incomplete, "tickets-not-read");
+  const alone = host(context, { "CAI-4": "completed" }, []);
+  alone.merged("CAI-4", 4, "merged");
+  const left = (sources?: Partial<BoardSources>) => [...alone.load(sources).finished.values()];
+  assert.deepEqual([left(), left({ fleet: undefined })], [["nothing-left"], ["not-read"]]);
+  alone.fail(PROJECT, { role: "membership" });
+  assert.deepEqual(left(), ["not-read"], "the ticket itself was not read");
+  alone.poll();
+  alone.sessions.close();
+  assert.deepEqual(left(), ["not-read"], "a session of it may still be open");
 });
 
 void test("a start on its way is work, one that nobody confirmed holds its ticket, and one that may be its own is not recorded", async (context) => {

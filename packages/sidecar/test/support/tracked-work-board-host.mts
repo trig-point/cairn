@@ -33,7 +33,7 @@ export const OTHER: ExternalRef = { connectionId: "linear", externalId: "other" 
 type Off = Readonly<Record<string, NotReportingReason>>;
 export const fleetOf = (roster: readonly AttributedAgentStateMessage[] = [], off: Off = {}, on: readonly string[] = ["box"]): FleetReading =>
   ({ roster, stamping: new Set(on), notReporting: new Map(Object.entries(off).map(([node, reason]) => [node, { machine: `${node} machine`, reason }])) });
-export const laneOn = (node: string, ticket: string, state: "running" | "waiting" = "running", id = `${node}-${ticket}`, changedAt: string | undefined = at(START - MINUTE)) => {
+export const laneOn = (node: string, ticket: string, state: "running" | "waiting" | "question" = "running", id = `${node}-${ticket}`, changedAt: string | undefined = at(START - MINUTE)) => {
   const lane = agent({ id, ticket, node, state });
   return { ...lane, message: { ...lane.message, sessionId: `session-${id}`, changedAt } } as AttributedAgentStateMessage;
 };

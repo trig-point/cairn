@@ -110,8 +110,24 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
       : [...plan.named ?? []].some((key) => !known.has(key)) ? "plan-ticket-not-read" : null),
     finishedNotRead: finishedInDoubt.filter(willBeRead).map(({ key }) => key),
     finishedNoLongerRead: finishedInDoubt.filter((ticket) => !willBeRead(ticket)).map(({ key }) => key),
-    finished: new Map(finished.map((ticket) => [ticket.ref, !isInDoubt(ticket) ? "nothing-left" : willBeRead(ticket) ? "not-read" : "no-longer-read"])),
+    finished: new Map(finished.map((ticket) => [ticket.ref, stateOf(ticket)])),
   };
+
+  /** Nothing is left only when the ticket, its pull requests and its lanes were all read. */
+  function stateOf(ticket: Ticket): "nothing-left" | "not-read" | "no-longer-read" {
+    if (isInDoubt(ticket)) return willBeRead(ticket) ? "not-read" : "no-longer-read";
+    return current.has(item.itemId) && lanesOf(ticket).doubt === null ? "nothing-left" : "not-read";
+  }
+
+  function lanesOf(ticket: Ticket) {
+    const { issueRef, ref } = ticket;
+    const seen = lanesOn(issueRef, { fleet, ...names });
+    const past = sessionsOf(ticket);
+    const open = new Set((past ?? []).flatMap((session) => session.open ? [session.nodeId] : []));
+    // A session still open on a connected machine that shows no lane of this ticket may be a lane whose ticket got lost.
+    const unseen = past === undefined || [...open].some((node) => !off.has(node) && !seen.some(({ nodeId }) => nodeId === node));
+    return { seen, past, open, doubt: laneDoubt(issueRef, waits.get(ref), { fleet, ...names, now, startedAt }) ?? (unseen ? "lane-ticket-not-read" as const : null) };
+  }
 
   function ticketNamed(issueRef: ExternalRef, planKey: string): Ticket {
     const ref = refKey(issueRef);
@@ -122,12 +138,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
 
   function inputOf(ticket: Ticket): BoardInput {
     const { issueRef, ref, key, keys } = ticket;
-    const seen = lanesOn(issueRef, { fleet, ...names });
-    const past = sessionsOf(ticket);
-    const open = new Set((past ?? []).flatMap((session) => session.open ? [session.nodeId] : []));
-    // A session still open on a connected machine that shows no lane of this ticket may be a lane whose ticket got lost.
-    const unseen = past === undefined || [...open].some((node) => !off.has(node) && !seen.some(({ nodeId }) => nodeId === node));
-    const doubt = laneDoubt(issueRef, waits.get(ref), { fleet, ...names, now, startedAt }) ?? (unseen ? "lane-ticket-not-read" : null);
+    const { seen, past, open, doubt } = lanesOf(ticket);
     const { pullRequests, delivery, mergedMs } = work.get(ref)!;
     const machines = (wanted: boolean) => [...off].filter(([node]) => open.has(node) === wanted).map(([, machine]) => machine).sort();
     return {

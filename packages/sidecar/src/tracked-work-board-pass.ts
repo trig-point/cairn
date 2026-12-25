@@ -144,7 +144,8 @@ export class BoardPasses {
     }
     this.#pending.delete(keyOf(subject));
     if (memory.open.has(keyOf(subject))) change.ended.push(subject);
-    this.#clear(subject, () => true, memory, run, change);
+    // A project without a ticket to look at says nothing about its lanes and questions.
+    this.#clear(subject, () => facts.inputs.length > 0, memory, run, change);
   }
 
   /** Undefined until the project's tickets were read since the host started. */

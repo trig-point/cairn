@@ -122,6 +122,14 @@ void test("no fact that hides a stop clears it, and the stop goes on or comes ba
   it.questions = [];
   await it.pass();
   assert.deepEqual(it.entries(), [SHOWN, "board questions-not-read 7-13 cleared"], "the project's own stop is cleared when everything was read");
+  const members: Members = { "CAI-1": "started" };
+  const done = board(context, members, []);
+  done.questions = undefined;
+  await done.pass(6);
+  members["CAI-1"] = "completed";
+  done.reads = () => { done.run.poll(); done.run.merged("CAI-1", 1, "merged"); };
+  await done.pass();
+  assert.deepEqual(done.entries(), ["board questions-not-read 1-7"], "with no ticket left to ask about, nobody read the questions");
 });
 
 void test("a restart or a missed pass starts the count and the recorded time again, and an entry that counted goes on", async (context) => {
@@ -179,6 +187,31 @@ void test("a merge before the ticket is read, a cancelled ticket and one that le
   it.reads = () => { it.run.poll(); it.run.merged("CAI-1", 7, "merged"); it.run.merged("CAI-3", 9, "merged"); };
   await it.pass();
   assert.deepEqual(it.entries(), [`${MERGE}7`, `${CANCELLED}15 cleared`, `${FINISHED}16 cleared`, `${LEFT}15`, "CAI-1 tickets-not-read 7-15 cleared", "CAI-1 nothing-to-do 15-", "CAI-2 nothing-to-do 15-"]);
+});
+
+void test("a finished ticket clears the stops about its work only once its lanes were read, and one that opens again is the same stop only then", async (context) => {
+  const members: Members = { "CAI-1": "started", "CAI-2": "started", "CAI-3": "started" };
+  const it = board(context, members, []);
+  it.questions = [{ id: "ask-1", ticket: "CAI-2" }];
+  it.run.see(fleetOf([laneOn("box", "CAI-1", "question", "lane")]));
+  it.reads = () => { it.run.poll(); for (const key of ["CAI-1", "CAI-2", "CAI-3"]) it.run.links(key); };
+  await it.pass(6);
+  const [ASKED, QUESTION, WORK] = ["CAI-1 lane-asks 1-", "CAI-2 operator-question 1-", "CAI-3 started-without-work 1-"];
+  assert.deepEqual(it.entries(), [ASKED, QUESTION, WORK]);
+  Object.assign(members, { "CAI-1": "completed", "CAI-2": "completed", "CAI-3": "completed" });
+  it.questions = [];
+  it.reads = () => { it.run.poll(); for (const [key, number] of [["CAI-1", 1], ["CAI-2", 2], ["CAI-3", 3]] as const) it.run.merged(key, number, "merged"); };
+  it.run.see(fleetOf());
+  it.run.fleet = undefined;
+  await it.pass(3);
+  assert.deepEqual(it.entries(), [ASKED, QUESTION, WORK], "nobody read the lanes");
+  it.run.fleet = fleetOf();
+  await it.pass();
+  assert.deepEqual(it.entries(), [`${ASKED}10 cleared`, `${QUESTION}10`, `${WORK}10 cleared`]);
+  Object.assign(members, { "CAI-3": "started" });
+  it.reads = () => { it.run.poll(); it.run.links("CAI-3"); };
+  await it.pass(6);
+  assert.deepEqual(it.entries().slice(3), ["CAI-3 same-stop-again 11-"]);
 });
 
 void test("a ticket of two listed projects has one entry that names both in either order, and a failed project beside a good one keeps its entries", async (context) => {
