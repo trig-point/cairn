@@ -163,7 +163,7 @@ export type {
   WireMessageTable,
 } from "./message-table.ts";
 export * from "./generated/index.ts";
-export { AGENT_COMMANDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, type AgentCommandName } from "./agent-command.ts";
+export { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, type AgentCommandName } from "./agent-command.ts";
 export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";

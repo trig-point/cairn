@@ -148,6 +148,7 @@ import {
 } from "./directory/index.ts";
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
+import { agentCommandDisposition } from "./agent-command.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
 import { createGlossary } from "./glossary/index.ts";
@@ -165,6 +166,7 @@ import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
 import { AgentTicketHandler } from "./ticket/index.ts";
+import { FailedSwitchAsks } from "./restart/failed-asks.ts";
 import { AgentRestartHandler, type RestartHandlerOptions } from "./restart/index.ts";
 import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
@@ -1487,8 +1489,11 @@ async function composeStartedSidecar(
   });
   const bulkMoves = BulkMoves.forFleet(reservations?.bulkMoves, machineAuthority,
     (nodeId) => uplink?.sourceHoldFor(nodeId), config.spawn.daemonCallTimeoutMilliseconds);
+  // Built once the asks are, further down.
+  const failedSwitchAsks: { current?: FailedSwitchAsks } = {};
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
+    onStartFailed: failed => { void failedSwitchAsks.current?.post(failed); },
     ...bulkMoves?.restartAdmission(leases),
     feed: consumer,
     leases,
@@ -1675,6 +1680,10 @@ async function composeStartedSidecar(
   machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId, action) => paneProtection.writeAllowed(nodeId, paneId, ownerId, action));
   consumer.onPaneEnded(event => { void paneProtection.reconcile(event.nodeId); });
   const folders = createSpawnDirectoryResolver({ directoryResolver: directoryResolverPort });
+  const rootFolder = async (nodeId: string): Promise<string | undefined> => {
+    const root = await folders.resolve(nodeId, ".", { ownerId: "terminal" });
+    return "absolutePath" in root ? root.absolutePath : undefined;
+  };
   const terminalOperator = createTerminalOperator({
     record: terminalRecord, protection: paneProtection, authority: machineAuthority,
     resolveFolder: (nodeId, path, requestId) => folders.resolve(nodeId, path, { ownerId: "terminal", requestId }),
@@ -1722,6 +1731,9 @@ async function composeStartedSidecar(
       || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
     onError: error => diagnostics(error.message),
   });
+  failedSwitchAsks.current = new FailedSwitchAsks({ feed: consumer, asks, rootFolder, owner: currentAskOwner,
+    crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
+    onError: error => diagnostics(error.message) });
   const railGroups = createRailGroupsDisposition(asks.openDatabase, consumer,
     configuredUplink !== undefined, diagnostics);
   const agentRoles = createAgentRolesDisposition(senderIdentity);
@@ -1752,6 +1764,13 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       "operator.ruling.request": rulings,
+      "agent.command.request": agentCommandDisposition({ feed: consumer, identities: senderIdentity, asks, leases,
+        holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
+        holdsOperatorView: (ownerId) => controller.ownsBrowserView(ownerId),
+        input: inputHandler, authority: machineAuthority,
+        capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+        isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+        diagnostics }),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -2023,6 +2042,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         startupAsks.current?.close();
+        failedSwitchAsks.current?.close();
         reportPrompts.close();
         // After the queues close, so a report cut off here is logged as a shutdown rather than a sender leaving.
         router.closeConnections();

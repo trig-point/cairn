@@ -303,6 +303,10 @@
     "count": 3,
     "reason": "measured when this guard was added; not reduced yet"
   },
+  "packages/critic-harness/test/review-admission-windows.test.mts": {
+    "count": 2,
+    "reason": "one boot probe and the session that suspends a review job holder, which Node cannot do"
+  },
   "packages/host-service/test/native-file-helper.test.mts": {
     "count": 10,
     "reason": "tests helper start failures, exits and hangs on purpose"

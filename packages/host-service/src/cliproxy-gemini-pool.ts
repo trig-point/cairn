@@ -1,7 +1,6 @@
 import { GEMINI_GATEWAY_MODELS, isGatewayKeyFingerprint } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { CLIPROXY_GEMINI_POOL_PATH, CLIPROXY_HELPER_FAILURE, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
-import { readCliproxyGeminiUsage } from "./cliproxy-usage.ts";
+import { CLIPROXY_GEMINI_POOL_PATH, CLIPROXY_HELPER_FAILURE, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "./cliproxy-management.ts";
 import { geminiKeyNotFound } from "./gemini-key-errors.ts";
 
 const GEMINI_MODELS = GEMINI_GATEWAY_MODELS.map(name => ({ name }));
@@ -36,7 +35,6 @@ export function createCliproxyGeminiPool(manage: CliproxyManagement) {
       const { keys, etag, outdated } = await readPool(manage, signal);
       if (outdated) await write(keys, etag, signal);
     },
-    usage: (signal?: AbortSignal) => readCliproxyGeminiUsage(manage, list, signal),
     change: async (change: GeminiPoolChange, signal?: AbortSignal): Promise<string> => {
       const target = change.action === "add" ? undefined : change.fingerprint;
       if (target !== undefined && !isGatewayKeyFingerprint(target)) throw new Error("Invalid Gemini key fingerprint.");

@@ -3,7 +3,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  fleetParentRefFromWire, fleetParentRefKey,
+  AGENT_COMMAND_NOT_LISTED, fleetParentRefFromWire, fleetParentRefKey,
   isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
   type AgentParentLink, type AgentSpawnedMessage, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
   type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
@@ -41,7 +41,7 @@ const DELIVERY_ID_BYTES = 8;
 type StartedBy = Readonly<{ agent: FleetGroupableAgent; name: string; role: AgentRole; roster: readonly FleetGroupableAgent[] }>;
 const refKeyOf = (ref: AgentRoleRef): string => fleetParentRefKey(fleetParentRefFromWire(ref));
 
-function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
+export function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
   return {
     nodeId, agentId: message.agentId, name: message.name, agentKind: message.agentKind,
     sessionId: message.sessionId, cairnAgentId: message.cairnAgentId, cairnAgentIdStatus: message.cairnAgentIdStatus,
@@ -75,6 +75,7 @@ function openDatabase(path: string): DatabaseSync {
       + "CREATE TABLE IF NOT EXISTS agent_roles (ref_key TEXT PRIMARY KEY, ref_json TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('director', 'orchestrator', 'lane')), updated_at TEXT NOT NULL);"
       + "CREATE TABLE IF NOT EXISTS prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL);"
       + "CREATE INDEX IF NOT EXISTS prompt_deliveries_recorded_at ON prompt_deliveries (recorded_at);"
+      + "CREATE TABLE IF NOT EXISTS agent_commands (request_id TEXT PRIMARY KEY, sender_json TEXT NOT NULL, command TEXT NOT NULL, node_id TEXT NOT NULL, occurrence_id TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, entry_id TEXT, recorded_at INTEGER NOT NULL);"
       + "CREATE TABLE IF NOT EXISTS sent_images (delivery_id TEXT NOT NULL, number INTEGER NOT NULL, type TEXT NOT NULL, size_bytes INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('kept', 'gone', 'not-kept')), PRIMARY KEY (delivery_id, number));",
     );
     return db;
@@ -134,6 +135,13 @@ function namingSends(pieces: readonly YouItem[], verified: readonly VerifiedHead
     return own.length === 0 ? piece : { ...piece, sends: own.map(({ id }) => id) };
   });
 }
+
+export type AgentCommandOutcome = Readonly<{ outcome: "done" | "refused" | "not-confirmed"; reason?: string }>;
+/** `caller` is the machine and pane the host resolved, never a name from the message text. */
+export type AgentCommandRecord = Readonly<{
+  requestId: string; caller: Readonly<{ nodeId: string; paneId: string; sender: PromptSender }>;
+  command: string; nodeId: string; occurrenceId: string;
+}>;
 
 /** Sidecar SQLite store for operator-set `agent_roles` and delivery-time `prompt_deliveries`. */
 export class SenderIdentityStore {
@@ -310,6 +318,45 @@ export class SenderIdentityStore {
     } catch (error: unknown) {
       this.#logStoreFailure("bind a brief to its session", error);
     }
+  }
+
+  /**
+   * The answer a send ID already has, matched only on what a repeating caller names: its own request, command,
+   * machine and pane, not the sender's name. Another occurrence of the target never reads as done or refused.
+   */
+  public readAgentCommand({ requestId, command, nodeId, occurrenceId, caller }: AgentCommandRecord):
+  AgentCommandOutcome | "taken" | undefined {
+    const row = this.#store().prepare("SELECT sender_json, command, node_id, occurrence_id, outcome, reason FROM agent_commands WHERE request_id = ?").get(requestId);
+    if (row === undefined) return undefined;
+    const first = JSON.parse(String(row.sender_json)) as AgentCommandRecord["caller"];
+    if (first.nodeId !== caller.nodeId || row.command !== command || row.node_id !== nodeId) return "taken";
+    if (first.paneId !== caller.paneId) return { outcome: "not-confirmed", reason: "this send ID was sent from another pane" };
+    if (occurrenceId !== AGENT_COMMAND_NOT_LISTED && row.occurrence_id !== occurrenceId) {
+      return { outcome: "not-confirmed", reason: "this send ID was sent to another agent, or before this one restarted" };
+    }
+    const outcome = row.outcome as AgentCommandOutcome["outcome"];
+    if (typeof row.reason === "string") return { outcome, reason: row.reason };
+    return outcome === "not-confirmed" ? { outcome, reason: "no answer was recorded for this send" } : { outcome };
+  }
+
+  /**
+   * Saves a command before anything is typed, as not confirmed. An ID already saved answers as
+   * `readAgentCommand` does. Throws when it cannot write.
+   */
+  public beginAgentCommand(record: AgentCommandRecord): "new" | "taken" | AgentCommandOutcome {
+    const db = this.#store();
+    const recordedAt = this.#nowMs();
+    db.prepare("DELETE FROM agent_commands WHERE recorded_at < ?").run(recordedAt - DELIVERY_RETENTION_MS);
+    const { requestId, caller, command, nodeId, occurrenceId } = record;
+    const inserted = db.prepare("INSERT INTO agent_commands (request_id, sender_json, command, node_id, occurrence_id, outcome, recorded_at) "
+      + "VALUES (?, ?, ?, ?, ?, 'not-confirmed', ?) ON CONFLICT (request_id) DO NOTHING")
+      .run(requestId, JSON.stringify(caller), command, nodeId, occurrenceId, recordedAt);
+    return Number(inserted.changes) > 0 ? "new" : this.readAgentCommand(record) ?? "taken";
+  }
+
+  public finishAgentCommand(requestId: string, { outcome, reason }: AgentCommandOutcome, entryId?: string): void {
+    this.#store().prepare("UPDATE agent_commands SET outcome = ?, reason = ?, entry_id = ? WHERE request_id = ?")
+      .run(outcome, reason ?? null, entryId ?? null, requestId);
   }
 
   /** Claims the ID before anything is saved or typed under it; one already taken stays with its first delivery. */

@@ -6,7 +6,7 @@ import type { DispositionFilters, RoundFilters } from "@cairn/contract/review-hi
 import type { HistoryRead, HistoryRow } from "./types.ts";
 import { readDisposition, isDispositionAction, isDispositionSeverity } from "./write-disposition.ts";
 import type { JudgeClock } from "./history-path.ts";
-import { accountTable, accountTableExists, hostJudgeClock, judgeLeaseAge, judgeLeaseMilliseconds } from "./judge-owner.ts";
+import { accountTable, accountTableExists, choiceTable, choiceTableExists, hostJudgeClock, judgeLeaseAge, judgeLeaseMilliseconds } from "./judge-owner.ts";
 import { isPrNumber } from "./round/format.ts";
 
 export function selectRepo(database: DatabaseSync, repo: string): readonly string[] {
@@ -95,12 +95,19 @@ function judgeAccount(database: DatabaseSync, run: JudgeRun | undefined): { acco
   return typeof row?.account === "string" ? { account: row.account } : {};
 }
 
+function judgeChoice(database: DatabaseSync, run: JudgeRun | undefined): { choice?: { claude: unknown; codex: unknown } } {
+  if (run === undefined || !choiceTableExists(database)) return {};
+  const row = database.prepare(`SELECT claude_room, codex_room FROM main.${choiceTable} WHERE judge_run_id = ?`).get(run.judge_run_id);
+  return row === undefined ? {} : { choice: { claude: row.claude_room, codex: row.codex_room } };
+}
+
 function judgeState(database: DatabaseSync, run: JudgeRun | undefined, now: string, lease?: ReturnType<typeof judgeLeaseAge>) {
   if (run === undefined) return { state: "unjudged", latestRun: null, reason: "no-judge-run-recorded" };
   // A skip's stored labels are placeholders, not a judge that ran.
   const judge = holdsSkipLabels(run.model, run.effort) ? {} : { model: run.model, effort: run.effort };
   const latestRun = { judgeRunId: run.judge_run_id, recordedAt: run.recorded_at, updatedAt: run.updated_at, ...judge,
-    ...judgeAccount(database, run) };
+    ...judgeAccount(database, run),
+    ...judgeChoice(database, run) };
   switch (run.status) {
     case "completed": return { state: "judged", latestRun: { ...latestRun, status: run.status } };
     case "skipped": return { state: "unjudged", latestRun: { ...latestRun, status: run.status } };

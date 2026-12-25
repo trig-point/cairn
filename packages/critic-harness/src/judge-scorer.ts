@@ -117,7 +117,9 @@ function openJudgeTransport(options: JudgeScorerOptions, route: CredentialProvid
   try { endpoint = providerEndpoint(route); }
   catch { throw new SeatRouteUnavailable("Judge credential handoff does not match the configured route"); }
   try {
-    const request = openSeatTransport(route, endpoint, options.signal, options.gate, options.unverifiedDrain, options.gate !== undefined);
+    // The transport passes its words, which a judge's callback would take for a retained scratch path.
+    const drain = options.unverifiedDrain;
+    const request = openSeatTransport(route, endpoint, options.signal, options.gate, drain && (() => drain()), options.gate !== undefined);
     return init => request(endpoint.href, init);
   } catch {
     throw new SeatRouteUnavailable("Judge credential handoff is unavailable");

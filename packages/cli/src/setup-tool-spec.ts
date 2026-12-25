@@ -9,12 +9,14 @@ export class SetupToolAnnouncementFailure extends SetupToolConflict {
 }
 /** Setup wrote something the install receipt could not record; it is reported as a failure even when the tool now works. */
 export class SetupToolUnrecorded extends SetupToolConflict {}
+/** Takes back exactly the PATH line one install added, and its receipt entry. */
+export type TakeBack = () => Promise<void>;
 export type SetupToolCheck = Readonly<{ state: "done-and-ours" | "absent" | "conflicting" | "unknown"; reason: string; path?: string }>;
 export type SetupToolContext = Readonly<{ platform: NodeJS.Platform; architecture: string; environment: NodeJS.ProcessEnv; signal: AbortSignal; commandLog?: OutsideCommandSink | undefined; downloadDelay?: (milliseconds: number, signal: AbortSignal) => Promise<void>; progress?: InstallProgress }>;
 export type SetupToolRuntime = Readonly<{
   resolve: (tool: SetupTool, onHerdrExposure?: (exposed: boolean) => void) => Promise<string | undefined>;
   version: (path: string) => Promise<string>;
-  install: (tool: SetupTool) => Promise<void>;
+  install: (tool: SetupTool) => Promise<TakeBack | void>;
   /** Cairn's pinned herdr program in its tools folder, or undefined if absent. */
   installedHerdr?: () => Promise<string | undefined>;
   herdrDirectoryExposed?: (directory: string) => Promise<boolean>;

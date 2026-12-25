@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
-import { createCliproxyGeminiPool } from "../src/cliproxy-gemini-pool.ts";
+import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
 import { createCliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import type { DockerCommandResult } from "../src/model-gateway-runtime.ts";
 import type { runDockerProgram, runDockerProgramWithInput } from "../src/model-gateway-install.ts";

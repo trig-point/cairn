@@ -54,3 +54,4 @@
 - 2026-12-24 | 2.18 | added | bug | The update after a Herdr take-over refuses. It follows 2.17, which changes the same place.
 - 2026-12-24 | 2.19 | added | bug | An update refused on a Mac that got start scripts for Claude and Codex
 - 2026-12-24 | 10.14 | added | split | 10.8 was larger than one pull request: setup without a sign-in first, then the Codex usage settings
+- 2026-12-24 | 2.20 | added | split | Moving to another Herdr version is its own task; 2.18 now only keeps the running one
