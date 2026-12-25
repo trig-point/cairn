@@ -280,7 +280,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.10: the skill that runs the checks never calls Cairn today, so the table would stay empty.
 - [x] 9.13 A lane start that nobody confirmed can be found by its ticket (CAI-6986) (merged: #830)
   Split from 9.7: the host keeps the start but not its ticket, so the board could start a second lane. Tests: a start without an answer is found after a restart; a late confirmation lifts it; an old row reads "ticket not recorded".
-- [ ] 9.14 The host reads whether a ticket holds the requirements of its approach check (CAI-6987)
+- [x] 9.14 The host reads whether a ticket holds the requirements of its approach check (CAI-6987)
   Split from 9.7: a heading in the ticket names the check, and the host stores only whether it is there. Tests: another check's heading, an empty list and a failed read are three different answers.
 - [x] 9.15 With lanes set up, a ready ticket that no tracked project holds can be the next step, and a lane on it is seen (CAI-6997)
   Found by the second review of 9.3: today such a ticket is passed over and a later one is named. Tests: it is named; a lane holds it; it could not be read.
@@ -296,10 +296,12 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.18. The counts are already in the review records on the host. Tests: a seat without a count; cached input apart from new input; a review whose record is missing.
 - [x] 9.21 The host stores which session worked on which ticket, and from when to when (CAI-7011)
   Split from 9.18, and early, because older sessions cannot be added later. Tests: a session that changes its ticket; a moved session; a host restart.
-- [ ] 9.22 The tokens line also counts the build lanes, read from Claude and Codex sessions on their machines (CAI-7012)
-  Split from 9.18. Tests, with captured session files: a message written on three lines; a sub-agent; a session with two tickets; a machine that is off and comes back.
+- [ ] 9.22 A machine answers how many tokens a Claude or Codex session used in a given time (CAI-7012)
+  Split from 9.18; the host's side is 9.24. Tests, with captured session files: a message written on three lines; a sub-agent; a session with two spans; an empty file.
 - [ ] 9.23 The host gathers the facts that the board's rule function needs for each ticket of a project (CAI-7016)
   Split from 9.7, which keeps the function. Tests: a silent machine; an unread review row; a lane start that nobody confirmed; each stored row is read once.
+- [ ] 9.24 The tokens line also counts the build lanes of each merged pull request (CAI-7021)
+  Split from 9.22, which keeps the machine's side. Tests: a session with two tickets; a session that goes on after the merge; a machine that is off and comes back.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -453,8 +455,9 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.19", "ticket": "CAI-7006", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" },
     { "task": "9.20", "ticket": "CAI-7010", "noPr": null, "dependsOn": ["9.18"], "complexity": "judgment", "gate": "none" },
     { "task": "9.21", "ticket": "CAI-7011", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "9.22", "ticket": "CAI-7012", "noPr": null, "dependsOn": ["9.20", "9.21"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.23", "ticket": "CAI-7016", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.22", "ticket": "CAI-7012", "noPr": null, "dependsOn": ["9.21"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.23", "ticket": "CAI-7016", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.24", "ticket": "CAI-7021", "noPr": null, "dependsOn": ["9.20", "9.22"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

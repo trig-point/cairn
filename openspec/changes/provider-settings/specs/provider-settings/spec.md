@@ -57,6 +57,8 @@ A paid Anthropic key SHALL be kept in TeamClaude, switched off, and a paid OpenA
 
 Only a signed-in operator SHALL start an agent on a paid key, by a visible choice on the page. Every start, resume and restore of that conversation SHALL use the same key or be refused, and SHALL never go on with a subscription or with the machine's own login while Cairn can tell that the conversation is a paid one. A conversation on a subscription SHALL never move to a paid key by itself. The agent SHALL show that it runs on a paid key.
 
+A Claude agent's port to a paid key SHALL be open only while the conversation open in that agent is recorded as one on this key. Two cases are outside this rule: a second Claude that the agent starts in its own shell uses the key that was chosen for the agent, and a paid conversation that somebody opens with `/resume` inside a subscription agent goes on with the subscription, because Cairn does not see it.
+
 #### Scenario: A paid conversation is resumed after the key was removed
 - **WHEN** the operator resumes it
 - **THEN** the agent gets an error or the resume is refused, and no subscription answers
@@ -64,6 +66,15 @@ Only a signed-in operator SHALL start an agent on a paid key, by a visible choic
 #### Scenario: Another agent resumes a paid conversation
 - **WHEN** an agent asks Cairn to resume it with a new task
 - **THEN** Cairn refuses and names Cairn Web as the place to do it
+
+#### Scenario: A subscription conversation is opened inside a paid agent
+- **WHEN** somebody opens it there with `/resume` and sends a prompt or a shell command
+- **THEN** nothing reaches the paid key, the conversation is not recorded as a paid one, and one line says what to do
+- **AND** `/clear` opens the port again for a new conversation
+
+#### Scenario: A paid conversation moves to another machine
+- **WHEN** the other machine cannot confirm the record
+- **THEN** Cairn offers no resume there
 
 ### Requirement: Key changes revoke the previous generation
 
