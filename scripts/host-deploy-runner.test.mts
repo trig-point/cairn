@@ -27,7 +27,7 @@ const issued = Date.parse("2026-12-09T04:00:00.000Z");
 const goFields = () => ({
   mode: "dry", nodeId: "host-a", issuedAt: "2026-12-09T04:00:00.000Z", notAfter: "2026-12-09T04:05:00.000Z",
   target: { sha: target, stage: "cairn-stage-1642a099-20261209", archiveSha256: "a".repeat(64) },
-  rollback: { sha: rollback, stage: "cairn-stage-a226ca4a-20261208", archiveSha256: "b".repeat(64), kit: [{ path: "cairn-stage-1642a099-20261209/kit/launch-host-rollback.ps1", sha256: "c".repeat(64) }] },
+  rollback: { sha: rollback, stage: "cairn-stage-a226ca4a-20261208", archiveSha256: "b".repeat(64) },
   allow: [{ name: "darkroom", pane: "w01:p1", session_id: "3382181b-7641-431a-8ed9-335679050387" }],
   expectedTasks: ["cairn.herdr", "cairn.relay", "cairn.sidecar", "cairn.connector", "cairn.tunnel"],
   runnerSha256: "d".repeat(64), track: "herdr",
@@ -54,7 +54,6 @@ void test("a well-formed go file parses, and every malformed shape refuses", asy
     ["a stage that names another sha", (fields) => ({ ...fields, target: { ...fields.target, stage: "cairn-stage-deadbeef-20261209" } })],
     ["a stage with a path in it", (fields) => ({ ...fields, target: { ...fields.target, stage: "cairn-stage-1642a099-x\\..\\Windows" } })],
     ["the rollback stage as the target", (fields) => ({ ...fields, rollback: { ...fields.rollback, sha: target, stage: fields.target.stage } })],
-    ["a kit path that climbs out", (fields) => ({ ...fields, rollback: { ...fields.rollback, kit: [{ path: "../Windows/evil.ps1", sha256: "c".repeat(64) }] } })],
     ["an allow entry without a session", (fields) => ({ ...fields, allow: [{ name: "darkroom", pane: "w01:p1" }] })],
     ["a task outside the product's names", (fields) => ({ ...fields, expectedTasks: ["Cairn-deploy-runner", "cairn.herdr"] })],
     ["a validity window over ten minutes", (fields) => ({ ...fields, notAfter: "2026-12-09T04:30:00.000Z" })],
@@ -1195,7 +1194,7 @@ void test("the runner rolls back itself only when the rollback installer takes t
   assert.equal(selfRollbackProblem(go("cairn"), folder, older), `unavailable: the rollback release wants Node v20.0.0, the runner has ${process.version}`);
 });
 
-void test("without a self-rollback a failure after the switch ends FAILED with the backup and leaves the rollback to the watchdog", async (context) => {
+void test("without a self-rollback a failure after the switch ends FAILED with the backup and does not roll back", async (context) => {
   const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
   const unavailable = "unavailable: the rollback installer does not take --restart-herdr";
   steps.unpack = (run) => { mkdirSync(releaseDir, { recursive: true }); run.receipt.selfRollback = unavailable; return Promise.resolve({ releaseDir, bin: "bin.js" }); };

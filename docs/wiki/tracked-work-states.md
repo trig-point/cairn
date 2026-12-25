@@ -52,6 +52,16 @@ When a project has a plan, Cairn tells its orchestrator about open tickets that 
 - **No orchestrator to reach.** The director hears in the next round, without the 6 hours, of the tickets no crew was told of and of those told a day ago or more. The message says that the orchestrator "could not be reached" and why: it is not running, more than one agent has its name, or it had no session in two rounds. While Cairn cannot tell, the message waits. An orchestrator that comes back still gets every ticket it never heard of.
 - **How to end it.** Add the ticket to the plan, close it or move it to another project.
 
+## A plan that cannot be read
+
+While Cairn cannot read a project's plan, it sends no notice about the project's tickets. After a day it tells the director, with the project, the plan's repository and file when known, and the reason (`tellUnreadable`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
+
+- **When.** A read of the project, of the plan, of its link or of the tickets has failed or found nothing, a day or more after the last good one. For a plan or plan link never read well, the day counts from the newest good read of any plan of the project, else from when it was tracked; for the project or ticket read, from when it was tracked. The host must also have seen it fail for an hour, and starts that hour again after a restart. An old read alone is no failure, so a host that was asleep reads again first.
+- **Once.** The director hears once for each failure, also after a restart. After a good read the next failure is new. When Cairn cannot tell whether the message was typed, it sends it again a day later.
+- **One message.** Projects that are due together share one message, grouped by reason, at most one message an hour. It names up to 10 projects; the rest come later.
+- **Who.** Only projects of a crew the director directs, and not while the host has just started.
+- **Not a failure.** A project that a good read shows without a plan, a plan that is not merged yet, or an abandoned project.
+
 ## Ready tickets with nobody on them
 
 A ready ticket waits when no lane and no open pull request is on it. The host stores when it first saw that, so the time is "seen", and a restart keeps it. The page and `cairn tracked-work show` print the same answer (`readyWaits`, `packages/sidecar/src/tracked-work-ready-waits.ts`), and `--json` carries it as `readyWaits` and `readyTickets`.
