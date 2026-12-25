@@ -1,3 +1,5 @@
+import { USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
+import type { UsageProviderState, UsageSnapshot } from "@cairn/contract/fleet";
 import { ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import {
   codexJudgeIdentity, JudgePhaseTimer, JudgeSeatFailure, nativeJudgeIdentity, withQualifiedCodexJudge, withQualifiedPooledJudge, withQualifiedSubscriptionJudge,
@@ -6,7 +8,7 @@ import {
 } from "@cairn/critic-harness/judge-execution";
 import { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, type ReviewClaudeRoute, type ReviewCodexRoute,
   type ReviewClaudeRouteOptions } from "./model-gateway/launch-route.ts";
-import type { SubscriptionJudgeAdmission } from "@cairn/review-store/judge-round";
+import type { SubscriptionJudgeAdmission, SubscriptionJudgeChoice } from "@cairn/review-store/judge-round";
 
 type SubscriptionSeatRequest = Readonly<{
   judgeRunId: string; count: number; window: PlannedSeatWindow; signal: AbortSignal; onPhase: (phase: string) => void;
@@ -83,6 +85,72 @@ function codexSeat(launcher: NativeCodexLauncher, service: ReviewAdmissionServic
     });
 }
 
+/** A provider with less than this left, in percent, does not start a round. */
+export const judgeRoomFloor = 10;
+
+/** The most any measurable account has left, or null when none can be measured. */
+function providerRoom(state: UsageProviderState): number | null {
+  if (state.status !== "fresh") return null;
+  const rooms = state.accounts.flatMap(({ accountState, fiveHour, weekly }) =>
+    accountState === "active" && fiveHour.status === "available" && !fiveHour.stale &&
+    weekly.status === "available" && !weekly.stale
+      ? [100 - Math.max(Math.round(fiveHour.percentUsed), Math.round(weekly.percentUsed))] : []);
+  return rooms.length === 0 ? null : Math.max(...rooms);
+}
+
+type SubscriptionAdmit = (signal: AbortSignal, budget: JudgeRoundBudget) => SubscriptionJudgeAdmission;
+export type SubscriptionScorer = ((signal: AbortSignal, budget: JudgeRoundBudget) => SubscriptionJudgeAdmission | SubscriptionJudgeChoice) &
+  Readonly<{ account: string | undefined }>;
+export type ReadJudgeUsage = (signal: AbortSignal) => Promise<UsageSnapshot>;
+type ChoosingJudgeOptions = Readonly<{
+  schedule?: (milliseconds: number, callback: () => void) => () => void;
+  diagnostic?: (line: string) => void;
+}>;
+
+const scheduleTimer = (milliseconds: number, callback: () => void) => {
+  const timer = setTimeout(callback, milliseconds);
+  return () => { clearTimeout(timer); };
+};
+
+async function readRooms(readUsage: ReadJudgeUsage, signal: AbortSignal,
+  { schedule = scheduleTimer, diagnostic = writeDiagnostic }: ChoosingJudgeOptions) {
+  const late = new AbortController();
+  const cancel = schedule(USAGE_REQUEST_DEADLINE_MS, () => late.abort());
+  try {
+    const { providers } = await readUsage(AbortSignal.any([signal, late.signal]));
+    signal.throwIfAborted();
+    return { claude: providerRoom(providers.claude), codex: providerRoom(providers.codex) };
+  } catch (error) {
+    if (signal.aborted) throw error;
+    // Fixed words only: the cause can name an address or a credential file.
+    diagnostic("Review judge choice: account usage could not be read");
+    return { claude: null, codex: null };
+  } finally { cancel(); }
+}
+
+/** Both gateway judges are set: each new round takes the one whose best account has more room; a tie goes to Claude. */
+export function createChoosingJudge(claude: SubscriptionAdmit, codex: SubscriptionAdmit, readUsage: ReadJudgeUsage,
+  options: ChoosingJudgeOptions = {}): SubscriptionScorer {
+  const scorer = (signal: AbortSignal, budget: JudgeRoundBudget): SubscriptionJudgeChoice => {
+    const claudeJudge = claude(signal, budget), codexJudge = codex(signal, budget);
+    return {
+      judges: [claudeJudge, codexJudge],
+      choose: async () => {
+        const choice = await readRooms(readUsage, signal, options);
+        const [claudeRoom, codexRoom] = [choice.claude ?? -1, choice.codex ?? -1];
+        if (Math.max(claudeRoom, codexRoom) >= judgeRoomFloor) {
+          return { judge: codexRoom > claudeRoom ? codexJudge : claudeJudge, choice };
+        }
+        const shown = (room: number | null) => room === null ? "unknown" : `${room}%`;
+        throw new JudgeSeatFailure("transport_failed", choice.claude === null && choice.codex === null
+          ? "Account usage could not be read"
+          : `No review judge has room: Claude ${shown(choice.claude)}, Codex ${shown(choice.codex)}`);
+      },
+    };
+  };
+  return Object.assign(scorer, { account: undefined });
+}
+
 const writeDiagnostic = (line: string) => { process.stderr.write(`${line}\n`); };
 const reportsFailure = (result: unknown) => typeof result === "object" && result !== null && "ok" in result && result.ok === false;
 
@@ -111,7 +179,6 @@ function judgeOn(identity: SubscriptionJudgeAdmission["identity"], account: stri
   const admit = (signal: AbortSignal, budget: JudgeRoundBudget): SubscriptionJudgeAdmission => ({
     ...(account !== undefined && { account }),
     identity,
-    settled: id => ReviewAdmission.paidReservationSettled(service, id),
     withSeat: (id, count, run) => {
       const window = budget.plan(count);
       const timer = new JudgePhaseTimer(window.now, `Subscription judge ${id}, ${count} findings`, diagnostic);
