@@ -6246,7 +6246,7 @@ void test("one unreadable start time of a Windows Gemini launch is read again in
   const { world, run, sampled } = windowsGeminiStart(context, "powershell.exe", false, undefined, undefined, { slowStartReads: 1 });
   let sample!: Promise<unknown>;
   const real = world.executor["sampleMarkedStart"].bind(world.executor);
-  world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => (sample = real(...args)) as ReturnType<typeof real>;
+  world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => (sample = real(...args));
   await run();
   assert.notEqual(await sample, undefined);
   assert.equal(sampled(), true);
@@ -6265,7 +6265,7 @@ void test("the running Herdr is identified within what the action has left", win
   world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => {
     // The action has one second left when the launch is proven.
     args[5] = Deadline.after(1_000, world.clock.clock);
-    return (sample = real(...args)) as ReturnType<typeof real>;
+    return (sample = real(...args));
   };
   await run();
   await sample;
