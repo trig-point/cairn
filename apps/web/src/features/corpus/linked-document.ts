@@ -14,7 +14,7 @@ export type InboxMachine = Readonly<{ nodeId: string | undefined; known: boolean
 
 export type LinkedDocument =
   | Readonly<{ kind: "shown"; doc: ParsedDoc; body: string; waiting: boolean; truncated: boolean }>
-  | Readonly<{ kind: "message"; name: string; text: string }>;
+  | Readonly<{ kind: "message"; name: string; text: string; answers: boolean }>;
 
 function documentName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/iu, "");
@@ -36,18 +36,22 @@ export function resolveLinkedDocument(
   machine: InboxMachine,
 ): LinkedDocument {
   const name = documentName(path);
-  const opening = { kind: "message", name, text: `Opening ${name}` } as const;
-  const failed = { kind: "message", name, text: `Couldn't open ${name}` } as const;
+  // `answers`: the line is an answer about this document, not a report that it could not be asked.
+  const message = (text: string, answers: boolean) => ({ kind: "message", name, text, answers }) as const;
+  const opening = message(`Opening ${name}`, false);
+  const failed = message(`Couldn't open ${name}`, false);
+  const forbidden = message(failed.text, true);
   if (live === undefined || live.kind === "pending") return opening;
   if (live.kind === "document") {
     return { kind: "shown", doc: parsedDoc(path, ""), body: live.document.content, waiting: false, truncated: false };
   }
-  if (!isNotFound(live)) return failed;
-  if (inbox.session === "token" || (machine.known && machine.nodeId === undefined)) return failed;
+  if (!isNotFound(live)) return live.kind === "error" && live.code === "operator-session-required" ? forbidden : failed;
+  if (inbox.session === "token") return forbidden;
+  if (machine.known && machine.nodeId === undefined) return failed;
   if (inbox.listing.kind === "refused" || inbox.listing.kind === "unknown") return failed;
   if (inbox.listing.kind !== "listed") return opening;
   const entry = inbox.entries.find((waiting) => waiting.promotesTo === path);
-  if (entry === undefined) return { kind: "message", name, text: `Not found: ${name}` };
+  if (entry === undefined) return message(`Not found: ${name}`, true);
   if (entry.stagedBody === null) return failed;
   return {
     kind: "shown",
@@ -94,6 +98,8 @@ export function useLinkedDocument(
   }, [wanted, unasked, path, nodeId, readDocument]);
 
   useLayoutEffect(() => {
+    // A machine that left is asked again when it returns: it may have refused on its way out.
+    if (machine.nodeId === undefined) askedFor.current = null;
     if (!absent || !inboxReady || machine.nodeId === undefined) return;
     // The render's answer may be the earlier visit's, which the effect above has just asked again.
     if (!isNotFound(corpus.store.getDocument(nodeId, path))) return;
@@ -105,11 +111,11 @@ export function useLinkedDocument(
 
   if (path === null) return null;
   const view = resolveLinkedDocument(path, listingReady ? live : undefined, inbox, machine);
-  // Text on screen stays while it is being read again or the connection is down; a clear drops it.
+  // Text on screen is replaced only by an answer about this document: new text, or a message that
+  // `answers`. A clear drops it.
   const key = `${path}\u0000${corpus.store.clears}`;
   if (view.kind === "shown") kept.current = { key, view };
-  else if (kept.current?.key === key && (view.text.startsWith("Opening ") || live?.kind === "unknown")) {
-    return kept.current.view;
-  }
+  else if (view.answers) kept.current = null;
+  else if (kept.current?.key === key) return kept.current.view;
   return view;
 }

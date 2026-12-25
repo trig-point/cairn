@@ -243,6 +243,12 @@ const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
       'export { CorpusProvider, CorpusStateStore } from "/src/features/corpus/state.ts";',
       'export { CorpusInboxProvider, CorpusInboxStore } from "/src/features/corpus/inbox-state.ts";',
       'export { useLinkedDocument } from "/src/features/corpus/linked-document.ts";',
+      'export { QueryClient, QueryClientProvider } from "@tanstack/react-query";',
+      'export { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";',
+      'export { CorpusPage } from "/src/features/corpus/CorpusPage.tsx";',
+      'export { CorpusSessionProvider } from "/src/features/corpus/adapters/corpus-session.tsx";',
+      'export { LiveFleetSource } from "/src/shared/fleet/liveSource.ts";',
+      'export { FleetSourceProvider } from "/src/shared/fleet/source.ts";',
     ].join("\n"),
   },
   {
