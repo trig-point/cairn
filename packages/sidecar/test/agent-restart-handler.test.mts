@@ -298,8 +298,6 @@ function world(options: Readonly<{
   bypass?: "allowed" | "not-allowed" | undefined;
   resume?: boolean;
   accountRefusalFor?: RestartHandlerOptions["accountRefusalFor"];
-  /** What the machine reports for a new Gemini start; the switch is given it so that a case can show it is ignored. */
-  machineGeminiRoute?: () => unknown;
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
   launchRecordFor?: RestartHandlerOptions["launchRecordFor"];
@@ -329,7 +327,6 @@ function world(options: Readonly<{
     leases,
     isConnectedFor: () => true,
     resumeFor: () => options.resume ?? true,
-    ...(options.machineGeminiRoute === undefined ? {} : { geminiRouteFor: options.machineGeminiRoute }),
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     accountRefusalFor: options.accountRefusalFor ?? (() => undefined),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
@@ -628,17 +625,19 @@ void test("a Gemini switch confirms the replacement process has the requested mo
   }
 });
 
-void test("an own sign-in Gemini lane switches whatever the machine reports for a new start", async () => {
-  for (const report of [{ route: "configured", label: "Gemini gateway" }, { route: "unusable", reason: "route-missing" }, undefined]) {
-    const target = geminiWorld({ machineGeminiRoute: () => report });
-    const pending = target.switchMode();
-    let settled = false;
-    void pending.finally(() => { settled = true; });
-    await until(() => settled || hasWrite(target.port, "type"), "a refusal or the exit text");
-    assert.deepEqual(target.port.writes(), [{ write: "type", text: "/exit" }], JSON.stringify(report) ?? "no report");
-    target.timers.fireAll();
-    await pending;
-  }
+void test("an own sign-in Gemini lane switches and is resumed", async () => {
+  const target = geminiWorld();
+  const pending = target.switchMode();
+  await until(() => hasWrite(target.port, "type"), "exit text");
+  target.port.screen = GEMINI_MENU;
+  target.feed.roster();
+  await until(() => hasWrite(target.port, "keys"), "Enter for the idle slash menu");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  target.port.readProcess = () => Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: "bypass", conversation: "own-login" });
+  target.port.screen = GEMINI_EMPTY;
+  target.feed.apply(target.snapshot, "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
 });
 
 void test("Gemini switches permissions only for a conversation the member reports as own-login", async () => {
@@ -667,20 +666,6 @@ void test("Gemini switches permissions only for a conversation the member report
   await until(() => hasWrite(own.port, "type"), "an own-login conversation is switched");
   own.timers.fireAll();
   await pending;
-});
-
-void test("Gemini preserves manual resume when the start is refused after the stop", async () => {
-  const target = geminiWorld();
-  const pending = target.switchMode();
-  await until(() => hasWrite(target.port, "type"), "exit text");
-  target.port.screen = GEMINI_MENU;
-  target.feed.roster();
-  await until(() => hasWrite(target.port, "keys"), "Enter for the idle slash menu");
-  target.port.startStep = { kind: "refused", code: "gateway" };
-  departs(target);
-  target.timers.fireAll();
-  assert.partialDeepStrictEqual(await pending, { outcome: "start-failed", sessionId: SESSION_ID });
-  assert.deepEqual(target.port.writes().map(call => call.write), ["type", "keys", "start"]);
 });
 
 void test("Gemini working screens override idle rosters and require two fresh resting rosters", async () => {

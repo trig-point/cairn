@@ -209,8 +209,10 @@ export function providerAccountOptions(
  */
 function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccounts }: { providerAccounts?: BalancerAccounts }) {
   const providerKeys = { ...modelGateway?.providerKeys, ...(providerAccounts?.claude?.keys === undefined ? {} : { claude: providerAccounts.claude.keys }) };
+  const google = modelGateway?.googleAccounts;
+  const accounts = google === undefined ? providerAccounts : { ...providerAccounts, gemini: google };
   return {
-    ...(providerAccounts === undefined ? {} : { providerAccounts }),
+    ...(accounts === undefined ? {} : { providerAccounts: accounts }),
     ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
     ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
     ...(modelGateway?.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
@@ -798,12 +800,14 @@ export async function buildConnector(
       paneKeyAbsent: keyed => keyed === "claude" ? claudePaneKeyAbsent(process.platform, process.env, paneKey(keyed)) : true }),
     probeClaudeNeverOpened: () => claudeStopsAtFirstStart(fleetGateway.usesOwnSignIn(),
       () => claudeNeverOpened(process.env.CLAUDE_CONFIG_DIR, homedir(), onDiagnostic)),
-    launchRoutes: () => launchRoutesWith(launchRouteTable, modelGateway),
+    launchRoutes: () => fleetGateway.launchRoutes(launchRoutesWith(launchRouteTable, modelGateway),
+      () => modelGateway?.route.report("gemini"), process.platform),
     managedRoutes: () => launchRoutesWith(launchRouteTable, modelGateway, true),
     harness: harnessReport,
     laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
     ownSignIn: () => fleetGateway.usesOwnSignIn(),
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
+    geminiMode: () => fleetGateway.geminiMode(),
     launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -816,7 +820,7 @@ export async function buildConnector(
       },
       undefined, managed, requireGateway,
     )),
-    onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
+    onFleetModelGateway: (fleet, geminiMode) => fleetGateway.acknowledged(fleet, geminiMode),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
@@ -890,7 +894,8 @@ export async function buildConnector(
         processReader: new AgentProcessReader({
           readProcessInfo: readPaneProcessInfo,
           readStartedAtMs: processTablePlatform === "windows"
-            ? async (pid) => await readWindowsProcessStartedAtMs(pid, config.input.daemonCallDeadlineMilliseconds)
+            ? async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
+              Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal)
             : async (pid, bounds) => await readPosixProcessStartedAtMs({
               pid, signal: bounds?.signal,
               timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),

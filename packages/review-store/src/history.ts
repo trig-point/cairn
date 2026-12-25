@@ -11,7 +11,7 @@ import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRounds } from "./query-review.ts";
 import { queryReviewRecurrence } from "./query-recurrence.ts";
 import { queryLastApproachChecks } from "./approach-checks.ts";
-import { queryLastRounds } from "./report-rounds.ts";
+import { queryLastRounds, queryReviewTokens } from "./report-rounds.ts";
 import { queryReviewReport } from "./review-report-markdown.ts";
 import { listLegacyBatches, readLegacyPreviewBaseline } from "./query-legacy.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
@@ -133,7 +133,7 @@ export interface ReviewToolReads {
   queryJudgeRoutingCounts(roundKey: string): ReturnType<typeof queryJudgeRoutingCounts>;
   queryScorecard(filters: ScorecardFilters): ReviewScorecard;
   queryReport(date: string, now: string): ReturnType<typeof queryReviewReport>;
-  queryLastReviews(input: ReviewsInput): SourceSnapshot<"reviews">;
+  queryLastReviews(input: ReviewsInput): SourceSnapshot<"reviews"> & { tokens?: SourceSnapshot<"review-tokens"> };
 }
 
 interface ReviewScorecardRead {
@@ -265,8 +265,9 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryReconciledScorecard: (filters = {}) => readWithin(opened, () => queryReconciledScorecard(opened, filters, revisionFive)),
       queryScorecard: (filters) => readWithin(opened, () => queryScorecard(opened, filters, revisionFive)),
       queryReport: (date, now) => readWithin(opened, () => queryReviewReport(opened, date, now, options.judgeClock)),
-      queryLastReviews: ({ pullRequests, tickets }) => readWithin(opened, () => ({
-        pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets) })),
+      queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => ({
+        pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets),
+        ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
       readTransaction,
       close: () => {
         if (!opened.isOpen) return;

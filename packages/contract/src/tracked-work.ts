@@ -16,6 +16,8 @@ export const DEPLOY_RECORD_CONNECTION_ID = "host-deploy-record";
 
 /** The one subject of the host's review store read, which covers every project's pull requests. */
 export const REVIEWS_SUBJECT: ExternalRef = { connectionId: "host-review-history", externalId: "reviews" };
+/** The one subject of the read of what the reviews of merged pull requests took, kept apart so neither read can lose the other's answer. */
+export const REVIEW_TOKENS_SUBJECT: ExternalRef = { connectionId: "host-review-history", externalId: "review-tokens" };
 
 /** The only V1 done check: every PR linked to the completed members is merged or closed, with at least one merged. */
 export const doneCheckSchema = zod.object({ kind: zod.literal("merged-prs") }).strict();
@@ -122,7 +124,7 @@ export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   version: number;
 }>;
 
-export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews"]);
+export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens"]);
 export type EvidenceRole = zod.output<typeof evidenceRoleSchema>;
 
 export const workflowCategorySchema = zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]);
@@ -341,6 +343,30 @@ const reviewsSnapshotSchema = zod.object({
   pullRequests: zod.array(reviewedPullRequest(reviewRoundSchema)),
   tickets: zod.array(zod.object({ ticket: zod.string().min(1), check: approachCheckSchema.nullable() }).strict()),
 }).strict();
+/**
+ * What the seats of one pull request's review rounds took. `rounds` is null when the store does not know the repository.
+ * A count is null when no run has it, never 0. A run is `uncounted` without token counts, and `withoutPool` with counts
+ * but no stored pool, so its new input is not known.
+ */
+export const reviewTokenCountsSchema = zod.object({
+  repository: zod.string().min(1),
+  number: sequence,
+  rounds: nonNegative.nullable(),
+  counted: nonNegative,
+  uncounted: nonNegative,
+  withoutPool: nonNegative,
+  newInput: nonNegative.nullable(),
+  cachedInput: nonNegative.nullable(),
+  output: nonNegative.nullable(),
+}).strict();
+export type ReviewTokenCounts = zod.output<typeof reviewTokenCountsSchema>;
+const reviewTokensSnapshotSchema = zod.object({
+  pullRequests: zod.array(reviewTokenCountsSchema),
+  /** Rounds since the asked time that name no pull request, for each repository of the asked ones. */
+  unnamedRounds: zod.array(zod.object({ repository: zod.string().min(1), rounds: nonNegative }).strict()),
+  /** Set by the host when a part of the read failed; the pull requests of that part keep their last good answer. */
+  failure: label(500).optional(),
+}).strict();
 const openLinksSnapshotSchema = zod.object({ links: zod.array(linkInputSchema) }).strict().superRefine(checkLinks);
 
 /** What a reader hands the store. Completion identity and link generations are the store's to set, so they are absent here. */
@@ -356,6 +382,7 @@ export const sourceSnapshotSchemas = {
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
   reviews: reviewsSnapshotSchema,
+  "review-tokens": reviewTokensSnapshotSchema,
 } as const;
 
 /** What the store holds and returns: membership members carry their completion observation and retained history, links their generation. */
@@ -375,6 +402,7 @@ export const storedSnapshotSchemas = {
   "pr-status": prStatusSnapshotSchema,
   /** A row stored before approach checks were read has no tickets. */
   reviews: reviewsSnapshotSchema.partial({ tickets: true }).extend({ pullRequests: zod.array(reviewedPullRequest(storedReviewRoundSchema)) }),
+  "review-tokens": reviewTokensSnapshotSchema,
 } as const;
 
 export type SourceSnapshot<Role extends EvidenceRole> = zod.output<(typeof sourceSnapshotSchemas)[Role]>;
@@ -427,6 +455,7 @@ export const refreshScopeSchema = zod.discriminatedUnion("role", [
   zod.object({ role: zod.literal("open-links") }).strict(),
   zod.object({ role: zod.literal("pr-status") }).strict(),
   zod.object({ role: zod.literal("reviews") }).strict(),
+  zod.object({ role: zod.literal("review-tokens") }).strict(),
   zod.object({ role: zod.literal("links"), completion: completionObservationSchema }).strict(),
   zod.object({
     role: zod.literal("merge"),

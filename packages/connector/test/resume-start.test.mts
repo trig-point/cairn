@@ -2645,12 +2645,16 @@ void test("a paid conversation is refused rather than billed anywhere else", asy
 });
 
 void test("the restart sweep's resume and an upgrade restore keep the paid key or say it is why they stay closed", async (context) => {
-  for (const duringUpgrade of [false, true]) {
-    const target = (cwd: string) => ({ ...claudeResumeTarget(cwd),
-      ...(duringUpgrade ? { duringUpgrade: true as const, priorTerminalId: "term-old" } : {}) });
+  // The first target is the one the connector sends for an agent it brings back by itself after a restart.
+  for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old" }, {}]) {
+    const target = (cwd: string) => ({ ...claudeResumeTarget(cwd), ...own });
     const harness = await paidWorld(context);
     await harness.resume(target(harness.directory), 0);
     assert.deepEqual(await harness.launchedKeys(), ["work"]);
+
+    const subscription = await paidWorld(context, { [NEW_SESSION]: "work" });
+    await subscription.resume(target(subscription.directory), 0);
+    assert.deepEqual(await subscription.launchedKeys(), [undefined], "a subscription conversation stays off the paid key");
 
     const unrouted = await paidWorld(context, { [SESSION]: "work" }, "missing");
     await assert.rejects(unrouted.resume(target(unrouted.directory), 0), (error: Error) => {

@@ -183,6 +183,7 @@ import {
   type PaneSourceProvider,
 } from "./attach/pane-sources.ts";
 import { serveBrowserSocket, startSidecar, type SidecarHandle, type StartSidecarOptions } from "./sidecar.ts";
+import { readGeminiMode } from "./provider-settings.ts";
 import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS, type ShutdownTimer } from "./shutdown.ts";
 import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
 import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
@@ -636,6 +637,20 @@ function composeProfile(config: CairnConfig, options: ComposeSidecarOptions, dia
   };
 }
 
+function geminiModeUplinkOptions(
+  paths: ComposeSidecarOptions["providerSettingsPaths"], diagnostics: (message: string, error?: unknown) => void,
+): Pick<ConnectorUplinkServerOptions, "geminiModeFor"> {
+  if (paths === undefined) return {};
+  return { geminiModeFor: () => readGeminiMode(paths.settingsPath,
+    (error) => diagnostics("The saved Gemini mode could not be read.", error)) };
+}
+
+function announcedProviderSettings(
+  paths: ComposeSidecarOptions["providerSettingsPaths"], onSaved: () => void,
+): ComposeSidecarOptions["providerSettingsPaths"] {
+  return paths === undefined ? undefined : { ...paths, onSaved };
+}
+
 function agentProfileUplinkOptions(
   store: ReturnType<typeof createAgentProfileStore>,
   admissionGate: StartupAdmissionGate,
@@ -1062,6 +1077,7 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
+        ...geminiModeUplinkOptions(options.providerSettingsPaths, diagnostics),
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
         ...agentProfileUplinkOptions(profile.store, admissionGate, machineRegistry),
@@ -1957,14 +1973,15 @@ async function composeStartedSidecar(
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
-      providerSettingsPaths: options.providerSettingsPaths,
+      providerSettingsPaths: announcedProviderSettings(options.providerSettingsPaths, () => uplink?.restateHelloAcks()),
       providerAccounts: {
         dispatch: createProviderAccountsDispatch({
           relay: config.modelRelay,
           usage: config.sidecar.providerUsage?.codex,
           authority: () => machineAuthority,
           uplink: () => uplink,
-          onAccountsAdded: (balancer) => providerUsage.discard(balancer),
+          // The Gemini balancer has no usage reading to drop.
+          onAccountsAdded: (balancer) => { if (balancer !== "gemini") providerUsage.discard(balancer); },
         }),
         onDiagnostic: diagnostics,
       },
@@ -2632,6 +2649,7 @@ function composedSpawnHandler(options: Readonly<{
   };
   const remotePort = new RemoteSpawnPort({
     managedRouteFor: managedRoute,
+    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.gemini,
     launchTracking: { reservations: options.reservations, target: options.launchTarget },
     authority: machineAuthority,
     records: options.consumer,

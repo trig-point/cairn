@@ -25,6 +25,7 @@ function balancer() {
         keys: (entry.keys as Entry[]).map(key => ({ ...key, auth_index: "8" })) }));
       return { status: 200, etag: etag(), body: JSON.stringify({ gemini: config.gemini, ...(openai ? { "openai-compatibility": openai } : {}) }) };
     }
+    if (request.method !== "PUT") throw new Error("unexpected method");
     faults.beforeWrite?.();
     writes.push({ path: request.path, ifMatch: request.ifMatch });
     if (request.ifMatch !== etag()) return { status: 412, body: "" };

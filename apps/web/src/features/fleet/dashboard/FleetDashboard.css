@@ -367,3 +367,8 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+
+/* A narrow card gives the mark its room out of the name, not past its own edge. */
+.fleet-dashboard__line:has(.one-shot-mark) .fleet-dashboard__name {
+  min-width: 0;
+}

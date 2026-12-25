@@ -54,18 +54,21 @@ function store(context: TestContext) {
       reader.close();
     }
   };
-  const lastRounds = (...pullRequests: [repository: string, number: number][]) => {
+  const hostReviews = (pullRequests: [repository: string, number: number][], since?: string) => {
     const reader = openReviewHistory({ databasePath, environment: {} });
     try {
+      const asked = pullRequests.map(([repository, number]) => ({ repository, number }));
       const store: ReviewToolStore = { ...reader, write: () => assert.fail("a read writes nothing") };
-      const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { pullRequests: pullRequests.map(([repository, number]) => ({ repository, number })), tickets: [] } }, store);
+      const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { tickets: [], ...since === undefined ? { pullRequests: asked } : { pullRequests: [], tokens: { pullRequests: asked, since } } } }, store);
       const text = reply.outcome === "tool-result" ? reply.result.content[0]?.text : assert.fail(reply.outcome);
-      return JSON.parse(typeof text === "string" ? text : "{}") as { code?: string; message?: string; pullRequests: { round: unknown }[] };
+      return JSON.parse(typeof text === "string" ? text : "{}") as { code?: string; message?: string; pullRequests: { round: unknown }[]; tokens: { pullRequests: object[]; unnamedRounds: object[] } };
     } finally {
       reader.close();
     }
   };
-  return { writer, add, report, lastRounds };
+  const lastRounds = (...pullRequests: [repository: string, number: number][]) => hostReviews(pullRequests);
+  const tokens = (since: string, ...pullRequests: [repository: string, number: number][]) => hostReviews(pullRequests, since).tokens;
+  return { writer, add, report, lastRounds, tokens };
 }
 
 void test("an Eastern day follows the clock change and leaves its end out", (context) => {
@@ -428,4 +431,36 @@ void test("a read of 1,000 pull requests is answered and one more is refused by 
   const asked = Array.from({ length: 1001 }, (_, index): [string, number] => ["owner/repo", index + 1]);
   assert.equal(lastRounds(...asked.slice(1)).pullRequests.length, 1000);
   assert.equal(lastRounds(...asked).code, "TOO_MANY_PULL_REQUESTS");
+});
+
+void test("the review tokens of a pull request count all its rounds, keep unknown counts unknown, and never count a corrected round twice", (context) => {
+  const { add, tokens } = store(context);
+  const old = noon("2026-12-01");
+  const claude = { id: "sonnet", usage: spent("claude-cap", 10, 90, 5) };
+  const codex = { id: "codex", usage: spent("codex-cap", 100, 60, 7) };
+  add({ pr: 1, recordedAt: old, seats: [{ ...claude, start: old }] });
+  add({ pr: 1, seats: [codex] });
+  add({ pr: 2, seats: [codex, { id: "grok" }] });
+  add({ pr: 3, seats: [{ id: "codex", usage: { inputTokens: 100, cachedInputTokens: 60, outputTokens: 7 } }] });
+  add({ pr: 4, supersedes: add({ pr: 4, seats: [codex] }), seats: [codex] });
+  add({ pr: 5, seats: [{ id: "grok" }] });
+  add({ pr: 6, repo: "Owner/Repo", seats: [codex] });
+  add({ label: "no-number", seats: [codex] });
+  add({ label: "no-number-before", recordedAt: old, seats: [codex] });
+  const row = (rounds: number | null, [counted, uncounted, withoutPool]: number[], [newInput, cachedInput, output]: (number | null)[]) =>
+    ({ rounds, counted, uncounted, withoutPool, newInput, cachedInput, output });
+  const none = [null, null, null];
+  const cases: [string, string, number, object][] = [
+    ["two rounds, one from before the window, in two pools", "owner/repo", 1, row(2, [2, 0, 0], [50, 150, 12])],
+    ["a seat without counts", "owner/repo", 2, row(1, [1, 1, 0], [40, 60, 7])],
+    ["a seat without a pool", "owner/repo", 3, row(1, [1, 0, 1], [null, 60, 7])],
+    ["a corrected round", "owner/repo", 4, row(1, [1, 0, 0], [40, 60, 7])],
+    ["a round without token counts", "owner/repo", 5, row(1, [0, 1, 0], none)],
+    ["a repository stored with another spelling", "owner/repo", 6, row(1, [1, 0, 0], [40, 60, 7])],
+    ["no round", "owner/repo", 7, row(0, [0, 0, 0], none)],
+    ["a repository the store does not know", "owner/unknown", 1, row(null, [0, 0, 0], none)],
+  ];
+  const answer = tokens(noon("2026-12-20"), ...cases.map(([, repository, number]): [string, number] => [repository, number]));
+  for (const [index, [name, repository, number, expected]] of cases.entries()) assert.deepEqual(answer.pullRequests[index], { repository, number, ...expected }, name);
+  assert.deepEqual(answer.unnamedRounds, [{ repository: "owner/repo", rounds: 1 }]);
 });

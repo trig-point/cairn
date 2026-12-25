@@ -1335,6 +1335,7 @@ export type AgentSpawnMessage = {
   effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
+  oneShot?: boolean | undefined;
   setupCheck?: boolean | undefined;
 };
 
@@ -1350,6 +1351,7 @@ export type AgentSpawnManagedMessage = {
   effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
+  oneShot?: boolean | undefined;
   placement: ({
     mode: "automatic";
     version: "1";
@@ -1423,6 +1425,7 @@ export type AgentSpawnPlacementMessage = {
     groupingStatus?: "grouped" | "ungrouped" | undefined;
     groupingReason?: string | undefined;
     trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
+    route?: "gateway" | "own-login" | undefined;
     occurrenceId: string;
     cairnAgentId?: string | undefined;
     cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
@@ -2117,6 +2120,7 @@ export type AgentStateMessage = {
   questionNeedsOpen?: boolean | undefined;
   occurrenceId: string;
   reviewPullRequest?: number | undefined;
+  oneShot?: boolean | undefined;
   changedAt?: string | undefined;
   sidecarNow?: string | undefined;
   nativeRows?: number | undefined;
@@ -2632,6 +2636,7 @@ export type AgentSpawnedMessage = {
   groupingStatus?: "grouped" | "ungrouped" | undefined;
   groupingReason?: string | undefined;
   trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
+  route?: "gateway" | "own-login" | undefined;
   occurrenceId: string;
   cairnAgentId?: string | undefined;
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
