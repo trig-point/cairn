@@ -4,9 +4,10 @@ import { type CairnConfig } from "@cairn/contract/config";
 import { GATEWAY_ROUTE_LABEL, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
+import { PAID_KEY_PREFIX, paidKeyName, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
+import { paidAccount, recordPaidConversation, type LaunchAccount } from "../paid-conversations.ts";
 import { geminiChildEnvironment } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import { readClientKey, type ClientKeyRead } from "./client-key.ts";
@@ -15,6 +16,9 @@ import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import { codexProviderSettings } from "./codex-default.ts";
 import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
 import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
+
+/** Names a paid key in a lane's settings file, outside `env`, so a restarted connector reopens the port as it was. */
+const PAID_KEY_SETTING = "cairnPaidKey";
 
 /** Loopback stays direct, as the Mac's claude shim leaves it. */
 const LOCAL_PROXY_BYPASS = "localhost,127.0.0.1,::1";
@@ -96,6 +100,8 @@ export type GatewayLaunchRouteOptions = Readonly<{
   windowsPrivacy?: WindowsPrivacy;
   readKey?: (path: string) => ClientKeyRead;
   now?: () => number;
+  /** The list a new session in a paid pane is added to. */
+  paidConversationsPath?: string;
   /** Receives a line when a recovered lane's proxy port cannot be reopened. */
   onDiagnostic?: (message: string) => void;
   /** Other route directories where recovery retires keyed files; their key-free files belong to another process. */
@@ -120,6 +126,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   private geminiIngress: Promise<LaneIngress> | undefined;
   private claudeIngress: Promise<LaneIngress> | undefined;
   private geminiPort: number | undefined;
+  private readonly recordingPaid = new Set<string>();
 
   public constructor(options: GatewayLaunchRouteOptions) {
     super(options);
@@ -179,9 +186,15 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const port = Number(typeof env["HTTPS_PROXY"] === "string" ? new URL(env["HTTPS_PROXY"]).port : Number.NaN);
     const upstreamPort = this.gatewayOptions.ports.claude;
     if (!Number.isInteger(port) || port <= 0 || upstreamPort === undefined) return undefined;
+    const paidKey = settingsPaidKey(path);
+    // Reopened without its key, the port would bill the subscriptions.
+    if (paidKey === null) {
+      this.gatewayOptions.onDiagnostic?.("model gateway: a paid Claude lane's key name is invalid, so its proxy port stays closed");
+      return undefined;
+    }
     let ingress: LaneIngress | undefined;
     let removed = false;
-    this.reopening.push(this.openIngress(upstreamPort, port).then((opened) => {
+    this.reopening.push(this.openIngress(upstreamPort, port, undefined, paidKey).then((opened) => {
       if (removed) opened.close();
       else ingress = opened;
     }, () => this.gatewayOptions.onDiagnostic?.("model gateway: a running Claude lane's proxy port could not be reopened")));
@@ -189,6 +202,18 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       removed = true;
       ingress?.close();
     };
+  }
+
+  protected override filePaidKey(path: string): string | undefined {
+    return settingsPaidKey(path) ?? undefined;
+  }
+
+  protected override paidSessionSeen(sessionId: string, paidKey: string): void {
+    const path = this.gatewayOptions.paidConversationsPath;
+    if (path === undefined || this.recordingPaid.has(sessionId) || paidAccount(path, sessionId) === paidKey) return;
+    this.recordingPaid.add(sessionId);
+    void recordPaidConversation(path, sessionId, paidKey, (message) => this.gatewayOptions.onDiagnostic?.(`model gateway: ${message}`))
+      .finally(() => this.recordingPaid.delete(sessionId));
   }
 
   /** On Windows this reports the last ACL verdict for the key file as it is now, and rechecks a changed file. */
@@ -199,7 +224,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   public async launchArgs(
-    kind: SupportedAgentKind, paneId: string, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
+    account: LaunchAccount, kind: SupportedAgentKind, paneId: string, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
   ): Promise<LaunchRouteOutcome> {
     const refuse = (reason: LaunchRouteUnusableReason): LaunchRouteOutcome => ({ accepted: false, reason: `the ${kind} launch route is unusable: ${reason}` });
     if (kind === "gemini") return this.geminiLaunchArgs(refuse);
@@ -220,14 +245,14 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (!await this.ensurePrivateDirectory()) return refuse("route-target-unreadable");
     let ingress: LaneIngress;
     try {
-      ingress = await this.openIngress(port);
+      ingress = await this.openIngress(port, undefined, undefined, account ?? undefined);
     } catch {
       return refuse("route-target-unreadable");
     }
-    const settings = { ...profileSettings, ...this.claudeSettings(ingress.port) };
+    const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...(account === null ? {} : { [PAID_KEY_SETTING]: account }) };
     let name: string | undefined;
     try {
-      name = this.writeSettingsFile(paneId, settings, ingress.close);
+      name = this.writeSettingsFile(paneId, settings, ingress.close, account ?? undefined);
     } finally {
       if (name === undefined) ingress.close();
     }
@@ -280,8 +305,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return current.kind === "read" && this.cachedWindowsKeyReason() === undefined ? current.key : undefined;
   };
 
-  private async openIngress(upstreamPort: number, port?: number, onUnreachable?: () => void): Promise<LaneIngress> {
+  private async openIngress(upstreamPort: number, port?: number, onUnreachable?: () => void, paidKey?: string): Promise<LaneIngress> {
     return await openLaneIngress({ upstreamPort, ...(port === undefined ? {} : { port }), readKey: this.ingressKey,
+      ...(paidKey === undefined ? {} : { row: `${PAID_KEY_PREFIX}${paidKey}` }),
       ...(onUnreachable && { onUnreachable }) });
   }
 
@@ -515,6 +541,18 @@ function settingsEnv(path: string): Readonly<Record<string, unknown>> | undefine
     return typeof env === "object" && env !== null ? env as Record<string, unknown> : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** Undefined is a lane on the subscriptions; null is a name that cannot be trusted. */
+function settingsPaidKey(path: string): string | null | undefined {
+  try {
+    const name = (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)[PAID_KEY_SETTING];
+    if (name === undefined) return undefined;
+    const parsed = paidKeyName.safeParse(name);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
   }
 }
 

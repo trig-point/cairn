@@ -1,3 +1,4 @@
+import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
 import { providerKeysRequestSchema, providerKeysResultSchema, type ProviderKeysRequest, type ProviderKeysResult } from "../provider-keys.ts";
@@ -503,6 +504,10 @@ export const EXPECTED_REPOSITORY_REFUSALS = {
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 export const START_REFUSAL_CAUSES = Object.freeze([
+  "Resume it in Cairn Web",
+  "This conversation does not run on that paid key.",
+  "The paid key could not be recorded.",
+  "A paid key runs only on this machine's Claude gateway route.",
   // Connectors on #2988 still send this cause, and the sidecar parses the list strictly.
   "Gemini gateway resume unavailable",
   "Gemini gateway ACP unavailable",
@@ -649,6 +654,10 @@ export type AgentStartActionPayload = Readonly<{
    * hello carries `resume: true`; an older one would drop the field and start a new conversation.
    */
   resumeSessionId?: string;
+  /** The paid key this start bills, by name. A resume may name only the key its conversation already runs on. */
+  paidKey?: string;
+  /** A lane asked for this resume, not a person at Cairn Web. */
+  relayed?: true;
   /** The managed lane's ticket, recorded on the start's attempt after the launch is written. */
   ticket?: string;
   /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
@@ -1458,6 +1467,8 @@ type SessionListEntry = Readonly<{
   title: string;
   lastActiveAt: string;
   profileStatus?: ClaudeResumeProfileStatus;
+  /** The paid key a resume of this conversation bills. */
+  paidKey?: string;
 }>;
 
 /**
@@ -2943,6 +2954,8 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
+    ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+    ...(payload.relayed === true ? { relayed: true as const } : {}),
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
@@ -3456,7 +3469,8 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
     const profileStatus = CLAUDE_RESUME_PROFILE_STATUSES.find(status => status === entry.profileStatus);
     if (profileStatus === undefined && entry.profileStatus !== undefined) throw new UplinkWireError("Unknown Claude profile status");
     return { sessionId: requiredString(entry, "sessionId"), title: requiredString(entry, "title"), lastActiveAt,
-      ...(profileStatus === undefined ? {} : { profileStatus }) };
+      ...(profileStatus === undefined ? {} : { profileStatus }),
+      ...(entry.paidKey === undefined ? {} : { paidKey: requiredString(entry, "paidKey") }) };
   });
   return {
     entries,

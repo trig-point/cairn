@@ -3024,6 +3024,7 @@ export const wireMessageTable = {
             title: nonEmptyStringField,
             lastActiveAt: nonEmptyStringField,
             profileStatus: { kind: "enum", values: CLAUDE_RESUME_PROFILE_STATUSES, optional: true },
+            paidKey: { ...nonEmptyStringField, optional: true },
           },
         },
       },

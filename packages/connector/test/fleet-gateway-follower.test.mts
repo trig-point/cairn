@@ -37,10 +37,10 @@ const accepted: LaunchRouteOutcome = { accepted: true, flags: [] };
 const launcher = (follower: FleetGatewayFollower) => {
   const calls: string[] = [];
   const directories: Array<string | undefined> = [];
-  const launch = follower.launchRoute((kind, _paneId, _waitMs, workingDirectory) => {
+  const launch = follower.launchRoute((_account, kind, _paneId, _waitMs, workingDirectory) => {
     calls.push(kind); directories.push(workingDirectory); return accepted;
   });
-  return { calls, directories, launch: async (kind = "claude", workingDirectory?: string) => await launch(kind, "pane-1", 1_000, workingDirectory) };
+  return { calls, directories, launch: async (kind = "claude", workingDirectory?: string) => await launch(null, kind, "pane-1", 1_000, workingDirectory) };
 };
 const refusalOf = (outcome: LaunchRouteOutcome) => outcome.accepted ? undefined : { code: outcome.code, reason: outcome.reason };
 
@@ -59,7 +59,7 @@ void test("a Gemini fleet refuses a gateway start on a member with no Gemini rou
   const follower = follow(directory, memberRoute, { now });
   follower.acknowledged(fleet);
   const { launch, calls } = launcher(follower);
-  assert.deepEqual(refusalOf(await follower.launchRoute(() => accepted)("gemini", "pane-1", 1_000, undefined, false, true)),
+  assert.deepEqual(refusalOf(await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000, undefined, false, true)),
     { code: "gateway-unreachable", reason: "model gateway unreachable: no gateway route on this machine; rerun its install" });
   assert.deepEqual(await launch("gemini"), accepted);
   calls.length = 0;

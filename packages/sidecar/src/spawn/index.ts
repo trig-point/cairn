@@ -102,6 +102,8 @@ export type StartedAgent = Readonly<{
 }>;
 
 export type StartAgentOptions = Readonly<{
+  /** A lane asked for this resume, so the machine refuses it for a conversation on a paid key. */
+  relayed?: true;
   name: string;
   kind: string;
   args: readonly string[];
@@ -1620,6 +1622,7 @@ export class SpawnHandler {
       workingDirectory: resolvedWorkingDirectory,
       ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
       ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
+      ...(requester.profileException === "relay-resume" ? { relayed: true as const } : {}),
       ...(delivery === undefined ? {} : { onDelivered: delivery.markDelivered }),
       onSent: (requestId) => { dispatch = `request=${requestId}`; },
     }, requester);

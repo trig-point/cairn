@@ -556,7 +556,7 @@ void test("Claude profile launch refuses ambiguous policy and leaves an opaque r
   const routes = new LaunchRouteTable({ claude: { label: "fixture route", settingsFile: opaque } });
   const launch = { ...target, identity, cwd, environment: { HOME: home }, permissionMode: "default" as const,
     route: (paneId: string, settings: Readonly<Record<string, unknown>>) =>
-      launchArgsWith(routes, undefined, "claude", paneId, 0, files, config, cwd, undefined, settings),
+      launchArgsWith(null, routes, undefined, "claude", paneId, 0, files, config, cwd, undefined, settings),
   };
   writeFileSync(trust, JSON.stringify({ projects: { [cwd]: trusted } }));
   await assert.rejects(prepareClaudeProfileLaunch(launch), /Trust .* in Claude/);

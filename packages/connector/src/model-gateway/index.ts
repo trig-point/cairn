@@ -26,6 +26,7 @@ import { createGatewayProviderKeys, type BalancerKeys } from "../uplink/gateway-
 import { machineGatewayKeys, type GatewayKeyActions } from "./key-actions.ts";
 import { GatewayStreamPool } from "./gateway-pool.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
+import { paidConversationsPath, type LaunchAccount } from "../paid-conversations.ts";
 import { gatewayRouteDirectories, GatewayLaunchRoute, removeClaudePortFile } from "./launch-route.ts";
 import { probeBalancerPort, probeGeminiCatalog, probeRelayStream, type GatewayReach } from "./probe.ts";
 import type { GatewayHealth } from "@cairn/contract/fleet";
@@ -120,6 +121,7 @@ export class ModelGateway {
       clientKeyPath: config.clientKeyPath,
       ...(config.claude === undefined ? {} : { claudeCaCertPath: config.claude.caCertPath }),
       routeDirectory: directories.connector,
+      paidConversationsPath: paidConversationsPath(options.stateRoot),
       retireKeyedIn: [directories.profile],
       codexIngressPortPath: join(options.stateRoot, "codex-ingress-port"),
       ...(config.claude === undefined ? {} : { claudeIngressPortPath: claudeIngressPortPath(options.stateRoot) }),
@@ -345,6 +347,7 @@ function managedRoutesWith(table: LaunchRouteTable, gateway: ModelGateway | unde
 }
 
 export function launchArgsWith(
+  account: LaunchAccount,
   table: LaunchRouteTable,
   gateway: Pick<ModelGateway, "route" | "probe"> | undefined,
   kind: string,
@@ -358,23 +361,27 @@ export function launchArgsWith(
   managed?: boolean,
   requireGateway?: boolean,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
+  // A paid launch takes the gateway's own route or none: any other would bill something else.
+  if (account !== null && (kind !== "claude" || profileSettings !== undefined || !gateway?.route.covers(kind))) {
+    return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: PAID_ROUTE_REFUSAL };
+  }
   if (kind === "gemini" && requireGateway === true) {
     if (!gateway?.route.covers(kind)) return { accepted: false, code: "gateway-unreachable",
       reason: "Gateway route missing.", startCause: "Gateway route missing.", gatewayFailure: "configuration", geminiGateway: true };
-    return gatewayLaunchArgs(gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed)
+    return gatewayLaunchArgs(null, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed)
       .then(route => route.accepted ? route : { ...route, geminiGateway: true });
   }
   if (managed === true && (gateway === undefined || kind === "muse" || kind === "gemini")) {
     return launchManagedStatic(table, kind, paneId, settingsFiles, () =>
-      launchArgsWith(table, gateway, kind, paneId, waitMs, settingsFiles, claudeHome, workingDirectory, readPaneDirectory, profileSettings));
+      launchArgsWith(account, table, gateway, kind, paneId, waitMs, settingsFiles, claudeHome, workingDirectory, readPaneDirectory, profileSettings));
   }
   if (gateway !== undefined && (kind === "claude" || kind === "codex")) {
     if (!gateway.route.covers(kind)) return { accepted: false, code: "gateway-unreachable",
       reason: missingGatewayBalancer(kind), gatewayFailure: "configuration" };
     if (kind === "claude" && workingDirectory === undefined && readPaneDirectory !== undefined) {
-      return readPaneDirectory().then((directory) => gatewayLaunchArgs(gateway, kind, paneId, waitMs, directory, profileSettings, managed));
+      return readPaneDirectory().then((directory) => gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, directory, profileSettings, managed));
     }
-    return gatewayLaunchArgs(gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed);
+    return gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed);
   }
   const route = table.launchArgs(kind);
   if (kind !== "claude" || !route.accepted) return route;
@@ -395,7 +402,7 @@ async function launchManagedStatic(table: LaunchRouteTable, kind: string, paneId
 
 /** Probes before building the route, so a refused spawn leaves no settings file behind. */
 async function gatewayLaunchArgs(
-  gateway: Pick<ModelGateway, "route" | "probe">, kind: SupportedAgentKind, paneId: string, waitMs: number,
+  account: LaunchAccount, gateway: Pick<ModelGateway, "route" | "probe">, kind: SupportedAgentKind, paneId: string, waitMs: number,
   workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
 ): Promise<LaunchRouteOutcome> {
   const reach = waitMs > 0 ? await gateway.probe(kind, waitMs) : { reachable: false, hop: "relay", detail: "no time left to probe" } as const;
@@ -406,9 +413,11 @@ async function gatewayLaunchArgs(
     return { accepted: false, code: "gateway-unreachable", gatewayFailure: "unavailable",
       reason: `model gateway unreachable: ${reach.hop} (${reach.detail})` };
   }
-  const route = await gateway.route.launchArgs(kind, paneId, workingDirectory, profileSettings, managed);
+  const route = await gateway.route.launchArgs(account, kind, paneId, workingDirectory, profileSettings, managed);
   return route.accepted ? { ...route, gateway: true } : { ...route, code: "gateway-unreachable", gatewayFailure: "configuration" };
 }
+
+export const PAID_ROUTE_REFUSAL = "A paid key runs only on this machine's Claude gateway route.";
 
 export function missingGatewayBalancer(kind: string): string {
   return `Gateway lacks ${kind}; rerun the gateway install with ${kind}.`;

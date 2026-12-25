@@ -23,6 +23,8 @@ export type LaneIngressOptions = Readonly<{
   upstreamPort: number;
   /** The connector's key for the current model request. */
   readKey: () => string | undefined;
+  /** The TeamClaude row this port's requests are billed to; omitted leaves them on the subscriptions. */
+  row?: string;
   /** A recovered lane's existing port; omitted picks a free one. */
   port?: number;
   /** The model API or CONNECT proxy served on this listener. */
@@ -103,7 +105,7 @@ function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOp
     if (port !== MODEL_PORT) return refused(403);
     const key = options.readKey();
     if (key === undefined) return refused(503);
-    const head = Buffer.from(teamClaudeConnectHead(`${host}:${String(port)}`, key), "latin1");
+    const head = Buffer.from(teamClaudeConnectHead(`${host}:${String(port)}`, key, options.row), "latin1");
     splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track, (status) => {
       options.onUnreachable?.();
       refused(status);

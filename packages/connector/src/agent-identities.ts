@@ -459,7 +459,7 @@ async function mutateAgentIdentities(
  * Flushed to disk, because one damaged record makes the whole store unreadable. On Windows even a
  * reader in this process can block the rename, so a transient refusal writes again.
  */
-async function writeStore(path: string, contents: string, options: StoreReplaceOptions): Promise<void> {
+export async function writeStore(path: string, contents: string, options: StoreReplaceOptions): Promise<void> {
   const renameFile = options.renameFile ?? renameSync;
   await retryWindowsFileReplace(() => {
     let renameError: Error | undefined;

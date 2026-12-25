@@ -4,6 +4,7 @@ import type { CairnConfig } from "@cairn/contract/config";
 import { MODEL_BALANCER_IDS, type ConnectorHelloAckFrame, type ModelBalancerId } from "@cairn/contract/fleet";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import type { DurableWrite } from "./durable-write.ts";
+import type { LaunchAccount } from "./paid-conversations.ts";
 import { readFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
 import {
   gatewayCaFingerprint, inspectGatewayCaFile, validatedGatewayCa, writeGatewayCaFile,
@@ -14,7 +15,7 @@ type ConfiguredRoutes = Partial<Record<ModelBalancerId, Readonly<{ port: number 
 type ModelGatewayConfig = NonNullable<NonNullable<CairnConfig["connector"]>["modelGateway"]> & ConfiguredRoutes;
 type FleetModelGateway = NonNullable<ConnectorHelloAckFrame["modelGateway"]>;
 type GatewayChoice = Extract<FleetModelGateway, { mode: "gateway" }>;
-type LaunchRouteFunction = (kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
+type LaunchRouteFunction = (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
 
 export type FleetGatewayFollowerOptions = Readonly<{
   /** This machine's configured route, or undefined when its install wrote none. */
@@ -69,13 +70,13 @@ export class FleetGatewayFollower {
 
   /** Wraps a launch route so a gateway fleet never falls back to own logins and never launches Claude on an untrusted CA. */
   public launchRoute(inner: LaunchRouteFunction): LaunchRouteFunction {
-    return (kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
+    return (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
       const model = kind === "claude" || kind === "codex";
       if (model && this.#gatewayRouteMissing(requireGateway)) return refusal(NO_ROUTE, gatewayRouteRequired(kind));
       if (kind === "gemini" && requireGateway === true && this.#options.route?.gemini === undefined) return refusal(NO_ROUTE);
       const problem = this.#spawnProblem(kind, requireGateway === true);
       return problem === undefined
-        ? inner(kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)
+        ? inner(account, kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)
         : refusal(problem);
     };
   }

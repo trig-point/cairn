@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort, isResumeSessionId, isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
 import { CONFIG_DIRECTORY_NAME, ConfigResolutionError, STATE_HOME_FALLBACK_SEGMENTS, loadConfig, resolveDispatchRosterPath, type CairnConfig } from "@cairn/contract/config";
 import { parseSpawnRelayRequest, type AttemptRow, type OpenAttempt } from "@cairn/contract/fleet";
-import { readAgentIdentities, readWritableDispatchRoster, resolveAgentIdentitiesPath, type AgentIdentityRecord, type LaneAttempts } from "@cairn/connector";
+import { paidAccount, paidConversationsPath, readAgentIdentities, readWritableDispatchRoster, resolveAgentIdentitiesPath, type AgentIdentityRecord, type LaneAttempts } from "@cairn/connector";
 import { HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
 import { shellCommandLine } from "./setup-tool-platform.ts";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
@@ -277,7 +277,10 @@ export async function runLaneRecentCommand(args: readonly string[], options: Lan
     options.print(`${index + 1}. ${lane.name}  ${lane.kind}  ${lane.machine}  ${lane.endedAt ?? "-"}`);
     options.print(`   folder:          ${lane.workingDirectory ?? "-"}`);
     options.print(`   session:         ${lane.sessionId}`);
-    options.print(`   reopen template: ${reopenCommand(lane)}`);
+    // A reopen is relayed, which a paid conversation refuses.
+    options.print(lane.machine === config.daemon.nodeId && config.connector !== undefined
+      && paidAccount(paidConversationsPath(config.connector.paths.stateRoot), lane.sessionId) !== null
+      ? "   paid key: Resume it in Cairn Web" : `   reopen template: ${reopenCommand(lane)}`);
   }
   return 0;
 }

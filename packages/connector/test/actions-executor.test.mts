@@ -3936,7 +3936,7 @@ void test("the occupant check writes only what still matches the pane", async (t
 
 const CLAUDE_ROUTE_FILE = "/srv/routes/teamclaude-settings.json";
 
-function claudeRoute(kind: string): ReturnType<NonNullable<ActionExecutorOptions["launchRoute"]>> {
+function claudeRoute(_account: string | null, kind: string): ReturnType<NonNullable<ActionExecutorOptions["launchRoute"]>> {
   return kind === "claude"
     ? { accepted: true, flags: ["--settings", CLAUDE_ROUTE_FILE] }
     : { accepted: true, flags: ["-c", "model_provider='codex-lb'"] };
@@ -4006,9 +4006,9 @@ void test("a claude launch route passes its settings file and nothing else is ad
     result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } },
   });
   let routedDirectory: string | undefined;
-  const world = actionWorld(client, { launchRoute: (kind, _paneId, _waitMs, workingDirectory) => {
+  const world = actionWorld(client, { launchRoute: (account, kind, _paneId, _waitMs, workingDirectory) => {
     routedDirectory = workingDirectory;
-    return claudeRoute(kind);
+    return claudeRoute(account, kind);
   } });
 
   world.executor.receive(
@@ -4130,7 +4130,7 @@ void test("a second start refused on an occupied pane leaves the running Claude 
     const client = new FakeDaemonClient();
     client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } } });
     client.enqueue("agent.start", { error: new HerdrDaemonResponseError("agent_pane_busy", "pane busy") });
-    const world = actionWorld(client, { launchRoute: async (kind, paneId) => await route.launchArgs(kind as "claude", paneId) });
+    const world = actionWorld(client, { launchRoute: async (kind, paneId) => await route.launchArgs(null, kind as "claude", paneId) });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "first", kind: "claude", args: [] }, "first"), world.link);
     await until(() => replies(world.link).some((reply) => reply.requestId === "first"));
     assert.equal(replies(world.link).find((reply) => reply.requestId === "first")?.outcome, "ok");
@@ -4221,7 +4221,7 @@ void test("with a short budget and a relay that never answers, agent.start refus
     const table = new LaunchRouteTable({});
     const client = new FakeDaemonClient();
     const world = actionWorld(client, {
-      launchRoute: (kind, paneId, waitMs) => launchArgsWith(table, gateway, kind, paneId, waitMs, gateway.route),
+      launchRoute: (account, kind, paneId, waitMs) => launchArgsWith(account, table, gateway, kind, paneId, waitMs, gateway.route),
     });
 
     world.executor.receive(
@@ -4836,7 +4836,7 @@ void test("a Gemini resume refuses a rotated gateway key before lookup or the da
   await gateway.startGeminiIngress();
   for (const phase of ["write", "lookup"] as const) {
     writeFileSync(clientKeyPath, "before-key", { mode: 0o600 });
-    const route = await gateway.launchArgs("gemini", target.paneId);
+    const route = await gateway.launchArgs(null, "gemini", target.paneId);
     assert.ok(route.accepted && route.childEnv !== undefined);
     const rotate = () => {
       writeFileSync(clientKeyPath, "after-key");

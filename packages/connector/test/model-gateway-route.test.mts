@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { paidAccount, paidConversationsPath, readPaidConversations } from "../src/paid-conversations.ts";
+import { PAID_ROUTE_REFUSAL } from "../src/model-gateway/index.ts";
 import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
@@ -65,7 +67,7 @@ function routeFor(
 void test("Windows Claude launch settings use a private file instead of inline JSON", async (context) => {
   const paths = scratch(context);
   writeFileSync(join(paths.root, "settings.json"), JSON.stringify({ tui: "fullscreen" }));
-  const outcome = await launchArgsWith(new LaunchRouteTable(undefined), undefined, "claude", "w1:p2", 1000, paths.files, paths.root);
+  const outcome = await launchArgsWith(null, new LaunchRouteTable(undefined), undefined, "claude", "w1:p2", 1000, paths.files, paths.root);
   const flags = flagsOf(outcome);
   assert.equal(flags[0], "--settings");
   assert.equal(flags[1]?.startsWith("{"), false);
@@ -253,11 +255,11 @@ void test("Claude lanes use the default renderer whatever the user's settings sa
     writeFileSync(join(paths.root, "settings.json"), JSON.stringify({ tui: preference.user }));
     writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify({ tui: preference.shared }));
     writeFileSync(join(project, ".claude", "settings.local.json"), JSON.stringify({ tui: preference.local }));
-    const outcome = await route.launchArgs("claude", "w1:p1", project);
+    const outcome = await route.launchArgs(null, "claude", "w1:p1", project);
     const settings = JSON.parse(readFileSync(flagsOf(outcome)[1] ?? "", "utf8")) as { tui?: unknown };
     assert.equal(settings.tui, preference.expected);
     for (const workingDirectory of [project, undefined]) {
-      const direct = await launchArgsWith(new LaunchRouteTable(undefined), undefined, "claude", "w1:p2", 1000, paths.files, paths.root,
+      const direct = await launchArgsWith(null, new LaunchRouteTable(undefined), undefined, "claude", "w1:p2", 1000, paths.files, paths.root,
         workingDirectory, () => Promise.resolve(project));
       assert.deepEqual(JSON.parse(readFileSync(flagsOf(direct)[1]!, "utf8")), { tui: preference.expected });
       if (direct.accepted) direct.release?.();
@@ -268,7 +270,7 @@ void test("Claude lanes use the default renderer whatever the user's settings sa
 
 void test("the Claude gateway settings supply a public bearer placeholder without a local vendor login", posixOnly, async (context) => {
   const paths = scratch(context);
-  const outcome = await routeFor(paths).launchArgs("claude", "w1:p1");
+  const outcome = await routeFor(paths).launchArgs(null, "claude", "w1:p1");
   const settingsFile = flagsOf(outcome)[1] ?? "";
   const settings = JSON.parse(readFileSync(settingsFile, "utf8")) as { env: Record<string, unknown> };
   assert.equal(settings.env["ANTHROPIC_AUTH_TOKEN"], "cairn-gateway-placeholder");
@@ -281,7 +283,7 @@ void test("the Claude gateway settings supply a public bearer placeholder withou
 
 void test("the Claude route is a per-agent settings file carrying the shim's proxy variables, the CA and the loopback bypass", posixOnly, async (context) => {
   const paths = scratch(context);
-  const flags = flagsOf(await routeFor(paths).launchArgs("claude", "w1:p1"));
+  const flags = flagsOf(await routeFor(paths).launchArgs(null, "claude", "w1:p1"));
   assert.equal(flags.length, 2);
   assert.equal(flags[0], "--settings");
   const settingsFile = flags[1] ?? "";
@@ -309,7 +311,7 @@ void test("the Claude route is a per-agent settings file carrying the shim's pro
   });
   assert.equal(statSync(settingsFile).mode & 0o777, 0o600);
   assert.equal(statSync(paths.routeDirectory).mode & 0o777, 0o700);
-  const other = flagsOf(await routeFor(paths).launchArgs("claude", "w1:p2"))[1];
+  const other = flagsOf(await routeFor(paths).launchArgs(null, "claude", "w1:p2"))[1];
   assert.notEqual(other, settingsFile);
 });
 
@@ -345,7 +347,7 @@ void test("no proxy variable, settings file, route file or launch flag handed to
     gateway.route.recover();
     await gateway.route.prepare();
     for (const managed of [false, true]) {
-      const outcome = await gateway.route.launchArgs("claude", `w1:${mode}-${String(managed)}`, undefined, managed ? { model: "opus" } : undefined, managed);
+      const outcome = await gateway.route.launchArgs(null, "claude", `w1:${mode}-${String(managed)}`, undefined, managed ? { model: "opus" } : undefined, managed);
       context.after(() => { if (outcome.accepted) outcome.release?.(); });
       const flags = flagsOf(outcome);
       const proxies = PROXY_NAMES.map((name) => settingsEnv(flags)[name] ?? "");
@@ -390,7 +392,7 @@ void test("a CONNECT that reaches upstream without the connector's authenticatio
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
   context.after(() => upstream.close());
-  const outcome = await routeFor(paths, { claude: (upstream.address() as AddressInfo).port }).launchArgs("claude", "w1:p1");
+  const outcome = await routeFor(paths, { claude: (upstream.address() as AddressInfo).port }).launchArgs(null, "claude", "w1:p1");
   context.after(() => { if (outcome.accepted) outcome.release?.(); });
   const ingress = Number(new URL(settingsEnv(flagsOf(outcome))["HTTPS_PROXY"] ?? "").port);
   const forged = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\nProxy-Authorization: Bearer forged-by-lane\r\n\r\n";
@@ -430,7 +432,7 @@ void test("nothing handed to a Codex lane holds the gateway key, and its provide
       config: { mode, relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, codex: { port: 18455 } },
     });
     context.after(() => gateway.route.stop());
-    const flags = flagsOf(await gateway.route.launchArgs("codex", `w1:${mode}`));
+    const flags = flagsOf(await gateway.route.launchArgs(null, "codex", `w1:${mode}`));
     assert.deepEqual(flags, [
       "-c", "model_providers.cairn-gateway.name='openai'",
       "-c", `model_providers.cairn-gateway.base_url='http://127.0.0.1:${String(codexPort(flags))}${CODEX_PATH}'`,
@@ -521,7 +523,7 @@ void test("the Codex port adds the connector's key to each request, drops the la
   const upstream = await recordingUpstream(context);
   const route = routeFor(paths, { codex: upstream.port });
   context.after(() => route.stop());
-  const lane = codexPort(flagsOf(await route.launchArgs("codex", "w1:p1")));
+  const lane = codexPort(flagsOf(await route.launchArgs(null, "codex", "w1:p1")));
   const post = `POST ${CODEX_PATH}/responses HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer forged-by-lane\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello`;
   assert.match(await exchange(lane, post), /^HTTP\/1\.1 200 /u);
   const head = upstream.heads[0] ?? "";
@@ -554,11 +556,11 @@ void test("a restarted connector reopens the Codex port a running lane already h
     ports: { codex: 18455 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory, codexIngressPortPath: portPath,
   });
   const first = routeAt();
-  const before = codexPort(flagsOf(await first.launchArgs("codex", "w1:p1")));
+  const before = codexPort(flagsOf(await first.launchArgs(null, "codex", "w1:p1")));
   first.stop();
   const second = routeAt();
   context.after(() => second.stop());
-  assert.equal(codexPort(flagsOf(await second.launchArgs("codex", "w1:p1"))), before);
+  assert.equal(codexPort(flagsOf(await second.launchArgs(null, "codex", "w1:p1"))), before);
 });
 
 void test("a missing, shared, linked or malformed key refuses the route", posixOnly, async () => {
@@ -568,7 +570,7 @@ void test("a missing, shared, linked or malformed key refuses the route", posixO
     assert.deepEqual(route.report("codex"), { route: "configured", label: "model gateway" });
     chmodSync(paths.keyPath, 0o640);
     assert.deepEqual(route.report("codex"), { route: "unusable", reason: "gateway-key-unsafe" });
-    const refusal = await route.launchArgs("claude", "w1:p1");
+    const refusal = await route.launchArgs(null, "claude", "w1:p1");
     assert.deepEqual(refusal, { accepted: false, reason: "the claude launch route is unusable: gateway-key-unsafe" });
     assert.equal(existsSync(paths.routeDirectory), false);
     chmodSync(paths.keyPath, 0o600);
@@ -593,13 +595,13 @@ void test("a second start on an occupied pane leaves the running agent's setting
   const paths = scratch();
   try {
     const route = routeFor(paths);
-    const first = await route.launchArgs("claude", "w1:p1");
+    const first = await route.launchArgs(null, "claude", "w1:p1");
     const firstFile = flagsOf(first)[1] ?? "";
     const firstSettings = readFileSync(firstFile, "utf8");
     if (first.accepted) first.settle?.();
     route.observe({ event: "agent.list", agents: [agentIn("w1:p1")] });
     writeFileSync(paths.keyPath, "clk-gateway-key-rotated-0002\n", { mode: 0o600 });
-    const second = await route.launchArgs("claude", "w1:p1");
+    const second = await route.launchArgs(null, "claude", "w1:p1");
     const secondFile = flagsOf(second)[1] ?? "";
     assert.notEqual(secondFile, firstFile);
     assert.equal(readFileSync(firstFile, "utf8"), firstSettings, "the running agent's file is untouched");
@@ -619,8 +621,8 @@ void test("a missing TeamClaude CA refuses the Claude route and leaves Codex ser
     rmSync(paths.caPath);
     const route = routeFor(paths);
     assert.deepEqual(route.report("claude"), { route: "unusable", reason: "route-target-missing" });
-    assert.equal((await route.launchArgs("claude", "w1:p1")).accepted, false);
-    assert.equal((await route.launchArgs("codex", "w1:p1")).accepted, true);
+    assert.equal((await route.launchArgs(null, "claude", "w1:p1")).accepted, false);
+    assert.equal((await route.launchArgs(null, "codex", "w1:p1")).accepted, true);
   } finally {
     rmSync(paths.root, { recursive: true, force: true });
   }
@@ -656,16 +658,16 @@ void test("with a gateway both CLIs take the gateway route over any configured o
       codex: { route: "configured", label: "model gateway" },
       muse: { route: "none" }, gemini: { route: "none" },
     });
-    const muse = await launchArgsWith(table, gateway, "muse", "w1:p1", 100, paths.files, undefined, undefined, undefined, undefined, true);
+    const muse = await launchArgsWith(null, table, gateway, "muse", "w1:p1", 100, paths.files, undefined, undefined, undefined, undefined, true);
     assert.partialDeepStrictEqual(muse, { accepted: true, flags: [], managedRoute: { label: "Own login", native: "muse" } });
     assert.deepEqual(muse.accepted && muse.managedRoute, launchRoutesWith(table, gateway, true).muse);
-    const codex = await launchArgsWith(table, gateway, "codex", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
+    const codex = await launchArgsWith(null, table, gateway, "codex", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
     assert.equal(codex.accepted && codex.flags.includes("model_provider='cairn-gateway'"), true);
-    const claude = await launchArgsWith(table, gateway, "claude", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
+    const claude = await launchArgsWith(null, table, gateway, "claude", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
     assert.equal(claude.accepted && claude.flags[1]?.startsWith(join(paths.root, "state", "gateway-routes")), true);
     assert.deepEqual(launchRoutesWith(table, undefined), table.report());
-    assert.deepEqual(await launchArgsWith(table, undefined, "claude", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files), table.launchArgs("claude"));
-    assert.deepEqual(await launchArgsWith(table, undefined, "codex", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files), table.launchArgs("codex"));
+    assert.deepEqual(await launchArgsWith(null, table, undefined, "claude", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files), table.launchArgs("claude"));
+    assert.deepEqual(await launchArgsWith(null, table, undefined, "codex", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files), table.launchArgs("codex"));
   } finally {
     await pool.stop();
     await Promise.all([balancer.close(), harness.close()]);
@@ -698,11 +700,11 @@ void test("a gateway client starts and routes both agents on the configured port
       try { await once(socket, "connect"); }
       finally { socket.destroy(); }
     }
-    const claudeFlags = flagsOf(await gateway.route.launchArgs("claude", "w1:p1"));
+    const claudeFlags = flagsOf(await gateway.route.launchArgs(null, "claude", "w1:p1"));
     const claudeProxy = (JSON.parse(readFileSync(claudeFlags[1]!, "utf8")) as { env: Record<string, string> }).env["HTTPS_PROXY"] ?? "";
     assert.match(claudeProxy, /^http:\/\/127\.0\.0\.1:\d+$/u);
     assert.notEqual(new URL(claudeProxy).port, String(claude.port), "the lane's port sits in front of the gateway listener");
-    const codexFlags = flagsOf(await gateway.route.launchArgs("codex", "w1:p2"));
+    const codexFlags = flagsOf(await gateway.route.launchArgs(null, "codex", "w1:p2"));
     assert.notEqual(codexPort(codexFlags), codex.port, "the lane's port sits in front of the gateway listener");
     assert.ok(codexPort(codexFlags) > 0);
   } finally { await Promise.all([gateway.stop(), collision.stop()]); }
@@ -715,7 +717,7 @@ void test("a settings file is removed when its pane closes, or by the second lis
   try {
     let nowMs = 1_000_000;
     const route = routeFor(paths, undefined, undefined, () => nowMs);
-    const started = [await route.launchArgs("claude", "w1:p1"), await route.launchArgs("claude", "w1:p2")];
+    const started = [await route.launchArgs(null, "claude", "w1:p1"), await route.launchArgs(null, "claude", "w1:p2")];
     const [closing = "", leaving = ""] = started.map((outcome) => flagsOf(outcome)[1] ?? "");
     for (const outcome of started) if (outcome.accepted) outcome.settle?.();
     route.observe({ event: "pane.closed", data: { pane_id: "w1:p1", workspace_id: "w1" } });
@@ -799,9 +801,9 @@ void test("a restarted connector takes over the settings files it finds, and an 
   const paths = scratch();
   try {
     const before = routeFor(paths);
-    const running = flagsOf(await before.launchArgs("claude", "w1:p1"))[1] ?? "";
-    const orphaned = flagsOf(await before.launchArgs("claude", "w1:p2"))[1] ?? "";
-    const recent = flagsOf(await before.launchArgs("claude", "w1:p3"))[1] ?? "";
+    const running = flagsOf(await before.launchArgs(null, "claude", "w1:p1"))[1] ?? "";
+    const orphaned = flagsOf(await before.launchArgs(null, "claude", "w1:p2"))[1] ?? "";
+    const recent = flagsOf(await before.launchArgs(null, "claude", "w1:p3"))[1] ?? "";
     const aged = new Date(Date.now() - 2 * READ_GRACE_MS);
     for (const file of [running, orphaned]) utimesSync(file, aged, aged);
     writeFileSync(join(paths.routeDirectory, "claude-leftover.json"), "{}");
@@ -895,7 +897,7 @@ void test("a released route removes its settings file, and a gateway stop closes
   const upstreamPort = (upstream.address() as AddressInfo).port;
   try {
     const route = routeFor(paths);
-    const released = await route.launchArgs("claude", "w1:p1");
+    const released = await route.launchArgs(null, "claude", "w1:p1");
     assert.equal(released.accepted, true);
     const releasedFile = released.accepted ? released.flags[1] ?? "" : "";
     if (released.accepted) released.release?.();
@@ -909,7 +911,7 @@ void test("a released route removes its settings file, and a gateway stop closes
       claudeHome: paths.root,
       onDiagnostic: () => undefined,
     });
-    const keptFlags = flagsOf(await gateway.route.launchArgs("claude", "w1:p2"));
+    const keptFlags = flagsOf(await gateway.route.launchArgs(null, "claude", "w1:p2"));
     const kept = keptFlags[1] ?? "";
     const ingress = Number(new URL(settingsEnv(keptFlags)["HTTPS_PROXY"] ?? "").port);
     const lane = createConnection({ host: "127.0.0.1", port: ingress });
@@ -940,7 +942,7 @@ void test("a route directory replaced by a link is refused rather than written t
     chmodSync(elsewhere, 0o755);
     mkdirSync(dirname(paths.routeDirectory), { recursive: true });
     symlinkSync(elsewhere, paths.routeDirectory);
-    const refusal = await routeFor(paths).launchArgs("claude", "w1:p1");
+    const refusal = await routeFor(paths).launchArgs(null, "claude", "w1:p1");
     assert.deepEqual(refusal, { accepted: false, reason: "the claude launch route is unusable: route-target-unreadable" });
     assert.deepEqual(readdirSync(elsewhere), []);
     assert.equal(statSync(elsewhere).mode & 0o777, 0o755);
@@ -979,8 +981,8 @@ void test("on Windows a key file whose ACL lets another account in refuses both 
   const route = windowsRoute(paths, fakePrivacy({ file: false, directory: true }, calls));
   await route.prepare();
   assert.deepEqual(route.report("codex"), { route: "unusable", reason: "gateway-key-unsafe" });
-  assert.deepEqual(await route.launchArgs("codex", "w1:p1"), { accepted: false, reason: "the codex launch route is unusable: gateway-key-unsafe" });
-  assert.deepEqual(await route.launchArgs("claude", "w1:p1"), { accepted: false, reason: "the claude launch route is unusable: gateway-key-unsafe" });
+  assert.deepEqual(await route.launchArgs(null, "codex", "w1:p1"), { accepted: false, reason: "the codex launch route is unusable: gateway-key-unsafe" });
+  assert.deepEqual(await route.launchArgs(null, "claude", "w1:p1"), { accepted: false, reason: "the claude launch route is unusable: gateway-key-unsafe" });
   assert.deepEqual(calls.files, [paths.keyPath]);
   assert.deepEqual(calls.directories, []);
 });
@@ -988,20 +990,20 @@ void test("on Windows a key file whose ACL lets another account in refuses both 
 void test("on Windows the Claude route is written only into a directory made private, and refused when that fails", async (context) => {
   const paths = scratch(context);
   const failing: PrivacyCalls = { files: [], directories: [] };
-  const refused = await windowsRoute(paths, fakePrivacy({ file: true, directory: false }, failing)).launchArgs("claude", "w1:p1");
+  const refused = await windowsRoute(paths, fakePrivacy({ file: true, directory: false }, failing)).launchArgs(null, "claude", "w1:p1");
   assert.deepEqual(refused, { accepted: false, reason: "the claude launch route is unusable: route-target-unreadable" });
   assert.equal(existsSync(paths.routeDirectory), false);
 
   const calls: PrivacyCalls = { files: [], directories: [] };
   const route = windowsRoute(paths, fakePrivacy({ file: true, directory: true }, calls));
-  const flags = flagsOf(await route.launchArgs("claude", "w1:p1"));
+  const flags = flagsOf(await route.launchArgs(null, "claude", "w1:p1"));
   const settings = JSON.parse(readFileSync(flags[1] ?? "", "utf8")) as { env: Record<string, unknown> };
   assert.equal(settings.env["ANTHROPIC_AUTH_TOKEN"], "cairn-gateway-placeholder");
   assert.equal(Object.hasOwn(settings.env, "IS_DEMO"), false);
-  assert.equal((await route.launchArgs("claude", "w1:p2")).accepted, true);
+  assert.equal((await route.launchArgs(null, "claude", "w1:p2")).accepted, true);
   assert.deepEqual(calls.directories, [paths.routeDirectory]);
   rmSync(paths.routeDirectory, { recursive: true });
-  assert.equal((await route.launchArgs("claude", "w1:p3")).accepted, true);
+  assert.equal((await route.launchArgs(null, "claude", "w1:p3")).accepted, true);
   assert.deepEqual(calls.directories, [paths.routeDirectory, paths.routeDirectory]);
 });
 
@@ -1017,7 +1019,7 @@ void test("a missing gateway balancer refuses instead of using the local route",
         secret: FLEET_SECRET, nodeId: "test-node", stateRoot: join(paths.root, "state"),
         onDiagnostic: () => undefined,
       });
-      const result = await launchArgsWith(new LaunchRouteTable({}), gateway, missing, "w1:p1", 100, paths.files);
+      const result = await launchArgsWith(null, new LaunchRouteTable({}), gateway, missing, "w1:p1", 100, paths.files);
       assert.equal(result.accepted, false);
       if (!result.accepted) assert.match(result.reason, /rerun.*gateway.*install/iu);
     }
@@ -1033,7 +1035,7 @@ void test("the managed route revision identifies the exact Claude settings snaps
   const current = launchRoutesWith(table, undefined, true).claude;
   assert.equal(current?.label, before?.label);
   assert.notEqual(current?.revision, before?.revision);
-  const launch = await launchArgsWith(table, undefined, "claude", "w1:p1", 1000, paths.files,
+  const launch = await launchArgsWith(null, table, undefined, "claude", "w1:p1", 1000, paths.files,
     undefined, undefined, undefined, undefined, true);
   assert.ok(launch.accepted);
   assert.deepEqual(launch.managedRoute, current);
@@ -1055,12 +1057,12 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   const route = new GatewayLaunchRoute({ ...options, geminiRestoreGate: restore });
   context.after(() => route.stop());
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "route-target-unreadable" });
-  assert.equal((await route.launchArgs("gemini", "pane")).accepted, false);
+  assert.equal((await route.launchArgs(null, "gemini", "pane")).accepted, false);
   assert.equal(existsSync(join(dirname(paths.routeDirectory), "agy-gateway-settings.json")), false);
   await route.startGeminiIngress();
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "herdr-config-unverified" });
   restore.generationChanged(7);
-  const launch = await route.launchArgs("gemini", "pane");
+  const launch = await route.launchArgs(null, "gemini", "pane");
   assert.ok(launch.accepted && launch.childEnv !== undefined);
   assert.deepEqual(launch.childEnv, {
     set: { GOOGLE_GEMINI_BASE_URL: route.geminiBaseUrl, GEMINI_API_KEY: "cairn-gateway-placeholder",
@@ -1091,7 +1093,7 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   } });
   await windows.prepare();
   assert.deepEqual(windows.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
-  assert.deepEqual(await windows.launchArgs("gemini", "pane"),
+  assert.deepEqual(await windows.launchArgs(null, "gemini", "pane"),
     { accepted: false, reason: "the gemini launch route is unusable: gemini-marked-platform-unsupported" });
 });
 
@@ -1156,7 +1158,7 @@ void test("on Windows the gateway route refuses a pinned Claude launch whose set
   const route = windowsRoute(paths, privacy);
   await route.prepare();
   context.after(() => route.stop());
-  assert.deepEqual(await route.launchArgs("claude", "w1:p1", undefined, {}),
+  assert.deepEqual(await route.launchArgs(null, "claude", "w1:p1", undefined, {}),
     { accepted: false, reason: "the claude launch route is unusable: route-target-unreadable" });
   assert.equal(settingsChecks, 1);
   assert.deepEqual(readdirSync(paths.routeDirectory), []);
@@ -1363,7 +1365,7 @@ void test("a port file that cannot be written closes the listener and lanes stil
   await gateway.start();
   assert.equal(diagnostics.filter((line) => line.includes("Claude port for programs started by hand is unavailable")).length, 1);
   assert.deepEqual(servers.map((server) => server.listening), [false], "the one listener opened was closed again");
-  const lane = await gateway.route.launchArgs("claude", "w1:p1");
+  const lane = await gateway.route.launchArgs(null, "claude", "w1:p1");
   context.after(() => { if (lane.accepted) lane.release?.(); });
   assert.equal(lane.accepted, true);
 });
@@ -1433,5 +1435,76 @@ void test("only a plain port number in a regular file is taken back", posixOnly,
     await gateway.start();
     assert.deepEqual([claudePort(paths) === saved, diagnostics], [row.reused, []], row.name);
     await gateway.stop();
+  }
+});
+
+void test("a paid lane's port names its key, keeps naming it after a restart, and marks and records the lane's conversations", async (context) => {
+  const paths = scratch(context);
+  const upstream = await recordingUpstream(context);
+  const list = paidConversationsPath(paths.root);
+  const options = { ports: { claude: upstream.port }, clientKeyPath: paths.keyPath, claudeCaCertPath: paths.caPath,
+    claudeHome: paths.root, routeDirectory: paths.routeDirectory, paidConversationsPath: list };
+  const first = new GatewayLaunchRoute(options);
+  const paid = await first.launchArgs("work", "claude", "w1:p1");
+  const plain = await first.launchArgs(null, "claude", "w1:p2");
+  assert.ok(paid.accepted && plain.accepted);
+  paid.settle?.();
+  plain.settle?.();
+  const tunnel = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n";
+  const port = (flags: readonly string[]) => Number(new URL(settingsEnv(flags)["HTTPS_PROXY"] ?? "").port);
+  const basic = `Basic ${Buffer.from(`paid-work:${KEY}`).toString("base64")}`;
+  const sent = async (flags: readonly string[]) => {
+    await exchange(port(flags), tunnel);
+    return headerOf(upstream.heads.at(-1) ?? "", "Proxy-Authorization");
+  };
+  assert.equal(await sent(paid.flags), basic);
+  assert.equal(await sent(plain.flags), `Bearer ${KEY}`);
+
+  first.stop();
+  const second = new GatewayLaunchRoute(options);
+  context.after(() => second.stop());
+  second.recover();
+  await second.prepare();
+  assert.equal(await sent(paid.flags), basic, "the reopened port still names the key");
+
+  const agent = (paneId: string, sessionId: string): RawAgentSnapshot =>
+    ({ ...agentIn(paneId), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId } });
+  const marks = (agents: readonly RawAgentSnapshot[]) => {
+    const event = second.observe({ event: "agent.list", agents });
+    return event.event === "agent.list" ? event.agents.map((row) => row.paid_key) : [];
+  };
+  const cleared = "9f0c1a52-3f55-4b0e-9a1a-1f6f2d0e7c11";
+  assert.deepEqual(marks([agent("w1:p1", cleared), agent("w1:p2", "5b1d3e88-7a21-4c5f-8a0e-2c9d4b6f1a33")]), ["work", undefined]);
+  await until(() => paidAccount(list, cleared) === "work");
+  const recorded = readPaidConversations(list);
+  assert.deepEqual(recorded.kind === "ok" ? [...recorded.keys.keys()] : recorded, [cleared]);
+  marks([agentIn("w1:p1", null)]);
+  marks([agentIn("w1:p1", null)]);
+  assert.deepEqual(marks([agent("w1:p1", cleared)]), [undefined], "a claude typed there later is not on this port");
+});
+
+void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
+  const paths = scratch(context);
+  const first = routeFor(paths);
+  const paid = await first.launchArgs("work", "claude", "w1:p1");
+  assert.ok(paid.accepted);
+  const file = paid.flags[1] ?? "";
+  const port = Number(new URL(settingsEnv(paid.flags)["HTTPS_PROXY"] ?? "").port);
+  first.stop();
+  writeFileSync(file, readFileSync(file, "utf8").replace('"work"', '"Not A Name"'));
+  const second = routeFor(paths);
+  context.after(() => second.stop());
+  second.recover();
+  await second.prepare();
+  await assert.rejects(exchange(port, "CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n"), /ECONNREFUSED/u);
+});
+
+void test("a paid launch with no gateway route or with a pinned profile is refused, not sent another way", async (context) => {
+  const paths = scratch(context);
+  const table = new LaunchRouteTable(undefined);
+  const gateway = { route: routeFor(paths), probe: () => assert.fail("a refused launch probes nothing") };
+  for (const [name, route, profile] of [["no gateway", undefined, undefined], ["pinned profile", gateway, { permissions: {} }]] as const) {
+    const outcome = await launchArgsWith("work", table, route, "claude", "w1:p1", 1000, paths.files, paths.root, undefined, undefined, profile);
+    assert.equal(outcome.accepted ? "accepted" : outcome.reason, PAID_ROUTE_REFUSAL, name);
   }
 });

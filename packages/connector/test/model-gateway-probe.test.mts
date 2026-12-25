@@ -114,9 +114,9 @@ const table = new LaunchRouteTable({});
 void test("a spawn starts when the relay, the gateway machine's stream and the balancer are all up", options, async () => {
   const fleet = await startClientFleet();
   try {
-    const claude = await launchArgsWith(table, fleet.gateway, "claude", "w1:p1", WAIT_MS, fleet.gateway.route);
+    const claude = await launchArgsWith(null, table, fleet.gateway, "claude", "w1:p1", WAIT_MS, fleet.gateway.route);
     assert.equal(claude.accepted, true);
-    const codex = await launchArgsWith(table, fleet.gateway, "codex", "w1:p2", WAIT_MS, fleet.gateway.route);
+    const codex = await launchArgsWith(null, table, fleet.gateway, "codex", "w1:p2", WAIT_MS, fleet.gateway.route);
     assert.equal(codex.accepted, true);
     assert.deepEqual([claude, codex].map(route => route.accepted && route.gateway), [true, true], "the lane start reads this");
     assert.equal(fleet.probeClock.pending(), 0, "every probe clears its timer");
@@ -128,10 +128,10 @@ void test("a spawn starts when the relay, the gateway machine's stream and the b
 void test("a spawn refuses when the relay is down, and starts while it is up", options, async () => {
   const fleet = await startClientFleet();
   try {
-    assert.equal((await launchArgsWith(table, fleet.gateway, "codex", "w1:p1", WAIT_MS, fleet.gateway.route)).accepted, true);
+    assert.equal((await launchArgsWith(null, table, fleet.gateway, "codex", "w1:p1", WAIT_MS, fleet.gateway.route)).accepted, true);
     await fleet.harness.close();
-    assertRefused(await launchArgsWith(table, fleet.gateway, "claude", "w1:p2", WAIT_MS, fleet.gateway.route));
-    assertRefused(await launchArgsWith(table, fleet.gateway, "codex", "w1:p3", WAIT_MS, fleet.gateway.route));
+    assertRefused(await launchArgsWith(null, table, fleet.gateway, "claude", "w1:p2", WAIT_MS, fleet.gateway.route));
+    assertRefused(await launchArgsWith(null, table, fleet.gateway, "codex", "w1:p3", WAIT_MS, fleet.gateway.route));
     assert.deepEqual(settingsFiles(fleet.paths), []);
     assert.equal(fleet.probeClock.pending(), 0, "every probe clears its timer");
   } finally {
@@ -142,10 +142,10 @@ void test("a spawn refuses when the relay is down, and starts while it is up", o
 void test("a spawn refuses when the gateway machine has no stream open to the relay, and starts while it has", options, async () => {
   const fleet = await startClientFleet();
   try {
-    assert.equal((await launchArgsWith(table, fleet.gateway, "codex", "w1:p1", WAIT_MS, fleet.gateway.route)).accepted, true);
+    assert.equal((await launchArgsWith(null, table, fleet.gateway, "codex", "w1:p1", WAIT_MS, fleet.gateway.route)).accepted, true);
     await fleet.pool.stop();
     await until(() => fleet.harness.relay.counts().idlePool === 0);
-    assertRefused(await launchArgsWith(table, fleet.gateway, "claude", "w1:p2", WAIT_MS, fleet.gateway.route));
+    assertRefused(await launchArgsWith(null, table, fleet.gateway, "claude", "w1:p2", WAIT_MS, fleet.gateway.route));
     assert.deepEqual(settingsFiles(fleet.paths), []);
     assert.equal(fleet.probeClock.pending(), 0, "every probe clears its timer");
   } finally {
@@ -156,10 +156,10 @@ void test("a spawn refuses when the gateway machine has no stream open to the re
 void test("a spawn refuses when the balancer is down, and starts while it is up", options, async () => {
   const fleet = await startClientFleet();
   try {
-    assert.equal((await launchArgsWith(table, fleet.gateway, "codex", "w1:p1", WAIT_MS, fleet.gateway.route)).accepted, true);
+    assert.equal((await launchArgsWith(null, table, fleet.gateway, "codex", "w1:p1", WAIT_MS, fleet.gateway.route)).accepted, true);
     await until(() => fleet.harness.relay.counts().idlePool === 2);
     await fleet.balancer.close();
-    assertRefused(await launchArgsWith(table, fleet.gateway, "claude", "w1:p2", WAIT_MS, fleet.gateway.route));
+    assertRefused(await launchArgsWith(null, table, fleet.gateway, "claude", "w1:p2", WAIT_MS, fleet.gateway.route));
     assert.deepEqual(settingsFiles(fleet.paths), []);
     assert.equal(fleet.probeClock.pending(), 0, "every probe clears its timer");
   } finally {
@@ -180,9 +180,9 @@ void test("on the gateway machine a spawn refuses when its own balancer is down,
       claude: { port: balancer.port, caCertPath: paths.caPath },
       codex: { port: await freePort() },
     }, GATEWAY_SECRET);
-    assert.equal((await launchArgsWith(table, gateway, "claude", "w1:p1", WAIT_MS, gateway.route)).accepted, true);
+    assert.equal((await launchArgsWith(null, table, gateway, "claude", "w1:p1", WAIT_MS, gateway.route)).accepted, true);
     await balancer.close();
-    assertRefused(await launchArgsWith(table, gateway, "claude", "w1:p2", WAIT_MS, gateway.route));
+    assertRefused(await launchArgsWith(null, table, gateway, "claude", "w1:p2", WAIT_MS, gateway.route));
     assert.equal(probeClock.pending(), 0, "every probe clears its timer");
   } finally {
     await balancer.close();
@@ -195,11 +195,11 @@ void test("a machine with no model gateway launches with its configured route an
   const configured = new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } });
   const paths = scratch();
   const files = new ClaudeSettingsFiles({ routeDirectory: paths.routeDirectory });
-  const outcome = launchArgsWith(configured, undefined, "codex", "w1:p1", WAIT_MS, files);
+  const outcome = launchArgsWith(null, configured, undefined, "codex", "w1:p1", WAIT_MS, files);
   assert.equal(outcome instanceof Promise, false, "no gateway means no probe to wait for");
   assert.deepEqual(outcome, configured.launchArgs("codex"));
   try {
-    const claude = await launchArgsWith(configured, undefined, "claude", "w1:p1", WAIT_MS, files, paths.root);
+    const claude = await launchArgsWith(null, configured, undefined, "claude", "w1:p1", WAIT_MS, files, paths.root);
     assert.deepEqual(JSON.parse(readFileSync(claude.accepted ? claude.flags[1]! : "", "utf8")), { tui: "default" });
   } finally {
     rmSync(paths.root, { recursive: true, force: true });
@@ -318,7 +318,7 @@ void test("a relay that never answers is given up on within the spawn's remainin
       codex: { port: await freePort() },
     }, FLEET_SECRET);
     let outcome: LaunchRouteOutcome | undefined;
-    const launch = (launchArgsWith(table, gateway, "claude", "w1:p1", 750, gateway.route) as Promise<LaunchRouteOutcome>).then((settled) => {
+    const launch = (launchArgsWith(null, table, gateway, "claude", "w1:p1", 750, gateway.route) as Promise<LaunchRouteOutcome>).then((settled) => {
       outcome = settled;
     });
     await until(() => silent.sockets.length === 1);
@@ -467,7 +467,7 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
   assert.equal(await restoreGate.verify(), undefined);
   try {
     await (await member.start()).geminiReady;
-    assert.match(JSON.stringify(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true)),
+    assert.match(JSON.stringify(await launchArgsWith(null, table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true)),
       /gateway-offline/u);
     await (await gateway.start()).geminiReady;
     const baseUrl = gateway.route.geminiBaseUrl;
@@ -537,7 +537,7 @@ void test("Claude Codex and Muse readiness resolves while Gemini ingress startup
     const { geminiReady } = await starting;
     assert.equal((await fleet.gateway.sampleHealth(["claude", "codex"])).claude?.reachable, true);
     assert.equal((await fleet.gateway.sampleHealth(["codex"])).codex?.reachable, true);
-    const muse = await launchArgsWith(table, fleet.gateway, "muse", "w1:p1", WAIT_MS, fleet.gateway.route);
+    const muse = await launchArgsWith(null, table, fleet.gateway, "muse", "w1:p1", WAIT_MS, fleet.gateway.route);
     assert.equal(muse.accepted, true);
     assert.equal(geminiSettled, false);
     opening.resolve();
@@ -644,7 +644,7 @@ void test("Gemini spawn reports that the gateway needs reinstall when the pool h
     pool.start();
     await until(() => harness.relay.counts().idlePool === 2);
     // Test contract corrected because: the gateway route is built only for a start that asks for it.
-    assert.deepEqual(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true),
+    assert.deepEqual(await launchArgsWith(null, table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true),
       { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", geminiGateway: true,
         reason: "Gateway lacks gemini; rerun the gateway install with gemini." });
   } finally {
@@ -667,7 +667,7 @@ void test("on the gateway machine a spawn refuses when the balancer port accepts
       codex: { port: await freePort() },
     }, GATEWAY_SECRET);
     let outcome: LaunchRouteOutcome | undefined;
-    const launch = (launchArgsWith(table, gateway, "claude", "w1:p1", 750, gateway.route) as Promise<LaunchRouteOutcome>).then((settled) => {
+    const launch = (launchArgsWith(null, table, gateway, "claude", "w1:p1", 750, gateway.route) as Promise<LaunchRouteOutcome>).then((settled) => {
       outcome = settled;
     });
     await until(() => silent.sockets.length === 1);
@@ -727,8 +727,8 @@ void test("an own-login Gemini start never probes the gateway that serves Gemini
   const gateway = {
     route: { covers: () => true },
     probe: () => assert.fail("an own-login start probed the gateway"),
-  } as unknown as Parameters<typeof launchArgsWith>[1];
+  } as unknown as Parameters<typeof launchArgsWith>[2];
   const files = new ClaudeSettingsFiles({ routeDirectory: tmpdir() });
-  const outcome = await launchArgsWith(table, gateway, "gemini", "w1:p1", WAIT_MS, files);
+  const outcome = await launchArgsWith(null, table, gateway, "gemini", "w1:p1", WAIT_MS, files);
   assert.equal(outcome.accepted && outcome.childEnv, undefined);
 });

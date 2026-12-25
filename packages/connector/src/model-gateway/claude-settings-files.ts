@@ -22,7 +22,9 @@ export type ClaudeSettingsFilesOptions = Readonly<{
   now?: () => number;
 }>;
 
-type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void };
+type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void;
+  /** The paid key this file's port bills, until the Claude seen on it has gone. */
+  paidKey?: string; gone?: number };
 
 /** Where the connector writes the settings files it passes to Claude outside the gateway route. */
 export function claudeSettingsDirectory(stateRoot: string): string {
@@ -112,8 +114,7 @@ export class ClaudeSettingsFiles {
       ...(source.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: source.heartbeatIntervalMs }),
       ...(source.refresh === undefined ? {} : { refresh: source.refresh.bind(source) }),
       subscribe: (listener, lifecycle) => source.subscribe((event) => {
-        this.observe(event);
-        listener(event);
+        listener(this.observe(event));
       }, lifecycle),
     };
   }
@@ -124,13 +125,17 @@ export class ClaudeSettingsFiles {
    */
   public recover(): void {
     const nowMs = this.now();
-    for (const name of this.settingsNames()) {
+    // Oldest first, so a pane's newest file stays its current one.
+    const names = [...this.settingsNames()].sort((left, right) =>
+      (modifiedAtMs(join(this.options.routeDirectory, left)) ?? 0) - (modifiedAtMs(join(this.options.routeDirectory, right)) ?? 0));
+    for (const name of names) {
       const path = join(this.options.routeDirectory, name);
       const paneId = SETTINGS_FILE.exec(name)?.[1];
       if (paneId === undefined) {
         rmSync(path, { force: true });
         continue;
       }
+      const paidKey = this.filePaidKey?.(path);
       const adopted = this.adopt?.(path);
       if (adopted === "retire") {
         rmSync(path, { force: true });
@@ -138,21 +143,48 @@ export class ClaudeSettingsFiles {
       }
       const ageMs = Math.min(Math.max(Date.now() - (modifiedAtMs(path) ?? Date.now()), 0), SETTINGS_READ_GRACE_MS);
       this.settingsFiles.set(name, { paneId: Buffer.from(paneId, "hex").toString("utf8"), settledAtMs: nowMs - ageMs, seen: true, missed: 0,
-        ...(adopted === undefined ? {} : { onRemove: adopted }) });
+        ...(adopted === undefined ? {} : { onRemove: adopted }), ...(paidKey === undefined ? {} : { paidKey }) });
     }
   }
 
   /** Subclass policy for a recovered file: remove it now, or the cleanup to run when it is removed. */
   protected adopt?(path: string): "retire" | (() => void) | undefined;
 
-  public observe(event: RawFeedEvent): void {
+  /** Subclass policy: the paid key a recovered file's port bills. */
+  protected filePaidKey?(path: string): string | undefined;
+
+  public observe(event: RawFeedEvent): RawFeedEvent {
     if (event.event === "pane.closed" || event.event === "pane.exited") {
       const paneId = event.data.pane_id;
       for (const [name, file] of this.settingsFiles) if (file.settledAtMs !== undefined && file.paneId === paneId) this.removeFile(name);
     } else if (event.event === "agent.list") {
       this.listed(event.agents);
+      return this.paid(event);
     }
+    return event;
   }
+
+  /** A pane's newest file is the port its Claude runs on, so only that file's key marks the pane. */
+  private paid(event: Extract<RawFeedEvent, { event: "agent.list" }>): RawFeedEvent {
+    const current = new Map<string, SettingsFile>();
+    for (const file of this.settingsFiles.values()) current.set(file.paneId, file);
+    const claudePanes = new Set(event.agents.filter((agent) => agent.agent === "claude").map((agent) => agent.pane_id));
+    for (const file of current.values()) {
+      if (file.paidKey === undefined || !file.seen) continue;
+      // Two lists without it: a claude typed there later uses its own route, not this port.
+      file.gone = claudePanes.has(file.paneId) ? 0 : (file.gone ?? 0) + 1;
+      if (file.gone >= 2) delete file.paidKey;
+    }
+    return { ...event, agents: event.agents.map((agent) => {
+      const file = current.get(agent.pane_id);
+      const paidKey = agent.agent === "claude" && file?.settledAtMs !== undefined ? file.paidKey : undefined;
+      if (paidKey === undefined) return agent;
+      if (agent.agent_session?.kind === "id") this.paidSessionSeen?.(agent.agent_session.value, paidKey);
+      return { ...agent, paid_key: paidKey };
+    }) };
+  }
+
+  protected paidSessionSeen?(sessionId: string, paidKey: string): void;
 
   /**
    * Before Claude is seen, only a `claude` row counts as the launch: a shell integration's agent,
@@ -205,14 +237,16 @@ export class ClaudeSettingsFiles {
     }
   }
 
-  protected writeSettingsFile(paneId: string, settings: Readonly<Record<string, unknown>>, onRemove?: () => void): string | undefined {
+  protected writeSettingsFile(paneId: string, settings: Readonly<Record<string, unknown>>, onRemove?: () => void,
+    paidKey?: string): string | undefined {
     const name = `claude-${Buffer.from(paneId, "utf8").toString("hex")}-${randomBytes(6).toString("hex")}.json`;
     if (!SETTINGS_FILE.test(name)) return undefined;
     const path = join(this.options.routeDirectory, name);
     const staging = `${path}.${process.pid}.tmp`;
     writeFileSync(staging, `${JSON.stringify(settings)}\n`, { mode: 0o600, flag: "w" });
     renameSync(staging, path);
-    this.settingsFiles.set(name, { paneId, settledAtMs: undefined, seen: false, missed: 0, ...(onRemove === undefined ? {} : { onRemove }) });
+    this.settingsFiles.set(name, { paneId, settledAtMs: undefined, seen: false, missed: 0, ...(onRemove === undefined ? {} : { onRemove }),
+      ...(paidKey === undefined ? {} : { paidKey }) });
     return name;
   }
 
