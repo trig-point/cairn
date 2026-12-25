@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
-import { expectedPackagesFromSelection, recordEmptyShard, summarizeTestFileProgress, TEST_FILE_PROGRESS_DIRECTORY, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
+import { emptyShardPackages, expectedPackagesFromSelection, recordEmptyShard, summarizeTestFileProgress, writeTestFilePlan, TEST_FILE_PLAN_VARIABLE, TEST_FILE_PROGRESS_DIRECTORY, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
 
 const reporter = resolve("scripts/test-file-progress.mts");
 const reporterArguments = [
@@ -68,9 +68,12 @@ void test("a run killed while a file hangs leaves that file named in the report"
   const directory = mkdtempSync(join(tmpdir(), "test-file-progress-hung-"));
   writeFileSync(join(directory, "finishes.test.mts"), "import test from 'node:test';\ntest('finishes', () => {});\n");
   writeFileSync(join(directory, "hangs.test.mts"), "import test from 'node:test';\nsetInterval(() => {}, 60_000);\ntest('hangs', () => new Promise(() => {}));\n");
+  writeFileSync(join(directory, "never.test.mts"), "import test from 'node:test';\ntest('never', () => {});\n");
+  const plan = writeTestFilePlan(directory, ["finishes.test.mts", "hangs.test.mts", "never.test.mts"].map(file => join(directory, file)));
+  assert.ok(plan);
   const child = spawn(process.execPath, [
-    "--test", "--test-concurrency=1", ...reporterArguments, "finishes.test.mts", "hangs.test.mts",
-  ], { cwd: directory, env: childEnvironment(directory), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    "--test", "--test-concurrency=1", ...reporterArguments, "finishes.test.mts", "hangs.test.mts", "never.test.mts",
+  ], { cwd: directory, env: { ...childEnvironment(directory), [TEST_FILE_PLAN_VARIABLE]: plan }, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   context.after(() => {
     if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
       if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
@@ -99,16 +102,26 @@ void test("a run killed while a file hangs leaves that file named in the report"
   assert.match(stdout, /^TEST_FILE_FINISHED finishes\.test\.mts passed/mu);
   // Node's SIGTERM handler usually ends the event stream, but under load it can exit first; either way the file is named.
   const progress = readOnlyProgress(directory);
-  assert.deepEqual(progress, { package: "@cairn/fixture", complete: progress.complete, started: 2, unfinishedOrFailed: ["hangs.test.mts"] });
+  assert.deepEqual(progress, { package: "@cairn/fixture", complete: progress.complete, started: 2, unfinishedOrFailed: ["hangs.test.mts"], notStarted: ["never.test.mts"] });
   const unfinished = "Package test files that did not finish or failed:\n@cairn/fixture: hangs.test.mts\n";
   const [entry] = readdirSync(join(directory, TEST_FILE_PROGRESS_DIRECTORY));
   assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), progress.complete
     ? { exitCode: 0, text: unfinished }
-    : { exitCode: 1, text: `${unfinished}Test file progress is incomplete:\n@cairn/fixture progress record stopped before its run ended (${String(entry)})\n` });
+    : { exitCode: 1, text: `${unfinished}Cut off before these package test files started:\n@cairn/fixture: never.test.mts\nTest file progress is incomplete:\n@cairn/fixture progress record stopped before its run ended (${String(entry)})\n` });
 });
 
 
 
+
+void test("only a shard with none of a package's files is listed as an empty shard", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "test-file-progress-empty-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  assert.deepEqual([...emptyShardPackages(directory)], []);
+  mkdirSync(join(directory, TEST_FILE_PROGRESS_DIRECTORY));
+  writeFileSync(join(directory, TEST_FILE_PROGRESS_DIRECTORY, "ran-1.json"), JSON.stringify({ package: "@cairn/fleet-settings", complete: true, started: 1, unfinishedOrFailed: [] }));
+  assert.equal(recordEmptyShard(directory, "@cairn/readiness", "2/2"), undefined);
+  assert.deepEqual([...emptyShardPackages(directory)], ["@cairn/readiness"]);
+});
 
 void test("a completed record with every file passed still reads as passed with exit 0", () => {
   const directory = mkdtempSync(join(tmpdir(), "test-file-progress-complete-"));

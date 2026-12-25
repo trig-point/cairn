@@ -9,6 +9,8 @@ import { ciTestBudget } from "./run-package-tests.mts";
 /** The legs of build-test-rest; ci.yml's matrix must list the same two. */
 export const REST_PARTS = ["test", "typecheck"] as const;
 type Part = (typeof REST_PARTS)[number];
+/** How many runners share build-test-rest's test files; ci.yml's matrix must match. */
+export const REST_TEST_SHARDS = 2;
 type TurboRun = { arguments_: string[]; env: Record<string, string> };
 
 /** An unknown part is refused: running nothing would pass the step. */

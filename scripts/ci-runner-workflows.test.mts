@@ -12,8 +12,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import {   selectPlatforms } from "./ci-package-selection.mts";
-import { checkCiResult } from "./ci-result.mts";
-import { requestedParts, REST_PARTS, turboRuns } from "./ci-test-selection.mts";
+import { checkCiResult, checkPlatformResult } from "./ci-result.mts";
+import { requestedParts, REST_PARTS, REST_TEST_SHARDS, turboRuns } from "./ci-test-selection.mts";
 import { parseNightlyEntries, readNightlyEntries, selectTestFiles } from "./ci-nightly-selection.mts";
 import {   shouldRunNightly } from "./ci-nightly-run.mts";
 import { packageTestOptions, readTestConcurrency, readTestTimeout } from "./run-package-tests.mts";
@@ -212,7 +212,8 @@ void test("every workflow runs only on GitHub-hosted runners and none references
 
 void test("build-test-rest splits tests and typecheck into two legs without dropping a step or a package", async () => {
   const job = (await readWorkflow("ci.yml")).workflow.jobs["build-test-rest"]!;
-  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { part: [...REST_PARTS] } });
+  const shards = Array.from({ length: REST_TEST_SHARDS }, (_, index) => ({ part: REST_PARTS[0], shard: index + 1 }));
+  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { include: [...shards, { part: REST_PARTS[1] }] } });
   const gate = job.steps.find(step => step.name === "Test and typecheck selected packages")!;
   assert.equal(gate.run, "node scripts/ci-test-selection.mts --run --only=${{ matrix.part }}");
   const cache = job.steps.find(step => step.name === "Cache Turbo build outputs")!;
@@ -234,6 +235,35 @@ void test("build-test-rest splits tests and typecheck into two legs without drop
   assert.equal(empty["Test and typecheck selected packages"], "");
 });
 
+void test("each build-test-rest test shard runs its own share of the files and uploads its own coverage", async () => {
+  const job = (await readWorkflow("ci.yml")).workflow.jobs["build-test-rest"]!;
+  const gate = job.steps.find(step => step.name === "Test and typecheck selected packages")!;
+  assert.equal(gate.env?.CAIRN_TEST_SHARD, `\${{ matrix.shard && format('{0}/${String(REST_TEST_SHARDS)}', matrix.shard) || '' }}`);
+  const upload = job.steps.find(step => step.name === "Upload coverage reports")!;
+  assert.match(String(upload.with?.name), /-shard\$\{\{ matrix\.shard \}\}-/u);
+  assert.match(String(job.steps.find(step => step.name === "Cache Turbo build outputs")!.with?.key), /matrix\.shard/u);
+  const turbo = JSON.parse(await readFile("turbo.json", "utf8")) as { tasks: { test: { passThroughEnv: string[] } } };
+  assert.ok(turbo.tasks.test.passThroughEnv.includes("CAIRN_TEST_SHARD"), "Turbo would drop the shard and run every file twice");
+});
+
+void test("the macOS job splits its test files into shards, names a cut-off run's files, and any failed shard shows in platform-result", async () => {
+  const job = (await readWorkflow("ci.yml")).workflow.jobs.macos!;
+  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { shard: [1, 2] } });
+  assert.equal(job["continue-on-error"], undefined);
+  const tests = job.steps.find(step => step.id === "tests")!;
+  assert.equal(tests.env?.CAIRN_TEST_SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
+  assert.equal(tests["timeout-minutes"], 8);
+  assert.equal(job.steps.find(step => step.name === "Typecheck by package")!.if, "matrix.shard == 1");
+  const report = job.steps.find(step => step.name === "Report unfinished package test files")!;
+  assert.ok(job.steps.indexOf(report) > job.steps.indexOf(tests));
+  assert.equal(report.if, "always() && steps.tests.outcome != 'skipped'");
+  assert.match(report.run!, /test-file-progress\.mts --selection/u);
+  for (const result of ["failure", "cancelled", undefined]) {
+    const needs = { route: { result: "success" }, macos: result === undefined ? undefined : { result } };
+    assert.deepEqual(checkPlatformResult(needs, { eventName: "pull_request" }, ["macos"]), [`macos: ${result ?? "missing"} (no skip reason)`]);
+  }
+});
+
 void test("a package that only typechecks still reaches the typecheck leg", () => {
   const packages = ["@cairn/core", "@cairn/web", "@cairn/journeys"];
   const budget = { packages: 2, filesPerPackage: 2 };
@@ -247,7 +277,7 @@ void test("a package that only typechecks still reaches the typecheck leg", () =
 for (const part of REST_PARTS) {
   void test(`a failed or cancelled ${part} leg of build-test-rest fails ci-result`, async () => {
     const job = (await readWorkflow("ci.yml")).workflow.jobs["build-test-rest"]!;
-    assert.ok((job.strategy?.matrix?.part as string[] | undefined)?.includes(part), `no ${part} leg`);
+    assert.ok((job.strategy?.matrix?.include as { part: string }[] | undefined)?.some(leg => leg.part === part), `no ${part} leg`);
     assert.equal(job["continue-on-error"], undefined);
     assert.equal(job.steps.find(step => step.name === "Test and typecheck selected packages")!["continue-on-error"], undefined);
     const passed = Object.fromEntries(["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map(name => [name, { result: "success" }]));

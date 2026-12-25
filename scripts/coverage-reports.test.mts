@@ -30,6 +30,13 @@ void test("a package run that wrote no lcov file or an empty one fails with its 
   assert.throws(() => checkPackageCoverage(directory, "packages/core"), /packages\/core: 1 Vitest suites wrote 0 lcov files/u);
 });
 
+void test("a shard that held none of a package's files owes it no lcov file, except a package with a Vitest suite", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "coverage-reports-shard-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  assert.equal(checkPackageCoverage(directory, "packages/fleet-settings", true), 0);
+  assert.throws(() => checkPackageCoverage(directory, "packages/core", true), /packages\/core: its test run wrote no lcov file/u);
+});
+
 void test("added time compares only with coverage-off main runs of the same job and runner kind", () => {
   const job = (name: string, seconds: number, labels = ["ubuntu-latest"], coverage = false): Job => ({ name, runner_name: "runner", labels, steps: [
     { name: "Test and typecheck selected packages", conclusion: "success", started_at: "2026-11-22T00:00:00Z", completed_at: new Date(Date.parse("2026-11-22T00:00:00Z") + seconds * 1000).toISOString() },
