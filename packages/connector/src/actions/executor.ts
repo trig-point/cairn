@@ -3648,6 +3648,8 @@ export class ActionExecutor {
     observe: (reading: MarkedProcessObservation) => void): Promise<ProcessIdentity | undefined> {
     const read = async () => (await this.readStartForeground(request, "pane.process_info", "pane_process_info")).process_info;
     do {
+      // Asked before the reading: unclaimed then, so whatever it shows was still on the way to the script.
+      const unclaimed = launcher.marker.record === undefined && await launcher.armed();
       const info = await read();
       const pid = markedProcess(info, launcher.marker);
       const recordPending = pid !== undefined && await geminiRecordPending(launcher.marker, this.onDiagnostic);
@@ -3658,7 +3660,7 @@ export class ActionExecutor {
         observe({ first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted",
           reason: recordPending ? "record-pending" : "marker-not-found" });
         const pending = launcher.marker.record !== undefined ? await windowsLaunchPending(launcher)
-          : startingMarkedProcess(info, launcher.marker) || await launcherStillStarting(info, launcher);
+          : unclaimed || startingMarkedProcess(info, launcher.marker) || await launcherInFront(info, launcher);
         if (!pending) break;
       }
       await this.waitForLaunchPoll(deadline);
@@ -7852,12 +7854,9 @@ function startingMarkedProcess(info: unknown, marker: LaunchMarker): boolean {
     || (argv?.[0] === "/usr/bin/env" && argv.includes(marker.link));
 }
 
-async function launcherStillStarting(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
-  if (foregroundShellVerdict(info) === "qualified") return launcher.armed();
-  const foreground = foregroundProcessSummary(info);
-  if (foreground.foreground !== "non-shell" || foreground.foregroundPid === null) return false;
-  if (await launcher.ownerPid() === foreground.foregroundPid) return true;
-  return foreground.comm === "sh" && foreground.argvCount === null && await launcher.armed();
+async function launcherInFront(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
+  const { foregroundPid } = foregroundProcessSummary(info);
+  return foregroundPid !== null && await launcher.ownerPid() === foregroundPid;
 }
 
 /** Windows: the starter writes its record just after agy appears. */
