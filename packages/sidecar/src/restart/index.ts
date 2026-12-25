@@ -10,7 +10,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
+import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
 import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
@@ -81,6 +81,7 @@ export interface RestartPort {
   readScreen(nodeId: string, paneId: string): Promise<RestartScreenRead>;
   holdsConversation(nodeId: string, kind: RestartableKind, workingDirectory: string, sessionId: string): Promise<ConversationHeld>;
   readSettings?(nodeId: string, payload: AgentSettingsReadActionPayload): Promise<AgentSettingsReadResult | undefined>;
+  readPaidModel?(nodeId: string, payload: AgentPaidModelReadActionPayload): Promise<AgentPaidModelReadResult>;
   readProcess?(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): Promise<ObservedRestartProcess | undefined>;
   processExited?(nodeId: string, process: RestartProcess): Promise<boolean>;
   /** The machine's Herdr run and a lone shell in the pane; without both, no relaunch is repeated. */

@@ -4,7 +4,7 @@ import test, { before } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { AgentSessionsListedMessage, AgentSpawnManagedMessage } from "@cairn/contract";
-import { pastConversationsView, type PastConversationsState } from "../src/features/spawn/pastConversations.ts";
+import { pastConversationsView, savedChoiceReading, type PastConversationsState } from "../src/features/spawn/pastConversations.ts";
 import {
   agentSpawnMessage,
   emptySpawnDraft,
@@ -181,4 +181,13 @@ void test("the account field offers the subscriptions and each paid key, and loc
   assert.match(locked, /<option value="gone" selected="">Paid key: gone<\/option>/u);
   assert.match(field({ resuming: true }), />Saved choice<\/option>/u);
   assert.match(field({ resuming: true, saved: { ...first!, paidRecord: "unreadable" } }), />Paid record unreadable<\/option>/u);
+});
+
+void test("a resume waits for the list that holds its saved key", () => {
+  const resume = { kind: "claude", resumeSessionId: SESSION_A };
+  const read: PastConversationsState = { kind: "listed", listing: listed() };
+  assert.deepEqual([savedChoiceReading(undefined, true, resume), savedChoiceReading({ kind: "pending" }, true, resume),
+    savedChoiceReading(read, true, resume), savedChoiceReading({ kind: "error", message: "gone" }, true, resume),
+    savedChoiceReading(undefined, false, resume), savedChoiceReading(undefined, true, { kind: "claude" }),
+    savedChoiceReading(undefined, true, { ...resume, kind: "codex" })], [true, true, false, false, false, false, false]);
 });

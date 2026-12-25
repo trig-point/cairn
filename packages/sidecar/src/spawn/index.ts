@@ -47,7 +47,7 @@ import type {
 import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
-import { isNoAccountRefusal } from "../gateway-accounts.ts";
+import { isNoAccountRefusal, isPaidKeyRefusal } from "../gateway-accounts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -145,6 +145,8 @@ export type SpawnRequester = Readonly<{
   kickoffBytes?: (parent: ReadyParent) => number;
   admissionClaim?: ReturnType<SpawnHandler["claimReservation"]>;
   expectedRoute?: { kind: string; route: ManagedRoute };
+  /** The paid key a Codex start runs on. Its expected route comes from the machine's paid model answer. */
+  paidCodexKey?: string;
   /** `owner/name` the lane's folder must hold; the machine refuses another one. */
   expectedRepository?: string;
   /** Claims a repository and its newest pull request number. For managed starts only: an unmanaged one may run unchecked. */
@@ -1055,7 +1057,7 @@ export class SpawnHandler {
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
     const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0
       ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate
-        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message)))
+        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message) || isPaidKeyRefusal(candidate.message)))
       : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
     if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };

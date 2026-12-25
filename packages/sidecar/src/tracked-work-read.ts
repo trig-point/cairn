@@ -15,7 +15,7 @@ import {
   type PageCodecResult,
   type TrackedWorkPage,
   type TrackedWorkPageRequest,
-  type TrackedWorkSummary,
+  type TrackedWorkSummary, type DirectorWait,
 } from "@cairn/contract/tracked-work-page";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
@@ -297,7 +297,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[] }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; directorWait?: (() => DirectorWait) | undefined }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -465,6 +465,7 @@ export function createTrackedWorkDispositions(
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
       reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
       ...asks === undefined ? {} : { asks },
+      ...options.directorWait === undefined ? {} : { directorWait: options.directorWait() },
     };
   }
 

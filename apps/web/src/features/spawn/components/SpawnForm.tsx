@@ -36,6 +36,7 @@ import { ConfirmButton } from "./ConfirmButton.tsx";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
 import { PaidKeyField } from "./PaidKeyField.tsx";
 import { usePastConversations } from "../directory.ts";
+import { machineListsSessions, savedChoiceReading } from "../pastConversations.ts";
 import { PastConversationsSelect } from "./PastConversationsSelect.tsx";
 import { RecentlyClosedLanes } from "./RecentlyClosedLanes.tsx";
 import { SavedLaneTemplates, type SavedLaneTemplatesProps } from "./SavedLaneTemplates.tsx";
@@ -631,7 +632,7 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
 /** The resumed Claude conversation's row in the list that the picker reads. */
 function useResumedSession({ machine, workingDirectory, resumeSessionId }: SpawnDraft) {
   const state = usePastConversations(machine, "claude", workingDirectory.trim());
-  return state?.kind === "listed" ? state.listing.entries.find((entry) => entry.sessionId === resumeSessionId) : undefined;
+  return { state, saved: state?.kind === "listed" ? state.listing.entries.find((entry) => entry.sessionId === resumeSessionId) : undefined };
 }
 
 export function SpawnForm({
@@ -693,7 +694,10 @@ export function SpawnForm({
   const kindAvailable = selectedAgentKind.length > 0;
   const routeView = launchRouteView(selectedAgentKind, selectedMachineOption?.feed, draft.resumeSessionId);
   const routeRefusal = routeView?.refusal ?? null;
-  const savedSession = useResumedSession(draft);
+  const resumed = useResumedSession(draft);
+  const savedSession = resumed.saved;
+  const readingSavedChoice = savedChoiceReading(resumed.state, machineListsSessions(selectedMachineOption?.feed),
+    { kind: selectedAgentKind, resumeSessionId: draft.resumeSessionId });
 
   useEffect(() => {
     if (parentResolution.kind !== "none") {
@@ -757,7 +761,7 @@ export function SpawnForm({
 
   const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
     submitEvent.preventDefault();
-    if (formLocked) return;
+    if (formLocked || readingSavedChoice) return;
     const prepared = prepareSpawnDraft(withSavedPaidKey(draft, savedSession), snapshot, selectedMachineOption, kindAvailable, bypass);
     if (typeof prepared === "string") {
       setLocalError(prepared);
@@ -953,7 +957,7 @@ export function SpawnForm({
         {hasAction ? (
           <PlacementActions record={pendingRecord} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />
         ) : bypassToConfirm === null ? (
-          <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={isPending || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0}>
+          <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={isPending || readingSavedChoice || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0}>
             {submitLabel}
           </button>
         ) : (

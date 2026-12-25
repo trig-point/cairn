@@ -1148,7 +1148,8 @@ void test("a paid start carries the key's name to the connector, and only for th
 
 void test("a managed paid start is checked on the chosen machine and keeps its key through the confirmation", async () => {
   const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "claude" };
-  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
   const port = new FakeSpawnPort();
   const route = { label: "Cairn gateway", revision: "a".repeat(64) };
   const asked: string[] = [];
@@ -1182,6 +1183,8 @@ void test("a managed paid start is checked on the chosen machine and keeps its k
     subscription = "No Claude account on the gateway. Add one in Settings.";
     refusal = "Paid key work is not in Settings.";
     assert.partialDeepStrictEqual(await handler.handleManagedMessage(paid, operator), { status: "reusable", message: refusal });
+    const anywhere = await handler.handleManagedMessage({ ...paid, workingDirectory: ".", placement: { mode: "automatic", version: "1", startId: "34a3b319-dded-49aa-b61e-47eca196ffcc" } }, operator);
+    assert.partialDeepStrictEqual(anywhere, { status: "reusable", message: refusal });
     assert.deepEqual(port.calls, []);
     refusal = undefined;
     asked.length = 0;

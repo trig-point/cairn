@@ -239,8 +239,11 @@ export async function registerAgentIdentity(
       const launch = { ...launchFieldsOf(candidate) };
       delete launch.launchProcess;
       delete launch.githubRepoVerified;
+      // A paid key is the launch's own: another launch of this conversation does not take it over.
+      const { paidKey, ...earlier } = record.launchSettings ?? {};
       const refreshed = replaceLaunchFields(record, {
-        ...launch, launchSettings: { ...record.launchSettings, ...candidate.launchSettings },
+        ...launch, launchSettings: { ...earlier, ...(sameLaunch && paidKey !== undefined ? { paidKey } : {}),
+          ...candidate.launchSettings },
         ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
           ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
         ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
@@ -422,7 +425,9 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
     if (update.attached !== null) return { ...current, attached: { ...update.attached } };
     const unmarked = { ...current };
     delete (unmarked as { attached?: AttachedMark }).attached;
-    return unmarked;
+    // The agent left, so its paid key ends with it: what opens the conversation next is another run.
+    const { paidKey, ...settings } = current.launchSettings ?? {};
+    return paidKey === undefined ? unmarked : { ...unmarked, launchSettings: settings as SavedLaunchSettings };
   }
   return {
     ...current,

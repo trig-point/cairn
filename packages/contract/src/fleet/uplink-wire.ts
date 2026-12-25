@@ -268,6 +268,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.sessions.tokens",
   "agent.restarts",
   "agent.settings.read",
+  "agent.paid-model.read",
   "agent.command.proof",
   "gateway.key.issue",
   "gateway.key.store",
@@ -563,6 +564,8 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "A paid Codex agent needs a model and a recorded session.",
   "This paid agent's session could not be recorded.",
   "A paid Codex agent cannot use a pinned profile.",
+  "A paid Codex agent needs its launch route.",
+  "This paid key does not serve that model.", "The paid key's model list could not be read.",
   "This Codex session ran on a paid key that has no record.",
   "This Codex session's file was not found or cannot be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
@@ -1191,6 +1194,9 @@ type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
 /** The values a resume would be sent with, which the session's own later changes may replace. */
 export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
 export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
+export type AgentPaidModelReadActionPayload = Readonly<{ name: string; model: string }>;
+/** Whether a paid key serves a model. Only a served one comes with the route a start on that key must take. */
+export type AgentPaidModelReadResult = Readonly<{ answer: "served"; route: ManagedRoute } | { answer: "not-served" | "unreadable" }>;
 
 /** One agent that was running and is not back; `command` resumes it by hand on its own machine. */
 export type AgentNotBack = Readonly<{
@@ -1423,6 +1429,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "agent.sessions.tokens"; payload: AgentSessionsTokensActionPayload }>
   | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>
   | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
+  | Readonly<{ action: "agent.paid-model.read"; payload: AgentPaidModelReadActionPayload }>
   | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>;
 
 type UplinkActionRequestBase = Readonly<{
@@ -1869,6 +1876,7 @@ type UplinkSuccessfulActionReply =
       outcome: "ok";
       result: AgentSettingsReadResult;
     }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "agent.paid-model.read"; outcome: "ok"; result: AgentPaidModelReadResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "agent.command.proof";
       outcome: "ok";
@@ -3338,6 +3346,19 @@ function parseAgentSettingsReadResult(value: unknown): AgentSettingsReadResult {
     ...(effortAuto === undefined ? {} : { effortAuto }) };
 }
 
+function parseAgentPaidModelReadPayload(value: unknown): AgentPaidModelReadActionPayload {
+  const payload = asRecord(value, "Uplink agent.paid-model.read payload");
+  return { name: paidKeyName.parse(payload.name), model: requiredString(payload, "model") };
+}
+
+function parseAgentPaidModelReadResult(value: unknown): AgentPaidModelReadResult {
+  const context = "Uplink agent.paid-model.read result";
+  const result = asRecord(value, context);
+  const answer = oneOf(result, "answer", ["served", "not-served", "unreadable"] as const, context);
+  if (answer === "served") return { answer, route: managedRouteSchema.parse(result.route) };
+  return { answer };
+}
+
 export function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
   const context = "Uplink agent.restarts result";
   const result = asRecord(value, context);
@@ -3836,6 +3857,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
     case "agent.settings.read":
       return { ...base, action, payload: parseAgentSettingsReadPayload(record.payload) };
+    case "agent.paid-model.read":
+      return { ...base, action, payload: parseAgentPaidModelReadPayload(record.payload) };
     case "agent.command.proof":
       return { ...base, action, payload: parseAgentCommandProofPayload(record.payload) };
     case "gateway.key.issue": {
@@ -5423,6 +5446,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         action,
         outcome,
         result: parseAgentSettingsReadResult(record.result),
+        ...replyTiming,
+      };
+    case "agent.paid-model.read":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome: "ok",
+        result: parseAgentPaidModelReadResult(record.result),
         ...replyTiming,
       };
     case "agent.command.proof":

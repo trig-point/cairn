@@ -11,6 +11,11 @@ export function isNoAccountRefusal(message: string): boolean {
   return message === noAccountMessage("claude") || message === noAccountMessage("codex");
 }
 
+/** The refusals about the key itself, which the gateway machine gives alike for every candidate. */
+export function isPaidKeyRefusal(message: string): boolean {
+  return message.startsWith("Paid key");
+}
+
 /** Why a start of this kind on this machine is refused; only a start that takes the gateway route can be. */
 export function createGatewayAccountRefusal({ launchRoutesFor, hasNoAccount }: Readonly<{
   launchRoutesFor: (nodeId: string) => LaunchRoutes | undefined;
