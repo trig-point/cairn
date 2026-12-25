@@ -1935,8 +1935,8 @@ void test("an approach check is approved only when every asked seat approved in 
 
 void test("one write stores a run for all its tickets, a repeat changes nothing, other content is an error, and the run that ended last counts", (context) => {
   const { sql, record, checks } = approachStore(context);
-  const run = { tickets: ["cai-2", "CAI-1", "CAI-2"], runId: "run-late", endedAt: "2026-12-24T12:00:00+01:00" };
-  const recorded = { ok: true, status: "recorded", runId: "run-late", tickets: ["CAI-1", "CAI-2"] };
+  const run = { tickets: ["cai-2", "CAI-1", "CAI-2"], runId: "run-1", endedAt: "2026-12-24T12:00:00+01:00" };
+  const recorded = { ok: true, status: "recorded", runId: "run-1", tickets: ["CAI-1", "CAI-2"] };
   assert.deepEqual(record(run, "first"), recorded);
   assert.deepEqual(record(run, "first"), recorded, "the receipt answers");
   const rows = () => sql.prepare("SELECT * FROM review_approach_check ORDER BY ticket").all();
@@ -1947,8 +1947,9 @@ void test("one write stores a run for all its tickets, a repeat changes nothing,
     assert.equal(record({ ...run, ...other }).code, "RUN_CONFLICT", JSON.stringify(other));
   }
   assert.deepEqual(rows(), stored);
-  record({ runId: "run-early", endedAt: "2026-12-24T10:59:59Z" });
-  assert.deepEqual(checks("CAI-1", "CAI-3"), [["run-late", "approved", 1, 1], null]);
+  // The IDs sort the other way round, so only the end time can pick the last run.
+  record({ runId: "run-2", endedAt: "2026-12-24T10:59:59Z" });
+  assert.deepEqual(checks("CAI-1", "CAI-3"), [["run-1", "approved", 1, 1], null]);
 });
 
 void test("an approach record outside round two, with text or with a wrong ticket key stores nothing", (context) => {

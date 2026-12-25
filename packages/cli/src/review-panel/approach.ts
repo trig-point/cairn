@@ -16,7 +16,7 @@ import { atomicWriteReviewText, ensureReviewRunDirectory, finishReviewRunManifes
   parseReviewRunManifest, writeReviewRunManifest, type ReviewRunManifest } from "./run-state.ts";
 
 export const APPROACH_USAGE = "usage: cairn review-panel --mode approach --request-id <id> --prompt-file <file> --ticket <key[,key...]> --round <R1|R2|R3> --include <seats> [--asked <seats>] [--repo <path> --commit <full-sha>] [--timeout-ms <ms>]\n"
-  + "An R2 result is stored with its tickets. --asked names every seat of the check when this run holds only some of them.";
+  + "An R2 result is stored with its tickets, so R2 requires --asked: every seat the check asked, those of this run included.";
 const artifactLimit = approachAnswerLimit + 4_096;
 type Routes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 
@@ -35,7 +35,8 @@ export interface ApproachOptions {
 
 const listed = (values: readonly string[] = []) => values.flatMap(value => value.split(",").map(entry => entry.trim()));
 
-export function parseApproachOptions(args: string[]): ApproachOptions | "help" {
+/** `stored` is false for an isolated run, whose result never reaches the review store. */
+export function parseApproachOptions(args: string[], stored = true): ApproachOptions | "help" {
   const { values } = parseArgs({ args, options: {
     mode: { type: "string" }, "request-id": { type: "string" }, "prompt-file": { type: "string" },
     ticket: { type: "string", multiple: true }, round: { type: "string" }, include: { type: "string", multiple: true },
@@ -54,6 +55,8 @@ export function parseApproachOptions(args: string[]): ApproachOptions | "help" {
   const seats = approachSeats.filter(seat => ids.includes(seat.id));
   if (!seats.length || seats.length !== ids.length) throw new Error("--include requires unique approach seat IDs");
   if (ids.includes("claude-opus") && ids.includes("claude-fable")) throw new Error("Choose one Claude seat");
+  // A default would store one seat that ran alone as the whole check.
+  if (stored && round === "R2" && values.asked === undefined) throw new Error("--round R2 requires --asked: name every asked seat, those of this run included");
   const asked = values.asked === undefined ? ids : listed(values.asked);
   if (ids.some(id => !asked.includes(id)) || new Set(asked).size !== asked.length || asked.some(id => !approachSeats.some(seat => seat.id === id))) {
     throw new Error("--asked requires unique approach seat IDs, the --include seats among them");

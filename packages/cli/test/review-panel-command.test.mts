@@ -1001,7 +1001,8 @@ const secondRound = (prompt: string, id: string, ...more: string[]) =>
 
 void test("a round-two check is stored after its verdicts are printed, and a repeat after a failed store sends the same record", posix, async context => {
   let asked = 0;
-  const { prompt, scratch, stderr, openAdmission } = await approachGateway(context, () => { asked += 1; return "1. Name the owner.\nAPPROVE WITH REQUIREMENTS"; });
+  let reply = "1. Name the owner.\nAPPROVE WITH REQUIREMENTS";
+  const { prompt, scratch, stderr, openAdmission } = await approachGateway(context, () => { asked += 1; return reply; });
   const events: unknown[] = [];
   const storeApproach = (operation: unknown) => { events.push(operation); return Promise.resolve(undefined); };
   const run = (args: string[], more: object = {}) => runReviewPanelCommand(args, line => events.push(line), { openAdmission, storeApproach, ...more });
@@ -1023,6 +1024,11 @@ void test("a round-two check is stored after its verdicts are printed, and a rep
   assert.equal(await run([...approachArgs(prompt, "approach-round-one"), "--include", "qwen3.8"]), 0);
   assert.equal(await run(secondRound(prompt, "approach-isolated"), { artifactRoot: join(scratch, "isolated", "runs") }), 0);
   assert.deepEqual(events.map(event => typeof event), ["string", "string"], "round one and an isolated run store nothing");
+  for (const [id, answer, expected] of [["approach-revise", "REVISE Name the owner", { word: "REVISE" }], ["approach-silent", "No verdict", { noWord: "no-verdict" }]] as const) {
+    reply = answer;
+    assert.equal(await run(secondRound(prompt, id, "--asked", "qwen3.8")), 0);
+    assert.deepEqual((events.at(-1) as { arguments: { seats: unknown } }).arguments.seats, [{ seatId: "qwen3.8", ...expected }]);
+  }
 });
 
 void test("a round-two check at its time limit is stored as not complete, with the limit as the seat's reason", posix, async context => {
@@ -1032,7 +1038,7 @@ void test("a round-two check at its time limit is stored as not complete, with t
   const { prompt, openAdmission } = await approachGateway(context, () => { limit.abort(new DOMException("Expired", "TimeoutError")); return undefined; });
   const stored: { arguments: unknown }[] = [];
   const storeApproach = (operation: { arguments: unknown }) => { stored.push(operation); return Promise.resolve(undefined); };
-  assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-limit", "--timeout-ms", "654321"), () => {}, { openAdmission, storeApproach }), 2);
+  assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-limit", "--timeout-ms", "654321", "--asked", "qwen3.8"), () => {}, { openAdmission, storeApproach }), 2);
   const { complete, seats } = stored[0]!.arguments as { complete: boolean; seats: unknown };
   assert.deepEqual([complete, seats], [false, [{ seatId: "qwen3.8", noWord: "time-limit" }]]);
 });
@@ -1040,8 +1046,8 @@ void test("a round-two check at its time limit is stored as not complete, with t
 void test("a wrong ticket key or asked seat stops an approach round before admission", async context => {
   const { prompt } = requestSandbox(context);
   const openAdmission = () => assert.fail("The round reached admission");
-  for (const more of [["--ticket", "not a key"], ["--ticket", ""], ["--asked", "codex"], ["--asked", "qwen3.8,nobody"]]) {
-    assert.throws(() => parseApproachOptions(secondRound(prompt, "approach-wrong", ...more)), /--ticket: Expected a ticket key|--asked requires/u, more.join(" "));
+  for (const more of [["--ticket", "not a key"], ["--ticket", ""], ["--asked", "codex"], ["--asked", "qwen3.8,nobody"], []]) {
+    assert.throws(() => parseApproachOptions(secondRound(prompt, "approach-wrong", ...more)), /--ticket: Expected a ticket key|--asked requires|R2 requires --asked: name every/u, more.join(" "));
     assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-wrong", ...more), () => {}, { openAdmission }), 2);
   }
 });
