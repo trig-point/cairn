@@ -74,7 +74,7 @@ import { ConnectorDirectoryListing } from "./directory/index.ts";
 import { claudeNeverOpened, seedClaudeTrust, type ClaudeTrustSeedOptions, type TrustSeedOutcome } from "./trust/claude-trust.ts";
 import type { ActionExecutorOptions } from "./actions/executor.ts";
 import { seedCodexTrust } from "./trust/codex-trust.ts";
-import { checkMuseTrust } from "./trust/muse-trust.ts";
+import { checkRunTrust } from "./trust/muse-trust.ts";
 import { assertCodexLaunchConfig, codexResumeIsLegacy, prepareCodexProfileLaunch, prepareCodexProfileResume } from "./codex-profile-launch.ts";
 import { trustReceiptRun } from "./trust/shared.ts";
 import { codexMcpRegistrationReader, resolveCorpusMcpFlags } from "./actions/launch-flags.ts";
@@ -153,8 +153,9 @@ export function createTrustSeeder(
   const connector = requireConnectorConfig(config);
   return async (request) => {
     const { pinnedClaudeEnvironment } = request;
-    if (pinnedClaudeEnvironment === undefined && request.kind === "muse") {
-      return await checkMuseTrust({
+    if (pinnedClaudeEnvironment === undefined && (request.kind === "muse" || request.kind === "gemini")) {
+      return await checkRunTrust({
+        readTrusted: request.readTrusted,
         kind: request.kind,
         workingDirectory: request.workingDirectory,
         spawnRoot: connector.paths.spawnRoot,

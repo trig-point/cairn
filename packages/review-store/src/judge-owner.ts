@@ -39,7 +39,7 @@ export function prepareHostJudgeClock(): typeof hostJudgeClock {
   return hostJudgeClock;
 }
 
-function exactTableExists(database: DatabaseSync, table: string, definition: string, incompatible: string): boolean {
+export function exactTableExists(database: DatabaseSync, table: string, definition: string, incompatible: string): boolean {
   const row = database.prepare("SELECT type, sql FROM main.sqlite_schema WHERE name = ? COLLATE NOCASE").get(table);
   if (row === undefined) return false;
   if (row.type !== "table" || row.sql !== definition || database.prepare(

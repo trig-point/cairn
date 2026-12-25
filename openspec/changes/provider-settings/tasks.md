@@ -264,7 +264,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Such a member keeps the kinds that it had, and neither the update nor setup says so. A port given for a missing kind adds that route. Its services, its credential and its Herdr stay as they are.
 
-- [ ] 4.54 Two connector tests for the gateway no longer fail by chance (CAI-6998)
+- [x] 4.54 Two connector tests for the gateway no longer fail by chance (CAI-6998)
 
   One took a port that another program had taken, one asked for the exact error of a closed server. No new cases.
 

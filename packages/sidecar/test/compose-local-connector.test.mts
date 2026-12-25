@@ -1771,7 +1771,7 @@ void test("managed placement through the composed sidecar", async context => {
         const next = { ...automatic, startId: "4f95bb07-9663-4d8c-aa5a-37d095531a99" };
         assert.partialDeepStrictEqual(await send("held-automatic", next), { status: "reusable", message: "No eligible machine" });
         assert.partialDeepStrictEqual(await send("held-explicit", { ...explicit, startId: next.startId }), { status: "reusable", message: "Source held for move" });
-        assert.partialDeepStrictEqual(await capable.relaySpawn({ relay: 1, name: "held-relay", kind: "codex", workingDirectory: ".", keepOpen: false, firstPrompt: "Check placement", placement: next }),
+        assert.partialDeepStrictEqual(await capable.relaySpawn({ relay: 1, name: "held-relay", kind: "codex", workingDirectory: ".", oneShot: false, firstPrompt: "Check placement", placement: next }),
           { outcome: "placement", status: "reusable", message: "No eligible machine" });
       });
       await context.test("a retry under a fresh correlation sends no new mutation", async () => {
@@ -1897,7 +1897,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "relay-proof-feed" }));
         await waitForCondition(() => [parentName, selectedName].every(name => browser.messages.some(message =>
           message.type === "agent.state" && (message.agentName ?? message.name) === name)), "relay parent and leader");
-        const launch = { relay: 1, name: "relay-proof-lane", kind: "codex", workingDirectory: ".", keepOpen: false, parentName: selectedName,
+        const launch = { relay: 1, name: "relay-proof-lane", kind: "codex", workingDirectory: ".", oneShot: false, parentName: selectedName,
           firstPrompt: "Relay proof brief", resumeSessionId: sessionId, model: "gpt-resumed" } as const;
         if (clock !== undefined) {
           const { resumeSessionId, model, ...fresh } = launch;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { classifyTransition, pullRequestReview, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type RefreshScope } from "../src/tracked-work.ts";
+import { classifyTransition, pullRequestReview, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
 
 const ref = (externalId: string, connectionId = "linear-work") => ({ connectionId, externalId });
 const completion = { sourceChangedAt: "2026-12-05T10:00:00.000Z", sequence: 3, startedAt: "2026-12-05T10:01:00.000Z" };
@@ -111,7 +111,7 @@ void test("CAI-5910: a transition parses with both state names, with null names,
 void test("CAI-5369: both snapshot maps cover every role, with shared source links and distinct stored shapes", () => {
   const prRef = ref("7", "github");
   const prStatus = { repositoryRef: ref("cairn", "github"), state: "open", draft: false, checks: "pending", headOid: "a".repeat(40) };
-  const reviews = { pullRequests: [{ repository: "trig-point/cairn", number: 7, round: null }] };
+  const reviews = { pullRequests: [{ repository: "trig-point/cairn", number: 7, round: null }], tickets: [{ ticket: "CAI-1", check: null }] };
   const fixtures = {
     project: [{ name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }, { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }],
     membership: [{ members: [present] }, { members: [{ ...present, completion }] }],
@@ -158,6 +158,26 @@ void test("the stored review read answers not read yet, none, a round against th
   for (const [name, evidence, number, commit, expected] of cases) {
     assert.deepEqual(pullRequestReview(evidence, { repository: "owner/repo", number }, commit, Date.parse("2026-12-05T11:10:00.000Z")), expected, name);
   }
+});
+
+void test("a ticket's approach check reads not read yet, none, the check, or could not be read, and a row stored without tickets still reads", () => {
+  const check = { runId: "approach-1", result: "approved", approved: 3, asked: 3, at: "2026-12-05T10:00:00.000Z" } as const;
+  const row = (tickets: object) => {
+    const good = { sequence: 1, startedAt: "2026-12-05T11:00:00.000Z", readAt: "2026-12-05T11:00:00.000Z", sourceChangedAt: null,
+      snapshot: storedSnapshotSchemas.reviews.parse({ pullRequests: [], ...tickets }) };
+    return { scope: { role: "reviews" }, latest: { ...good, outcome: "read", failure: null }, confirmed: { ...good, outcome: "read" }, lastGood: good } as const;
+  };
+  const read = row({ tickets: [{ ticket: "CAI-1", check }, { ticket: "CAI-2", check: null }] });
+  const failed = { ...read, latest: { ...read.latest, outcome: "failed", failure: "busy" } } as const;
+  const cases: [string, Observation<"reviews">, string, TicketApproach][] = [
+    ["no read yet", { outcome: "unread" }, "CAI-1", { state: "not-read" }],
+    ["a row stored without tickets", row({}), "CAI-1", { state: "not-read" }],
+    ["not asked for", read, "CAI-3", { state: "not-read" }],
+    ["no check", read, "CAI-2", { state: "none" }],
+    ["a check", read, "CAI-1", { state: "check", check }],
+    ["a failed read", failed, "CAI-1", { state: "failed", failure: "busy", lastGood: { review: { state: "check", check }, ageMs: 600_000 } }],
+  ];
+  for (const [name, evidence, ticket, expected] of cases) assert.deepEqual(ticketApproach(evidence, ticket, Date.parse("2026-12-05T11:10:00.000Z")), expected, name);
 });
 
 void test("CAI-5376: a reopen needs a terminal-to-open move and a same-category move adds no event", () => {

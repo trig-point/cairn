@@ -52,7 +52,7 @@ Packages under `apps/` and `packages/` (`pnpm-workspace.yaml`).
 | `packages/core` | Corpus document basics: parsers, wikilinks, BM25, the write lock. |
 | `packages/corpus-core` | The corpus engine: read, search, stage, write guard, inbox, publication. |
 | `packages/mcp` | The corpus MCP server agents use (`src/server.ts`). |
-| `packages/readiness`, `packages/review-store`, `packages/critic-harness` | Review tooling: evidence packets, the PR review history, and the review panel's critic runner. |
+| `packages/readiness`, `packages/review-store`, `packages/critic-harness` | Review tooling: evidence packets, the history of PR reviews and approach checks, and the review panel's critic runner. |
 | `packages/journeys` | Black-box end-to-end tests. |
 
 ## Three protocols

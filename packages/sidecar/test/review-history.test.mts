@@ -127,7 +127,7 @@ async function historyWorld(register: ResourceRegistrar, canonicalNodeId = corpu
 
 const report = { name: "review_report", arguments: { date: "2026-12-23" } } as const;
 
-void test("the host reads a report and last rounds from the data host, and names a data host that is not connected", async () => {
+void test("the host reads a report and last rounds and approach checks from the data host, and names a data host that is not connected", async () => {
   await withBoundedUplinkFixture(historyWorld, async (world) => {
     assert.deepEqual(await world.server.readReviewHistory(member.nodeId, report),
       { outcome: "unavailable", reason: "data-host-unavailable" });
@@ -139,8 +139,14 @@ void test("the host reads a report and last rounds from the data host, and names
     const body = JSON.parse(content.text) as { date: string; day: { rounds: number } };
     assert.deepEqual([body.date, body.day.rounds], ["2026-12-23", 0]);
     const pullRequests = [{ repository: "owner/repo", number: 7 }];
-    const reviews = await readReviews((operation) => world.server.readReviewHistory(member.nodeId, operation), { pullRequests }, () => new Date(timestamp));
-    assert.deepEqual(reviews, { outcome: "read", snapshot: { pullRequests: [{ ...pullRequests[0], round: null }] }, readAt: new Date(timestamp).toISOString(), sourceChangedAt: null });
+    const connector = await world.openMember();
+    const check: ReviewHistoryOperation = { name: "approach_record", operationId: "approach", arguments: { tickets: ["CAI-1"], runId: "approach-run", round: "R2", complete: true,
+      endedAt: "2026-12-24T11:00:00.000Z", seats: [{ seatId: "codex", word: "APPROVE" }] } };
+    const stored = await connector.callReviewHistory(check);
+    assert.ok(stored.outcome === "tool-result" && stored.result.isError !== true);
+    const reviews = await readReviews((operation) => world.server.readReviewHistory(member.nodeId, operation), { pullRequests, tickets: ["CAI-1", "CAI-2"] }, () => new Date(timestamp));
+    assert.deepEqual(reviews, { outcome: "read", snapshot: { pullRequests: [{ ...pullRequests[0], round: null }],
+      tickets: [{ ticket: "CAI-1", check: { runId: "approach-run", result: "approved", approved: 1, asked: 1, at: "2026-12-24T11:00:00.000Z" } }, { ticket: "CAI-2", check: null }] }, readAt: new Date(timestamp).toISOString(), sourceChangedAt: null });
   });
 });
 
