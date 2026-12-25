@@ -1,0 +1,98 @@
+import { readFileSync } from "node:fs";
+import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { reportedOs, type MachineOs } from "@cairn/contract/fleet";
+
+/** What a machine's newest hello said about itself. Without `os`, the machine never reported its system. */
+export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string }>;
+export type MachineReportsOptions = Readonly<{
+  path: string;
+  /** The generation of the credential a machine is admitted under now; undefined for one that is not admitted. */
+  admittedGeneration: (nodeId: string) => number | undefined;
+  onDiagnostic: (message: string) => void;
+}>;
+
+type Row = MachineReport & Readonly<{ nodeId: string; credentialGeneration: number }>;
+
+function rowOf(value: unknown): Row {
+  const { nodeId, credentialGeneration, os, build } = value as Record<string, unknown>;
+  if (typeof nodeId !== "string" || typeof credentialGeneration !== "number" || typeof build !== "string") throw new Error("unknown format");
+  return { nodeId, credentialGeneration, ...reportedOs(os), build };
+}
+
+/**
+ * The operating system and Cairn build each admitted machine last reported, refused machines included, in a file of
+ * the host so that an offline machine still has them after a restart. No method throws: a failed write is reported,
+ * the value stays in memory, and the next report writes it again.
+ */
+export class MachineReports {
+  readonly #options: MachineReportsOptions;
+  readonly #rows: Map<string, Row>;
+  #unsaved = false;
+  #writes: Promise<void> = Promise.resolve();
+
+  public constructor(options: MachineReportsOptions) {
+    this.#options = options;
+    this.#rows = new Map(this.#load().map((row) => [row.nodeId, row]));
+  }
+
+  /** The same answer for a live, a refused and an offline machine. */
+  public read(nodeId: string): MachineReport | undefined {
+    const row = this.#rows.get(nodeId);
+    if (row === undefined || row.credentialGeneration !== this.#options.admittedGeneration(nodeId)) return undefined;
+    const { os, build } = row;
+    return { ...(os === undefined ? {} : { os }), build };
+  }
+
+  /** A report without a system keeps the known one, which cannot change; the build always follows the newest hello. */
+  public record(nodeId: string, credentialGeneration: number, report: MachineReport): void {
+    if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return;
+    const known = this.read(nodeId);
+    const os = report.os ?? known?.os;
+    const { build } = report;
+    if (!this.#unsaved && known !== undefined && known.os === os && known.build === build) return;
+    this.#rows.set(nodeId, { nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build });
+    this.#save();
+  }
+
+  /** Deletes what a removed or rejoined machine reported under its earlier credential. */
+  public keepAdmitted(): void {
+    const stale = [...this.#rows.values()].filter((row) => row.credentialGeneration !== this.#options.admittedGeneration(row.nodeId));
+    if (stale.length === 0) return;
+    for (const { nodeId } of stale) this.#rows.delete(nodeId);
+    this.#save();
+  }
+
+  /** Settles once every write asked for so far has ended. */
+  public written(): Promise<void> {
+    return this.#writes;
+  }
+
+  #load(): readonly Row[] {
+    const { path, onDiagnostic } = this.#options;
+    try {
+      const { machines } = JSON.parse(readFileSync(path, "utf8")) as { machines?: unknown };
+      if (!Array.isArray(machines)) throw new Error("unknown format");
+      return machines.map(rowOf);
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        onDiagnostic(`Machine systems and builds could not be read from ${path}; each machine's next connection saves them again: ${String(error)}`);
+      }
+      return [];
+    }
+  }
+
+  #save(): void {
+    this.#writes = this.#writes.then(() => this.#write());
+  }
+
+  async #write(): Promise<void> {
+    const { path, onDiagnostic } = this.#options;
+    try {
+      await writeConfigFileAtomically(path, `${JSON.stringify({ machines: [...this.#rows.values()] })}\n`, { replaceExisting: true });
+      this.#unsaved = false;
+    } catch (error: unknown) {
+      this.#unsaved = true;
+      onDiagnostic(`Machine systems and builds could not be saved to ${path}: ${String(error)}`);
+    }
+  }
+}
