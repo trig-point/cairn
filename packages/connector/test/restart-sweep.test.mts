@@ -501,7 +501,7 @@ void test("nothing runs while Herdr may still restore agents itself", async (con
 
 void test("a refusal that will not pass by itself is named once and not tried again", async (context) => {
   for (const [code, reason] of [
-    ["session-not-found", "no saved conversation"],
+    ["session-not-found", "no saved conversation for its folder"],
     ["session-live", "another session"],
     ["name-taken", "start refused"],
   ] as const) {
@@ -600,7 +600,7 @@ void test("a refused agent that a person resumes by hand in its pane is no longe
   const made = await rig(context, [record(1)]);
   made.state.answer = refusal("session-not-found");
   await made.list([pane(1)]);
-  assert.deepEqual(made.reasons(), ["no saved conversation"]);
+  assert.deepEqual(made.reasons(), ["no saved conversation for its folder"]);
   made.state.processes.set("w1:p1", resumed(sessionOf(1)));
   await made.list([pane(1)], [agent(1)]);
   assert.deepEqual(made.reasons(), []);
@@ -926,10 +926,10 @@ const TEXTS: readonly Text[] = [
   { reason: "not started on Windows", records: [codex()], panes: [codexPane()], options: { platform: "win32" }, kind: "codex", command: true },
   { reason: "another Codex version", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("codex-version-mismatch") },
   { reason: "no login route", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("codex-signed-out") },
-  { reason: "no saved conversation", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("session-not-found") },
+  { reason: "no saved conversation for its folder", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("session-not-found") },
   { reason: "no name or settings recorded", records: [without("launchSettings")], command: true },
   { reason: "another session", records: [record(1, { attached: { cwd: FOLDER, working: true, otherSession: true } })], command: false },
-  { reason: "no saved conversation", answer: refusal("session-not-found"), command: false },
+  { reason: "no saved conversation for its folder", answer: refusal("session-not-found"), command: false },
   { reason: "start refused", answer: refusal("name-taken"), command: false },
   { reason: "pinned profile", records: [codex({ codexProfileDigest: "a".repeat(64) })], panes: [codexPane()], kind: "codex", command: false },
   { reason: "another session", records: [record(1, { agentKind: "codex" })], panes: [pane(1, { agent: "codex" })], kind: "codex", command: false },
