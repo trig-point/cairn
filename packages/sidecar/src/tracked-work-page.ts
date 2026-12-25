@@ -402,7 +402,7 @@ function readProjectPulls(reads: PullReads, { item, evidence }: PageInput["items
 
 function readDoneTicket(reads: PullReads, doneAt: number, links: StoredObservation<"links"> | undefined, limitMs: number, readsOf: (prRef: ExternalRef) => readonly PullRead[]): void {
   const inWindow = doneAt >= reads.windowStart;
-  // The host stops reading a done ticket's links, so a good read begun after it was done is the last word.
+  // A good read begun after the ticket was done has the links it was done with, which is enough for this number at any age.
   const settled = links?.confirmed?.outcome === "read" && Date.parse(links.confirmed.startedAt) > doneAt;
   if (inWindow && !settled) reads.cover(links, limitMs);
   for (const { prRef } of links?.confirmed?.snapshot?.links ?? []) {
