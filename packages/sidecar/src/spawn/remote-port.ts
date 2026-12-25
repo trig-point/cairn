@@ -620,14 +620,14 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
 
   /** A lost answer is read back and never resent: revoking first means a late delivery types nothing. */
   private async lostGeminiStart(entry: RemoteEntry, requester: SpawnRequester, dispatch: string | undefined,
-    cause?: unknown): Promise<SpawnAdapterFailure> {
+    cause?: Error): Promise<SpawnAdapterFailure> {
     const attemptId = requester.reservation?.id;
     // Its own time: the start's may be all gone by now.
     const proof = attemptId === undefined ? undefined
       : await this.recoverAttempt(entry.nodeId, attemptId, true, this.callDeadline())
         .catch((error: unknown) => {
           this.retainOrphan(entry.nodeId, entry.marker, entry.paneId,
-            `Lost Gemini start could not be read: ${String(error)}${cause === undefined ? "" : ` (${String(cause)})`}`);
+            `Lost Gemini start could not be read: ${String(error)}${cause === undefined ? "" : ` (${cause.message})`}`);
           return undefined;
         });
     const outcome = proof?.outcome;
