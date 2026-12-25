@@ -2034,7 +2034,9 @@ export class SessionInputHandler {
           message.nodeId,
           admission.paneId,
           claim === undefined ? message.prompt : prependPromptSenderLine(message.prompt, claim.sender, claim.deliveryId, claim.notice),
-          admissionValidator,
+          typeof claim !== "object" ? admissionValidator : { ...admissionValidator,
+            // A refusal can arrive after the answer, so the row goes then too.
+            onLateNotTyped: () => { this.#endClaim(claim.deliveryId, false, imagesSaved); admissionValidator.onLateNotTyped?.(); } },
           () => {
             confirmWrite();
             onLatePromptSettled?.(promptPendingSchema.parse({

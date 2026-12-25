@@ -343,25 +343,34 @@ export class SenderIdentityStore {
     return refs.reduce<AgentRole | undefined>((known, ref) => known ?? (ref && this.roleForRef(ref)), undefined) ?? "lane";
   }
 
+  /** Only the director the board names, never another agent that holds the role. */
   #directorPeer(sender: FleetGroupableAgent, target: FleetGroupableAgent): DirectorPeer | undefined {
-    const toDirector = this.#roleOfEither(target) === "director";
-    if (toDirector === (this.#roleOfEither(sender) === "director")) return undefined;
+    const designated = this.#readDesignatedDirector?.();
+    if (designated === null || designated === undefined) return undefined;
+    const named = refKeyOf(designated.ref);
+    const isNamed = (agent: FleetGroupableAgent) => [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })]
+      .some(ref => ref !== undefined && refKeyOf(ref) === named);
+    const toDirector = isNamed(target);
+    if (toDirector === isNamed(sender)) return undefined;
     return { toDirector, askerRef: lastingKeyOf(toDirector ? sender : target) };
   }
 
   /** Waits that ended in the last seven days, and every question still open. */
   public directorWait(): DirectorWait {
     try {
-      if ((this.#readDesignatedDirector?.() ?? null) === null
-        && this.#store().prepare("SELECT 1 FROM agent_roles WHERE role = 'director' LIMIT 1").get() === undefined) return { state: "no-director" };
+      // Opened first, so a store that cannot be read says so whether or not a director is named.
+      const store = this.#store();
+      if ((this.#readDesignatedDirector?.() ?? null) === null) return { state: "no-director" };
       const now = this.#nowMs();
       const since = now - DIRECTOR_WAIT_WINDOW_MS;
       // The clean-up can keep a question longer than its answer, so both are read only up to the retention time.
-      const rows = this.#store().prepare("SELECT asker_ref, director_wait, recorded_at FROM prompt_deliveries WHERE director_wait IS NOT NULL AND recorded_at >= ? ORDER BY rowid")
+      const rows = store.prepare("SELECT asker_ref, director_wait, recorded_at FROM prompt_deliveries WHERE director_wait IS NOT NULL AND recorded_at >= ? ORDER BY rowid")
         .all(now - DELIVERY_RETENTION_MS);
       const { open, waits, notJudged } = pairQuestions(rows, since);
       const openSince = [...open.values()].flat();
-      return { state: "read", answered: waits.length,
+      // Null says that no message was marked yet, which zeros alone do not.
+      const marked = rows.find(row => row.director_wait === "asked" || row.director_wait === "no-answer");
+      return { state: "read", markedSince: marked === undefined ? null : new Date(Number(marked.recorded_at)).toISOString(), answered: waits.length,
         medianMs: waits.length === 0 ? null : medianOf(waits),
         longestMs: waits.length === 0 ? null : waits.reduce((longest, wait) => Math.max(longest, wait)), open: openSince.length,
         oldestOpenMs: openSince.length === 0 ? null : Math.max(0, now - openSince.reduce((oldest, at) => Math.min(oldest, at))),

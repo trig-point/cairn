@@ -606,7 +606,7 @@ function buildTokensText(number: BuildTokens, formatTime: (timestamp: string) =>
 }
 /** How long questions to the director waited. Durations are null when there is nothing to measure. */
 const directorWaitSchema = zod.discriminatedUnion("state", [
-  zod.object({ state: zod.literal("read"), answered: count, medianMs: zod.number().nonnegative().nullable(), longestMs: zod.number().nonnegative().nullable(),
+  zod.object({ state: zod.literal("read"), markedSince: timestamp.nullable(), answered: count, medianMs: zod.number().nonnegative().nullable(), longestMs: zod.number().nonnegative().nullable(),
     open: count, oldestOpenMs: zod.number().nonnegative().nullable(), notJudged: count, detail: label(500) }).strict(),
   zod.object({ state: zod.enum(["no-director", "not-read"]) }).strict(),
 ]);
