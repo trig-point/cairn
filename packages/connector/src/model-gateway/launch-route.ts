@@ -87,9 +87,9 @@ export async function openReviewClaudeRoute(
   }).openReviewClaudeRoute(options);
 }
 
-/** Where each production Claude gateway route writes its settings files. */
 const GEMINI_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "linux", "win32"]);
 
+/** Where each production Claude gateway route writes its settings files. */
 export function gatewayRouteDirectories(stateRoot: string): Readonly<{ connector: string; profile: string }> {
   return { connector: join(stateRoot, "gateway-routes"), profile: join(stateRoot, PROFILE_LAUNCH_FOLDER, "gateway-routes") };
 }
