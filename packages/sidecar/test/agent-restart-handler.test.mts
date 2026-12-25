@@ -10,11 +10,8 @@ import test, { type TestContext } from "node:test";
 import { LEASE_RENEW_CAPABILITY } from "@cairn/contract";
 import type { AgentRestartMessage, AgentRestartResultMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
 import type { AgentStartActionPayload, RawAgentSnapshot } from "@cairn/contract/fleet";
-import { CONNECTOR_PROTOCOL_VERSION, decodeSocketText, machineSubprotocols, parseSidecarFrame } from "@cairn/contract/fleet";
-import type { ConnectorHelloAckFrame, SidecarToConnectorFrame } from "@cairn/contract/fleet";
 
 import { MachineAuthorityRegistry, type AuthorityCaller } from "../src/connector-uplink/machine-authority.ts";
-import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import type {
   AgentLaunchRecord,
   KillTargetRecord,
@@ -46,8 +43,6 @@ import type { RestartEffect } from "../src/restart/holds.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { promptPermissionMode } from "../src/answer/index.ts";
 import { PLAIN_SHELL_SCREEN, readPromptFixture, ScriptedFeedSource } from "./feed-question-harness.mts";
-import { openUplinkSocket, startUplink } from "./connector-uplink-harness.mts";
-import { UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
 const NODE_ID = "office-mac";
 const REMOVED_NODE = "removed-machine";
@@ -302,9 +297,9 @@ function world(options: Readonly<{
   snapshot?: RawAgentSnapshot;
   bypass?: "allowed" | "not-allowed" | undefined;
   resume?: boolean;
-  geminiRouteFor?: RestartHandlerOptions["geminiRouteFor"];
-  omitGeminiRoute?: boolean;
   accountRefusalFor?: RestartHandlerOptions["accountRefusalFor"];
+  /** What the machine reports for a new Gemini start; the switch is given it so that a case can show it is ignored. */
+  machineGeminiRoute?: () => unknown;
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
   launchRecordFor?: RestartHandlerOptions["launchRecordFor"];
@@ -334,7 +329,7 @@ function world(options: Readonly<{
     leases,
     isConnectedFor: () => true,
     resumeFor: () => options.resume ?? true,
-    ...(options.omitGeminiRoute ? {} : { geminiRouteFor: options.geminiRouteFor ?? (() => ({ route: "none" })) }),
+    ...(options.machineGeminiRoute === undefined ? {} : { geminiRouteFor: options.machineGeminiRoute }),
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     accountRefusalFor: options.accountRefusalFor ?? (() => undefined),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
@@ -378,7 +373,6 @@ const GEMINI_MENU = GEMINI_EXIT.replace(/^\? for shortcuts.*$/mu, [
   "> /exit              Exit the CLI", "  /explain-adjacent  Explain a new field to an expert", "",
   "  ↑/↓ Navigate · enter Select · tab Complete", "esc to cancel  Gemini 4 Neon",
 ].join("\n"));
-const GEMINI_GATEWAY = { route: "configured", label: "Gemini gateway" } as const;
 
 function geminiWorld(options: Parameters<typeof world>[0] = {}, status: RawAgentSnapshot["agent_status"] = "idle") {
   const snapshot = agent({ agent: "agy", agent_status: status,
@@ -420,7 +414,7 @@ function hasWrite(port: FakePort, write: PortCall["write"]): boolean {
 
 async function relaunchPayload(snapshot: RawAgentSnapshot, others: readonly RawAgentSnapshot[],
   storedRoleFor?: RestartHandlerOptions["storedRoleFor"], elsewhere?: readonly RawAgentSnapshot[]) {
-  const target = world({ snapshot, geminiRouteFor: () => GEMINI_GATEWAY, ...(storedRoleFor === undefined ? {} : { storedRoleFor }) });
+  const target = world({ snapshot, ...(storedRoleFor === undefined ? {} : { storedRoleFor }) });
   for (const other of others) target.feed.apply(other);
   if (elsewhere !== undefined) target.feed.elsewhere.set(OTHER_NODE, elsewhere);
   const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
@@ -482,7 +476,7 @@ void test("a relaunch's parent on the wire follows the evidence: a found ID, nul
 });
 
 void test("an idle agent is stopped at an empty box and resumed in bypass in the same pane", async () => {
-  const target = world({ geminiRouteFor: () => GEMINI_GATEWAY });
+  const target = world();
   const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
   await until(() => hasWrite(target.port, "keys"), "the exit is entered");
   assert.deepEqual(target.port.writes(), [{ write: "type", text: "/exit" }, { write: "keys", keys: ["Enter"] }]);
@@ -592,18 +586,6 @@ void test("working Gemini gets a wrap-up prompt only with an empty composer", as
   assert.deepEqual(typed.port.writes(), []);
 });
 
-void test("a Gemini gateway route refuses the switch before writing to the pane", async () => {
-  const target = world({ snapshot: agent({ agent: "agy",
-    agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: SESSION_ID } }),
-    geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }) });
-  target.port.readProcess = () => Promise.resolve({ ...target.port.process, permissionMode: "default" });
-  target.port.screen = readPromptFixture("agy-1.5.27-empty-plain.txt");
-  target.port.typeStep = { kind: "refused", code: "no-lease" };
-  const result = errorOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent));
-  assert.equal(result.message, "Gemini gateway cannot switch permissions");
-  assert.deepEqual(target.port.writes(), []);
-});
-
 void test("a Gemini switch confirms the replacement process has the requested mode", async () => {
   const emptyBox = readPromptFixture("agy-1.5.27-empty-plain.txt");
   const exitDraft = emptyBox.replace("\n>\n", "\n> /exit\n").replace("? for shortcuts", [
@@ -646,67 +628,17 @@ void test("a Gemini switch confirms the replacement process has the requested mo
   }
 });
 
-void test("Gemini requires an explicit direct route before contacting the connector", async () => {
-  const cases = [
-    { options: { geminiRouteFor: () => undefined }, message: "Gemini launch route not yet confirmed" },
-    { options: { omitGeminiRoute: true }, message: "Gemini launch route not yet confirmed" },
-    { options: { geminiRouteFor: () => ({ route: "unusable", reason: "route-target-missing" } as const) },
-      message: "Gemini launch route unusable" },
-  ];
-  const results = [];
-  for (const { options, message } of cases) {
-    const target = geminiWorld(options);
-    let contacted = false;
-    target.port.holdsConversation = () => { contacted = true; return Promise.resolve("not-held"); };
-    results.push({ reply: await target.switchMode(), contacted, writes: target.port.writes(), message });
-  }
-  for (const { reply, contacted, writes, message } of results) {
-    assert.deepEqual({ reply, contacted, writes }, {
-      reply: { type: "error", requestId: "restart-1", code: "spawn-failed", message }, contacted: false, writes: [],
-    });
-  }
-});
-
-// Test contract corrected because: the operator ruled that old versions never count, so no peer gets a shortened list.
-// Test contract corrected because: a none report stands for every member; the switch is decided by the conversation's own login.
-void test("Gemini restart keeps a member's none report under the fleet gateway", async () => {
-  const gateway = { mode: "gateway", relayUrl: "ws://127.0.0.1", gatewayNodeId: "gateway" } as const;
-  const configured = { ...gateway, balancers: ["claude", "gemini"] } as const;
-  await withBoundedUplinkFixture(async register => {
-    const credential = { nodeId: NODE_ID, secret: "restart-fixture-node-secret" };
-    const server = await startUplink(register, {
-      bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([credential]), modelGatewayFor: () => configured,
-      helloTimeoutMs: UPLINK_TEST_DEADLINE_MS,
-    });
-    const socket = await openUplinkSocket(register, server.address().port, machineSubprotocols(credential.secret));
-    const replies: SidecarToConnectorFrame[] = [];
-    socket.on("message", data => replies.push(parseSidecarFrame(decodeSocketText(data))));
-    socket.send(JSON.stringify({
-      type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
-      forkCommit: "8504e5cf", daemonProtocolVersion: 20, geminiKind: true,
-      launchRoutes: { claude: { route: "none" }, codex: { route: "none" }, gemini: { route: "none" } },
-    }));
-    await waitForUplinkCondition(() => replies.some(frame => frame.type === "connector.hello.ack"), "gateway acknowledgement");
-    const ack = replies.find((frame): frame is ConnectorHelloAckFrame => frame.type === "connector.hello.ack");
-    assert.deepEqual(ack?.modelGateway, configured);
-    socket.send(JSON.stringify({ type: "connector.feed.status", status: "feed-available" }));
-    await waitForUplinkCondition(() => server.hasControlLeg(NODE_ID), "the member takes control");
-    return server;
-  }, async server => {
-    assert.equal(server.launchRoutesFor(NODE_ID)?.gemini?.route, "none");
-    const target = geminiWorld({ geminiRouteFor: nodeId => server.launchRoutesFor(nodeId)?.gemini });
+void test("an own sign-in Gemini lane switches whatever the machine reports for a new start", async () => {
+  for (const report of [{ route: "configured", label: "Gemini gateway" }, { route: "unusable", reason: "route-missing" }, undefined]) {
+    const target = geminiWorld({ machineGeminiRoute: () => report });
     const pending = target.switchMode();
-    await until(() => hasWrite(target.port, "type"), "the member sends exit text");
-    target.port.screen = GEMINI_MENU;
-    target.feed.roster();
-    await until(() => hasWrite(target.port, "keys"), "the member submits exit");
-    departs(target);
-    await until(() => hasWrite(target.port, "start"), "the member relaunches");
-    target.port.readProcess = () => Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: "bypass", conversation: "own-login" });
-    target.port.screen = GEMINI_EMPTY;
-    target.feed.apply(target.snapshot, "occurrence-2");
-    assert.equal(resultOf(await pending).outcome, "restarted");
-  });
+    let settled = false;
+    void pending.finally(() => { settled = true; });
+    await until(() => settled || hasWrite(target.port, "type"), "a refusal or the exit text");
+    assert.deepEqual(target.port.writes(), [{ write: "type", text: "/exit" }], JSON.stringify(report) ?? "no report");
+    target.timers.fireAll();
+    await pending;
+  }
 });
 
 void test("Gemini switches permissions only for a conversation the member reports as own-login", async () => {
@@ -737,55 +669,18 @@ void test("Gemini switches permissions only for a conversation the member report
   await pending;
 });
 
-void test("Gemini rechecks the gateway route after process reads and before typing exit", async () => {
-  for (const flip of ["process", "wrap-up", "stop process"] as const) {
-    let route: ReturnType<NonNullable<RestartHandlerOptions["geminiRouteFor"]>> = { route: "none" };
-    const target = geminiWorld({ geminiRouteFor: () => route });
-    if (flip === "process") {
-      const readProcess = target.port.readProcess.bind(target.port);
-      target.port.readProcess = () => { route = GEMINI_GATEWAY; return readProcess(); };
-    } else if (flip === "wrap-up") {
-      const readScreen = target.port.readScreen.bind(target.port);
-      target.port.readScreen = () => { route = GEMINI_GATEWAY; return readScreen(); };
-    } else {
-      let reads = 0;
-      const readProcess = target.port.readProcess.bind(target.port);
-      target.port.readProcess = () => {
-        reads += 1;
-        if (reads === 2) route = GEMINI_GATEWAY;
-        return readProcess();
-      };
-    }
-    target.port.typeStep = { kind: "refused", code: "no-lease" };
-    assert.equal(errorOf(await target.switchMode()).message, "Gemini gateway cannot switch permissions", flip);
-    assert.deepEqual(target.port.writes(), [], flip);
-  }
-});
-
-void test("Gemini rechecks the route before Enter and preserves manual resume after stop", async () => {
-  const results = [];
-  for (const flip of ["before Enter", "after stop"] as const) {
-    let route: ReturnType<NonNullable<RestartHandlerOptions["geminiRouteFor"]>> = { route: "none" };
-    const target = geminiWorld({ geminiRouteFor: () => route });
-    const pending = target.switchMode();
-    await until(() => hasWrite(target.port, "type"), "exit text");
-    if (flip === "before Enter") route = undefined;
-    target.port.screen = GEMINI_MENU;
-    target.feed.roster();
-    await new Promise(resolve => setImmediate(resolve));
-    if (flip === "after stop") {
-      await until(() => hasWrite(target.port, "keys"), "Enter for the idle slash menu");
-      route = GEMINI_GATEWAY;
-      target.port.startStep = { kind: "refused", code: "gateway" };
-      departs(target);
-    }
-    target.timers.fireAll();
-    results.push({ flip, reply: await pending, writes: target.port.writes().map(call => call.write) });
-  }
-  assert.equal(errorOf(results[0]!.reply).code, "spawn-failed");
-  assert.deepEqual(results[0]!.writes, ["type"]);
-  assert.partialDeepStrictEqual(results[1]!.reply, { outcome: "start-failed", sessionId: SESSION_ID });
-  assert.deepEqual(results[1]!.writes, ["type", "keys"]);
+void test("Gemini preserves manual resume when the start is refused after the stop", async () => {
+  const target = geminiWorld();
+  const pending = target.switchMode();
+  await until(() => hasWrite(target.port, "type"), "exit text");
+  target.port.screen = GEMINI_MENU;
+  target.feed.roster();
+  await until(() => hasWrite(target.port, "keys"), "Enter for the idle slash menu");
+  target.port.startStep = { kind: "refused", code: "gateway" };
+  departs(target);
+  target.timers.fireAll();
+  assert.partialDeepStrictEqual(await pending, { outcome: "start-failed", sessionId: SESSION_ID });
+  assert.deepEqual(target.port.writes().map(call => call.write), ["type", "keys", "start"]);
 });
 
 void test("Gemini working screens override idle rosters and require two fresh resting rosters", async () => {
@@ -1253,8 +1148,7 @@ void test("a Claude footer under an empty box reads as bypass or default; anythi
 
 void test("terminal input that arrives while the empty box is being read waits until /exit and Enter are written", async () => {
   const agentOrder = new AgentOrder();
-  let routeReads = 0;
-  const target = world({ agentOrder, geminiRouteFor: () => { routeReads += 1; return GEMINI_GATEWAY; } });
+  const target = world({ agentOrder });
   let releaseRead: () => void = () => undefined;
   target.port.readGate = new Promise<void>((resolve) => {
     releaseRead = resolve;
@@ -1270,7 +1164,6 @@ void test("terminal input that arrives while the empty box is being read waits u
   releaseRead();
   await until(() => target.port.writes().length >= 3, "the exit and the held keystroke");
   await typed;
-  assert.equal(routeReads, 0);
   assert.deepEqual(target.port.calls, [
     { write: "read" },
     { write: "type", text: "/exit" },

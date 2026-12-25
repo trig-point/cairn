@@ -23,6 +23,7 @@ import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
+import { dueRequirements, readsDescriptions, ticketsWithRequirements, withRequirementReads, type DescriptionReader, type DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, storedPullReads, type TrackedWorkAccess } from "./tracked-work-read.ts";
@@ -96,6 +97,7 @@ const describeCost = ({ requests, points }: ReadCost): string => `${requests} re
 
 /** The in-flight key of a connection's outside ticket read; never equal to an item ID. */
 const outsideRead = (connectionId: string): string => `outside-tickets:${connectionId}`;
+const requirementsRead = (connectionId: string): string => `ticket-requirements:${connectionId}`;
 
 const ownerOf = (prRef: ExternalRef): string | undefined => PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
 
@@ -220,7 +222,7 @@ export class TrackedWorkRefresher {
     if (connectionId === undefined) return;
     void this.#enqueue(connectionId, async () => {
       for (const itemId of await this.#syncInitiatives((initiative) => initiative.initiativeId === initiativeId)) await this.refreshItem(itemId);
-      await this.#readOutsideTickets(connectionId);
+      await this.#readPlanFacts(connectionId);
     });
   }
 
@@ -228,7 +230,7 @@ export class TrackedWorkRefresher {
   refreshAdded(itemId: string): void {
     this.#spawn(this.refreshItem(itemId).then(() => {
       const connectionId = this.#shutdown.signal.aborted ? undefined : this.#store.item(itemId)?.projectRef.connectionId;
-      return connectionId === undefined ? undefined : this.#enqueue(connectionId, () => this.#readOutsideTickets(connectionId));
+      return connectionId === undefined ? undefined : this.#enqueue(connectionId, () => this.#readPlanFacts(connectionId));
     }));
   }
 
@@ -276,7 +278,7 @@ export class TrackedWorkRefresher {
     const tickets = this.#ticketReads?.forget(connectionId);
     const webhook = this.#webhooks?.forget(connectionId);
     const held = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).map((item) => item.itemId);
-    const reads = [...held, outsideRead(connectionId)].flatMap((key) => {
+    const reads = [...held, outsideRead(connectionId), requirementsRead(connectionId)].flatMap((key) => {
       this.#cancels.get(key)?.abort();
       const running = this.#inFlight.get(key);
       return running === undefined ? [] : [running.done];
@@ -452,7 +454,7 @@ export class TrackedWorkRefresher {
       }
       // Still marked as passing, so no poll, follow-up or sweep staging overlaps the mirror's writes.
       for (const connectionId of connectionIds) await this.#drain(connectionId);
-      for (const connectionId of connectionIds) await this.#readOutsideTickets(connectionId);
+      for (const connectionId of connectionIds) await this.#readPlanFacts(connectionId);
       this.#logHourlyUse(connectionIds);
     } finally {
       for (const connectionId of connectionIds) this.#passing.delete(connectionId);
@@ -1056,6 +1058,42 @@ export class TrackedWorkRefresher {
     return completed;
   }
 
+  /** What is asked about tickets once a membership read is in. */
+  async #readPlanFacts(connectionId: string): Promise<void> {
+    await this.#readOutsideTickets(connectionId);
+    await this.#readTicketRequirements(connectionId);
+  }
+
+  /** Reads the descriptions that are due. Like the outside read, a failure is only logged. */
+  #readTicketRequirements(connectionId: string): Promise<void> {
+    const driver = this.#driverOf(connectionId);
+    if (driver === undefined || !readsDescriptions(driver) || this.#held.has(connectionId) || this.#shutdown.signal.aborted) return Promise.resolve();
+    return this.#track(requirementsRead(connectionId), true, (signal) => this.#askTicketRequirements(connectionId, driver, signal));
+  }
+
+  async #askTicketRequirements(connectionId: string, driver: TrackerDriver & DescriptionReader, signal: AbortSignal): Promise<void> {
+    const reviews = this.#store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
+    const answered = "latest" in reviews && reviews.confirmed?.outcome === "read" ? reviews.confirmed.snapshot.tickets ?? [] : [];
+    const checks = new Map(answered.map(({ ticket, check }) => [ticket, check]));
+    const members = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).flatMap((item) => {
+      const membership = this.#store.readObservation(item.projectRef, { role: "membership" });
+      return "latest" in membership && membership.confirmed?.outcome === "read" ? membership.confirmed.snapshot.members : [];
+    });
+    const tickets = ticketsWithRequirements(members, checks);
+    const stored = this.#store.ticketRequirements(connectionId);
+    const startedAt = this.#now().toISOString();
+    const due = dueRequirements(tickets, stored, (readAt) => this.#aged(readAt, OUTSIDE_TICKET_MS, Math.min(driver.refreshIntervalMs, OUTSIDE_TICKET_MS)));
+    const { reads, cost }: DescriptionReads = due.length === 0 ? { reads: new Map(), cost: NO_COST } : await driver.readDescriptions([...new Set(due.map(({ issueId }) => issueId))], signal);
+    if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
+    const next = withRequirementReads(stored, tickets, reads, startedAt);
+    if ((reads.size > 0 || next.size !== stored.size) && this.#store.saveTicketRequirements(connectionId, next).kind === "busy") {
+      this.#diagnostics(`Tracked work: the ticket requirements of ${connectionId} were not stored: the store was busy.`);
+    }
+    if (due.length === 0) return;
+    const failed = [...reads.values()].filter((read) => read.kind === "failed").length;
+    this.#diagnostics(`Tracked work: asked ${connectionId} for ${reads.size} ticket descriptions: ${reads.size - failed} answered, ${failed} failed, ${describeCost(cost)}.`);
+  }
+
   /**
    * Asks Linear for the plan tickets that no project on the board holds. Tracked under its own key, so a hold or a stop
    * ends it, and a failure is only logged: no project's read depends on it.
@@ -1091,8 +1129,9 @@ export class TrackedWorkRefresher {
 
   /** A removed connection's answers go with it, also when it was removed while the host was down. */
   #dropOutsideTickets(): void {
-    const dropped = this.#store.keepOutsideTickets(new Set(this.#registry.connections().map(([connectionId]) => connectionId)));
-    if (dropped.kind === "busy") this.#diagnostics("Tracked work: a removed connection's plan tickets were not dropped: the store was busy.");
+    const kept = new Set(this.#registry.connections().map(([connectionId]) => connectionId));
+    if (this.#store.keepOutsideTickets(kept).kind === "busy") this.#diagnostics("Tracked work: a removed connection's plan tickets were not dropped: the store was busy.");
+    if (this.#store.keepTicketRequirements(kept).kind === "busy") this.#diagnostics("Tracked work: a removed connection's ticket requirements were not dropped: the store was busy.");
   }
 
   /** The one rule for whose pull requests are read: the project's started tickets, then its ready ones. */
@@ -1215,6 +1254,8 @@ export class TrackedWorkRefresher {
     if (result.outcome === "failed") this.#diagnostics(`Tracked work: review rounds and approach checks: ${result.failure}.`);
     const begun = this.#begin(REVIEWS_SUBJECT, { role: "reviews" }, startedAt);
     if (begun.kind === "begun") this.#commit(begun.ticket, result);
+    // Queued behind the connection's pass, so one connection never has two of these reads at once.
+    for (const [connectionId] of this.#registry.connections()) void this.#enqueue(connectionId, () => this.#readTicketRequirements(connectionId));
   }
 
   #latestTick(): number {
