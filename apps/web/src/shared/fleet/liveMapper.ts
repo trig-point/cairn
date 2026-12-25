@@ -99,6 +99,10 @@ function inputUnknownReasonField(
   return unknownReason === undefined ? {} : { inputUnknownReason: unknownReason };
 }
 
+function reviewPullRequestField(reviewPullRequest: number | undefined): Pick<AgentRow, "reviewPullRequest"> {
+  return reviewPullRequest === undefined ? {} : { reviewPullRequest };
+}
+
 function hasWorkedField(hasWorked: boolean | undefined): Pick<AgentRow, "hasWorked"> {
   return hasWorked === true ? { hasWorked } : {};
 }
@@ -178,6 +182,7 @@ export function mapAgentStateMessage(
     ...(message.nativeColumns === undefined ? {} : { nativeColumns: message.nativeColumns }),
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
+    ...reviewPullRequestField(message.reviewPullRequest),
     questionId: message.questionId,
     ...questionFields(message),
     ...FLEET_WIRE_MAPPING.agentState[message.state],

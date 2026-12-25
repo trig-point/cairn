@@ -22,6 +22,8 @@ export type StatusWordRow = Pick<
   | "inputUnknownReason"
   | "inputUnknownDismissed"
   | "agentKind"
+  | "activeRun"
+  | "reviewPullRequest"
 >;
 
 const unknownWord: StatusWord = { word: "unknown", tone: "needs-human", title: "state unknown" };
@@ -56,7 +58,14 @@ export function statusWord(row: StatusWordRow): StatusWord {
   }
 }
 
-function waitingWord(row: StatusWordRow): StatusWord {
+/** Whether the row is a resting lane whose ticket has an open pull request. */
+export function isInReview(row: StatusWordRow): boolean {
+  return row.assignment === "waiting" && row.reviewPullRequest !== undefined && row.activeRun === undefined
+    && notAtRestWord(row) === undefined;
+}
+
+/** The word a waiting row takes when it cannot be called at rest. */
+function notAtRestWord(row: StatusWordRow): StatusWord | undefined {
   if (row.feed !== "live" || row.liveness === "unknown") {
     return unknownWord;
   }
@@ -65,6 +74,16 @@ function waitingWord(row: StatusWordRow): StatusWord {
   }
   if (row.liveness === "pending" || (row.liveness === "starting" && row.inputReady !== true)) {
     return { word: "starting", tone: "ink-2", title: "starting" };
+  }
+  return undefined;
+}
+
+function waitingWord(row: StatusWordRow): StatusWord {
+  const busy = notAtRestWord(row);
+  if (busy !== undefined) return busy;
+  if (isInReview(row)) {
+    const word = `In review #${row.reviewPullRequest}`;
+    return { word, tone: "ink-2", title: word };
   }
   return { word: "idle", tone: "ink-2", title: "idle" };
 }

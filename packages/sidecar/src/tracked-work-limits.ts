@@ -9,6 +9,8 @@ export const READY_LINKS_INTERVAL_MS = 6 * OPEN_LINKS_INTERVAL_MS;
 export const REVIEWS_INTERVAL_MS = 300_000;
 export const PR_STATUS_INTERVAL_MS = 120_000;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
+/** How often the fleet rows' "in review" answer is re-read from the store. */
+export const REVIEW_STAMP_INTERVAL_MS = 30_000;
 export const PR_STATUS_MAX_BACKOFF_MS = 1_200_000;
 export const PR_STATUS_MAX_FAILURES = 4;
 export const STATUS_POINTS_SHARE = 0.2;

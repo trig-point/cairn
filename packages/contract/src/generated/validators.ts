@@ -2201,6 +2201,7 @@ export const agentStateSchema = zod.object({
   "questionAcceptsText": zod.boolean().optional(),
   "questionNeedsOpen": zod.boolean().optional(),
   "occurrenceId": zod.string().min(1),
+  "reviewPullRequest": zod.number().int().min(1).optional(),
   "changedAt": zod.string().min(1).optional(),
   "sidecarNow": zod.string().min(1).optional(),
   "nativeRows": zod.number().int().min(1).optional(),

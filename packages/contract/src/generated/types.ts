@@ -2112,6 +2112,7 @@ export type AgentStateMessage = {
   questionAcceptsText?: boolean | undefined;
   questionNeedsOpen?: boolean | undefined;
   occurrenceId: string;
+  reviewPullRequest?: number | undefined;
   changedAt?: string | undefined;
   sidecarNow?: string | undefined;
   nativeRows?: number | undefined;
