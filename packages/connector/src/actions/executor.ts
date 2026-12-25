@@ -3911,7 +3911,6 @@ export class ActionExecutor {
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
     const held = this.takeClaudeResume(entry, request);
-    this.refusePinnedPaid(account, held !== undefined, request.requestId);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
@@ -3930,7 +3929,7 @@ export class ActionExecutor {
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
     const route = gemini ?? await resolveRoute();
-    this.requirePaidRoute(account, route, request.requestId, resume !== undefined);
+    this.requirePaidRoute(account, route, request.requestId, resume !== undefined, held !== undefined);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
@@ -3982,7 +3981,6 @@ export class ActionExecutor {
     return gemini;
   }
 
-  /** The account an agent.start bills. A resume follows the list, and only the person may spend a paid key. */
   private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount {
     if (resumeSessionId === undefined) {
       if (relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
@@ -4001,33 +3999,24 @@ export class ActionExecutor {
     return kind === "claude" ? listed : null;
   }
 
-  private refusePinnedPaid(account: LaunchAccount, pinned: boolean, requestId: string): void {
-    if (account !== null && pinned) throw this.paidRefusal(requestId);
-  }
-
-  private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string, resumed: boolean): void {
+  private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string, resumed: boolean, pinned: boolean): void {
     if (account === null) return;
-    if (route.accepted && route.gateway === true) {
-      if (resumed) this.markResume(route);
+    if (route.accepted && route.gateway === true && !pinned) {
+      try {
+        if (resumed && "resumesRecorded" in route) route.resumesRecorded?.();
+      } catch (error: unknown) {
+        route.release?.();
+        this.onDiagnostic("paid marker could not be written", error);
+        throw startRefusal("Cairn could not open the paid key's port.");
+      }
       return;
     }
     if (route.accepted) route.release?.();
     throw this.paidRefusal(requestId, route.accepted ? undefined : route);
   }
 
-  private markResume(route: Extract<LaunchRouteOutcome, { accepted: true }>): void {
-    try {
-      if ("resumesRecorded" in route) route.resumesRecorded?.();
-    } catch (error: unknown) {
-      route.release?.();
-      this.onDiagnostic("paid marker could not be written", error);
-      throw startRefusal("Cairn could not open the paid key's port.");
-    }
-  }
-
   private paidRefusal(requestId: string, route?: Extract<LaunchRouteOutcome, { accepted: false }>): ActionRefusalError {
     const local = this.localResumes.get(requestId);
-    // An unreachable gateway passes by itself; a missing route or a pinned profile does not.
     if (local !== undefined && route?.gatewayFailure !== "unavailable") local.paidRefused = true;
     if (route !== undefined) return launchRouteRefusal(route, false);
     return new ActionRefusalError("launch-precondition-failed", PAID_ROUTE_REFUSAL, PAID_ROUTE_REFUSAL);
@@ -4649,7 +4638,6 @@ export class ActionExecutor {
       }
       if (pinned !== undefined && resume !== undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
       finishGit = await this.githubWorktreeStep(async () => await github.worktree?.install());
-      // Before Claude runs: a paid conversation the list misses would later resume on the subscriptions.
       start = await this.writeAgentStart(entry, request, launch, [
         ...ownPane.process, ...identity.prefixArgs,
         ...run.flags, ...museTrustFlags(request.payload.kind, trustSeeded),

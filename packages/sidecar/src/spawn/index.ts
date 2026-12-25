@@ -102,7 +102,6 @@ export type StartedAgent = Readonly<{
 }>;
 
 export type StartAgentOptions = Readonly<{
-  /** A lane asked for this resume, so the machine refuses it for a conversation on a paid key. */
   relayed?: true;
   name: string;
   kind: string;
@@ -156,7 +155,6 @@ export type SpawnRequester = Readonly<{
   profile?: Readonly<{ harness: string; identity: AgentProfileIdentity }> | null;
   /** "unmanaged" covers a fresh direct Codex start or a fresh profile-less Claude or Codex relay start. */
   profileException?: "setup" | "resume" | "relay-resume" | "muse" | "gemini" | "unmanaged";
-  /** The request came from a lane's connection, so the machine will not spend a paid key on it. */
   fromLane?: true;
   claudeResume?: ClaudeResumeSelection;
   codexResumeSessionId?: string;

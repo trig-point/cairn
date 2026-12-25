@@ -1418,7 +1418,7 @@ void test("the host's own start carries its claim, repository and published prof
   const [own, relayed] = requesters;
   assert.partialDeepStrictEqual(own, host);
   assert.deepEqual([relayed?.expectedRepository, relayed?.onboarding], [undefined, undefined]);
-  assert.deepEqual([own?.fromLane, relayed?.fromLane], [undefined, true], "a lane's managed start is marked, the host's own never");
+  assert.deepEqual([own?.fromLane, relayed?.fromLane], [undefined, true]);
   assert.deepEqual([await own?.readApprovedProfile?.(), await relayed?.readApprovedProfile?.()], [approvedProfile, "unavailable"]);
   assert.doesNotThrow(() => parseConnectorFrame(JSON.stringify(managed)));
   for (const field of ["expectedRepository", "onboarding"] as const) {

@@ -28,7 +28,6 @@ export type LaneIngressOptions = Readonly<{
   /** The connector's key for the current model request. */
   readKey: () => string | undefined;
   row?: string;
-  /** Nothing is billed to the row unless this file is there: the pane's session is on record for the key. */
   marker?: string;
   /** A recovered lane's existing port; omitted picks a free one. */
   port?: number;

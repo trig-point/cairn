@@ -687,9 +687,7 @@ export type AgentStartActionPayload = Readonly<{
    * hello carries `resume: true`; an older one would drop the field and start a new conversation.
    */
   resumeSessionId?: string;
-  /** The paid key this start bills, by name. A resume may name only the key its conversation already runs on. */
   paidKey?: string;
-  /** A lane asked for this resume, not a person at Cairn Web. */
   relayed?: true;
   /** The managed lane's ticket, recorded on the start's attempt after the launch is written. */
   ticket?: string;

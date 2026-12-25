@@ -29,13 +29,11 @@ function startRequest(payload: Record<string, unknown>): string {
   });
 }
 
-function startedWith(text: string) {
-  const parsed = parseSidecarFrame(text);
-  return parsed.type === "connector.action.request" && parsed.action === "agent.start" ? parsed.payload : assert.fail("not a start");
-}
-
 function resumedSession(text: string): unknown {
-  return startedWith(text).resumeSessionId;
+  const parsed = parseSidecarFrame(text);
+  return parsed.type === "connector.action.request" && parsed.action === "agent.start"
+    ? parsed.payload.resumeSessionId
+    : "not an agent.start";
 }
 
 void test("agent.start carries a resume session id as a lowercase UUID, and absent stays absent", () => {
@@ -68,11 +66,8 @@ void test("a kept identity names the Cairn agent ID it kept, and only a kept ide
 });
 
 void test("agent.start carries a paid key's name and the relayed mark, and refuses a name no key can have", () => {
-  const payload = (extra: Record<string, unknown>) => {
-    const { paidKey, relayed } = startedWith(startRequest(extra));
-    return [paidKey, relayed];
-  };
-  assert.deepEqual(payload({ paidKey: "work", relayed: true }), ["work", true]);
-  assert.deepEqual(payload({}), [undefined, undefined]);
-  assert.throws(() => parseSidecarFrame(startRequest({ paidKey: "Not A Name" })));
+  const payload = (extra: Record<string, unknown>) => parseSidecarFrame(startRequest(extra));
+  assert.partialDeepStrictEqual(payload({ paidKey: "work", relayed: true }), { payload: { paidKey: "work", relayed: true } });
+  assert.doesNotMatch(JSON.stringify(payload({})), /paidKey|relayed/u);
+  assert.throws(() => payload({ paidKey: "Not A Name" }));
 });

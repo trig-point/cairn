@@ -162,9 +162,9 @@ void test("the host marks every start from a lane's connection, and none from th
     marks.push(requester.fromLane);
     return Promise.resolve<ServerMessage>({ type: "error", requestId: message.requestId, code: "internal", message: "seen" });
   } } as unknown as SpawnHandler;
-  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
-  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }),
-    assert.ifError, { spawnHandler });
+  const ttlMs = TEST_HANG_CEILING_MILLISECONDS;
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: ttlMs });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs }), assert.ifError, { spawnHandler });
   context.after(() => { controller.close(); consumer.close(); });
   const route = controller.createDispositionTable()["agent.spawn"];
   assert.equal(route.kind, "handler");

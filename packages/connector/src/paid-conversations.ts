@@ -4,13 +4,9 @@ import { isResumeSessionId, paidKeyName, RESUME_SESSION_ID_PATTERN } from "@cair
 
 export type LaunchAccount = string | null;
 
-/** One file per paid session, named by its ID and holding the key's name. No folder means none is paid. */
 export function paidConversationsPath(stateRoot: string): string {
   return join(stateRoot, "paid-sessions");
 }
-
-/** A record is there and cannot be trusted, so what it names must not be guessed. */
-class PaidRecordUnreadable extends Error {}
 
 export function paidAccount(folder: string | undefined, sessionId: string): LaunchAccount {
   if (folder === undefined || !isResumeSessionId(sessionId)) return null;
@@ -20,9 +16,9 @@ export function paidAccount(folder: string | undefined, sessionId: string): Laun
     name = readFileSync(path, "utf8");
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw new PaidRecordUnreadable(`${path} could not be read`, { cause: error });
+    throw new Error(`${path} could not be read`, { cause: error });
   }
-  if (!paidKeyName.safeParse(name).success) throw new PaidRecordUnreadable(`${path} holds no paid key name`);
+  if (!paidKeyName.safeParse(name).success) throw new Error(`${path} holds no paid key name`);
   return name;
 }
 

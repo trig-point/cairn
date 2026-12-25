@@ -245,20 +245,14 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const file = this.settingsName(paneId);
     const paid = account === null ? undefined : { key: account, marker: join(`${this.gatewayOptions.routeDirectory}.ran`, file) };
     const folder = this.gatewayOptions.paidConversationsPath;
-    let paidFields: Readonly<Record<string, unknown>> = {};
-    try {
-      if (paid !== undefined) {
-        if (folder === undefined) return refuse("route-target-invalid");
-        paidFields = paidSettings(folder, paid);
-      }
-    } catch (error: unknown) {
-      this.gatewayOptions.onDiagnostic?.(`model gateway: the paid hook could not be written (${errorCode(error)})`);
-      return refuse("route-target-unreadable");
-    }
+    if (paid !== undefined && folder === undefined) return refuse("route-target-invalid");
     let ingress: LaneIngress;
+    let paidFields = {};
     try {
+      if (paid !== undefined) paidFields = paidSettings(folder!, paid);
       ingress = await this.openIngress(port, undefined, undefined, paid);
-    } catch {
+    } catch (error: unknown) {
+      this.gatewayOptions.onDiagnostic?.(`model gateway: a Claude lane's port could not be opened (${errorCode(error)})`);
       return refuse("route-target-unreadable");
     }
     const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };

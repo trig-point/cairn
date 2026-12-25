@@ -1711,11 +1711,11 @@ function paidRoute(context: TestContext, paths: Scratch, upstreamPort: number, c
   const options = { ports: { claude: upstreamPort }, clientKeyPath: paths.keyPath, claudeCaCertPath: paths.caPath,
     claudeHome: paths.root, routeDirectory: paths.routeDirectory, paidConversationsPath: paidConversationsPath(paths.root),
     windowsPrivacy: privatePaths(), ...(clock === undefined ? {} : { clock }) };
-  return { options, open: () => {
+  return () => {
     const route = new GatewayLaunchRoute(options);
     context.after(() => route.stop());
     return route;
-  } };
+  };
 }
 
 async function runHook(program: string, args: readonly string[], input: Readonly<Record<string, string>>) {
@@ -1729,7 +1729,7 @@ async function runHook(program: string, args: readonly string[], input: Readonly
 
 void test("a paid lane's settings hook every way a prompt is sent and keep that hook on, and a subscription lane's have none", async (context) => {
   const paths = scratch(context);
-  const route = paidRoute(context, paths, 18456).open();
+  const route = paidRoute(context, paths, 18456)();
   const paid = await route.launchArgs("work", "claude", "w1:p1");
   const plain = await route.launchArgs(null, "claude", "w1:p2");
   assert.ok(paid.accepted && plain.accepted);
@@ -1742,7 +1742,6 @@ void test("a paid lane's settings hook every way a prompt is sent and keep that 
   assert.deepEqual(Object.keys(hooks ?? {}).sort(), ["PreCompact", "SessionStart", "UserPromptSubmit"]);
   for (const [group] of Object.values(hooks ?? {})) {
     const hook = group?.hooks[0];
-    // The argument order is a contract with lanes that are already running.
     assert.match(hook?.command ?? "", /paid-sessions-hook\.mjs.{1,3}\S*paid-sessions.{1,3}'?work'?.+\.ran.+\|\| \{ \[ \$\? = 2 \] \|\| echo "Cairn: resume this agent" >&2; exit 2; \}$/u);
     assert.deepEqual([hook?.timeout, hook?.onFailure], [11, "block"]);
   }
@@ -1751,7 +1750,7 @@ void test("a paid lane's settings hook every way a prompt is sent and keep that 
   assert.deepEqual([settings(plain.flags).hooks, settings(plain.flags).disableAllHooks], [undefined, undefined]);
   rmSync(program);
   mkdirSync(program);
-  assert.equal((await route.launchArgs("work", "claude", "w1:p3")).accepted, false, "a hook that cannot be written refuses the launch");
+  assert.equal((await route.launchArgs("work", "claude", "w1:p3")).accepted, false);
 });
 
 void test("the paid hook marks the pane only for a session on record, and stops the prompt of any other", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
@@ -1764,7 +1763,6 @@ void test("the paid hook marks the pane only for a session on record, and stops 
     runHook(program, [store, name, marker], { session_id: sessionId, hook_event_name: event, source });
   const unrecorded = "Cairn: this conversation is not recorded on this paid key. Type /clear or start a new agent on it.\n";
   const otherKey = "Cairn: this conversation runs on another paid key. Start a new agent on it.\n";
-  // Each row runs on what the rows above left: [session, event, source, key, record after, marker after, line].
   for (const [sessionId, event, source, name, recorded, marked, said] of [
     [id("1"), "SessionStart", "startup", "work", "work", true, ""],
     [id("2"), "SessionStart", "fork", "work", "work", true, ""],
@@ -1789,20 +1787,24 @@ void test("the paid hook marks the pane only for a session on record, and stops 
     const { code, said } = await run(sessionId, "SessionStart", "startup", "work", store);
     assert.equal(code, 2, sessionId);
     assert.match(said, /^Cairn did not send this: the paid record cannot be used \(.+\)\.$/mu);
-    assert.equal(existsSync(marker), false, "a session that could not be recorded leaves the port closed");
+    assert.equal(existsSync(marker), false);
   }
 });
 
-void test("a new paid lane's port holds its connections until the hook has written, then refuses them after ten seconds, also after a restart", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+void test("a paid lane's port names its key only while its marker is there, also after a restart", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const paths = scratch(context);
   const upstream = await recordingUpstream(context);
   const clock = new StepClock();
-  const { open } = paidRoute(context, paths, upstream.port, clock);
+  const open = paidRoute(context, paths, upstream.port, clock);
   const first = open();
   const paid = await first.launchArgs("work", "claude", "w1:p1");
-  assert.ok(paid.accepted);
+  const plain = await first.launchArgs(null, "claude", "w1:p2");
+  assert.ok(paid.accepted && plain.accepted);
   paid.settle?.();
   const port = portOf(paid.flags);
+  await exchange(portOf(plain.flags), TUNNEL);
+  assert.equal(headerOf(upstream.heads.pop() ?? "", "Proxy-Authorization"), `Bearer ${KEY}`);
+  const basic = `Basic ${Buffer.from(`paid-work:${KEY}`).toString("base64")}`;
   const held = async () => {
     const reply = exchange(port, TUNNEL);
     await until(() => clock.pending() > 0, context.signal);
@@ -1811,7 +1813,7 @@ void test("a new paid lane's port holds its connections until the hook has writt
   const unheard = await held();
   clock.advance(10_000);
   assert.match(await unheard.reply, /^HTTP\/1\.1 403 /u);
-  assert.deepEqual(upstream.heads, [], "nothing reached the gateway");
+  assert.deepEqual(upstream.heads, []);
 
   const waiting = await held();
   const marker = join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? ""));
@@ -1819,14 +1821,14 @@ void test("a new paid lane's port holds its connections until the hook has writt
   writeFileSync(marker, "");
   clock.advance(100);
   await waiting.reply;
-  assert.equal(headerOf(upstream.heads.at(-1) ?? "", "Proxy-Authorization"), `Basic ${Buffer.from(`paid-work:${KEY}`).toString("base64")}`);
+  assert.equal(headerOf(upstream.heads.at(-1) ?? "", "Proxy-Authorization"), basic);
 
   first.stop();
   const second = open();
   second.recover();
   await second.prepare();
   await exchange(port, TUNNEL);
-  assert.equal(upstream.heads.length, 2, "the marker is on disk, so the reopened port does not wait");
+  assert.equal(headerOf(upstream.heads[1] ?? "", "Proxy-Authorization"), basic);
   rmSync(marker);
   const again = await held();
   clock.advance(10_000);
@@ -1841,64 +1843,30 @@ void test("a new paid lane's port holds its connections until the hook has writt
   rmSync(marker);
   tunnel.write("sent on a tunnel already open");
   await closed;
-});
 
-void test("a resume of a conversation on record opens its port without waiting for the hook", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
-  const paths = scratch(context);
-  const upstream = await recordingUpstream(context);
-  const route = paidRoute(context, paths, upstream.port, new StepClock()).open();
-  const paid = await route.launchArgs("work", "claude", "w1:p1");
-  assert.ok(paid.accepted);
-  paid.resumesRecorded?.();
-  await exchange(portOf(paid.flags), TUNNEL);
-  assert.equal(upstream.heads.length, 1);
-  paid.release?.();
-  assert.equal(existsSync(join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? ""))), false, "the marker goes with its file");
-});
-
-void test("a paid lane's port names its key, and keeps naming it after a restart", async (context) => {
-  const paths = scratch(context);
-  const upstream = await recordingUpstream(context);
-  const { open } = paidRoute(context, paths, upstream.port);
-  const first = open();
-  const paid = await first.launchArgs("work", "claude", "w1:p1");
-  const plain = await first.launchArgs(null, "claude", "w1:p2");
-  assert.ok(paid.accepted && plain.accepted);
-  paid.settle?.();
-  plain.settle?.();
-  paid.resumesRecorded?.();
-  const basic = `Basic ${Buffer.from(`paid-work:${KEY}`).toString("base64")}`;
-  const sent = async (flags: readonly string[]) => {
-    await exchange(portOf(flags), TUNNEL);
-    return headerOf(upstream.heads.at(-1) ?? "", "Proxy-Authorization");
-  };
-  assert.equal(await sent(paid.flags), basic);
-  assert.equal(await sent(plain.flags), `Bearer ${KEY}`);
-
-  first.stop();
-  const second = open();
-  second.recover();
-  await second.prepare();
-  assert.equal(await sent(paid.flags), basic, "the reopened port still names the key");
+  const resumed = await second.launchArgs("work", "claude", "w1:p2");
+  assert.ok(resumed.accepted);
+  resumed.resumesRecorded?.();
+  await exchange(portOf(resumed.flags), TUNNEL);
+  assert.equal(upstream.heads.length, 4);
+  resumed.release?.();
+  assert.equal(existsSync(join(`${paths.routeDirectory}.ran`, basename(resumed.flags[1] ?? ""))), false);
 });
 
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
   const paths = scratch(context);
-  const options = { ports: { claude: 18456 }, clientKeyPath: paths.keyPath, claudeCaCertPath: paths.caPath,
-    claudeHome: paths.root, routeDirectory: paths.routeDirectory, windowsPrivacy: privatePaths(),
-    paidConversationsPath: paidConversationsPath(paths.root) };
-  const first = new GatewayLaunchRoute(options);
+  const open = paidRoute(context, paths, 18456);
+  const first = open();
   const paid = await first.launchArgs("work", "claude", "w1:p1");
   assert.ok(paid.accepted);
   const file = paid.flags[1] ?? "";
-  const port = Number(new URL(settingsEnv(paid.flags)["HTTPS_PROXY"] ?? "").port);
+  const port = portOf(paid.flags);
   first.stop();
   writeFileSync(file, readFileSync(file, "utf8").replace('"work"', '"Not A Name"'));
-  const second = new GatewayLaunchRoute(options);
-  context.after(() => second.stop());
+  const second = open();
   second.recover();
   await second.prepare();
-  await assert.rejects(exchange(port, "CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n"), /ECONNREFUSED/u);
+  await assert.rejects(exchange(port, TUNNEL), /ECONNREFUSED/u);
 });
 
 void test("a paid launch with no gateway route or with a pinned profile is refused, not sent another way", async (context) => {
