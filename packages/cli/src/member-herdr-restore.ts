@@ -16,7 +16,6 @@ import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
 import { checkMemberPathAncestors, type MemberPaths } from "./member-install-materials.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
 import type { HerdrResumeIssue, MemberHerdrRead } from "./install-shared-types.ts";
-import { restartSwitchWritten } from "./herdr-restart-switch.ts";
 import { shellCommandLine } from "./setup-tool-platform.ts";
 
 type RestoreContext = Pick<ResolvedMemberContext, "clock" | "environment" | "herdrRead" | "phases" | "platform" | "print" | "progress" | "signal" | "writeOperations">;
@@ -293,6 +292,8 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     return await listAgents().then(() => undefined, () => "Herdr agent list unreadable.");
   };
   const unfit = (error: unknown) => `Cannot tell which agents Cairn restarts: ${error instanceof Error ? error.message : String(error)}. Herdr restart refused.`;
+  // Read here: importing the switch module would close an import cycle.
+  const switchOnDisk = async () => (await readOptionalBytes(plan.paths.configPath).catch((error: unknown) => String(error)))?.includes('"restartResume"') === true;
   /** The one place that says what becomes of an agent that is not back. */
   const notBack = async (agent: Expected, fate: NotBack): Promise<HerdrResumeIssue> => {
     // The connector withholds its command for a cause, so none of our own goes beside an entry.
@@ -301,7 +302,7 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       return issue(agent, fate.reason);
     }
     // Without the switch on disk, no connector restarts anything.
-    if (fate.kind === "nothing-restarts" || await restartSwitchWritten(plan.paths.configPath) !== true) {
+    if (fate.kind === "nothing-restarts" || !await switchOnDisk()) {
       await printResume(agent);
       return issue(agent, fate.reason);
     }

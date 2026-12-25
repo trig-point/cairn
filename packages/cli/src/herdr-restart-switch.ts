@@ -29,7 +29,7 @@ export async function setRestartResume(config: CairnConfigInput, paths: HerdrSet
 }
 
 /** Whether the config on disk carries the switch, or why it cannot be read. */
-export async function restartSwitchWritten(configPath: string): Promise<boolean | Error> {
+async function restartSwitchWritten(configPath: string): Promise<boolean | Error> {
   try {
     const saved = JSON.parse((await readFile(configPath, "utf8")).replace(/^\uFEFF/u, "")) as { connector?: { restartResume?: unknown } } | null;
     return saved?.connector?.restartResume !== undefined;
