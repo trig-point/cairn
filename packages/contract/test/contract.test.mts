@@ -1037,7 +1037,7 @@ void test("the board setting's actions come last in the director's union, and it
   assert.deepEqual(trackedWorkDirectorRequestSchema.shape.operation.options.map(({ shape }) => shape.action.value), ["add", "set-orchestrator", "directed-crews", "board-setting", "set-board-setting"]);
   const request = { type: "tracked-work.board-setting.request", requestId: "r" };
   for (const accepted of [request, { ...request, change: { limit: 99 } }, { ...request, change: { projects: ["item-1", "item-1"] } }]) assert.deepEqual(parseClientMessage(accepted), accepted);
-  for (const refused of [{ ...request, by: "operator" }, { ...request, change: { limit: 1.5 } }, { ...request, change: { projects: "item-1" } }]) assert.throws(() => parseClientMessage(refused), JSON.stringify(refused));
+  for (const refused of [{ ...request, by: "operator" }, { ...request, change: { limit: 1, projcts: [] } }, { ...request, change: { limit: 1.5 } }, { ...request, change: { projects: "item-1" } }]) assert.throws(() => parseClientMessage(refused), JSON.stringify(refused));
 });
 
 void test("a Claude sign-in link goes only to Anthropic with its own fields, and a refused code is in no error", () => {

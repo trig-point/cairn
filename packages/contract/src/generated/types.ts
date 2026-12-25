@@ -1,4 +1,5 @@
 import type { DirectorReport, DirectorStatus } from "../director-inbox.ts";
+import type { BoardSettingChangeRequest } from "../tracked-work.ts";
 export type FleetHealthGetMessage = {
   type: "fleet.health.get";
   requestId: string;
@@ -1060,11 +1061,7 @@ export type TrackedWorkDirectorResultMessage = {
 export type TrackedWorkBoardSettingRequestMessage = {
   type: "tracked-work.board-setting.request";
   requestId: string;
-  change?: {
-    projects?: Array<string> | undefined;
-    limit?: number | undefined;
-    operatorFromRound?: number | undefined;
-  } | undefined;
+  change?: BoardSettingChangeRequest | undefined;
 };
 
 export type TrackedWorkBoardSettingResultMessage = {

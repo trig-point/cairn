@@ -1699,7 +1699,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "tracked-work.board-setting.request" },
       requestId: usageRequestIdField,
       /** Absent for a read. */
-      change: { kind: "object", optional: true, fields: boardSettingChangeFields },
+      change: { kind: "schema", module: "../tracked-work.ts", schema: "boardSettingChangeRequestSchema", type: "BoardSettingChangeRequest", optional: true },
     },
   },
   "tracked-work.board-setting.result": {

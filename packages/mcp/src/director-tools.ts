@@ -88,12 +88,12 @@ function connectFailure(error: unknown): LocalCode {
 	return denied || (error instanceof Error && error.message.startsWith("plane refused the hello")) ? "refused" : "host-unreachable";
 }
 
-function answer(reply: ServerMessage) {
+function answer(reply: ServerMessage, lost: LocalCode) {
 	if (reply.type === "error") {
 		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
-		return failure(reply.code === "internal" ? "unconfirmed" : "refused");
+		return failure(reply.code === "internal" ? lost : "refused");
 	}
-	if (reply.type !== "tracked-work.director.result") return failure("unconfirmed");
+	if (reply.type !== "tracked-work.director.result") return failure(lost);
 	const {result} = reply;
 	switch (result.kind) {
 		case "added": return line(`Added as item ${result.itemId}; Linear is not read yet.`);
@@ -147,8 +147,10 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 	} finally { link.connection.close("terminate"); }
 }
 
-export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) =>
-	askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), answer, "unconfirmed", change, options);
+export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) => {
+	const lost = operation.action === "board-setting" || operation.action === "directed-crews" ? "no-answer" : "unconfirmed";
+	return askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), reply => answer(reply, lost), lost, change, options);
+};
 
 const OPERATORS = "Answering an ask and stopping an agent stay with the operator.";
 

@@ -72,7 +72,8 @@ async function hostWithItem(context: TestContext) {
   await writeFile(configPath, JSON.stringify({ ...input, sidecar: { ...input.sidecar, port: sidecar.address.port } }), { mode: 0o600 });
   context.after(async () => { await sidecar.close(); await rm(root, { recursive: true, force: true }); });
   const cairn = await member(context, `ws://127.0.0.1:${sidecar.connectorUplink!.address().port}`, secret);
-  return { cairn, onHost: runner(environment), itemId: registered.itemId };
+  const toPort = (port: number) => writeFile(configPath, JSON.stringify({ ...input, sidecar: { ...input.sidecar, port } }), { mode: 0o600 });
+  return { cairn, onHost: runner(environment), toPort, itemId: registered.itemId };
 }
 
 // Purpose: list reads over the /lane uplink that cairn ask post uses, so a member config with no host token can read.
@@ -471,4 +472,28 @@ void test("tracked-work board-setting reads and changes the setting on the host,
   assert.equal(changed.code, 0, changed.err.join("\n"));
   assert.deepEqual(changed.out.map(line => line.replace(/: .* ET, /u, ": time, ")), [`Projects: ${itemId}`, "Limit: 1", "Operator from round: 3", "Change 1: time, command on the host", "Before: --projects none --limit 1 --operator-from-round 4"]);
   assert.deepEqual((await onHost("board-setting", "--projects", "none", "--limit", "1", "--operator-from-round", "4")).out.slice(0, 3), first.slice(0, 3));
+});
+
+// Purpose: what the command says and how it ends when the host's answer is damaged or never comes.
+void test("tracked-work board-setting offers no way back it could not read, fails on a setting it could not read, and says what a lost reply means", SOCKET, async context => {
+  const { onHost, toPort } = await hostWithItem(context);
+  const first = { sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [] as string[], setAt: null, setBy: null };
+  const setting = { ...first, sequence: 2, limit: 2, setBy: { kind: "host-command" }, projects: [], skipped: [], previous: { ...first, sequence: 1 } };
+  let answer: object | "closed" = setting;
+  const plane = await startFakePlane({ statuses: [], trackedWorkReplies: message => {
+    if (answer === "closed") { plane.closePeers(); return []; }
+    return [{ type: "tracked-work.board-setting.result", requestId: message.requestId, setting: answer } as ServerMessage];
+  } });
+  context.after(plane.close);
+  await toPort(Number(new URL(plane.endpoint.url).port));
+  const before = (out: readonly string[]) => out.filter(line => line.startsWith("Before:"));
+  assert.deepEqual(before((await onHost("board-setting")).out), ["Before: --projects none --limit 1 --operator-from-round 4"]);
+  answer = { ...setting, previous: { ...setting.previous, unreadable: ["projects"] } };
+  const damaged = await onHost("board-setting");
+  assert.deepEqual([damaged.code, before(damaged.out)], [0, []]);
+  answer = { ...setting, sequence: null, previous: null, unreadable: ["projects", "limit", "operatorFromRound", "setAt", "setBy"] };
+  assert.deepEqual(await onHost("board-setting"), { code: 1, out: [], err: ["cairn tracked-work: The host could not read the board setting"] });
+  answer = "closed";
+  assert.deepEqual(await onHost("board-setting"), { code: 1, out: [], err: ["cairn tracked-work: The host did not answer"] });
+  assert.deepEqual(await onHost("board-setting", "--limit", "2"), { code: 1, out: [], err: ["cairn tracked-work: Not known if saved; read the setting again"] });
 });

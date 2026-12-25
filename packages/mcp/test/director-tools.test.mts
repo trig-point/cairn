@@ -118,7 +118,7 @@ void test("each call sends the pane ID and the contract's operation over the lan
 		[setTo("lead"), {action: "set-orchestrator", itemId: "item-1", name: "lead"}, {kind: "orchestrator-set", itemId: "item-1", state: "not-running"}, "Orchestrator set; no agent with that name is running."],
 		[setTo(null), {action: "set-orchestrator", itemId: "item-1", name: null}, {kind: "orchestrator-cleared", itemId: "item-1"}, "Orchestrator cleared."],
 		[{name: "tracked_work_board_setting_read", arguments: {}}, {action: "board-setting"}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
-		[{name: "tracked_work_board_setting_change", arguments: {projects: ["item-1"], limit: 2}}, {action: "set-board-setting", projects: ["item-1"], limit: 2}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
+		[{name: "tracked_work_board_setting_change", arguments: {projects: ["item-1"], limit: 2, operatorFromRound: 3}}, {action: "set-board-setting", projects: ["item-1"], limit: 2, operatorFromRound: 3}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
 	] as const) {
 		const sidecar = await host(context, () => result(reply));
 		const {call} = await machine(context, sidecar.port);
@@ -154,6 +154,24 @@ void test("every failure reaches the caller by name, and neither the answer nor 
 		for (const hidden of [String(sidecar.port), LOOPBACK_HOST, credentialPath, SIDECAR_AUTH_TOKEN, "secret detail"]) assert.equal(`${answer.text}${JSON.stringify(logged.mock.calls.map(({arguments: line}) => line))}`.includes(hidden), false, `${code}: ${hidden}`);
 		if (code === "unconfirmed") assert.match(answer.text, /may have been made.*safe to send again/u);
 	}
+});
+
+void test("a lost reply says that a change may have been made only after a change, and a misspelled field is refused by name before the host is asked", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const read = {name: "tracked_work_board_setting_read", arguments: {}};
+	const changing = {name: "tracked_work_board_setting_change", arguments: {limit: 2}};
+	for (const [reply, options] of [[{type: "error", code: "internal", message: "detail"}, {}], [{}, {closeOnRequest: 1011}]] as const) {
+		const sidecar = await host(context, () => reply, options);
+		const {call} = await machine(context, sidecar.port);
+		assert.deepEqual(await call(read), {text: "[no-answer] The host did not answer the request.", isError: true});
+		assert.match((await call(changing)).text, /^\[unconfirmed\].*may have been made/u);
+	}
+	const sidecar = await host(context, () => result({kind: "board-setting", setting: SETTING}));
+	const {call} = await machine(context, sidecar.port);
+	const misspelled = await call({...changing, arguments: {limit: 2, projcts: ["item-1"]}});
+	assert.equal(misspelled.isError, true);
+	assert.match(misspelled.text, /projcts/u);
+	assert.equal(sidecar.connections.length, 0);
 });
 
 void test("a call that cannot start says why and never connects", async context => {

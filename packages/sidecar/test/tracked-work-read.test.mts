@@ -1460,7 +1460,7 @@ void test("refused director writes are logged by operation, code and machine, up
 });
 
 void test("the board setting changes for the director and for a command on the host, each named, and counts at the next read", (context) => {
-  const { direct, call, store, diagnostics, close } = harness(context, { checkDirector: () => namedDirector });
+  const { direct, call, store, path, diagnostics, close } = harness(context, { busyTimeoutMs: 0, checkDirector: () => namedDirector });
   const added = store.register(JSON.parse(registration()));
   assert.equal(added.kind, "registered");
   const projects = [added.itemId];
@@ -1482,6 +1482,11 @@ void test("the board setting changes for the director and for a command on the h
   assert.equal(code(command(change, () => false)), "unauthorized");
   let asked = 0;
   assert.equal(code(command(change, () => { asked += 1; return asked === 1; })), "unauthorized", "the proof ended between the check and the write");
+  const holder = new DatabaseSync(path);
+  holder.exec("BEGIN IMMEDIATE");
+  assert.partialDeepStrictEqual(command(change), { type: "error", code: "operation-capacity-exhausted", message: "Busy, nothing saved. Try again." });
+  holder.exec("ROLLBACK");
+  holder.close();
   assert.equal(setting(command({})).sequence, 2, "no refusal wrote a row");
   assert.deepEqual(diagnostics.filter((entry) => !String(entry).includes("refused")), []);
   close();
