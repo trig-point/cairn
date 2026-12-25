@@ -1,4 +1,4 @@
-import type { ProjectDetail } from "./tracked-work-page.ts";
+import type { NextWhy, ProjectDetail } from "./tracked-work-page.ts";
 import type { TicketClass, WorkflowCategory } from "./tracked-work.ts";
 
 /**
@@ -154,8 +154,6 @@ function compareTaskIds(left: string, right: string): number {
 }
 
 type OrderTask = Readonly<{ task: string; dependsOn: readonly string[]; complexity: string | null; finished: boolean }>;
-/** `listed` when the plan's `next` list names the task, else the length of the longest chain of unfinished tasks behind it. */
-export type NextWhy = "listed" | number;
 const CLASS_RANK: ReadonlyMap<string | null, number> = new Map<TicketClass, number>([["judgment", 0], ["standard", 1], ["mechanical", 2]]);
 
 /** The candidates in the order to start them: the `next` list, then the longest chain behind, then the larger class, then plan order. */

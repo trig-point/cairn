@@ -1,4 +1,3 @@
-import type { NextWhy } from "./keel-plan.ts";
 import { z as zod } from "zod";
 import { LINEAR_VAULT_MAX_ROWS, linearConnectionNameSchema } from "./linear-connections.ts";
 import {
@@ -113,6 +112,9 @@ const readyTicketSchema = zod.union([
   zod.object({ ...readyTicketFields, reason: readyDoubtSchema }).strict(),
 ]);
 export type ReadyTicket = zod.output<typeof readyTicketSchema>;
+
+/** `listed` when the plan's `next` list names the task, else the length of the longest chain of unfinished tasks behind it. */
+export type NextWhy = "listed" | number;
 
 /** Why the next step is next, in the words the page and the command share. */
 export const nextStepText = (why: NextWhy): string =>
