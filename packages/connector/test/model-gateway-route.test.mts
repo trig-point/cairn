@@ -1878,7 +1878,8 @@ void test("a paid lane's port names its key only while its marker is there, also
 
 void test("the feed marks a Claude as paid from its pane's open port and its recorded session, and no other", async (context) => {
   const paths = scratch(context);
-  const route = paidRoute(context, paths, 18456)();
+  const open = paidRoute(context, paths, 18456);
+  let route = open();
   const paid = await route.launchArgs("work", "claude", "w1:p1");
   assert.ok(paid.accepted);
   assert.ok((await route.launchArgs(null, "claude", "w1:p2")).accepted);
@@ -1900,6 +1901,19 @@ void test("the feed marks a Claude as paid from its pane's open port and its rec
   mkdirSync(dirname(marker), { recursive: true });
   writeFileSync(marker, "");
   assert.deepEqual(marks(), ["work", undefined, undefined]);
+
+  paid.settle?.();
+  for (const [held, expected] of [[true, undefined], [false, "work"]] as const) {
+    route.stop();
+    const holder = createServer().listen(portOf(paid.flags), "127.0.0.1");
+    await once(holder, "listening");
+    if (!held) await new Promise((done) => holder.close(done));
+    route = open();
+    route.recover();
+    await route.prepare();
+    assert.deepEqual(marks(), [expected, undefined, undefined], held ? "a port that cannot reopen bills nothing" : "reopened");
+    if (held) await new Promise((done) => holder.close(done));
+  }
 });
 
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {

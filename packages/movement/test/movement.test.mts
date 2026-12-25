@@ -1616,12 +1616,36 @@ void test("reports that a bundle over the ceiling needs interactive resume", asy
   });
 });
 
+async function writeConnectorConfig(environment: NodeJS.ProcessEnv): Promise<string> {
+  const configPath = resolveConfigFilePath(environment);
+  const config = buildInstallConfig({ role: "member", nodeId: "node-alpha", uplinkUrl: "ws://127.0.0.1:1/uplink", environment });
+  await mkdir(dirname(configPath), { recursive: true });
+  await writeFile(configPath, serializeConfig(config, configPath), "utf8");
+  const records = paidConversationsPath(config.connector?.paths.stateRoot ?? assert.fail("no connector"));
+  await mkdir(records, { recursive: true });
+  return records;
+}
+
 void test("CLI emits rewrite, hash, model, and resume output", async () => {
   await withFixture(async (fixture) => {
     const bundlePath = join(fixture.root, "cli-bundle");
     const cliPath = fileURLToPath(new URL("../src/cli.mts", import.meta.url));
-    const exportResult = await executeFile(process.execPath, [
-      cliPath,
+    const home = join(fixture.root, "paid-home");
+    const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
+    const records = await writeConnectorConfig(env);
+    const cli = (...args: readonly string[]) => executeFile(process.execPath, [cliPath, ...args], { env, encoding: "utf8", windowsHide: true });
+    const paidRecord = join(records, fixture.sessionId);
+    const refused = async (...args: readonly string[]) => {
+      await writeFile(paidRecord, "work", "utf8");
+      await assert.rejects(cli(...args), (error: Error & { stdout: string; stderr: string }) => {
+        assert.match(error.stderr, /Paid conversation: resume it in Cairn Web\./u, args[0]);
+        assert.doesNotMatch(error.stdout, /Resume command:/u, args[0]);
+        return true;
+      });
+      await rm(paidRecord);
+    };
+    await refused("export", fixture.sessionId, "--claude-home", fixture.sourceHome, "--project-cwd", fixture.sourceProject, "--out", bundlePath);
+    const exportResult = await cli(
       "export",
       fixture.sessionId,
       "--claude-home",
@@ -1630,34 +1654,33 @@ void test("CLI emits rewrite, hash, model, and resume output", async () => {
       fixture.sourceProject,
       "--out",
       bundlePath,
-    ], { encoding: "utf8", windowsHide: true });
+    );
     assert.match(exportResult.stdout, /Rewrites: \d+ path references rewritten/u);
-    const importResult = await executeFile(process.execPath, [
-      cliPath,
+    await refused("import", bundlePath, "--claude-home", fixture.targetHome, "--project-cwd", fixture.targetProject);
+    const importResult = await cli(
       "import",
       bundlePath,
       "--claude-home",
       fixture.targetHome,
       "--project-cwd",
       fixture.targetProject,
-    ], { encoding: "utf8", windowsHide: true });
+    );
     assert.match(importResult.stdout, /Hash verification: passed/u);
     assert.match(importResult.stdout, /Resume command: claude --resume session-1391 --model claude-sonnet-4-20250514/u);
-    const statusBeforeCommit = await executeFile(process.execPath, [
-      cliPath,
+    const statusBeforeCommit = await cli(
       "status",
       fixture.sessionId,
       "--claude-home",
       fixture.sourceHome,
-    ], { encoding: "utf8", windowsHide: true });
+    );
     assert.equal(statusBeforeCommit.stdout.trim(), "not moved");
-    const commitResult = await executeFile(process.execPath, [
-      cliPath,
+    await refused("commit", bundlePath, "--claude-home", fixture.sourceHome);
+    const commitResult = await cli(
       "commit",
       bundlePath,
       "--claude-home",
       fixture.sourceHome,
-    ], { encoding: "utf8", windowsHide: true });
+    );
     assert.match(commitResult.stdout, /Committed session session-1391/u);
     assert.match(commitResult.stdout, /Tombstoned: 3 source locations/u);
     assert.match(commitResult.stdout, /Marker: /u);
@@ -1667,18 +1690,24 @@ void test("CLI emits rewrite, hash, model, and resume output", async () => {
     assert.match(commitResult.stdout, new RegExp("Receipt target home: " + escapeRegExp(fixture.targetHome), "u"));
     assert.match(commitResult.stdout, new RegExp("Receipt target cwd: " + escapeRegExp(fixture.targetProject), "u"));
     assert.match(commitResult.stdout, new RegExp(`Receipt timestamp: ${String(receipt.timestamp)}`, "u"));
-    const statusAfterCommit = await executeFile(process.execPath, [
-      cliPath,
+    const statusAfterCommit = await cli(
       "status",
       fixture.sessionId,
       "--claude-home",
       fixture.sourceHome,
-    ], { encoding: "utf8", windowsHide: true });
+    );
     assert.match(statusAfterCommit.stdout, new RegExp("Target home: " + escapeRegExp(fixture.targetHome), "u"));
     assert.match(statusAfterCommit.stdout, new RegExp("Target cwd: " + escapeRegExp(fixture.targetProject), "u"));
     assert.match(statusAfterCommit.stdout, new RegExp(`Resume command: ${String(receipt.resumeCommand).replaceAll(" ", "\\s+")}`, "u"));
     assert.match(statusAfterCommit.stdout, new RegExp(`Verification digest: ${String(receipt.verificationDigest)}`, "u"));
     assert.match(statusAfterCommit.stdout, new RegExp(`Timestamp: ${String(receipt.timestamp)}`, "u"));
+    const statusArgs = ["status", fixture.sessionId, "--claude-home", fixture.sourceHome] as const;
+    for (const [record, said] of [["work", /^Target home: /u], ["Not A Name", /Paid list cannot be read: /u]] as const) {
+      await writeFile(paidRecord, record, "utf8");
+      const { stdout } = await cli(...statusArgs);
+      assert.match(stdout, said, record);
+      assert.doesNotMatch(stdout, /Resume command:/u, record);
+    }
   });
 });
 
@@ -1687,17 +1716,10 @@ void test("cairn-move refuses a paid conversation, and one whose record cannot b
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "xdg-state") };
   await refusePaidMove("11111111-1111-4111-8111-111111111111", environment);
-  const configPath = resolveConfigFilePath(environment);
-  const config = buildInstallConfig({ role: "member", nodeId: "node-alpha", uplinkUrl: "ws://127.0.0.1:1/uplink", environment });
-  await mkdir(dirname(configPath), { recursive: true });
-  await writeFile(configPath, serializeConfig(config, configPath), "utf8");
-  const stateRoot = config.connector?.paths.stateRoot ?? assert.fail("no connector");
-  await mkdir(stateRoot, { recursive: true });
-  const records = paidConversationsPath(stateRoot);
+  const records = await writeConnectorConfig(environment);
   const [paid, other] = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"] as const;
-  await mkdir(records, { recursive: true });
   await writeFile(join(records, paid), "work", "utf8");
-  await assert.rejects(refusePaidMove(paid, environment), /runs on a paid key and cannot be moved/u);
+  await assert.rejects(refusePaidMove(paid, environment), /Paid conversation: resume it in Cairn Web/u);
   await refusePaidMove(other, environment);
   await writeFile(join(records, other), "Not A Name", "utf8");
   await assert.rejects(refusePaidMove(other, environment), /holds no paid key name/u);

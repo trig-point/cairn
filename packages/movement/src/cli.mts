@@ -11,7 +11,7 @@ import {
   type ImportResult,
   type ReceiptObserver,
 } from "./movement.ts";
-import { bundleSessionId, refusePaidMove } from "./paid-refusal.ts";
+import { bundleSessionId, refusePaidMove, statusResumeLine } from "./paid-refusal.ts";
 
 function requiredFlag(argumentsList: readonly string[], flagName: string): string {
   const matchingIndexes = argumentsList
@@ -90,6 +90,7 @@ function printCommitReceipt(receipt: Parameters<ReceiptObserver>[0]): void {
 
 function printStatus(
   status: Awaited<ReturnType<typeof getSessionMoveStatus>>,
+  resumeLine: string | undefined,
 ): void {
   if (status === undefined) {
     console.log("not moved");
@@ -97,7 +98,7 @@ function printStatus(
   }
   console.log(`Target home: ${status.targetClaudeHome}`);
   console.log(`Target cwd: ${status.targetProjectCwd}`);
-  console.log(`Resume command: ${status.resumeCommand}`);
+  if (resumeLine !== undefined) console.log(resumeLine);
   console.log(`Verification digest: ${status.verificationDigest}`);
   console.log(`Timestamp: ${status.timestamp}`);
 }
@@ -160,7 +161,7 @@ async function run(argumentsList: readonly string[]): Promise<number> {
       sessionId,
       claudeHome: requiredFlag(argumentsList.slice(2), "--claude-home"),
     });
-    printStatus(status);
+    printStatus(status, status === undefined ? undefined : await statusResumeLine(sessionId, status.resumeCommand, process.env));
     return 0;
   }
   throw new InvalidArgumentError(`unknown command: ${command}`);
