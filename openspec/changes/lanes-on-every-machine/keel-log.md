@@ -55,3 +55,5 @@
 - 2026-12-25 | 12.76 | added | missed | A real run on jetragon showed agy waiting at its folder trust question.
 - 2026-12-25 | 12.77 | added | split | Deciding the route and showing it are too much for one pull request.
 - 2026-12-25 | 2.2 | dependency | missed | The proof on real machines needs both.
+- 2026-12-25 | 12.78 | added | split | The switch and the permission change are too large for one review.
+- 2026-12-25 | 12.69 | dependency | split | It waits for 12.78.
