@@ -149,3 +149,15 @@ void test("CAI-3738: an unclosed corpus-sync run folder is removed with its bare
   assert.ok((await lstat(join(holding, "project", ".git"))).isDirectory());
   assert.equal(await readFile(join(elsewhere, "HEAD"), "utf8"), "ref: refs/heads/main\n");
 });
+
+void test("uninstall removes Cairn's agy settings folder and nothing else of agy's", async () => {
+  const { root } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  const data = join(paths.home, ".gemini", "antigravity-cli");
+  await mkdir(join(data, "cairn-acp", "log"), { recursive: true });
+  await mkdir(join(data, "conversations"), { recursive: true });
+  await writeFile(join(data, "settings.json"), "{}");
+  const plan = await planState(await stateLayout(paths, environment, process.platform, [], process.execPath, [], false, []));
+  assert.deepEqual(plan.remove.filter(path => path.includes(".gemini")), [join(data, "cairn-acp")]);
+});

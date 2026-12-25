@@ -1,3 +1,4 @@
+import { agyAcpFolder } from "@cairn/host-service";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -204,6 +205,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     ...legacyProducerEntries(paths, platform, producerKeys),
     { path: join(home, SETUP_PROBE_DIRECTORY), kind: "tree" },
     { path: cacheFolder(home), kind: "tree" },
+    { path: agyAcpFolder(home), kind: "tree" },
     { path: join(cairnState, MCP_REGISTRATION_FILE), kind: "file" },
     ...namespaces.map((name) => ({ path: join(home, ".cm", name), kind: "tree" as const })),
     ...recordedPaths.map((path) => ({ path, kind: "tree" as const })),

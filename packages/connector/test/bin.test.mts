@@ -2423,14 +2423,14 @@ void test("a gateway Gemini ACP child gets the route's flags ahead of the subcom
   const seen = join(root, "argv");
   // Node stands in for agy: it runs the leading flags and records whatever follows them.
   const record = `require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(1)))`;
-  const client = await createGeminiAcpClient(root, () => {}, { CAIRN_AGY_PATH: process.execPath }, {
+  const client = await createGeminiAcpClient(root, () => {}, { CAIRN_AGY_PATH: process.execPath, HOME: root }, {
     accepted: true, flags: ["-e", record, "--"], managedRoute: { label: "Gemini gateway", revision: "fixture" },
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined),
-  });
+  }, { readHelp: () => Promise.resolve("--cli_dir_name") });
   await assert.rejects(client.call({ method: "initialize", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
     signal: context.signal }));
   await client.stopAndWaitForExit();
-  assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), ["acp"]);
+  assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), ["acp", "--cli_dir_name=cairn-acp"]);
 });
 
 void test("Gemini ACP preserves the route change refusal before creating a child", {
@@ -2467,4 +2467,40 @@ void test("a Windows supervisor check runs the System32 Windows PowerShell even 
     startConnector: () => { started = true; return Promise.resolve(); },
   });
   assert.deepEqual([outcome, started], ["foreground", true]);
+});
+
+void test("a gateway `agy acp` runs from a settings folder of Cairn's own, and the own sign-in does not", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-acp-folder-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { CAIRN_AGY_PATH: process.execPath, HOME: home, USERPROFILE: home };
+  const folder = join(home, ".gemini", "antigravity-cli", "cairn-acp");
+  const settings = join(folder, "settings.json");
+  const route = { accepted: true, flags: ["--no-server"], managedRoute: { label: "Gemini gateway", revision: "fixture" },
+    childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) } as const;
+  const started: (readonly string[])[] = [];
+  const open = async (gateway: typeof route | undefined, help = "  --cli_dir_name  Subdirectory") => {
+    const client = await createGeminiAcpClient(home, () => {}, environment, gateway, { platform: "linux",
+      readHelp: () => Promise.resolve(help), startChild: args => { started.push(args); throw new Error("no child"); } });
+    await assert.rejects(client.call({ method: "initialize", params: {}, signal: context.signal,
+      remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }));
+  };
+  await open(undefined);
+  assert.deepEqual(started.pop(), ["acp"]);
+  assert.equal(existsSync(join(home, ".gemini")), false);
+  await mkdir(join(folder, "log"), { recursive: true });
+  for (let day = 1; day <= 7; day++) await writeFile(join(folder, "log", `acp-server-2026010${day}_000000-1.log`), "");
+  await writeFile(settings, "{}");
+  await open(route);
+  assert.deepEqual(started.pop(), ["--no-server", "acp", "--cli_dir_name=cairn-acp"]);
+  assert.deepEqual(JSON.parse(await readFile(settings, "utf8")), { modelProvider: "gemini" });
+  assert.deepEqual((await readdir(join(folder, "log"))).sort().map(name => name.slice(11, 19)),
+    ["20260103", "20260104", "20260105", "20260106", "20260107"]);
+  await assert.rejects(open(route, "Usage of acp"), { message: "Update Cairn to use this agy version." });
+  // A folder where the file belongs cannot be written over.
+  await rm(settings);
+  await mkdir(join(settings, "held"), { recursive: true });
+  await assert.rejects(open(route), { message: "Cairn could not write agy's gateway settings." });
+  assert.deepEqual(started, []);
 });

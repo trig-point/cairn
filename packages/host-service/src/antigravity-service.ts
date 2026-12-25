@@ -1,11 +1,16 @@
 import { constants } from "node:fs";
 import { access, lstat, readFile, readlink, realpath } from "node:fs/promises";
-import { posix } from "node:path";
+import { join, posix } from "node:path";
 import { resolveServiceAgentCli } from "./agent-cli-lookup.ts";
 import { inspectPosixFile, type NativeFileReading } from "./native-file.ts";
 import type { ServiceApplyOptions, ServiceDefinition, ServiceSpec, VerifiedAntigravityPaths } from "./service.ts";
 
 export const AGY_PATH_KEY = "CAIRN_AGY_PATH";
+/** The settings folder agy uses for Cairn's gateway `acp` calls, beside the person's own; uninstall removes it. */
+export const AGY_ACP_FOLDER_NAME = "cairn-acp";
+export function agyAcpFolder(home: string): string {
+  return join(home, ".gemini", "antigravity-cli", AGY_ACP_FOLDER_NAME);
+}
 export const AGY_LAUNCHER_PATH_KEY = "CAIRN_AGY_LAUNCHER_PATH";
 
 type FileReading = Extract<NativeFileReading, { kind: "read" }>;
