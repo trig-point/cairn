@@ -1997,6 +1997,21 @@ void test("CAI-6954 a member's gateway without Codex gets no usage setting until
   });
 });
 
+void test("CAI-6954 a member whose Docker fails once to list volumes refuses before it writes the gateway", async () => {
+  const fixture = await memberFixture();
+  try {
+    const docker = new FakeDockerAdapter(), run = docker.run.bind(docker);
+    let failed = false;
+    // Only the first listing fails, so the gateway install itself would go on.
+    docker.run = (argumentsList, mode) => { if (failed || argumentsList[0] !== "volume") return run(argumentsList, mode); failed = true; return Promise.resolve({ exitCode: 1, stdout: "" }); };
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: ["codex"] } };
+    const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, docker });
+    assert.match(outcome.status === "refused" ? outcome.reason : outcome.status, /Docker could not inspect named volume codex-lb-data\./u);
+    const { connector } = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { connector: Record<string, unknown> };
+    assert.deepEqual([connector.modelGateway, connector.providerUsage, docker.containers.size], [undefined, undefined, 0]);
+  } finally { await fixture.close(); }
+});
+
 void test("CAI-6954 a member that takes over an owner's codex-lb gets no usage setting", async () => withGatewayMember(["codex"], async (member) => {
   member.adapter.volumes.add("codex-lb-data");
   assert.equal(await member.install(), undefined);
