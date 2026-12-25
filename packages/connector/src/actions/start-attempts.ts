@@ -21,9 +21,6 @@ export type LaunchProofTarget = Pick<WorkspaceCreateActionResult, "workspaceId" 
 type LaunchCandidate = { id: string; marker: LaunchEvidence; process: ProcessIdentity };
 type CandidateScope = { generation: number; leg: string } | { daemonIdentity: string };
 export type GeminiGatewayLane = LaunchProofTarget & Readonly<{ id: string; marker: LaunchMarker; currentDaemon: boolean }>;
-export type GeminiMovedWhy = "pending" | "unsaved" | "refused";
-export type GeminiMoved = Readonly<{ held: string; why: GeminiMovedWhy }>;
-
 const GATEWAY_LANE_ROWS = `
   FROM start_attempts AS attempts JOIN start_receipts USING (id)
   LEFT JOIN launch_settlements ON attempt = attempts.id
@@ -164,10 +161,6 @@ export class StartAttempts {
         ) STRICT;
         CREATE TABLE IF NOT EXISTS gemini_unclear (
           session TEXT PRIMARY KEY NOT NULL, unrouted INTEGER NOT NULL CHECK (unrouted IN (0, 1))
-        ) STRICT;
-        CREATE TABLE IF NOT EXISTS gemini_moved (
-          agent TEXT PRIMARY KEY NOT NULL, held TEXT NOT NULL,
-          why TEXT NOT NULL CHECK (why IN ('pending', 'unsaved', 'refused'))
         ) STRICT;
         CREATE TABLE IF NOT EXISTS bulk_move_hold (
           singleton INTEGER PRIMARY KEY CHECK (singleton = 1), operation_id TEXT NOT NULL
@@ -462,24 +455,6 @@ export class StartAttempts {
     const row = this.get(id);
     return row?.generation === this.generation(daemonGeneration) && row.pane === paneId
       && row.terminal === terminalId && row.revoked === 0 && row.started === 0;
-  }
-
-  /** The agent's agy is in `held`. Until its identity record names that, the record may not be resumed. */
-  public noteGeminiMoved(agent: string, held: string, why: GeminiMovedWhy): void {
-    this.open().prepare(`
-      INSERT INTO gemini_moved (agent, held, why) VALUES (?, ?, ?)
-      ON CONFLICT(agent) DO UPDATE SET held = excluded.held, why = excluded.why
-    `).run(agent, held, why);
-  }
-
-  public clearGeminiMoved(agent: string): void {
-    this.existingDatabase()?.prepare("DELETE FROM gemini_moved WHERE agent = ?").run(agent);
-  }
-
-  public geminiMoved(agent: string): GeminiMoved | undefined {
-    const row = this.existingDatabase()?.prepare("SELECT held, why FROM gemini_moved WHERE agent = ?").get(agent);
-    return row === undefined ? undefined
-      : { held: String(row.held), why: row.why as GeminiMovedWhy };
   }
 
   private writeReceipt(operation: (database: DatabaseSync) => boolean): boolean {

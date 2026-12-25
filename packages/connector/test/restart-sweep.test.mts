@@ -131,8 +131,6 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     claudeSessions: () => sessions.sessionsByProcess(),
     liveClaudeSessions: () => sessions.liveSessions(),
     commandLines: () => Promise.resolve([]),
-    geminiMoved: () => undefined,
-    clearGeminiMoved: () => {},
     geminiBack: () => Promise.resolve(false),
     geminiHeld: () => Promise.resolve(false),
     checkProfile: () => Promise.resolve(),
@@ -202,8 +200,6 @@ const two = record(2, { lastBoundTerminalId: "old-2" });
 const ROWS: readonly Row[] = [
   { name: "no pane", panes: [], reason: "no pane" },
   { name: "a Gemini on Windows", records: [gemini()], panes: [geminiPane()], options: { platform: "win32" }, reason: "not started on Windows" },
-  ...([["unsaved", "cleared, nothing said since"], ["refused", "conversation refused"], ["pending", "conversation not yet known"]] as const).map(([why, reason]) => (
-    { name: `a Gemini that left the listed conversation (${why})`, records: [gemini()], panes: [geminiPane()], options: { geminiMoved: () => ({ held: sessionOf(9), why }) }, reason })),
   { name: "a Claude refused for a missing route", records: [record(1)], panes: [pane(1)],
     options: { resume: () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, true, true, false, false, "Gateway route missing.")) }, reason: "no login route" },
   { name: "a Gemini whose conversation is held", records: [gemini()], panes: [geminiPane()], options: { geminiHeld: () => Promise.resolve(true) }, reason: "running elsewhere" },
@@ -351,16 +347,6 @@ void test("a Gemini whose lock cannot be read says so, and one opened meanwhile 
   assert.equal(await target!.stillFree!(), true);
   held = true;
   assert.equal(await target!.stillFree!(), false);
-});
-
-void test("a Gemini row counts until the agent's record names where its agy is", async (context) => {
-  for (const [held, started, cleared] of [[sessionOf(9), 0, 0], [sessionOf(1), 1, 1]] as const) {
-    let clears = 0;
-    const made = await rig(context, [gemini()], { geminiMoved: () => ({ held, why: "pending" }), clearGeminiMoved: () => { clears += 1; } });
-    await made.list([geminiPane()]);
-    await made.list([geminiPane()]);
-    assert.deepEqual([made.state.started.length, clears > 0 ? 1 : 0], [started, cleared], held);
-  }
 });
 
 void test("a held upgrade lock starts nothing until it is free", async (context) => {

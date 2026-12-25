@@ -311,6 +311,8 @@ export type AttachmentView = Readonly<{
   run: Pick<HerdrRun, "closed" | "missing" | "dismissed"> | undefined;
   counts: GoneCounts;
   nowMs: number;
+  /** What each terminal's agy holds, as this list arrived. */
+  geminiHeld?: ReadonlyMap<string, string | null>;
 }>;
 
 /**
@@ -337,7 +339,7 @@ function attachmentUpdates(
     const { cairnAgentId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent));
+      if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, view));
       continue;
     }
     if (attached === undefined) continue;
@@ -348,7 +350,7 @@ function attachmentUpdates(
       updates.push({ cairnAgentId, attached: null });
       continue;
     }
-    updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating));
+    updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating, view));
     if (hasLeft(record, agents, view, missing)) {
       const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
       // Kept after the removal too, so a dropped write is made again by the next list.
@@ -359,16 +361,28 @@ function attachmentUpdates(
   return { updates, goneSince };
 }
 
+/** Whether the terminal's agy is away from the record's conversation; undefined leaves the mark as it is. */
+function geminiAway(record: AgentIdentityRecord, terminalId: string | undefined, { geminiHeld }: AttachmentView,
+  bound: boolean): boolean | undefined {
+  const held = terminalId === undefined ? undefined : geminiHeld?.get(terminalId);
+  // Cairn's own new lane holds no lock yet, so only an agent that is not listed is marked for holding none.
+  if (held === null) return bound ? undefined : true;
+  return held === undefined ? undefined : held !== record.tuple.value;
+}
+
 /** The mark of a bound agent, when this list changes it. A bound agent lists the record's own session. */
-function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot): readonly AttachmentUpdate[] {
+function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, view: AttachmentView): readonly AttachmentUpdate[] {
   const { cairnAgentId, attached } = record;
   const cwd = agent.cwd || attached?.cwd;
   // Herdr lists unknown before it has read an agent's screen, which says nothing about its turn.
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
-  if (!cwd || (cwd === attached?.cwd && working === attached.working && !attached.otherSession)) return [];
+  const marked = attached?.otherSession === true;
+  const away = record.agentKind === "gemini" && (geminiAway(record, agent.terminal_id, view, true) ?? marked);
+  if (!cwd || (cwd === attached?.cwd && working === attached.working && away === marked)) return [];
   const tried = attached?.tried;
-  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(tried === undefined ? {} : { tried }) } }];
+  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }),
+    ...(away ? { otherSession: true as const } : {}), ...(tried === undefined ? {} : { tried }) } }];
 }
 
 /** The pane ID a marked record's terminal now has, when it moved. */
@@ -379,9 +393,10 @@ function paneMove(record: AgentIdentityRecord, paneId: string | undefined): read
 }
 
 function otherSessionNote(record: AgentIdentityRecord, attached: NonNullable<AgentIdentityRecord["attached"]>,
-  agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>): readonly AttachmentUpdate[] {
+  agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>, view: AttachmentView): readonly AttachmentUpdate[] {
   const { cairnAgentId } = record;
-  const otherSession = !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
+  const otherSession = record.agentKind === "gemini" ? geminiAway(record, record.lastBoundTerminalId, view, false)
+    : !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
   if (otherSession === undefined || otherSession === (attached.otherSession === true)) return [];
   const mark = { ...attached };
   delete (mark as { otherSession?: true }).otherSession;

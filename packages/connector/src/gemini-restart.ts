@@ -1,17 +1,10 @@
 import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 import { GATEWAY_UNREACHABLE_REASON, type GeminiWaitingReason } from "@cairn/contract";
 
-import type { GeminiMovedWhy, StartAttempts } from "./actions/start-attempts.ts";
+import type { StartAttempts } from "./actions/start-attempts.ts";
 import { readHeldConversations, type GeminiLockOptions } from "./gemini-lock.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
 import { markedProcess } from "./managed-pane-launch.ts";
-
-/** Why a listed conversation may not be resumed as its agent's own. */
-export const MOVED_REASONS = {
-  unsaved: "cleared, nothing said since",
-  refused: "conversation refused",
-  pending: "conversation not yet known",
-} as const satisfies Record<GeminiMovedWhy, string>;
 
 /** Refusals that pass by themselves, by the sentence the start was refused with, and what the list says meanwhile. */
 const PASSING: ReadonlyMap<string, GeminiWaitingReason> = new Map([

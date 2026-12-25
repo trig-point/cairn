@@ -8,6 +8,7 @@ import { CONNECTOR_PROTOCOL_VERSION, serializeFrame, type FeedEventListener, typ
 import {
   readAgentIdentities,
   recordAgentIdentity,
+  recordSessionRotations,
   rewriteIdentityHints,
   type AgentIdentityRecord,
 } from "../src/agent-identities.ts";
@@ -688,4 +689,67 @@ void test("a status Herdr has not read yet keeps the last known turn and the res
   const stamped = stampFeedEvent({ event: "agent.list", agents: [unread] }, { kind: "ok", records: [marked] }, "default",
     () => undefined, { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], run: new HerdrRun(), counts: { since: new Map() }, nowMs: 0 });
   assert.deepEqual(stamped.attachments, [{ cairnAgentId: CLAUDE_ID, attached: { cwd: "/work/two", working: true, tried: "term-1" } }]);
+});
+
+const MINE = "3f1d9a52-6c0e-4b7d-9a18-2e5c4b6a7d01";
+const THEIRS = "4a2e8b63-7d1f-4c8e-8b29-3f6d5c7b8e12";
+const CLEARED = "5b3f9c74-8e20-4d9f-9c3a-4a7e6d8c9f23";
+
+const geminiTuple = (value: string) => ({ agent: "agy", source: "herdr:antigravity_cli", kind: "id" as const, value });
+const geminiRecord = (cairnAgentId: string, hints: Partial<AgentIdentityRecord> = {}): AgentIdentityRecord =>
+  ({ ...record(cairnAgentId, "claude", MINE, hints), agentKind: "gemini", tuple: geminiTuple(MINE) });
+const agy = (value: string | undefined): RawAgentSnapshot => ({ ...agent("term-1", "w1:p1", "claude", undefined), agent: "agy", cwd: FOLDER,
+  ...(value === undefined ? {} : { agent_session: geminiTuple(value) }) });
+
+/** One list judged and written: what the terminal's agy holds, and what Herdr lists there. */
+type GeminiStep = Readonly<{ held?: string | null; listed?: readonly RawAgentSnapshot[] }>;
+
+const quit = (held?: string | null): GeminiStep => ({ ...(held === undefined ? {} : { held }), listed: [] });
+const at = (held: string | null | undefined, listed: string | undefined = held ?? undefined): GeminiStep =>
+  ({ ...(held === undefined ? {} : { held }), listed: [agy(listed)] });
+
+void test("a Gemini's mark follows the lock its terminal's agy holds, not Herdr's list", () => {
+  for (const [name, steps, marked] of [
+    ["another conversation resumed, then cleared", [at(MINE), at(THEIRS), at(CLEARED, THEIRS)], true],
+    ["quit, resumed by hand, then cleared", [at(MINE), quit(), at(MINE), at(CLEARED, MINE)], true],
+    ["cleared, then resumed by hand", [at(MINE), at(CLEARED), at(MINE)], false],
+    ["/exit, then a plain agy with nothing said", [at(MINE), quit(), { held: null, listed: [] }], true],
+    ["a plain agy listed with nothing said keeps the bound mark", [at(MINE), at(null, MINE)], false],
+    ["not known keeps the mark", [at(MINE), at(CLEARED), at(undefined, MINE)], true],
+    ["not known keeps no mark", [at(MINE), at(undefined, THEIRS)], false],
+    ["quit with no list in between", [at(MINE), quit(CLEARED)], true],
+  ] as const) {
+    let stored = geminiRecord(CLAUDE_ID, { lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" });
+    for (const step of steps as readonly GeminiStep[]) {
+      const { attachments } = stampFeedEvent({ event: "agent.list", agents: step.listed ?? [] }, { kind: "ok", records: [stored] }, "default",
+        () => undefined, { panes: [paneOf()], run: undefined, counts: { since: new Map() }, nowMs: 0,
+          geminiHeld: new Map(step.held === undefined ? [] : [["term-1", step.held]]) });
+      for (const update of attachments) if ("attached" in update) stored = { ...stored, attached: update.attached ?? undefined };
+    }
+    assert.equal(stored.attached?.otherSession === true, marked, name);
+  }
+});
+
+void test("a rotation writes the Gemini mark with the new conversation, for an agy gone before the next list", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-gemini-mark-"));
+  context.after(async () => await rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "agent-identities.json");
+  for (const [held, before, marked] of [[CLEARED, true, false], [THEIRS, false, true], [undefined, true, false], [null, true, false]] as const) {
+    const { cairnAgentId, ...stored } = geminiRecord(CLAUDE_ID, { launchTerminalId: "term-1", launchProcess: LAUNCH_PROCESS,
+      attached: { cwd: FOLDER, ...(before ? { otherSession: true } : {}) } });
+    await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
+    await recordSessionRotations(path, [{ cairnAgentId, fromTuple: geminiTuple(MINE), tuple: geminiTuple(CLEARED),
+      launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: undefined, heldNow: () => held }]);
+    const after = await readAgentIdentities(path);
+    assert.equal(after.kind === "ok" && after.records[0]?.tuple.value, CLEARED);
+    assert.equal(after.kind === "ok" && after.records[0]?.attached?.otherSession === true, marked, String(held));
+  }
+});
+
+void test("a second Gemini in a pane takes it over from the first", () => {
+  const first = geminiRecord(CLAUDE_ID, { attached: { cwd: FOLDER, otherSession: true }, lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" });
+  const second = { ...geminiRecord(CODEX_ID), tuple: geminiTuple(THEIRS) };
+  const { attachments } = stampFeedEvent({ event: "agent.list", agents: [agy(THEIRS)] }, { kind: "ok", records: [first, second] }, "default",
+    () => undefined, { panes: [paneOf()], run: undefined, counts: { since: new Map() }, nowMs: 0, geminiHeld: new Map([["term-1", THEIRS]]) });
+  assert.deepEqual(attachments, [{ cairnAgentId: CLAUDE_ID, attached: null }, { cairnAgentId: CODEX_ID, attached: { cwd: FOLDER, working: false } }]);
 });

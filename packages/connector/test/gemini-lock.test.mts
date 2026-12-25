@@ -108,10 +108,10 @@ void test("another process holding the lock counts, also while it is stopped", {
   await writeFile(file, "");
   // A grandchild, because the reading leaves out the caller's own children.
   const shell = spawn("/bin/sh", ["-c", `/bin/sh -c 'exec 3<"$0"; echo $$; read line' "$0"; :`, file], { stdio: ["pipe", "pipe", "ignore"] });
-  const closed = once(shell, "close");
+  const closed = once(shell, "close", { signal: AbortSignal.timeout(timeoutMs) });
   let holder: number | undefined;
   try {
-    holder = Number(String((await once(shell.stdout, "data"))[0]).trim());
+    holder = Number(String((await once(shell.stdout, "data", { signal: AbortSignal.timeout(timeoutMs) }))[0]).trim());
     assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true);
     process.kill(holder, "SIGSTOP");
     assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true, "stopped");

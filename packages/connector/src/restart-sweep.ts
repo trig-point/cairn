@@ -13,8 +13,7 @@ import { argvNamesSession } from "./launch-readback.ts";
 import { LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
-import type { GeminiMoved } from "./actions/start-attempts.ts";
-import { geminiRefusalVerdict, MOVED_REASONS } from "./gemini-restart.ts";
+import { geminiRefusalVerdict } from "./gemini-restart.ts";
 import type { ProcessTableRead } from "./process-table.ts";
 
 /** One agent that was running and is not back. */
@@ -38,9 +37,6 @@ export type RestartSweepOptions = Readonly<{
   claudeSessions(): Promise<ReadonlyMap<number, string>>;
   /** The sessions any live Claude on this machine is on; undefined where that cannot be read. */
   liveClaudeSessions(): Promise<ReadonlySet<string> | undefined>;
-  /** Why the listed Gemini conversation is not its agent's own; undefined where nothing says so. */
-  geminiMoved(cairnAgentId: string): GeminiMoved | undefined;
-  clearGeminiMoved(cairnAgentId: string): void;
   geminiBack(pane: Readonly<{ paneId: string; terminalId: string }>, info: unknown, sessionId: string): Promise<boolean>;
   /** Whether anyone holds the conversation's lock; undefined where it cannot be told. */
   geminiHeld(sessionId: string): Promise<boolean | undefined>;
@@ -494,9 +490,6 @@ export class RestartSweep {
 
   private async geminiReason(record: AgentIdentityRecord, pane: ListedPane): Promise<RestartReason | undefined> {
     if (this.options.platform === "win32") return "not started on Windows";
-    const moved = this.options.geminiMoved(record.cairnAgentId);
-    if (moved !== undefined && moved.held !== record.tuple.value) return MOVED_REASONS[moved.why];
-    if (moved !== undefined) this.options.clearGeminiMoved(record.cairnAgentId);
     // A restored shell remembers a session, so a folder that is wrong says more than the pane does.
     return await this.folderReason(record, pane);
   }

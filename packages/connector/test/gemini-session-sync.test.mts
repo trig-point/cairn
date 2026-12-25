@@ -10,7 +10,6 @@ import { geminiFolderStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiCon
 
 const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
 const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
-const THIRD = "9b1c5e42-7a30-4f18-8c2d-6e5a4b3c2d10";
 
 /** One agy pane as Herdr, the system and agy's database would show it. */
 function pane() {
@@ -18,11 +17,8 @@ function pane() {
     listed: FIRST as string | undefined, held: { conversation: FIRST } as HeldConversation, saved: true, routed: true,
     takes: true, startedAtMs: 1, folder: 1, restartAfterRead: false, summaries: 1, lockReadThrows: false,
     busy: false, inFront: true, looks: 0, diagnoses: 0,
-    agent: { id: "agent-1", conversation: FIRST } as { id: string; conversation: string } | undefined,
-    rowAtRecord: [] as (string | undefined)[],
   };
   const calls: string[] = [];
-  const rows = new Map<string, string>();
   const sync = new GeminiSessionSync({
     foreground: (): Promise<GeminiForeground | undefined> => {
       state.looks += 1;
@@ -34,10 +30,9 @@ function pane() {
       if (state.restartAfterRead) state.startedAtMs += 1;
       return state.lockReadThrows ? Promise.reject(new Error("presence unreadable")) : Promise.resolve(new Map([[11, state.held]]));
     },
-    saved: () => state.busy ? undefined : new Set(state.saved ? [FIRST, SECOND, THIRD] : []),
+    saved: () => state.busy ? undefined : new Set(state.saved ? [FIRST, SECOND] : []),
     record: (_pane, conversation) => {
       calls.push(`record ${conversation}`);
-      state.rowAtRecord.push(rows.get("agent-1"));
       return Promise.resolve(state.routed);
     },
     report: (_paneId, conversation) => {
@@ -46,11 +41,6 @@ function pane() {
       return Promise.resolve();
     },
     refresh: () => { calls.push("refresh"); },
-    moved: {
-      agent: () => Promise.resolve(state.agent),
-      note: (agent, held, why) => { rows.set(agent, `${why} ${held}`); },
-      clear: (agent) => { rows.delete(agent); },
-    },
     folderStamp: () => String(state.folder),
     summariesStamp: () => String(state.summaries),
     onDiagnostic: () => { state.diagnoses += 1; },
@@ -61,16 +51,16 @@ function pane() {
     return [...calls];
   };
   const cleared = () => { state.held = { conversation: SECOND }; state.folder += 1; };
-  return { state, sync, list, cleared, rows };
+  return { state, sync, list, cleared };
 }
 
 void test("a cleared agent's conversation is recorded on its route before Herdr hears of it", async () => {
   const { sync, list, cleared } = pane();
   // The listed conversation has its route remembered too.
-  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${FIRST}`]);
   assert.equal(sync.proven("term-1", FIRST), true);
   cleared();
-  assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
   assert.equal(sync.proven("term-1", SECOND), true);
   assert.equal(sync.proven("term-1", FIRST), false);
 });
@@ -88,7 +78,7 @@ void test("an unsaved conversation is reported only at a later status change tha
   await list();
   state.saved = false;
   cleared();
-  assert.deepEqual(await list(), ["read"]);
+  assert.deepEqual(await list(), ["read", "refresh"]);
   assert.deepEqual(await list(), [], "not looked at again on every list");
   sync.statusChanged("w1:p1");
   assert.deepEqual(await list(), ["read"], "the first message's status change can still find no step");
@@ -118,7 +108,7 @@ void test("a lock reading that throws is made again on the next list", async () 
   state.lockReadThrows = true;
   assert.deepEqual(await list(), ["read"]);
   state.lockReadThrows = false;
-  assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
 });
 
 void test("no lock, a failed reading, a changed process and an unrouted agy report nothing", async () => {
@@ -154,7 +144,7 @@ void test("a busy database has the pane looked at again", async () => {
   await list();
   state.busy = true;
   cleared();
-  assert.deepEqual(await list(), ["read"]);
+  assert.deepEqual(await list(), ["read", "refresh"]);
   state.busy = false;
   assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
 });
@@ -164,7 +154,7 @@ void test("a new daemon generation drops the lock proofs and pane states", async
   await list();
   sync.reset();
   assert.equal(sync.proven("term-1", FIRST), false);
-  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${FIRST}`]);
 });
 
 void test("a pane listed as agy with no agy in front stops being looked at", async () => {
@@ -174,71 +164,6 @@ void test("a pane listed as agy with no agy in front stops being looked at", asy
   const looks = state.looks;
   await list();
   assert.equal(state.looks, looks);
-});
-
-void test("a row is on disk before a route is recorded, and outlives Herdr's confirmation until the record names it", async () => {
-  const { state, list, cleared, rows } = pane();
-  await list();
-  state.saved = false;
-  cleared();
-  await list();
-  assert.deepEqual([...rows], [["agent-1", `unsaved ${SECOND}`]]);
-  state.saved = true;
-  state.routed = false;
-  state.summaries += 1;
-  await list();
-  assert.deepEqual([...rows], [["agent-1", `refused ${SECOND}`]]);
-  state.routed = true;
-  state.rowAtRecord.length = 0;
-  cleared();
-  await list();
-  assert.deepEqual(state.rowAtRecord, [`pending ${SECOND}`]);
-  assert.equal(state.listed, SECOND);
-  assert.deepEqual([...rows], [["agent-1", `pending ${SECOND}`]], "Herdr confirming it ends nothing");
-  // The record's own write is late, or fails: the row stays.
-  cleared();
-  await list();
-  assert.deepEqual([...rows], [["agent-1", `pending ${SECOND}`]]);
-  state.agent = { id: "agent-1", conversation: SECOND };
-  cleared();
-  await list();
-  assert.deepEqual([...rows], []);
-});
-
-void test("another agent's agy in the left conversation leaves the first agent's row", async () => {
-  const { state, list, cleared, rows } = pane();
-  await list();
-  state.saved = false;
-  cleared();
-  await list();
-  state.agent = { id: "agent-2", conversation: FIRST };
-  state.held = { conversation: FIRST };
-  state.folder += 1;
-  await list();
-  assert.deepEqual([...rows], [["agent-1", `unsaved ${SECOND}`]]);
-});
-
-void test("a second move while the record still names the first conversation is noted for the same agent", async () => {
-  const { state, list, cleared, rows } = pane();
-  await list();
-  cleared();
-  await list();
-  state.held = { conversation: THIRD };
-  state.saved = false;
-  state.folder += 1;
-  await list();
-  assert.equal(state.listed, SECOND);
-  assert.deepEqual([...rows], [["agent-1", `unsaved ${THIRD}`]]);
-});
-
-void test("an agy in a pane that is no Cairn agent's is reported and leaves no row", async () => {
-  const { state, list, cleared, rows } = pane();
-  state.agent = undefined;
-  await list();
-  cleared();
-  await list();
-  assert.equal(state.listed, SECOND);
-  assert.deepEqual([...rows], []);
 });
 
 void test("a lock proof is dropped when the pane has no agy in front", async () => {
@@ -263,7 +188,7 @@ void test("a lock reading that keeps failing is diagnosed once", async () => {
 void test("a listed conversation whose route could not be recorded is asked again", async () => {
   const { state, sync, list } = pane();
   state.routed = false;
-  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${FIRST}`]);
   state.routed = true;
   sync.statusChanged("w1:p1");
   assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
@@ -277,7 +202,7 @@ void test("a report Herdr ignored is sent again on the next list", async () => {
   await list();
   cleared();
   state.takes = false;
-  assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${SECOND}`, `report ${SECOND}`]);
   state.takes = true;
   assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
 });
@@ -317,4 +242,23 @@ void test("the stamp changes for a new lock file and for a resume that only rewr
   } finally {
     await rm(geminiHome, { recursive: true, force: true });
   }
+});
+
+void test("a fresh list is asked for as soon as the held conversation changes, reported or not", async () => {
+  for (const [name, set] of [["first read", {}], ["unsaved", { saved: false }], ["refused", { routed: false }]] as const) {
+    const { state, list, cleared } = pane();
+    if (name !== "first read") { await list(); cleared(); Object.assign(state, set); }
+    assert.deepEqual((await list()).slice(0, 2), ["read", "refresh"], name);
+  }
+});
+
+void test("an agy in front that holds no conversation is told apart from one not read", async () => {
+  const { state, sync, list } = pane();
+  state.held = "none";
+  const told: (string | null | undefined)[] = [];
+  for (let reading = 0; reading < 5; reading += 1) {
+    await list();
+    told.push(sync.heldNow().get("term-1"));
+  }
+  assert.deepEqual(told, [undefined, undefined, undefined, undefined, null]);
 });
