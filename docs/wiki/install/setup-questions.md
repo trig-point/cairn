@@ -23,10 +23,6 @@ To check one member alone, run `cairn setup check --machine <node ID>` on the ho
 
 The node ID is this machine's permanent name in your fleet. It defaults to the machine's short host name. Use up to 64 letters, digits, dots, dashes and underscores, starting with a letter or digit. You can't change it later, and don't rename the machine afterwards either.
 
-## Machine name
-
-The name the web app shows for this machine. It defaults to a name based on the host name, and unlike the node ID, you can change it later with `cairn machine rename <name>`.
-
 ## Claude Code and Codex
 
 Setup asks `Use Claude Code here?` and `Use Codex here?`. You need at least one.
@@ -45,6 +41,10 @@ The `install` and `agents` parts skip the token and DNS reads. Only plain `cairn
 
 The one email address Cloudflare Access lets into the web app.
 
+## Machine name
+
+The name the web app shows for this machine. It defaults to a name based on the host name, and unlike the node ID, you can change it later with `cairn machine rename <name>`.
+
 ## Scheduled review repository
 
 On a member, setup asks `Repository for scheduled reviews (owner/repo, Enter to skip)?`. It names the GitHub repository that scheduled reviews read, the same value as `--scheduled-review-repository` in [install flags](reference.md#install-flags). Press Enter to leave it unset; setup then prints `Scheduled reviews not set up.`
@@ -55,5 +55,7 @@ On a member, setup asks `Repository for scheduled reviews (owner/repo, Enter to 
 - Run plain `cairn setup --answers <file>` with `scheduledReviewRepository` in the file's answers.
 
 ## Changing an answer
+
+Before it installs anything, setup shows a summary and asks `Continue with host <node ID>? [y/N]`. Answer y to go on.
 
 Setup saves your answers and offers them again on a rerun. To change one, answer n at the summary, then y at `Change the answers? [Y/n]` to go through the questions with your saved answers as defaults. Answer n there to stop without changes.

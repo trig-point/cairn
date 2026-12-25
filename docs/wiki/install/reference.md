@@ -631,7 +631,7 @@ The output names each item it leaves and tells you how to remove it:
   any `herdr.pre-sign` copy whose ownership Cairn can't establish stay.
 - Supplied tunnel credentials and custom folders stay after Cairn removes its own files.
 - Windows folders whose access was restricted by install stay; uninstall can't restore their prior rules.
-- On older GitHub-backed corpus installs, a member?s snapshot key stays if it belongs to another machine.
+- On older GitHub-backed corpus installs, a member's snapshot key stays if it belongs to another machine.
 - Cloudflare DNS records, Access application, Zero Trust organization and One-time PIN login
   stay. The tunnel stays unless uninstall says it deleted it.
 
