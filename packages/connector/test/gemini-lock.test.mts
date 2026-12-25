@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support/await-with-deadline.mts";
 import { geminiPresenceFolder, readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
 
 const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
@@ -16,7 +17,7 @@ void test("the held conversation is the lock an agy keeps open, never a lock fil
 }, async () => {
   const geminiHome = await mkdtemp(join(tmpdir(), "gemini-lock-"));
   const folder = geminiPresenceFolder(geminiHome);
-  const read = async () => (await readHeldConversations([process.pid], { geminiHome })).get(process.pid);
+  const read = async () => (await readHeldConversations([process.pid], { geminiHome, timeoutMs })).get(process.pid);
   try {
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, `${FIRST}.lock`), "");
@@ -62,14 +63,14 @@ void test("a conversation is held while any process has its lock open, and a fai
 }, async () => {
   const geminiHome = await mkdtemp(join(tmpdir(), "gemini-held-"));
   try {
-    assert.equal(await readLockHeld(FIRST, { geminiHome }), false, "no lock file");
+    assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), false, "no lock file");
     await mkdir(geminiPresenceFolder(geminiHome), { recursive: true });
     const file = join(geminiPresenceFolder(geminiHome), `${FIRST}.lock`);
     await writeFile(file, "");
-    assert.equal(await readLockHeld(FIRST, { geminiHome }), false, "a file nobody holds");
+    assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), false, "a file nobody holds");
     const held = await open(file, "r");
     try {
-      assert.equal(await readLockHeld(FIRST, { geminiHome }), true);
+      assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true);
     } finally {
       await held.close();
     }
@@ -90,9 +91,9 @@ void test("another process holding the lock counts, also while it is stopped", {
   let holder: number | undefined;
   try {
     holder = Number(String((await once(shell.stdout, "data"))[0]).trim());
-    assert.equal(await readLockHeld(FIRST, { geminiHome }), true);
+    assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true);
     process.kill(holder, "SIGSTOP");
-    assert.equal(await readLockHeld(FIRST, { geminiHome }), true, "stopped");
+    assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true, "stopped");
   } finally {
     if (holder !== undefined) process.kill(holder, "SIGKILL");
     shell.stdin.end();
