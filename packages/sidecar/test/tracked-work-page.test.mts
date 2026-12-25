@@ -1132,7 +1132,8 @@ void test("a stored opening time never enters the page's merge object", () => {
 void test("the review tokens are the medians of the merged pull requests with known counts, and name every gap", () => {
   const merged = (many: number, more: readonly DonePull[] = []) => [delivered("a", [...pulls(many), ...more])];
   type Counts = StoredSnapshot<"review-tokens">["pullRequests"][number];
-  const counts = (number: number, change: Partial<Counts> = {}): Counts => ({ repository: "Trig-Point/cairn", number, rounds: 1, counted: 2, uncounted: 0, withoutPool: 0, newInput: 100 * number, cachedInput: 10 * number, output: number, ...change });
+  // The cached counts do not rise with the rows, so a median of unsorted counts is wrong.
+  const counts = (number: number, change: Partial<Counts> = {}): Counts => ({ repository: "Trig-Point/cairn", number, rounds: 1, counted: 2, uncounted: 0, withoutPool: 0, newInput: 100 * number, cachedInput: 10 * ([5, 2, 3, 4, 1][number - 1] ?? number), output: number, ...change });
   const all = (many: number) => Array.from({ length: many }, (_slot, index) => counts(index + 1));
   const read = (pullRequests: Counts[], failure?: string) => row<"review-tokens">({ role: "review-tokens" }, { pullRequests, unnamedRounds: [{ repository: "trig-point/cairn", rounds: 2 }], ...failure === undefined ? {} : { failure } });
   const failed = aged(read(all(10)), 0, { at: 0, failure: "timeout" });
@@ -1149,6 +1150,8 @@ void test("the review tokens are the medians of the merged pull requests with kn
     ["the whole read failed", merged(10), failed, { ...medians(), incomplete: true }],
     ["read more than two hours ago", merged(10), aged(read(all(10)), -121, { at: -121 }), { ...medians(), incomplete: true, readAt: iso(-121) }],
     ["none merged", merged(0), read([]), { state: "none-merged", total: 0, incomplete: false }],
+    ["none merged since the last read", merged(0), read(all(10)), { state: "none-merged", total: 0, unnamedRounds: 0, readAt: null }],
+    ["only merged ones that the last read does not cover", merged(10), read([]), { state: "not-read", total: 10, unnamedRounds: 0, readAt: null }],
     ["two whose merge is not known", [...merged(10), doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "no-access" }]), delivered("b", [], [member("open-1", "doing")])], read(all(10)), { ...medians(), total: 10, mergeNoAccess: 1, mergeNotRead: 1, incomplete: true }],
     ["never read well", merged(10), aged(read([]), null, { at: 0, failure: "timeout" }), { state: "not-read", total: 10, notRead: 10, incomplete: true, readAt: null }],
   ];
@@ -1162,6 +1165,12 @@ void test("the review tokens are the medians of the merged pull requests with kn
   assert.equal(buildTrackedWorkSummary({ ...input, items: merged(10) }).numbers?.reviewTokens, undefined, "the review store was never asked");
   const many = [delivered("a", [...pulls(201).map((pull, index) => ({ ...pull, merged: -index - 1 })), { pr: "Trig-Point/Cairn#201", merged: -1 }].reverse())];
   const list = reviewTokensList(read(all(1)), mergedInWindow({ ...input, items: many }), T0);
-  assert.deepEqual([list.rows.length, list.leftOut, list.rows.slice(0, 2).map(({ number, gap, mergedAt }) => [number, gap, mergedAt])], [200, 1, [[1, null, iso(-1)], [2, "not-read", iso(-2)]]]);
+  assert.deepEqual([list.mergesNotRead, list.rows.length, list.leftOut, list.rows.slice(0, 2).map(({ number, gap, mergedAt }) => [number, gap, mergedAt])], [false, 200, 1, [[1, null, iso(-1)], [2, "not-read", iso(-2)]]]);
   assert.equal(encodeReviewTokensList(list).ok, true);
+  const refused = doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "no-access" }]);
+  const window = (items: PageInput["items"]) => mergedInWindow({ ...input, items });
+  for (const [name, missing, expected] of [["nothing merged", window(merged(0)), false], ["a repository without access", window([refused]), true],
+    ["a merge not read", { ...window(merged(0)), notRead: 1 }, true], ["an incomplete read beside a merged one", { ...window(merged(1)), incomplete: true }, true]] as const) {
+    assert.equal(reviewTokensList(read(all(1)), missing, T0).mergesNotRead, expected, name);
+  }
 });

@@ -49,11 +49,13 @@ export function reviewTokensOf(read: TokenRead, { merged, noAccess: mergeNoAcces
   const sum = (count: (row: ReviewTokenRow) => number) => rows.reduce((total, row) => total + count(row), 0);
   const measured = gaps.get(null) ?? [];
   const old = last === null || now - Date.parse(last.startedAt) > 2 * REVIEW_TOKENS_INTERVAL_MS;
+  // A read that answers for none of these pull requests belongs to an earlier window.
+  const current = rows.length > left("not-read") ? last : null;
   const runsCounted = sum(({ counted }) => counted);
   const shared = { measured: measured.length, total: rows.length,
     repositoryNotKnown: left("repository-not-known"), noRound: left("no-round"), noCounts: left("no-counts"), noPool: left("no-pool"), notRead: left("not-read"),
-    runsCounted, runs: runsCounted + sum(({ uncounted }) => uncounted), unnamedRounds: (last?.snapshot.unnamedRounds ?? []).reduce((total, { rounds }) => total + rounds, 0),
-    mergeNoAccess, mergeNotRead, incomplete: mergesIncomplete || (rows.length > 0 && (old || lastReadFailed(read) || left("not-read") > 0)), readAt: last?.readAt ?? null };
+    runsCounted, runs: runsCounted + sum(({ uncounted }) => uncounted), unnamedRounds: (current?.snapshot.unnamedRounds ?? []).reduce((total, { rounds }) => total + rounds, 0),
+    mergeNoAccess, mergeNotRead, incomplete: mergesIncomplete || (rows.length > 0 && (old || lastReadFailed(read) || left("not-read") > 0)), readAt: current?.readAt ?? null };
   if (measured.length >= NUMBER_MIN_DURATIONS) {
     const lacksCounts = measured.some(({ uncounted }) => uncounted > 0);
     const medianFor = (key: "newInput" | "cachedInput" | "output", atLeast = lacksCounts) => ({ median: medianOf(measured.map((row) => row[key]!)), atLeast });
@@ -70,8 +72,9 @@ export function medianOf(values: readonly number[]): number {
 }
 
 /** The pull requests behind the number, newest merge first, and how many are left out. */
-export function reviewTokensList(read: TokenRead, { merged }: MergedWindow, now: number): ReviewTokensList {
+export function reviewTokensList(read: TokenRead, { merged, noAccess, notRead, incomplete }: MergedWindow, now: number): ReviewTokensList {
   const mergedTime = ({ mergedAt }: ReviewTokenRow) => mergedAt === null ? 0 : Date.parse(mergedAt);
   const rows = rowsOf(read, merged).sort((first, second) => mergedTime(second) - mergedTime(first));
-  return { readAt: new Date(now).toISOString(), rows: rows.slice(0, REVIEW_TOKENS_MAX_ROWS), leftOut: Math.max(0, rows.length - REVIEW_TOKENS_MAX_ROWS) };
+  return { readAt: new Date(now).toISOString(), rows: rows.slice(0, REVIEW_TOKENS_MAX_ROWS), leftOut: Math.max(0, rows.length - REVIEW_TOKENS_MAX_ROWS),
+    mergesNotRead: incomplete || noAccess + notRead > 0 };
 }

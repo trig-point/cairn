@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
-  boardNumberLines, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  boardNumberLines, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type NamedOrchestrator, type PageCodecResult, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
@@ -163,9 +163,10 @@ async function showReviewTokens(context: ItemsContext, json: boolean): Promise<n
   const list = await waiting(context, "Reading tracked work", () => fetchBoard(context, { type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value },
     TRACKED_WORK_SLICE_FRAME_MAX_BYTES, (reply) => reply.type === "tracked-work.slice.snapshot" ? decodeReviewTokensListTolerant(reply.slice) : undefined));
   if (json) context.print(escapeUnprintable(JSON.stringify(list)));
-  else if (list.rows.length === 0) context.print("No merged pull request seen in the last 7 days.");
+  else if (list.rows.length === 0) context.print(`No merged pull request seen in the last ${NUMBERS_WINDOW_DAYS} days.`);
   else for (const row of list.rows) context.print(printable(`${row.mergedAt === null ? "Merge time not known" : formatEastern(row.mergedAt)}  ${reviewTokenRowText(row)}`));
   if (!json && list.leftOut > 0) context.print(`${list.leftOut} more left out`);
+  if (!json && list.mergesNotRead) context.print("Some merges could not be read");
   return 0;
 }
 

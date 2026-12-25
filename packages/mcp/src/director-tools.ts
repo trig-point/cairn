@@ -492,7 +492,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
 			`Both answers carry numbers, over every project for the last ${String(NUMBERS_WINDOW_DAYS)} days: openToMerge is how long merged pull requests took from opening to merge, ` +
 			"reviewTokens the median tokens their reviews took. " +
-			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their counts; a count that is not known is null.`,
+			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their counts; a count that is not known is null, and mergesNotRead says that some merges could not be read.`,
 		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend(reviewTokensListRequestSchema.shape).partial(),
 		annotations: {readOnlyHint: true},
 	}, ({name, list}) => list === undefined ? readReady(options, name) : readReviewTokens(options));

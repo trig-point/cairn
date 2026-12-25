@@ -580,7 +580,7 @@ The second line above the projects SHALL be the review tokens of the pull reques
 
 The host SHALL ask the review store for them in requests of their own, at most 200 pull requests each and one at a time, and SHALL store the answer apart from the last rounds of the open pull requests, whose read SHALL NOT fail, wait or lose its answer because of this one. It SHALL read the whole window again every hour, and at the next five-minute check when a merged pull request has no answer or a part of the last read failed, also when no pull request is open. Opening the page SHALL send no request to the review store or to GitHub.
 
-`cairn tracked-work review-tokens`, with `--json` too, and the director's board read SHALL list the merged pull requests, newest merge first and at most 200, with the number left out, each with its three counts, its counted and uncounted runs and its gap. The page's summary SHALL never carry this list.
+`cairn tracked-work review-tokens`, with `--json` too, and the director's board read SHALL list the merged pull requests, newest merge first and at most 200, with the number left out, each with its three counts, its counted and uncounted runs and its gap. The list SHALL say when some merges could not be read, also when it is empty. The page's summary SHALL never carry this list.
 
 #### Scenario: A count is not known
 

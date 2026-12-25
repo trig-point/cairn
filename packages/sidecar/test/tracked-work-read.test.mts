@@ -451,7 +451,7 @@ void test("the summary counts a merged pull request of a started ticket from the
   const counts = { repository: "trig-point/cairn", number: 1, rounds: 2, counted: 9, uncounted: 1, withoutPool: 0, newInput: 100, cachedInput: 20, output: 3 };
   assert.equal(store.commitRefresh(tokens.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { pullRequests: [counts], unnamedRounds: [] } }).kind, "accepted");
   const reply = call("tracked-work.slice.get", JSON.stringify({ list: "review-tokens" }));
-  assert.deepEqual(JSON.parse(reply.type === "tracked-work.slice.snapshot" ? reply.slice : ""), { readAt: "2026-12-06T10:00:00.000Z", leftOut: 0, rows: [{ ...counts, mergedAt: "2026-12-06T09:00:00.000Z", gap: null }] });
+  assert.deepEqual(JSON.parse(reply.type === "tracked-work.slice.snapshot" ? reply.slice : ""), { readAt: "2026-12-06T10:00:00.000Z", mergesNotRead: false, leftOut: 0, rows: [{ ...counts, mergedAt: "2026-12-06T09:00:00.000Z", gap: null }] });
   const before = number()?.incomplete;
   ready.add(JSON.stringify(["linear", "CAI-2"]));
   assert.deepEqual([before, number()?.incomplete], [false, true]);

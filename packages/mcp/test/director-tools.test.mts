@@ -368,7 +368,7 @@ void test("both answers of the board read carry the number for opening to merge"
 
 void test("the board read with the review tokens list answers the merged pull requests in one request, and a refusal by name", async context => {
 	context.mock.method(console, "error", () => undefined);
-	const list = {readAt: "2026-12-25T19:00:00.000Z", leftOut: 3, rows: [{repository: "owner/repo", number: 7, mergedAt: null, rounds: 0, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, gap: "no-round"}]};
+	const list = {readAt: "2026-12-25T19:00:00.000Z", mergesNotRead: true, leftOut: 3, rows: [{repository: "owner/repo", number: 7, mergedAt: null, rounds: 0, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, gap: "no-round"}]};
 	const ask = {name: "tracked_work_ready_read", arguments: {list: "review-tokens"}};
 	const reply = {type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)};
 	const sidecar = await host(context, () => reply);

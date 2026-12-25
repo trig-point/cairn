@@ -479,6 +479,8 @@ const reviewTokensListSchema = zod.object({
   /** Newest merge first; one whose merge time is not known comes last. */
   rows: zod.array(reviewTokenCountsSchema.extend({ mergedAt: timestamp.nullable(), gap: zod.enum(REVIEW_TOKEN_GAPS).nullable() })).max(REVIEW_TOKENS_MAX_ROWS),
   leftOut: count,
+  /** True when linked pull requests may have merged without being seen, so an empty list does not mean that nothing merged. */
+  mergesNotRead: zod.boolean(),
 }).strict();
 export type ReviewTokensList = zod.output<typeof reviewTokensListSchema>;
 export type ReviewTokenRow = ReviewTokensList["rows"][number];
