@@ -19,7 +19,7 @@ const GRACE_MS = 2_000;
 const WINDOWS_PROOF_MS = 5_000;
 type Refusal = typeof UNROUTED | typeof UNREAD;
 /** `pid` names the process a proven verdict was about, so a slow read of the same one keeps it. */
-type Verdict = { status: "clear" | "verified" | Refusal; process?: ProcessIdentity; laneId?: string; terminalId?: string; pid?: number };
+type Verdict = { status: "clear" | "verified" | Refusal; process?: ProcessIdentity; laneId?: string; terminalId?: string; pid?: number; proof?: string };
 type Options = {
   attempts: StartAttempts;
   read: (method: string, params: { pane_id: string }, expected: string, options: DaemonRequestOptions) =>
@@ -45,6 +45,7 @@ export class UnroutedGemini {
   private readonly observing = new Map<string, number>();
   private readonly stopping = new Set<string>();
   private readonly lastStatus = new Map<string, Verdict>();
+  private readonly listedStatus = new Map<string, unknown>();
 
   private readonly options: Options;
 
@@ -56,6 +57,11 @@ export class UnroutedGemini {
     for (const paneId of this.lastStatus.keys()) {
       if (!listed.has(paneId)) this.lastStatus.delete(paneId);
     }
+    for (const { pane_id: paneId, agent_status: status } of agents) {
+      // A changed status may be another agy, so the next check proves it again.
+      if (this.listedStatus.get(paneId) !== status) delete this.lastStatus.get(paneId)?.proof;
+      this.listedStatus.set(paneId, status);
+    }
     if (served === false) return agents;
     return agents.map(agent => {
       const paneId = agent.pane_id;
@@ -64,7 +70,7 @@ export class UnroutedGemini {
       const lane = this.lane(target, geminiSessionOf(agent.agent_session));
       if (this.observing.get(paneId) !== generation) {
         this.observing.set(paneId, generation);
-        void this.refusal(paneId, generation, Deadline.after(this.options.windows === undefined ? GRACE_MS : WINDOWS_PROOF_MS, this.options.clock), undefined, undefined, agent.terminal_id).finally(() => {
+        void this.refusal(paneId, generation, Deadline.after(this.options.windows === undefined ? GRACE_MS : WINDOWS_PROOF_MS, this.options.clock), undefined, undefined, agent.terminal_id, true).finally(() => {
           if (this.observing.get(paneId) === generation) this.observing.delete(paneId);
         });
       }
@@ -88,9 +94,9 @@ export class UnroutedGemini {
   }
 
   public async refusal(paneId: string, generation: number, deadline: Deadline, signal?: AbortSignal, foreground?: unknown,
-    observedTerminal?: string): Promise<Refusal | undefined> {
+    observedTerminal?: string, reuse = false): Promise<Refusal | undefined> {
     if (this.options.coverage().served === false) return undefined;
-    const verdict = await this.inspect(paneId, generation, deadline, signal, foreground, observedTerminal);
+    const verdict = await this.inspect(paneId, generation, deadline, signal, foreground, observedTerminal, reuse);
     if (signal?.aborted || this.options.generation() !== generation) return verdict.status === "clear" ? undefined : UNREAD;
     const { status, process: identity } = verdict;
     const previous = this.lastStatus.get(paneId);
@@ -121,7 +127,7 @@ export class UnroutedGemini {
   }
 
   private async inspect(paneId: string, generation: number, deadline: Deadline, signal?: AbortSignal, foreground?: unknown,
-    observedTerminal?: string): Promise<Verdict> {
+    observedTerminal?: string, reuse = false): Promise<Verdict> {
     const params = { pane_id: paneId };
     const request = { expectedGeneration: generation, deadline };
     let terminalId: string | undefined;
@@ -143,7 +149,7 @@ export class UnroutedGemini {
       // A restored plain shell still finds its old lane, and has no agy to refuse.
       if (!hasAgy && await this.shellHasNoAgy(paneId, request, foreground)) return { status: "clear" };
       if (lane === null || deadline.expired()) return { status: UNREAD, terminalId };
-      return await this.inspectForeground(target, lane, reported, request, signal, foreground);
+      return await this.inspectForeground(target, lane, reported, request, signal, foreground, reuse);
     } catch {
       terminalId ??= observedTerminal;
       if (terminalId !== undefined) return { status: UNREAD, terminalId };
@@ -163,7 +169,8 @@ export class UnroutedGemini {
   }
 
   private async inspectForeground(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, recorded: GeminiGatewayLane | undefined,
-    reported: string | undefined, request: { expectedGeneration: number; deadline: Deadline }, signal?: AbortSignal, foreground?: unknown): Promise<Verdict> {
+    reported: string | undefined, request: { expectedGeneration: number; deadline: Deadline }, signal?: AbortSignal, foreground?: unknown,
+    reuse = false): Promise<Verdict> {
     const { read, attempts } = this.options;
     const { terminalId } = target;
     const { deadline } = request;
@@ -179,7 +186,7 @@ export class UnroutedGemini {
     const seen = conversation ?? reported;
     let status: Verdict["status"] = UNREAD;
     try {
-      const verdict = await this.judgeAgy(target, lane, conversation, reported, pid, info, request, signal);
+      const verdict = await this.judgeAgy(target, lane, conversation, reported, pid, info, request, signal, reuse);
       status = verdict.status;
       return verdict;
     } finally {
@@ -197,20 +204,38 @@ export class UnroutedGemini {
 
   private async judgeAgy(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, lane: GeminiGatewayLane,
     conversation: string | undefined, reported: string | undefined, pid: number, info: unknown, request: { expectedGeneration: number; deadline: Deadline },
-    signal?: AbortSignal): Promise<Verdict> {
+    signal?: AbortSignal, reuse = false): Promise<Verdict> {
     const { readBirth, attempts } = this.options;
     const { terminalId } = target;
     const { expectedGeneration, deadline } = request;
     if (this.options.coverage().served !== true) return { status: UNREAD, terminalId };
+    const proof = this.proofKey(target, lane, conversation ?? reported, pid, info, expectedGeneration);
+    // Windows proves through PowerShell, too slow to repeat on every agent list; writes and the stop never reuse.
+    if (reuse && proof !== undefined && this.lastStatus.get(target.paneId)?.proof === proof) {
+      return { ...verifiedConversation(attempts, lane, terminalId, conversation ?? reported), pid, proof };
+    }
     const birth = await readBirth(pid, { timeoutMs: deadline.remainingMs(), signal });
     if (this.options.generation() !== expectedGeneration) return { status: UNREAD, terminalId };
     if (birth === undefined || deadline.expired()) return this.slow(target, pid, deadline);
     const marked = lane.terminalId === terminalId ? await this.verifyMark(lane, info, birth, expectedGeneration, request, signal) : "unmarked";
     if (marked === "unread") return this.slow(target, pid, deadline);
     if (marked === "stale") return { status: UNROUTED, terminalId };
-    if (marked === "verified") return { ...verifiedConversation(attempts, lane, terminalId, conversation ?? reported), pid };
+    if (marked === "verified") {
+      const verdict = verifiedConversation(attempts, lane, terminalId, conversation ?? reported);
+      return { ...verdict, pid, ...(proof !== undefined && verdict.status === "verified" && { proof }) };
+    }
     return conversation !== undefined && attempts.geminiLaneHolds(lane.id, conversation)
       ? { status: UNROUTED, process: birth, laneId: lane.id, terminalId } : { status: UNROUTED, terminalId };
+  }
+
+  /** All a Windows proof rests on that costs no process read; neither Herdr's list nor its process reading has a start time. */
+  private proofKey(target: Pick<GeminiGatewayLane, "paneId" | "terminalId">, lane: GeminiGatewayLane, conversation: string | undefined,
+    pid: number, info: unknown, generation: number): string | undefined {
+    const { baseUrl } = this.options.coverage();
+    if (this.options.windows === undefined || !lane.currentDaemon || lane.terminalId !== target.terminalId
+      || lane.marker.childEnv === undefined || baseUrl !== lane.marker.childEnv.set.GOOGLE_GEMINI_BASE_URL
+      || markedProcess(info, lane.marker) !== pid) return undefined;
+    return JSON.stringify([target.terminalId, pid, generation, lane.id, conversation, foregroundArgv(info), baseUrl]);
   }
 
   /** A read that ran out of time says nothing new about a process already proven; any other failure does. */

@@ -1715,3 +1715,56 @@ void test("the Windows unrouted check proves agy from the starter's record and k
   slow = false;
   assert.equal(await check(), "unrouted-agy");
 });
+
+void test("one idle Windows gateway agy is proven once, and again only when what was proven changes", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const { root, argv, marker, stores } = await windowsGeminiMark(context);
+  const attempts = new StartAttempts(root, NODE_ID);
+  stores.push(attempts);
+  attempts.consumeCreate("attempt", 7);
+  attempts.bind("attempt", 7, WINDOWS_PANE);
+  assert.equal(attempts.consumeStart("attempt", 7, WINDOWS_PANE.paneId, WINDOWS_PANE.terminalId,
+    { result: { paneId: WINDOWS_PANE.paneId, agentId: WINDOWS_PANE.terminalId, sessionId: null },
+      launch: { ...marker, leg: "leg", notBeforeMs: 10_000 }, daemonIdentity: "windows:5:5000" }), true);
+  const clock = new StepClock();
+  let calls = 0;
+  const counted = () => { calls += 1; return Promise.resolve(true); };
+  let status = "idle";
+  let pid = 11;
+  const detector = new UnroutedGemini({
+    attempts, clock: clock.clock, processStartResolutionMs: 0.001, generation: () => 7,
+    coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "windows:5:5000",
+    listedAgent: () => undefined, timer: () => {}, diagnose: () => {}, signal: () => {},
+    windows: { prepare: () => Promise.resolve(),
+      privacy: { makePrivateDirectory: counted, fileIsPrivate: counted } },
+    read: method => Promise.resolve(method === "pane.get"
+      ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy" } }
+      : { process_info: { shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, name: "agy.exe", argv }] } }),
+    readBirth: target => {
+      calls += 1;
+      return Promise.resolve({ pid: target, startedAtMs: 11_000 });
+    },
+  });
+  const lists = async (count: number) => {
+    const before = calls;
+    for (let turn = 0; turn < count; turn += 1) {
+      detector.observe([{ pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId,
+        agent: "agy", agent_status: status }] as never, 7);
+      while (detector["observing"].size > 0) await new Promise(setImmediate);
+    }
+    return calls - before;
+  };
+  // A start time and two access list reads.
+  assert.equal(await lists(1), 3);
+  assert.equal(await lists(5), 0);
+  status = "working";
+  assert.equal(await lists(3), 3);
+  // A write asks for itself.
+  const before = calls;
+  assert.equal(await detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock)), undefined);
+  assert.equal(calls - before, 3);
+  pid = 12;
+  assert.ok(await lists(2) > 0);
+  assert.notEqual(detector["lastStatus"].get(WINDOWS_PANE.paneId)?.status, "verified");
+});

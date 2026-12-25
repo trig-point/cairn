@@ -95,7 +95,7 @@ export async function createGeminiAcpClient(
   let executablePath = typeof configured === "string" && configured.length > 0 ? configured : agentCliExecutableFor("gemini");
   if (route !== undefined) {
     const gatewayAgy = await gatewayAgyExecutable(platform, configured, seams.resolveAgy);
-    // Every Windows caller has just verified the route, and there each check starts PowerShell.
+    // Both Windows callers (openServeSession and checkResume in actions/executor.ts) just verified; a check starts PowerShell.
     const refusal = platform === "win32" ? undefined : await route.verify();
     if (refusal !== undefined) throw new GeminiGatewayAcpRefusal(refusal);
     executablePath = gatewayAgy;
