@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { quotePowerShell } from "@cairn/host-service";
 import { writeFileDurably } from "./durable-write.ts";
 import type { GeminiChildEnvironment } from "./gemini-launch-env.ts";
-import { takeGeminiArguments, type GeminiStarterArguments } from "./gemini-starter.ts";
+import { takeGeminiArguments, type GeminiStarterArguments } from "./gemini-launch-claim.ts";
 import { argvDigest, type PreparedManagedLauncher } from "./managed-pane-launch.ts";
 import type { WindowsPrivacy } from "./model-gateway/windows-privacy.ts";
 
