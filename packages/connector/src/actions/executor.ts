@@ -855,8 +855,11 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
   LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
 ]);
 
+const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
+
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
+  if ("cause" in reason && reason.cause === PAID_RECORD_UNREADABLE) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
     && Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause)) return reason.cause;
   if (reason.code === "gateway-unreachable") {
@@ -3990,7 +3993,7 @@ export class ActionExecutor {
       listed = paidAccount(this.paidConversationsPath, resumeSessionId);
     } catch (error: unknown) {
       this.onDiagnostic(`paid record unreadable for ${resumeSessionId}`, error);
-      throw startRefusal("The paid record for this conversation cannot be read.");
+      throw startRefusal(PAID_RECORD_UNREADABLE);
     }
     const refusal = paidKey !== undefined && (kind !== "claude" || paidKey !== listed) ? "This conversation does not run on that paid key."
       : relayed === true && listed !== null ? "Resume it in Cairn Web" : undefined;
@@ -4005,11 +4008,21 @@ export class ActionExecutor {
   private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string, resumed: boolean): void {
     if (account === null) return;
     if (route.accepted && route.gateway === true) {
-      if (resumed) route.resumesRecorded?.();
+      if (resumed) this.markResume(route);
       return;
     }
     if (route.accepted) route.release?.();
     throw this.paidRefusal(requestId, route.accepted ? undefined : route);
+  }
+
+  private markResume(route: Extract<LaunchRouteOutcome, { accepted: true }>): void {
+    try {
+      if ("resumesRecorded" in route) route.resumesRecorded?.();
+    } catch (error: unknown) {
+      route.release?.();
+      this.onDiagnostic("paid marker could not be written", error);
+      throw startRefusal("Cairn could not open the paid key's port.");
+    }
   }
 
   private paidRefusal(requestId: string, route?: Extract<LaunchRouteOutcome, { accepted: false }>): ActionRefusalError {

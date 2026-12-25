@@ -1571,41 +1571,63 @@ void test("a paid lane's settings hook every way a prompt is sent and keep that 
   const paid = await route.launchArgs("work", "claude", "w1:p1");
   const plain = await route.launchArgs(null, "claude", "w1:p2");
   assert.ok(paid.accepted && plain.accepted);
-  type Settings = { disableAllHooks?: boolean; hooks?: Record<string, { hooks: { command: string }[] }[]> };
+  type Settings = { disableAllHooks?: boolean; disableAgentView?: boolean; cairnPaidMarker?: string;
+    hooks?: Record<string, { hooks: { command: string; timeout: number; onFailure: string }[] }[]> };
   const settings = (flags: readonly string[]) => JSON.parse(readFileSync(flags[1] ?? "", "utf8")) as Settings;
-  const { disableAllHooks, hooks } = settings(paid.flags);
-  assert.equal(disableAllHooks, false);
+  const { disableAllHooks, disableAgentView, cairnPaidMarker, hooks } = settings(paid.flags);
+  assert.deepEqual([disableAllHooks, disableAgentView], [false, true]);
+  assert.equal(cairnPaidMarker, join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? "")));
   assert.deepEqual(Object.keys(hooks ?? {}).sort(), ["PreCompact", "SessionStart", "UserPromptSubmit"]);
-  for (const [group] of Object.values(hooks ?? {})) assert.match(group?.hooks[0]?.command ?? "", /paid-sessions-hook\.mjs.*'work'.*\|\| exit 2$/u);
-  assert.equal(existsSync(`${paidConversationsPath(paths.root)}-hook.mjs`), true);
+  for (const [group] of Object.values(hooks ?? {})) {
+    const hook = group?.hooks[0];
+    // The argument order is a contract with lanes that are already running.
+    assert.match(hook?.command ?? "", /paid-sessions-hook\.mjs.{1,3}\S*paid-sessions.{1,3}'?work'?.+\.ran.+\|\| \{ \[ \$\? = 2 \] \|\| echo "Cairn: resume this agent" >&2; exit 2; \}$/u);
+    assert.deepEqual([hook?.timeout, hook?.onFailure], [11, "block"]);
+  }
+  const program = `${paidConversationsPath(paths.root)}-hook.mjs`;
+  assert.equal(existsSync(program), true);
   assert.deepEqual([settings(plain.flags).hooks, settings(plain.flags).disableAllHooks], [undefined, undefined]);
+  rmSync(program);
+  mkdirSync(program);
+  assert.equal((await route.launchArgs("work", "claude", "w1:p3")).accepted, false, "a hook that cannot be written refuses the launch");
 });
 
-void test("the paid hook writes a session down before it lets the prompt go, and stops the prompt when it cannot", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+void test("the paid hook marks the pane only for a session on record, and stops the prompt of any other", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const paths = scratch(context);
   const folder = paidConversationsPath(paths.root);
   const marker = join(paths.root, "ran", "lane");
   const program = writePaidHook(folder);
   const id = (digit: string) => `${digit.repeat(8)}-1111-4111-8111-111111111111`;
-  const run = (input: Readonly<Record<string, string>>, name = "work", store = folder) => runHook(program, [store, name, marker], input);
-  for (const [sessionId, event, source, recorded] of [[id("1"), "SessionStart", "startup", "work"], [id("2"), "SessionStart", "clear", "work"],
-    [id("3"), "SessionStart", "resume", null], [id("4"), "UserPromptSubmit", "", "work"], [id("5"), "PreCompact", "", "work"]] as const) {
-    rmSync(marker, { force: true });
-    assert.deepEqual(await run({ session_id: sessionId, hook_event_name: event, source }), { code: 0, said: "" }, event);
-    assert.equal(paidAccount(folder, sessionId), recorded, `${event} ${source}`);
-    assert.equal(existsSync(marker), true, event);
+  const run = (sessionId: string, event: string, source = "", name = "work", store = folder) =>
+    runHook(program, [store, name, marker], { session_id: sessionId, hook_event_name: event, source });
+  const unrecorded = "Cairn: this conversation is not recorded on this paid key. Type /clear or start a new agent on it.\n";
+  const otherKey = "Cairn: this conversation runs on another paid key. Start a new agent on it.\n";
+  // Each row runs on what the rows above left: [session, event, source, key, record after, marker after, line].
+  for (const [sessionId, event, source, name, recorded, marked, said] of [
+    [id("1"), "SessionStart", "startup", "work", "work", true, ""],
+    [id("2"), "SessionStart", "fork", "work", "work", true, ""],
+    [id("3"), "SessionStart", "resume", "work", null, false, ""],
+    [id("3"), "UserPromptSubmit", "", "work", null, false, unrecorded],
+    [id("3"), "PreCompact", "", "work", null, false, unrecorded],
+    [id("4"), "SessionStart", "fork", "work", null, false, ""],
+    [id("5"), "SessionStart", "clear", "work", "work", true, ""],
+    [id("5"), "UserPromptSubmit", "", "work", "work", true, ""],
+    [id("5"), "SessionStart", "compact", "work", "work", true, ""],
+    [id("1"), "UserPromptSubmit", "", "other", "work", true, otherKey],
+    [id("1"), "SessionStart", "startup", "other", "work", false, ""],
+  ] as const) {
+    const row = `${sessionId.slice(0, 1)} ${event} ${source} ${name}`;
+    assert.deepEqual(await run(sessionId, event, source, name), { code: said === "" ? 0 : 2, said }, row);
+    assert.deepEqual([paidAccount(folder, sessionId), existsSync(marker)], [recorded, marked], row);
   }
-  assert.equal((await run({ session_id: id("1"), hook_event_name: "UserPromptSubmit" }, "other")).code, 0);
-  assert.equal(paidAccount(folder, id("1")), "other", "the key of the port in use now wins");
-
-  rmSync(marker);
   const blocked = join(paths.root, "a-file");
   writeFileSync(blocked, "");
   for (const [sessionId, store] of [["../escape", folder], [id("6"), blocked]] as const) {
-    const { code, said } = await run({ session_id: sessionId, hook_event_name: "UserPromptSubmit" }, "work", store);
+    await run(id("5"), "SessionStart", "resume");
+    const { code, said } = await run(sessionId, "SessionStart", "startup", "work", store);
     assert.equal(code, 2, sessionId);
-    assert.match(said, /^Cairn did not send this: the paid key could not be recorded \(.+\)\.$/mu);
-    assert.equal(existsSync(marker), false);
+    assert.match(said, /^Cairn did not send this: the paid record cannot be used \(.+\)\.$/mu);
+    assert.equal(existsSync(marker), false, "a session that could not be recorded leaves the port closed");
   }
 });
 
@@ -1647,6 +1669,16 @@ void test("a new paid lane's port holds its connections until the hook has writt
   const again = await held();
   clock.advance(10_000);
   assert.match(await again.reply, /^HTTP\/1\.1 403 /u);
+
+  writeFileSync(marker, "");
+  const tunnel = createConnection({ port, host: "127.0.0.1" });
+  context.after(() => tunnel.destroy());
+  const closed = once(tunnel, "close");
+  tunnel.write(TUNNEL);
+  await once(tunnel, "data");
+  rmSync(marker);
+  tunnel.write("sent on a tunnel already open");
+  await closed;
 });
 
 void test("a resume of a conversation on record opens its port without waiting for the hook", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {

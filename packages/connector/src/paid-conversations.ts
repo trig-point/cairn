@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isResumeSessionId, paidKeyName, RESUME_SESSION_ID_PATTERN } from "@cairn/contract";
 
@@ -27,35 +27,52 @@ export function paidAccount(folder: string | undefined, sessionId: string): Laun
 }
 
 /**
- * The hook Claude runs on a paid port. It writes the session down before the prompt is sent and then leaves
- * the marker the port waits for. A session opened by /resume is written at its first prompt, not before.
+ * The hook Claude runs on a paid port. The marker says that the session open in the pane is on record for this
+ * key, and the port is open only while it is there. Lanes already running pass `folder name marker`: a new
+ * argument goes at the end.
  */
-const PAID_HOOK_PROGRAM = `import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+const PAID_HOOK_PROGRAM = `import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 const [folder, name, marker] = process.argv.slice(2);
-const stop = (cause) => { process.stderr.write("Cairn did not send this: the paid key could not be recorded (" + cause + ").\\n"); process.exit(2); };
-setTimeout(() => stop("it took too long"), 10_000);
+let input;
+const stop = (line) => { process.stderr.write(line + "\\n"); process.exit(2); };
+const failed = (cause) => {
+  if (input === undefined || input.hook_event_name === "SessionStart") rmSync(marker, { force: true });
+  stop("Cairn did not send this: the paid record cannot be used (" + cause + ").");
+};
+const write = (path, text) => { mkdirSync(dirname(path), { recursive: true, mode: 0o700 }); writeFileSync(path, text, { mode: 0o600 }); };
+setTimeout(() => failed("it took too long"), 10_000);
 try {
   let text = "";
   for await (const chunk of process.stdin) text += chunk;
-  const input = JSON.parse(text);
-  if (input.hook_event_name !== "SessionStart" || input.source === "startup" || input.source === "clear") {
-    if (!${String(RESUME_SESSION_ID_PATTERN)}.test(input.session_id)) throw new Error("no session ID");
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const file = join(folder, input.session_id);
-    writeFileSync(file + "." + process.pid, name, { mode: 0o600 });
-    renameSync(file + "." + process.pid, file);
+  input = JSON.parse(text);
+  if (!${String(RESUME_SESSION_ID_PATTERN)}.test(input.session_id)) throw new Error("no session ID");
+  const file = join(folder, input.session_id);
+  let recorded;
+  try { recorded = readFileSync(file, "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (input.hook_event_name === "SessionStart") {
+    const { source } = input;
+    if (recorded === undefined && source !== "resume" && source !== "compact" && (source !== "fork" || existsSync(marker))) {
+      write(file + "." + process.pid, name);
+      renameSync(file + "." + process.pid, file);
+      recorded = name;
+    }
+    if (recorded !== name) rmSync(marker, { force: true });
+    else if (!existsSync(marker)) write(marker, "");
+  } else if (recorded === undefined) {
+    stop("Cairn: this conversation is not recorded on this paid key. Type /clear or start a new agent on it.");
+  } else if (recorded !== name) {
+    stop("Cairn: this conversation runs on another paid key. Start a new agent on it.");
   }
-  mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
-  writeFileSync(marker, "");
   process.exit(0);
 } catch (error) {
-  stop(error.code ?? error.message);
+  failed(error.code ?? error.message);
 }
 `;
 
 export function writePaidHook(folder: string): string {
   const path = `${folder}-hook.mjs`;
+  if (existsSync(path) && readFileSync(path, "utf8") === PAID_HOOK_PROGRAM) return path;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(`${path}.${String(process.pid)}`, PAID_HOOK_PROGRAM, { mode: 0o600 });
   renameSync(`${path}.${String(process.pid)}`, path);

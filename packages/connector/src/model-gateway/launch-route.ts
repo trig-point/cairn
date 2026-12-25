@@ -22,7 +22,9 @@ import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance
 
 /** Names a paid key in a lane's settings file, outside `env`, so a restarted connector reopens the port as it was. */
 const PAID_KEY_SETTING = "cairnPaidKey";
-const PAID_HOOK_TIMEOUT_SECONDS = 600;
+/** Just above the hook's own 10 seconds: Claude stops the prompt of a hook it had to end. */
+const PAID_HOOK_TIMEOUT_SECONDS = 11;
+const PAID_MARKER_SETTING = "cairnPaidMarker";
 
 /** Loopback stays direct, as the Mac's claude shim leaves it. */
 const LOCAL_PROXY_BYPASS = "localhost,127.0.0.1,::1";
@@ -184,7 +186,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
    * A recovered file whose proxy carries a key predates the key-free route and is removed. Any
    * other gets its lane's port back, so an agent that outlived a connector restart keeps its route.
    */
-  protected override adopt(path: string): "retire" | (() => void) | undefined {
+  protected override adopt(path: string): "retire" | ((removed?: boolean) => void) | undefined {
     const env = settingsEnv(path);
     if (env === undefined) return undefined;
     if (carriesKey(env)) return "retire";
@@ -194,8 +196,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     let paid: PaidPort | undefined;
     // Reopened without its key, the port would bill the subscriptions.
     try {
-      const key = settingsPaidKey(path);
-      if (key !== undefined) paid = { key, marker: this.markerPath(basename(path)) };
+      paid = settingsPaid(path);
       if (paid !== undefined && this.gatewayOptions.paidConversationsPath !== undefined) writePaidHook(this.gatewayOptions.paidConversationsPath);
     } catch (error: unknown) {
       this.gatewayOptions.onDiagnostic?.(`model gateway: a paid Claude lane's proxy port stays closed (${error instanceof Error ? error.message : String(error)})`);
@@ -207,9 +208,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       if (removed) opened.close();
       else ingress = opened;
     }, () => this.gatewayOptions.onDiagnostic?.("model gateway: a running Claude lane's proxy port could not be reopened")));
-    return () => {
+    return (gone) => {
       removed = true;
       ingress?.close();
+      if (gone === true) removeMarker(paid);
     };
   }
 
@@ -241,19 +243,31 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     }
     if (!await this.ensurePrivateDirectory()) return refuse("route-target-unreadable");
     const file = this.settingsName(paneId);
-    const paid = account === null ? undefined : { key: account, marker: this.markerPath(file) };
+    const paid = account === null ? undefined : { key: account, marker: join(`${this.gatewayOptions.routeDirectory}.ran`, file) };
     const folder = this.gatewayOptions.paidConversationsPath;
-    if (paid !== undefined && folder === undefined) return refuse("route-target-invalid");
+    let paidFields: Readonly<Record<string, unknown>> = {};
+    try {
+      if (paid !== undefined) {
+        if (folder === undefined) return refuse("route-target-invalid");
+        paidFields = paidSettings(folder, paid);
+      }
+    } catch (error: unknown) {
+      this.gatewayOptions.onDiagnostic?.(`model gateway: the paid hook could not be written (${errorCode(error)})`);
+      return refuse("route-target-unreadable");
+    }
     let ingress: LaneIngress;
     try {
       ingress = await this.openIngress(port, undefined, undefined, paid);
     } catch {
       return refuse("route-target-unreadable");
     }
-    const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...(paid === undefined || folder === undefined ? {} : paidSettings(folder, paid)) };
+    const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
     let name: string | undefined;
     try {
-      name = this.writeSettingsFile(paneId, settings, ingress.close, file);
+      name = this.writeSettingsFile(paneId, settings, (gone) => {
+        ingress.close();
+        if (gone === true) removeMarker(paid);
+      }, file);
     } finally {
       if (name === undefined) ingress.close();
     }
@@ -579,13 +593,20 @@ function settingsEnv(path: string): Readonly<Record<string, unknown>> | undefine
 type PaidPort = Readonly<{ key: string; marker: string }>;
 
 /**
- * The hooks that make Claude write each session down before it bills the key. A hook that cannot run stops the
- * prompt, and hooks switched off leave the port closed, as its marker never appears.
+ * The hooks that keep a paid port's marker true and stop a prompt whose session is not on record. Claude
+ * runs the command through a POSIX shell; the program's own exit 2 has already said why.
  */
 function paidSettings(folder: string, { key, marker }: PaidPort) {
-  const command = `${hookCommand(process.execPath, writePaidHook(folder), folder, key, marker)} || exit 2`;
-  const hooks = [{ hooks: [{ type: "command", command, timeout: PAID_HOOK_TIMEOUT_SECONDS }] }];
-  return { [PAID_KEY_SETTING]: key, disableAllHooks: false, hooks: { SessionStart: hooks, UserPromptSubmit: hooks, PreCompact: hooks } };
+  const program = hookCommand(process.execPath, writePaidHook(folder), folder, key, marker);
+  const command = `${program} || { [ $? = 2 ] || echo "Cairn: resume this agent" >&2; exit 2; }`;
+  const hooks = [{ hooks: [{ type: "command", command, timeout: PAID_HOOK_TIMEOUT_SECONDS, onFailure: "block" }] }];
+  // Agent view moves a conversation to a session of its own, which the pane's hooks do not follow.
+  return { [PAID_KEY_SETTING]: key, [PAID_MARKER_SETTING]: marker, disableAllHooks: false, disableAgentView: true,
+    hooks: { SessionStart: hooks, UserPromptSubmit: hooks, PreCompact: hooks } };
+}
+
+function removeMarker(paid: PaidPort | undefined): void {
+  if (paid !== undefined) rmSync(paid.marker, { force: true });
 }
 
 function leaveMarker(marker: string): void {
@@ -593,9 +614,12 @@ function leaveMarker(marker: string): void {
   writeFileSync(marker, "");
 }
 
-function settingsPaidKey(path: string): string | undefined {
-  const name = (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)[PAID_KEY_SETTING];
-  return name === undefined ? undefined : paidKeyName.parse(name);
+function settingsPaid(path: string): PaidPort | undefined {
+  const settings = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  const [name, marker] = [settings[PAID_KEY_SETTING], settings[PAID_MARKER_SETTING]];
+  if (name === undefined) return undefined;
+  if (typeof marker !== "string") throw new Error(`${path} names a paid key and no marker`);
+  return { key: paidKeyName.parse(name), marker };
 }
 
 /** Trusted as the launch shim reads it: a regular file this user owns, holding one port number. */

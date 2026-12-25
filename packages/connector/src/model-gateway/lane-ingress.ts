@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
+import { Transform } from "node:stream";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
 import { teamClaudeConnectHead } from "./acceptance.ts";
 import { createGeminiIngressServer, GEMINI_BODY_LIMIT } from "./gemini-ingress.ts";
@@ -27,7 +28,7 @@ export type LaneIngressOptions = Readonly<{
   /** The connector's key for the current model request. */
   readKey: () => string | undefined;
   row?: string;
-  /** Nothing is billed to the row until this file is there: its hook has run, so sessions get written down. */
+  /** Nothing is billed to the row unless this file is there: the pane's session is on record for the key. */
   marker?: string;
   /** A recovered lane's existing port; omitted picks a free one. */
   port?: number;
@@ -113,7 +114,7 @@ function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOp
     const open = (): void => splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track, (status) => {
       options.onUnreachable?.();
       refused(status);
-    });
+    }, options.marker);
     return whenHookRan(lane, options, open, () => refused(403));
   }
   splice(lane, connect({ host, port, allowHalfOpen: true }), rest, "HTTP/1.1 200 Connection Established\r\n\r\n", track, refused);
@@ -156,7 +157,7 @@ function underCodexPath(target: string): boolean {
 }
 
 function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: string | undefined, track: (socket: Socket) => void,
-  refused: (status: RefusalStatus) => void): void {
+  refused: (status: RefusalStatus) => void, marker?: string): void {
   track(upstream);
   let connected = false;
   upstream.on("error", () => {
@@ -167,7 +168,8 @@ function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: stri
     connected = true;
     if (toLane !== undefined) lane.write(toLane);
     if (toUpstream.length > 0) upstream.write(toUpstream);
-    lane.pipe(upstream);
+    // Asked of each chunk: a tunnel already open carries whatever Claude sends next.
+    (marker === undefined ? lane : lane.pipe(whileMarked(marker, () => { lane.destroy(); upstream.destroy(); }))).pipe(upstream);
     upstream.pipe(lane);
     lane.resume();
   });
@@ -178,6 +180,14 @@ function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: stri
     if (hadError) lane.destroy();
     else lane.destroySoon();
   });
+}
+
+function whileMarked(marker: string, shut: () => void): Transform {
+  return new Transform({ transform(chunk: Buffer, _encoding, done) {
+    if (existsSync(marker)) return done(null, chunk);
+    shut();
+    done();
+  } });
 }
 
 function finish(lane: Socket, onData: (chunk: Buffer) => void, status: RefusalStatus): void {

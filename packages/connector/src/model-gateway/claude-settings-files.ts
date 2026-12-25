@@ -22,7 +22,7 @@ export type ClaudeSettingsFilesOptions = Readonly<{
   now?: () => number;
 }>;
 
-type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void };
+type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: (removed?: boolean) => void };
 
 /** Where the connector writes the settings files it passes to Claude outside the gateway route. */
 export function claudeSettingsDirectory(stateRoot: string): string {
@@ -143,7 +143,7 @@ export class ClaudeSettingsFiles {
   }
 
   /** Subclass policy for a recovered file: remove it now, or the cleanup to run when it is removed. */
-  protected adopt?(path: string): "retire" | (() => void) | undefined;
+  protected adopt?(path: string): "retire" | ((removed?: boolean) => void) | undefined;
 
   public observe(event: RawFeedEvent): void {
     if (event.event === "pane.closed" || event.event === "pane.exited") {
@@ -209,11 +209,7 @@ export class ClaudeSettingsFiles {
     return `claude-${Buffer.from(paneId, "utf8").toString("hex")}-${randomBytes(6).toString("hex")}.json`;
   }
 
-  protected markerPath(name: string): string {
-    return join(`${this.options.routeDirectory}.ran`, name);
-  }
-
-  protected writeSettingsFile(paneId: string, settings: Readonly<Record<string, unknown>>, onRemove?: () => void,
+  protected writeSettingsFile(paneId: string, settings: Readonly<Record<string, unknown>>, onRemove?: (removed?: boolean) => void,
     name: string = this.settingsName(paneId)): string | undefined {
     if (!SETTINGS_FILE.test(name)) return undefined;
     const path = join(this.options.routeDirectory, name);
@@ -234,9 +230,8 @@ export class ClaudeSettingsFiles {
     const file = this.settingsFiles.get(name);
     if (file === undefined) return;
     this.settingsFiles.delete(name);
-    file.onRemove?.();
+    file.onRemove?.(true);
     rmSync(join(this.options.routeDirectory, name), { force: true });
-    rmSync(this.markerPath(name), { force: true });
   }
 
 }

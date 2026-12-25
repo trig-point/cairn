@@ -554,7 +554,7 @@ export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 export const START_REFUSAL_CAUSES = Object.freeze([
   "Resume it in Cairn Web", "Launch it in Cairn Web",
   "This conversation does not run on that paid key.",
-  "The paid record for this conversation cannot be read.",
+  "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
   "A paid key runs only on this machine's Claude gateway route.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
