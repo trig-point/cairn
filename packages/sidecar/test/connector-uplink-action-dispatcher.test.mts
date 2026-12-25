@@ -24,6 +24,7 @@ import {
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
+import { sessionTokensAsker } from "../src/tracked-work-build-tokens.ts";
 import {
   sendActionOnLeg,
   uplinkLegFromWebSocket,
@@ -1013,6 +1014,8 @@ void test("a connector with a token reader offers it in its hello and answers ov
     authority.bindDispatcher(server.actionDispatcher);
     server.useAuthority(authority);
     const asked: unknown[] = [];
+    const ask = sessionTokensAsker({ authority, capabilitiesFor: (node) => server.actionCapabilitiesFor(node) });
+    assert.equal(await ask(nodeId, sessions), "off", "the machine is not connected yet");
     const connector = new FleetConnector({
       uplinkUrl: uplinkUrlFor(server.address().port), credential: CREDENTIAL,
       daemon: { clientSocketPath: "/unused", protocolVersion: 20, forkCommit: "8504e5cf", helloTimeoutMs: 1_000, maxFrameBytes: 4_194_304 },
@@ -1030,14 +1033,8 @@ void test("a connector with a token reader offers it in its hello and answers ov
     connector.daemonGenerationChanged(7);
     connector.start();
     await waitForUplinkCondition(() => authority.controlReadiness(nodeId).acknowledgedFence !== undefined, "the connector admitted");
-    const action = "agent.sessions.tokens";
-    assert.ok(server.actionCapabilitiesFor(nodeId).includes(action), "the hello offers the token count");
-    const caller = { ownerId: "tokens", epoch: 0, sessionKey: { nodeId, sessionId: "tokens" } };
-    const outcome = authority.dispatch(nodeId, caller, action, { sessions },
-      { deadline: Deadline.after(5_000, Date.now), mutation: false });
-    assert.equal(outcome.kind, "dispatched");
-    const { settlement } = await outcome.settled;
-    assert.deepEqual(settlement.outcome === "ok" ? settlement.result : settlement, { sessions: answer });
+    assert.ok(server.actionCapabilitiesFor(nodeId).includes("agent.sessions.tokens"), "the hello offers the token count");
+    assert.deepEqual(await ask(nodeId, sessions), answer);
     assert.deepEqual(asked, [sessions]);
   }, "session tokens round trip");
 });

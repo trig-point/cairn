@@ -289,7 +289,7 @@ void test("tracked-work show prints how long pull requests took to merge and why
   const cairn = await member(context, plane.endpoint.url, secret);
   assert.deepEqual((await cairn("show", "tracker")).out.slice(-4), ["Opening to merge: 48 min median, 3 h slowest tenth (41 of 46)",
     "  Last 7 days, pull requests linked to a ticket. Left out: 5 with no opening time. Oldest read Dec 25, 1:06 PM ET",
-    "Review tokens: too few to tell (4 of 5)", "  Last 7 days, merged pull requests linked to a ticket. Left out: 1 with no review round. Counted 9 of 9 seat runs. Not counted: the judge, Claude's cache writes, seats without a meter, builds. Read Dec 25, 1:06 PM ET"]);
+    "Review tokens: too few to tell (4 of 5)", "  Last 7 days, merged pull requests linked to a ticket. Left out: 1 with no review round. Counted 9 of 9 seat runs. Not counted: the judge, Claude's cache writes, seats without a meter. Read Dec 25, 1:06 PM ET"]);
   const parsed = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { numbers: object };
   assert.deepEqual(parsed.numbers, numbers);
 });

@@ -576,7 +576,7 @@ The line SHALL say how many of the pull requests it could measure, and why the o
 
 ### Requirement: The board shows what the reviews of merged pull requests took
 
-The second line above the projects SHALL be the review tokens of the pull requests that merged in the last seven days, the same pull requests that the opening to merge number takes as merged. It SHALL give three medians and never one sum: new input, cached input and output. New input SHALL be the stored input without its cached part, and SHALL be unknown for a seat run without a stored pool. Every finished review round of the pull request SHALL count, also one from before the window, and a round that a later record replaced SHALL count once. When a median rests on a pull request with an unknown run, the line SHALL say "at least" once, before the three medians, and the JSON SHALL mark each of them. The line SHALL say on how many of the pull requests it rests, and its detail SHALL give why the others are left out, how many more have no known merge because their repository gives no access or because they are not read, how many of the seat runs were counted, how many rounds of the window in those repositories name no pull request, and what is never counted: the judge, Claude's cache writes, seats without a meter, and builds. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values.
+The second line above the projects SHALL be the review tokens of the pull requests that merged in the last seven days, the same pull requests that the opening to merge number takes as merged. It SHALL give three medians and never one sum: new input, cached input and output. New input SHALL be the stored input without its cached part, and SHALL be unknown for a seat run without a stored pool. Every finished review round of the pull request SHALL count, also one from before the window, and a round that a later record replaced SHALL count once. When a median rests on a pull request with an unknown run, the line SHALL say "at least" once, before the three medians, and the JSON SHALL mark each of them. The line SHALL say on how many of the pull requests it rests, and its detail SHALL give why the others are left out, how many more have no known merge because their repository gives no access or because they are not read, how many of the seat runs were counted, how many rounds of the window in those repositories name no pull request, and what is never counted: the judge, Claude's cache writes, and seats without a meter. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values.
 
 The host SHALL ask the review store for them in requests of their own, at most 200 pull requests each and one at a time, and SHALL store the answer apart from the last rounds of the open pull requests, whose read SHALL NOT fail, wait or lose its answer because of this one. It SHALL read the whole window again every hour, and at the next five-minute check when a merged pull request has no answer or a part of the last read failed, also when no pull request is open. Opening the page SHALL send no request to the review store or to GitHub.
 
@@ -602,6 +602,34 @@ The host SHALL ask the review store for them in requests of their own, at most 2
 - **WHEN** fewer than ten merged pull requests have all three counts
 - **THEN** the line says that there are too few to tell and gives no median
 - **AND** before the review store was ever asked, the board shows no such line
+
+### Requirement: The board shows what the build sessions of merged pull requests took
+
+The third line above the projects SHALL be the build tokens of the same merged pull requests: the tokens that agent sessions used while they held the pull request's ticket, up to the merge. It SHALL follow the rules of the review line: three medians and never one sum, at least ten counted pull requests, and "at least" when a counted pull request has a session that is not counted in full. Review and build tokens SHALL never be added up. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values, and the list of merged pull requests SHALL give the build counts of each one beside its review counts.
+
+A pull request SHALL count only when it is the one pull request of its ticket, leaving out those closed without a merge, and no second ticket links it. A link read that is missing or old SHALL be a doubt and never mean that there is no other pull request. What is not counted SHALL be named with its reason and never read 0: for a pull request, several tickets, several pull requests, links not read, no known merge time, no session, no counts, or not read; for a session, a kind without a reader, a file that is missing, unreadable or without use, not reached in time, a machine that is off or needs an update, no session reported, seen only once, a part not read, or time on an unknown ticket. The detail SHALL say that Codex sub-agents and codex exec runs are not counted.
+
+The host SHALL ask the machines on a timer of its own and never when the page opens, with one request to a machine at a time, and SHALL store the answers. The reads of the reviews and of the open pull requests SHALL go on when this one fails or gets no answer. An answer SHALL be final when it is counted in full from a file written after the session's last time on the ticket. Every other session SHALL be asked about again while its pull request is in the window, at most once an hour, and a failed ask SHALL keep the last good answer and name the failure.
+
+#### Scenario: A session worked on two tickets, or went on after the merge
+
+- **WHEN** a session held another ticket for a time, or still held this one after its pull request merged
+- **THEN** only its times on this ticket before the merge are asked for, as spans in time order that do not overlap
+
+#### Scenario: A session was moved to another machine
+
+- **WHEN** the session table has rows of one session on two machines
+- **THEN** each machine is asked for its own times, no time is asked for twice, and the session counts once
+
+#### Scenario: A machine is off and comes back
+
+- **WHEN** a session's machine is not connected, and connects again while the pull request is in the window
+- **THEN** the session is named as on a machine that is off, and the next five-minute check asks for it
+
+#### Scenario: A ticket has no session
+
+- **WHEN** no row of the session table names the ticket before the merge
+- **THEN** the pull request is left out as one with no session known
 
 ### Requirement: The host keeps each open pull request's last review round
 

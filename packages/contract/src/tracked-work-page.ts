@@ -17,7 +17,9 @@ import {
   mergeSnapshotSchema,
   prStatusFields,
   registrationSchema,
+  BUILD_SESSION_GAPS,
   reviewTokenCountsSchema,
+  type BuildSessionGap,
   scopeKey,
   workflowCategorySchema,
   type EvidenceRole,
@@ -489,6 +491,26 @@ const reviewTokensSchema = zod.discriminatedUnion("state", [
 ]);
 export type ReviewTokens = zod.output<typeof reviewTokensSchema>;
 
+export const BUILD_TOKEN_GAPS = ["several-tickets", "several-pull-requests", "links-not-read", "merge-time-not-known", "no-session", "no-counts", "not-read"] as const;
+export type BuildTokenGap = (typeof BUILD_TOKEN_GAPS)[number];
+/** `measured` of `total` merged pull requests have a count, and `leftOut` holds the rest. `inFull` of `sessions` are counted in full; `notInFull` holds the rest. */
+const buildTokensFields = {
+  measured: count, total: count, leftOut: zod.array(zod.object({ gap: zod.enum(BUILD_TOKEN_GAPS), pullRequests: count }).strict()),
+  sessions: count, inFull: count, notInFull: zod.array(zod.object({ gap: zod.enum(BUILD_SESSION_GAPS), sessions: count }).strict()),
+  mergeNoAccess: count, mergeNotRead: count, incomplete: zod.boolean(), readAt: timestamp.nullable(),
+};
+const buildTokensSchema = zod.discriminatedUnion("state", [
+  zod.object({ state: zod.literal("measured"), newInput: tokenMedianSchema, cachedInput: tokenMedianSchema, output: tokenMedianSchema, ...buildTokensFields }).strict(),
+  zod.object({ state: zod.enum(["too-few", "none-merged", "not-read"]), ...buildTokensFields }).strict(),
+]);
+export type BuildTokens = zod.output<typeof buildTokensSchema>;
+/** What the build sessions of one merged pull request took; a count is null when no session has it, never 0. */
+const buildTokenRowSchema = zod.object({
+  gap: zod.enum(BUILD_TOKEN_GAPS).nullable(), sessions: count, inFull: count, notInFull: zod.array(zod.enum(BUILD_SESSION_GAPS)),
+  newInput: count.nullable(), cachedInput: count.nullable(), output: count.nullable(),
+}).strict();
+export type BuildTokenRow = zod.output<typeof buildTokenRowSchema>;
+
 export const REVIEW_TOKEN_GAPS = ["repository-not-known", "no-round", "no-counts", "no-pool", "not-read"] as const;
 export type ReviewTokenGap = (typeof REVIEW_TOKEN_GAPS)[number];
 export const REVIEW_TOKENS_MAX_ROWS = 200;
@@ -497,7 +519,9 @@ export const reviewTokensListRequestSchema = zod.object({ list: zod.literal("rev
 const reviewTokensListSchema = zod.object({
   readAt: timestamp,
   /** Newest merge first; one whose merge time is not known comes last. */
-  rows: zod.array(reviewTokenCountsSchema.extend({ mergedAt: timestamp.nullable(), gap: zod.enum(REVIEW_TOKEN_GAPS).nullable() })).max(REVIEW_TOKENS_MAX_ROWS),
+  rows: zod.array(reviewTokenCountsSchema.extend({ mergedAt: timestamp.nullable(), gap: zod.enum(REVIEW_TOKEN_GAPS).nullable(),
+    /** Absent before the machines were ever asked. */
+    build: buildTokenRowSchema.optional() })).max(REVIEW_TOKENS_MAX_ROWS),
   leftOut: count,
   /** True when linked pull requests may have merged without being seen, so an empty list does not mean that nothing merged. */
   mergesNotRead: zod.boolean(),
@@ -518,36 +542,70 @@ const GAP_WORDS: Readonly<Record<ReviewTokenGap, string>> = {
   "no-counts": "with no token counts", "no-pool": "with new input not known", "not-read": "not read",
 };
 
-/** One merged pull request of the list, in the words of the line above the projects. */
+const BUILD_GAP_WORDS: Readonly<Record<BuildTokenGap, string>> = {
+  "several-tickets": "with several tickets", "several-pull-requests": "with a ticket that has other pull requests", "links-not-read": "with a ticket whose pull requests are not read",
+  "merge-time-not-known": "with no known merge time", "no-session": "with no session known", "no-counts": "with no token counts", "not-read": "not read",
+};
+const SESSION_GAP_WORDS: Readonly<Record<BuildSessionGap, string>> = {
+  "no-reader": "of a kind without a reader", "file-missing": "with no session file", "file-unreadable": "with an unreadable file", "no-use": "with no use in the file",
+  "not-reached": "not reached in time", "machine-off": "on a machine that is off or needs an update", "no-session-id": "that reported no session", "seen-once": "seen only once",
+  partial: "with a part not read", "ticket-unknown": "with time on an unknown ticket",
+};
+
+/** One merged pull request of the list, in the words of the lines above the projects. */
 export function reviewTokenRowText(row: ReviewTokenRow): string {
-  const name = `${row.repository}#${row.number}`;
-  if (row.gap !== null && row.gap !== "no-pool") return `${name}  ${GAP_WORDS[row.gap].replace(/^with /u, "")}`;
-  return `${name}  ${atLeastText(row.newInput, row.uncounted + row.withoutPool > 0)} new, ${atLeastText(row.cachedInput, row.uncounted > 0)} cached, ` +
+  return `${row.repository}#${row.number}  ${reviewCountsText(row)}${row.build === undefined ? "" : `. Build: ${buildCountsText(row.build)}`}`;
+}
+
+function reviewCountsText(row: ReviewTokenRow): string {
+  if (row.gap !== null && row.gap !== "no-pool") return GAP_WORDS[row.gap].replace(/^with /u, "");
+  return `${atLeastText(row.newInput, row.uncounted + row.withoutPool > 0)} new, ${atLeastText(row.cachedInput, row.uncounted > 0)} cached, ` +
     `${atLeastText(row.output, row.uncounted > 0)} out (${row.counted} of ${row.counted + row.uncounted} seat runs)`;
 }
 
-function reviewTokensText(number: ReviewTokens, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+function buildCountsText(row: BuildTokenRow): string {
+  const why = row.notInFull.length === 0 ? "" : `, ${row.notInFull.map((gap) => SESSION_GAP_WORDS[gap]).join(", ")}`;
+  if (row.gap !== null) return `${BUILD_GAP_WORDS[row.gap].replace(/^with /u, "")}${why}`;
+  const tokens = (counted: number | null) => atLeastText(counted, row.inFull < row.sessions);
+  return `${tokens(row.newInput)} new, ${tokens(row.cachedInput)} cached, ${tokens(row.output)} out (${row.inFull} of ${row.sessions} sessions in full${why})`;
+}
+
+/** What the review line and the build line share; `counted` is what only one of them says. */
+function tokensText(name: string, number: ReviewTokens | BuildTokens, rest: readonly string[], counted: readonly string[], formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
   const coverage = ` (${number.measured} of ${number.total}${number.incomplete ? ", incomplete" : ""})`;
   // New input is a lower bound whenever one of the others is, so the word stands once, before it.
   const value = number.state === "measured"
     ? `, median: ${atLeastText(number.newInput.median, number.newInput.atLeast)} new, ${tokenText(number.cachedInput.median)} cached, ${tokenText(number.output.median)} out${coverage}`
     : number.state === "too-few" ? `: too few to tell${coverage}` : number.state === "none-merged" ? ": none merged" : ": not read";
-  const counts = { "repository-not-known": number.repositoryNotKnown, "no-round": number.noRound, "no-counts": number.noCounts, "no-pool": number.noPool, "not-read": number.notRead };
-  const rest = REVIEW_TOKEN_GAPS.flatMap((gap) => counts[gap] === 0 ? [] : [`${counts[gap]} ${GAP_WORDS[gap]}`]);
   const unknown = ([[number.mergeNoAccess, "in a repository without access"], [number.mergeNotRead, "not read"]] as const).flatMap(([left, reason]) => left === 0 ? [] : [`${left} ${reason}`]);
-  return { line: `Review tokens${value}`, detail: [
+  return { line: `${name}${value}`, detail: [
     `Last ${NUMBERS_WINDOW_DAYS} days, merged pull requests linked to a ticket`,
     ...(rest.length === 0 ? [] : [`Left out: ${rest.join(", ")}`]),
     ...(unknown.length === 0 ? [] : [`Merge not known: ${unknown.join(", ")}`]),
-    `Counted ${number.runsCounted} of ${number.runs} seat runs`,
-    ...(number.unnamedRounds === 0 ? [] : [`Rounds that name no pull request: ${number.unnamedRounds}`]),
-    "Not counted: the judge, Claude's cache writes, seats without a meter, builds",
+    ...counted,
     ...(number.incomplete ? ["Some reads are missing or old"] : []),
     ...(number.readAt === null ? [] : [`Read ${formatTime(number.readAt)}`]),
   ].join(". ") };
 }
+
+function reviewTokensText(number: ReviewTokens, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+  const counts = { "repository-not-known": number.repositoryNotKnown, "no-round": number.noRound, "no-counts": number.noCounts, "no-pool": number.noPool, "not-read": number.notRead };
+  return tokensText("Review tokens", number, REVIEW_TOKEN_GAPS.flatMap((gap) => counts[gap] === 0 ? [] : [`${counts[gap]} ${GAP_WORDS[gap]}`]), [
+    `Counted ${number.runsCounted} of ${number.runs} seat runs`,
+    ...(number.unnamedRounds === 0 ? [] : [`Rounds that name no pull request: ${number.unnamedRounds}`]),
+    "Not counted: the judge, Claude's cache writes, seats without a meter",
+  ], formatTime);
+}
+
+function buildTokensText(number: BuildTokens, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+  return tokensText("Build tokens", number, number.leftOut.map(({ gap, pullRequests }) => `${pullRequests} ${BUILD_GAP_WORDS[gap]}`), [
+    `Counted in full: ${number.inFull} of ${number.sessions} sessions`,
+    ...(number.notInFull.length === 0 ? [] : [`Not in full: ${number.notInFull.map(({ gap, sessions }) => `${sessions} ${SESSION_GAP_WORDS[gap]}`).join(", ")}`]),
+    "Not counted: Codex sub-agents, codex exec runs, reviews",
+  ], formatTime);
+}
 /** The numbers above the projects, over every tracked project. One optional key for each; a number with no source has none. */
-const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional(), reviewTokens: reviewTokensSchema.optional() }).strict();
+const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional(), reviewTokens: reviewTokensSchema.optional(), buildTokens: buildTokensSchema.optional() }).strict();
 export type BoardNumbers = zod.output<typeof boardNumbersSchema>;
 
 /** One decimal at most: "48 min", "3 h", "2.5 d". */
@@ -575,7 +633,8 @@ function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) =>
 /** One line for each number, in the words the page and the command share; `detail` is what the page shows when the line is opened, and the command's second line. */
 export const boardNumberLines = (numbers: BoardNumbers | undefined, formatTime: (timestamp: string) => string): readonly Readonly<{ line: string; detail: string }>[] =>
   [...(numbers?.openToMerge === undefined ? [] : [openToMergeText(numbers.openToMerge, formatTime)]),
-    ...(numbers?.reviewTokens === undefined ? [] : [reviewTokensText(numbers.reviewTokens, formatTime)])];
+    ...(numbers?.reviewTokens === undefined ? [] : [reviewTokensText(numbers.reviewTokens, formatTime)]),
+    ...(numbers?.buildTokens === undefined ? [] : [buildTokensText(numbers.buildTokens, formatTime)])];
 
 const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   request: trackedWorkPageRequestSchema,
@@ -672,7 +731,7 @@ export type TrackedWorkSlice = zod.output<typeof trackedWorkSliceSchema>;
 
 const refKey = (ref: ExternalRef) => JSON.stringify([ref.connectionId, ref.externalId]);
 
-type PageRole = Exclude<EvidenceRole, "deploy" | "open-links" | "pr-status" | "reviews" | "review-tokens">;
+type PageRole = Exclude<EvidenceRole, "deploy" | "open-links" | "pr-status" | "reviews" | "review-tokens" | "build-tokens">;
 type StoredRow<Role extends EvidenceRole> = Exclude<Observation<Role>, { outcome: "unread" }>;
 /** One stored scope row and the subject it was read for. */
 export type SubjectRow<Role extends EvidenceRole> = Readonly<{ subject: ExternalRef; observation: StoredRow<Role> }>;
