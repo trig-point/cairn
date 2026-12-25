@@ -608,21 +608,21 @@ A finding SHALL be open unless it was judged a false positive or a hallucination
 - **THEN** the last good answer stays with its age, and the failure is recorded
 - **AND** a pull request that the last good read did not ask for reads "not read yet"
 
+#### Scenario: A new commit arrives after the round
+
+- **WHEN** the confirmed head commit is not the commit the last round judged
+- **THEN** the round reads as judged on another commit, with no extra read of the review store
+- **AND** without a confirmed head commit it reads that the current commit is unknown
+
 ### Requirement: The board shows each pull request's last review round
 
-The page and `cairn tracked-work show` SHALL show the stored last round of each open pull request in the same words: its number and result, that it judged another commit than the current one, or that the current commit is unknown. "Not read yet", "No review yet" and "Could not be read" SHALL be different texts. A merged or closed pull request SHALL show none of them.
+The page and `cairn tracked-work show` SHALL show the stored last round of each open pull request in the same words: its number and result, that it judged another commit than the current one, or that the current commit is unknown, which holds too for a commit last read too long ago. "Not read yet", "No review yet" and "Could not be read" SHALL be different texts. A merged or closed pull request SHALL show none of them.
 
 #### Scenario: A read fails after a good one
 
 - **WHEN** the latest review read fails after a good one
 - **THEN** each open pull request keeps its last round, with "(could not be read again)"
 - **AND** a finished ticket's pull request still reads "current commit unknown"
-
-#### Scenario: A new commit arrives after the round
-
-- **WHEN** the confirmed head commit is not the commit the last round judged
-- **THEN** the round reads as judged on another commit, with no extra read of the review store
-- **AND** without a confirmed head commit it reads that the current commit is unknown
 
 ### Requirement: The host keeps which agent session worked on which ticket
 
