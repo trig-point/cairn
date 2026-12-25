@@ -303,7 +303,7 @@ async function managedHome(testContext: TestContext, live: "as recorded" | "chan
   await mkdir(dirname(recordPath), { recursive: true });
   await writeFile(recordPath, JSON.stringify({ version: 1, pendingRestarts: [], tunnelDigest: null, services: { "cairn.herdr": {
     target: { kind: "launchd", label: "cairn.herdr" }, recorded: [definition], pending: null, adopted: false, appliedDigest: null } } }));
-  const manager = () => ({ inspect: () => Promise.resolve({ status: "present" as const, loaded: true, running: true,
+  const manager = () => ({ inspect: () => Promise.resolve({ status: "present" as const, name: "cairn.herdr", loaded: true, running: true,
     definitions: [live === "as recorded" ? definition : { ...definition, text: "changed" }] }) });
   return { environment, program, manager };
 }
