@@ -156,6 +156,19 @@ void test("the next step reads not read yet until membership is read, and no nex
   assert.equal(next(render({ ...detail, nextStep: null })), "<strong>Next step</strong><span>No next step</span>");
 });
 
+void test("the next step says why, what nothing ready waits for, or that it was not read", () => {
+  const detail = selected(webV1WorstCasePage);
+  const next = (html: string) => /<section aria-label="Next step"[^>]*>(.*?)<\/section>/u.exec(html)?.[1] ?? "";
+  assert.match(next(render({ ...detail, nextStep: { ...detail.nextStep!, why: 3 } })), /3 tasks wait behind it/u);
+  const [planned] = detail.keel!.tasks;
+  const elsewhere = { ...detail, keel: { ...detail.keel!, tasks: [{ ...planned!, task: "9.9", title: "Held elsewhere",
+    ticket: { where: "tracked" as const, itemId: "other", projectName: "Other", identifier: "PER-7", category: "unstarted" as const, workflowStateName: "Todo", url: detail.members![0]!.url } }] } };
+  assert.match(next(render({ ...elsewhere, nextStep: { issueRef: { connectionId: "linear", externalId: "per-7" }, identifier: "PER-7" } })), /Open task 9\.9.*PER-7.*Held elsewhere/u);
+  assert.equal(next(render({ ...detail, nextStep: null, noNextStep: { state: "not-read" } })), "<strong>Next step</strong><span>not read</span>");
+  assert.equal(next(render({ ...detail, nextStep: null, noNextStep: { state: "nothing-ready", task: "6.51", after: ["6.50"] } })),
+    "<strong>Next step</strong><span>Nothing ready: 6.51 waits for 6.50</span>");
+});
+
 void test("the side column opens only for a slot that renders something", () => {
   const detail = selected(webV1WorstCasePage);
   const columns = (slots: object) => renderToStaticMarkup(createElement(IssuesView, { detail, fleetAgents: null, onOpenTask: () => undefined, ...slots }));
@@ -344,6 +357,15 @@ void test("CAI-6069: an in-flight row whose task waits for an event shows it, an
   assert.equal(html.split("Waits for:").length, 2);
 });
 
+void test("an in-flight row names the unread ticket its task comes after", () => {
+  const detail = selected(webV1WorstCasePage);
+  const issueRef = { connectionId: "linear-personal", externalId: "CAI-2024" };
+  const task = detail.keel!.tasks[0]!.task;
+  const afterUnread = [{ ticket: "PER-1", state: "not-read" as const }];
+  const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((entry) => (entry.task === task ? { ...entry, state: "in-flight" as const, afterUnread } : entry)) };
+  assert.match(row(render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] }), "CAI-2024"), />After PER-1 \(not read\)<\/span>$/u);
+});
+
 const urlSearch = (page: Page) => page.evaluate(() => (window.dashboardHistory!.location as unknown as Location).search);
 /** The router drops a used ticket in a later step than the one that opens the panel. */
 const ticketDropped = (page: Page) => page.waitForFunction(() => !(window.dashboardHistory!.location as unknown as Location).search.includes("ticket"));
@@ -365,7 +387,7 @@ void test("CAI-6188: the key in a row or its panel opens the ticket in its own p
   const sample = selected(trackedWorkSamplePage("antigravity"));
   const base = selected(webV1WorstCasePage).keel!.tasks[0]!;
   const ticket = { where: "tracked", identifier: "CAI-5301", itemId: "review-service", projectName: "Review", category: "started", workflowStateName: "In Progress", url: selected(webV1WorstCasePage).members![0]!.url } as const;
-  const keel: NonNullable<ProjectDetail["keel"]> = { sections: [{ section: base.section, title: "Build" }], criticalPath: [], tasks: [{ ...base, task: "1.1", title: "Shared work", state: "in-flight", dependsOn: [], ticket }] };
+  const keel: NonNullable<ProjectDetail["keel"]> = { sections: [{ section: base.section, title: "Build" }], criticalPath: [], openCriticalPath: [], tasks: [{ ...base, task: "1.1", title: "Shared work", state: "in-flight", dependsOn: [], ticket }] };
   await withBrowser(async (browser) => {
     const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: { ...sample, keel } });
     const choose = async (project: string) => {

@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 
 import { ChatPanel, ChatUnavailable, type ChatPanelProps } from "./AgentChat.tsx";
 import { CHAT_HISTORY_ITEM_CAP } from "./controller.ts";
-import { ChatEchoStore, echoAnchor, matchEchoes, type ChatSentPrompt } from "./echo.ts";
+import { ChatEchoStore, type ChatSentPrompt } from "./echo.ts";
 import { emptyTranscriptThread, mergeTranscriptRun, orderedTranscript, type TranscriptItem, type TranscriptRun } from "./merge.ts";
 import {
   storyAbandonedBranch,
@@ -135,10 +135,10 @@ export const EchoPending: Story = {
 function restoredEchoes(): readonly ChatSentPrompt[] {
   const store = new ChatEchoStore();
   const scope = { nodeId: "orbit", vendor: "claude", paneId: "pane-invoice-retry" } as const;
-  store.pending(scope, [], storyConversation, sessionId);
-  store.pending(scope, [storyEcho], storyConversation, sessionId);
-  store.pending({ ...scope, paneId: "another-pane" }, [], [], "another-session");
-  return store.pending(scope, [storyEcho], storyConversation, sessionId);
+  store.pending(scope, [], sessionId);
+  store.pending(scope, [storyEcho], sessionId);
+  store.pending({ ...scope, paneId: "another-pane" }, [], "another-session");
+  return store.pending(scope, [storyEcho], sessionId);
 }
 
 export const EchoRestoredAfterAgentSwitch: Story = {
@@ -173,7 +173,6 @@ export const EchoDuplicatedPollReply: Story = {
   args: threadArgs(mergedTwice(), true),
 };
 
-const imageEcho = { sendId: "send-story-image", text: "just did it again", sentAt: "2026-09-29T16:47:02.000Z" } as const;
 const recordedImagePrompt: TranscriptItem = {
   kind: "you",
   itemId: "story-recorded-image-prompt",
@@ -185,11 +184,10 @@ const recordedImagePrompt: TranscriptItem = {
   sender: { kind: "operator", via: "web" },
 };
 const imageThread = [...storyConversation, recordedImagePrompt];
-const imageEchoPairs = matchEchoes(new Map(), [imageEcho], new Map([[imageEcho.sendId, echoAnchor(storyConversation)]]), imageThread);
 
 /** A prompt sent with two images, once Claude Code has recorded it with its image tokens. */
 export const EchoImagePromptRecorded: Story = {
-  args: { ...threadArgs(imageThread, true), echoes: imageEchoPairs.has(imageEcho.sendId) ? [] : [imageEcho] },
+  args: threadArgs(imageThread, true),
 };
 
 const toolCallByInput = (inputSummary: string): TranscriptItem[] =>

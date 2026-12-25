@@ -29,7 +29,7 @@ type Settlement =
   | Readonly<{ outcome: "unknown" }>;
 
 /** A remote port over a fake authority that records each payload and settles as told. */
-function remotePort(settlement: Settlement): Readonly<{ remote: RemoteInputPort; payloads: unknown[] }> {
+function remotePort(settlement: Settlement, capabilities: readonly UplinkActionName[] = REMOTE_CAPABILITIES): Readonly<{ remote: RemoteInputPort; payloads: unknown[] }> {
   const payloads: unknown[] = [];
   const remote = new RemoteInputPort({
     authority: {
@@ -46,7 +46,7 @@ function remotePort(settlement: Settlement): Readonly<{ remote: RemoteInputPort;
         } as never;
       },
     },
-    capabilitiesFor: () => REMOTE_CAPABILITIES,
+    capabilitiesFor: () => capabilities,
     callDeadlineMs: 2_000,
     clock: () => 1_000,
   });
@@ -57,7 +57,7 @@ function remotePort(settlement: Settlement): Readonly<{ remote: RemoteInputPort;
  * Reports simulate an already-working agent whose feed state stays fixed, so only a receipt can settle them.
  */
 function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["state"], screen = "", onRead?: () => void,
-  report?: { leases: LeaseRegistry; questionOpen: boolean }): SessionInputHandler {
+  report?: { leases: LeaseRegistry; questionOpen: boolean }, onFollowUpWritten?: () => void): SessionInputHandler {
   const leases = report?.leases ?? new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
   if (report === undefined) {
     assert.equal(leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, "claim-1").type, "lease.granted");
@@ -65,6 +65,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
   const workingListeners: Array<(working: boolean) => void> = [];
   return new SessionInputHandler({
     leases,
+    ...(onFollowUpWritten === undefined ? {} : { onFollowUpWritten }),
     locator: { locate: () => ({ paneId: PANE_ID }) },
     occurrenceLocator: { locateOccurrence: () => ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID }) },
     port: {
@@ -149,16 +150,19 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
   const logs: string[] = [];
   let reads = 0;
   let feedChanged: () => void = () => undefined;
+  let admitted: () => void = () => undefined;
+  let gone = false;
   const reports = new ReportPrompts({
     authority: { controlReadiness: () => online ? { leg: {}, acknowledgedFence: 1 } : {},
-      holderOf: () => leases.heldLeases()[0], onFenceAcknowledged: () => () => undefined, onControlAdmitted: () => () => undefined } as never,
-    feed: { locateSession: () => noticeTarget, locateOccurrence: () => ({ ...noticeTarget, paneId: PANE_ID }),
+      holderOf: () => leases.heldLeases()[0], onFenceAcknowledged: () => () => undefined, onControlAdmitted: (listener: () => void) => { admitted = listener; return () => undefined; } } as never,
+    feed: { locateSession: () => gone ? undefined : noticeTarget, locateOccurrence: () => gone ? undefined : { ...noticeTarget, paneId: PANE_ID },
       rosterGenerationFor: () => 1, onRosterComplete: () => () => undefined, getRoster,
       subscribe: (listener: () => void) => { feedChanged = listener; return () => undefined; } } as never,
     leases, input: handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }),
     diagnostics: (line) => logs.push(String(line)), now: clock.clock, timer: clock.timer,
   });
-  return { reports, payloads, leases, logs, reads: () => reads,
+  return { reports, payloads, leases, logs, clock, reads: () => reads,
+    connect: ({ targetGone = false } = {}) => { online = true; gone = targetGone; admitted(); },
     wake: () => { feedChanged(); clock.advance(REPORT_HOLD_MS); } };
 }
 
@@ -184,6 +188,22 @@ void test("a notice is typed during the parent's turn and only a lane's report r
     ["receipt", noticeTarget.occurrenceId],
     ["written", false],
   ]);
+});
+
+void test("a notice that is no longer wanted when its busy pane frees is not typed and settles as not-written", async () => {
+  const { reports, payloads, leases, logs } = noticeReportPath();
+  const held = leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, "claim-1");
+  assert.ok(held.type === "lease.granted");
+  let wanted = true;
+  const settled: string[] = [];
+  reports.submitNotice(noticeTarget, noticeText, { written: () => settled.push("written"), settled: outcome => settled.push(outcome), wanted: () => wanted });
+  await drainMicrotasks();
+  assert.deepEqual([payloads, settled], [[], []]);
+  wanted = false;
+  leases.release({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, held.epoch, "claim-1");
+  await drainMicrotasks();
+  assert.deepEqual([payloads, settled, leases.heldLeases().length], [[], ["not-written"], 0]);
+  assert.match(logs.at(-1) ?? "", /^notice not sent: no longer wanted: /u);
 });
 
 void test("the report queue is not idle while a notice queued by a report's settlement is still being typed", async () => {
@@ -226,12 +246,46 @@ void test("a report's log lines name the sending lane and the target lane, and u
     [" from first to orch", " from first to orch", " from unknown to unknown", " from unknown to unknown"]);
 });
 
-void test("an offline target refuses a notice at submit time with a notice log", () => {
-  const { reports, logs, payloads } = noticeReportPath("", false, false);
-  const settled: (boolean | string)[] = [];
-  reports.submitNotice(noticeTarget, noticeText, { written: () => settled.push(true), settled: outcome => settled.push(outcome) });
-  assert.match(logs[1] ?? "", /^notice not sent: machine-not-connected /u);
-  assert.deepEqual([payloads, settled], [[], ["not-written"]]);
+void test("a notice for a machine with no control link is written once when the link is admitted", async () => {
+  const { reports, logs, payloads, connect } = noticeReportPath("", false, false);
+  const receipts: string[] = [];
+  reports.submitNotice(noticeTarget, noticeText, { written: () => receipts.push("written"), settled: outcome => receipts.push(`settled ${outcome}`) });
+  await drainMicrotasks();
+  assert.deepEqual([payloads, receipts], [[], []]);
+  connect();
+  await drainMicrotasks();
+  connect();
+  await drainMicrotasks();
+  assert.deepEqual(payloads, [{ paneId: PANE_ID, text: noticeText }]);
+  assert.deepEqual(receipts, ["written", "settled written"]);
+  assert.equal(logs.filter(line => line.startsWith("notice not sent")).length, 0);
+});
+
+void test("a held notice ends unwritten when its machine never connects or its target is gone on return", async () => {
+  for (const [end, expected] of [["never", /^notice not sent: machine-not-connected Report wait expired: /u],
+    ["gone", /^notice not sent: not-found Report target changed: /u]] as const) {
+    const { reports, logs, payloads, clock, connect } = noticeReportPath("", false, false);
+    const settled: string[] = [];
+    reports.submitNotice(noticeTarget, noticeText, { written: () => settled.push("written"), settled: outcome => settled.push(outcome) });
+    if (end === "gone") connect({ targetGone: true });
+    else {
+      clock.advance(REPORT_HOLD_MS - 1);
+      assert.deepEqual(settled, []);
+      clock.advance(1);
+    }
+    await drainMicrotasks();
+    assert.match(logs[1] ?? "", expected, end);
+    assert.deepEqual([payloads, settled], [[], ["not-written"]], end);
+  }
+});
+
+void test("a lane's report to a machine with no control link is refused at once", () => {
+  const { reports, logs } = noticeReportPath("", false, false);
+  const replies: ServerMessage[] = [];
+  const message = { ...promptMessage(noticeTarget.occurrenceId), prompt: "lane to orch: REPORT lane DONE [send 12345678]" };
+  reports.submit(message, { ...senderContext, send: (reply: ServerMessage) => { replies.push(reply); } });
+  assert.deepEqual(replies, [{ type: "error", requestId: message.requestId, code: "machine-not-connected", message: "Report target is offline" }]);
+  assert.match(logs[1] ?? "", /^report failed: machine-not-connected Report target is offline: /u);
 });
 
 void test("menu and open-question refusals log a notice as not sent once", async () => {
@@ -280,4 +334,17 @@ void test("each guard refusal reaches the client as operator-session-required wi
     assert.equal(reply.type === "error" ? reply.code : undefined, "operator-session-required", code);
     assert.match(reply.type === "error" ? reply.message : "", new RegExp(reason, "u"), code);
   }
+});
+
+void test("a command for another agent is typed under the strict check, with no pane read and no follow-up moved", hang, async () => {
+  const { remote, payloads } = remotePort({ outcome: "ok" }, [...REMOTE_CAPABILITIES, "agent.command.proof"]);
+  let reads = 0;
+  let followUps = 0;
+  const handler = handlerOver(remote, "unknown", "", () => { reads += 1; }, undefined, () => { followUps += 1; });
+  const reply = await handler.handleClientMessage({ ...promptMessage("occurrence-a"), prompt: "/mcp reconnect cairn-corpus" }, OWNER_ID,
+    undefined, undefined, undefined, "automation", undefined, undefined, undefined,
+    { receiptOnly: true, idleEmpty: { claudeSessionId: SESSION_ID, onMark: () => undefined } });
+  assert.equal(reply.type, "prompt.delivered", JSON.stringify(reply));
+  assert.deepEqual(payloads, [{ paneId: PANE_ID, text: "/mcp reconnect cairn-corpus", requireIdleEmpty: { claudeSessionId: SESSION_ID } }]);
+  assert.deepEqual([reads, followUps], [0, 0]);
 });

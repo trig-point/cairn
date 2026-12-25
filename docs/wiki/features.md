@@ -20,7 +20,8 @@ messages instead of a terminal picture (`apps/web/src/features/chat/`).
   ask, on the right. Prompts from other agents sit on the left and read `Your director`,
   `Your orchestrator`, `Director`, `Orchestrator` or `Lane`, followed by the sender's name and,
   when it is on another machine, that machine. `Automation` marks a prompt from automation, and
-  `Unverified` one with no recorded sender. A prompt you just sent shows as
+  `Unverified` one with no recorded sender. A lane's first brief names the agent that ran
+  `cairn lane start` in its own Herdr pane. A prompt you just sent shows as
   `sent, not yet received` until the agent's session records it.
 - A divider marks where the conversation was compacted
   (`Context compacted · earlier messages remain here`) or rewound
@@ -68,10 +69,21 @@ reply goes back to the agent's pane.
   **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
-  `Director · <label> · <node> · <state>`, where the state is `Live`, `Gone`,
+  `Director · <name> · <node> · <state>`, where the name is the agent's current one (the name it had
+  when chosen, if its row is gone) and the state is `Live`, `Gone`,
   `Machine unavailable`, `Not set` or `Pane unavailable` (the director has no pane to reply to). The fleet rail
-  groups orchestrators under it. The director gets a copy of each reply for crews listed in
-  `sidecar.directorCopyCrews`. See [Fleet grouping](fleet-grouping.md).
+  groups orchestrators under it. The panel also lists the orchestrators open now on any machine, without
+  the director, each with a **Directed** tick. A closed one keeps its tick and shows it again when an
+  orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
+  answer; **No orchestrators open** means the list is complete and empty. Until you
+  change a tick, the list is `sidecar.directorCopyCrews`; after that the setting is not read. The
+  director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
+  for their projects: a day after the crew was told, or at once when no orchestrator can take it.
+  With `sidecar.readyTicketNotices` set to `send`, that notice also names
+  [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets).
+  Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
+  in the same repository as a directed orchestrator's project. With no directed crew, the director
+  gets neither. See [Fleet grouping](fleet-grouping.md).
 
 ### Running an ask's command
 
@@ -152,24 +164,44 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   puts the old one back if the new one fails. Run it again if it was stopped partway.
 - The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
   lanes keep their machine's own login. Setup doesn't ask about it:
-  [add or remove Gemini](install/reference.md#gemini-on-the-gateway).
+  [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
+  operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
+- An operator can add an Anthropic API key, billed per use and off until a request names it,
+  [in Settings](../claude-accounts-in-settings.md#paid-keys).
 
 ## Keel wave map
+
+`cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
+earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
 
 A project on the Tracked work page has two views, **Issues** and **Map**. Map draws the project's
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
 (`apps/web/src/features/tracked-work/map/MapView.tsx`). Map is disabled for a project with no keel.
 
-- Each task shows **Done**, **In flight**, **Ready** or **Waiting**. In a section or wave view,
-  click a task with a linked ticket to open its panel.
-- **Show** picks **All sections and waves** (boxes per section and wave, each reading `N of M
-  done`), a single section, or a single wave. A wave can split into parts like `Wave 2a` when lanes
-  are limited.
+- Each task shows **Done**, **In flight**, **Ready**, **Waiting**, **Not read** or **Not found**
+  ([what they mean](tracked-work-states.md#tasks-whose-ticket-is-not-read-or-not-found)). In a
+  section or wave view, click a task with a linked ticket to open its panel.
+- **Show** picks **All sections and waves**, a single section, or a single wave. A wave can split into
+  parts like `Wave 2a` when lanes are limited.
+- **All sections and waves** draws a box per section and wave, headed by both. A box reads `N of M
+  done`, counts tasks not read or not found, and names its open tasks by ticket key (or task number)
+  and title, with what each waits for. It names four at most, then says `+N more`.
+- Boxes whose tasks are all done fold into one box, `26 done`. Click it to show them, and **Fold 26
+  done** to close them again. When every task is done the map says `All N tasks done`.
+- An arrow joins two boxes only when an open task in the second depends on a task in the first. The
+  critical path marked is the longest chain of open work. On a phone the waves run from top to bottom.
 - The header says how many lanes are free (`3 lanes free`, `No lanes free`, `Free lanes unknown`).
-- Tasks with no dependency links sit in a **Not linked to other tasks** list.
+- In a section or wave view, tasks with no dependency links sit in a **Not linked to other tasks**
+  list. **All sections and waves** has no such list: those tasks are in their boxes.
 - A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
+- The keel block can carry an optional `next` list beside `tasks`: the task numbers that go first,
+  such as `"next": ["6.2", "6.1"]`. **Next step** names a ready
+  ticket with nobody on it: the listed tasks first, then the one with the most tasks waiting behind
+  it, then the larger class, then plan order. It names none when that could not be checked.
+- In Issues, a ready ticket that nobody works on says since when. See
+  [Tracked work states](tracked-work-states.md#ready-tickets-with-nobody-on-them).
 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
@@ -186,14 +218,15 @@ line: date, tasks, what, reason and words.
 
 - Separate several tasks with `, `. The words are one line of 1 to 200 characters, without `|`.
 - What: `added`, `removed`, `renumbered`, `dependency`, `out-of-order`, `stalled` (work on a task
-  stopped).
-- Reason: `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
+  stopped), `order` (the open tasks in `next` changed order).
+- Reason: `urgent` (it cannot wait for its turn), `shared-files` (it touches the same files as running
+  work), `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
   project's keel), `other`.
 - Headings and prose are fine. A list line in any other form is refused with its line number.
 
 `cairn keel check <tasks.md> --base main` compares the keel with its version at the point your branch
-left `main`. When a task was added, removed or renumbered, a dependency changed, or a task is ticked
-while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
+left `main`. When a task was added, removed or renumbered, a dependency changed, the order of the open
+tasks in `next` changed, or a task is ticked while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
 An `out-of-order` line also covers that task's dependency change. Ticking a task in order, editing
 words and moving rows need no line; write `stalled` lines yourself. The command works in any
 repository, and a repository can run it in its own CI.
@@ -206,6 +239,20 @@ committed, so commit the map and the files it points at first.
 
 It prints one line when the map passes. Otherwise it prints one line per problem and exits non-zero.
 A symlink, a binary file, or files too large or too many also fail.
+
+## Daily review report
+
+From 6:00 AM Eastern, the director gets one notice about the day before: panel rounds, seats with no
+review, and tokens. It says when no panel rounds were recorded, or why the report could not be made.
+Days not yet reported come together in one line. The notice needs a named director and a review data
+host (`reviewHistory.dataHostNodeId`).
+
+To read a day's report yourself:
+
+```sh
+cairn review-report              # yesterday
+cairn review-report 2026-12-23
+```
 
 ## Managed lanes
 
@@ -247,11 +294,28 @@ including `--template` for saved spawn templates.
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
-The home page has a collapsed **Stuck starts** section. **Check starts** lists starts that never
-finished on each machine, with **Check pane**, **Release** and **Cancel** for each. If a released
-start still holds the machine's launch slot, its row reads `Launch slot is still held` and has no
-buttons until the slot can be freed. From a terminal, `cairn lane starts list --machine <node>`
-lists them and `cairn lane starts clear <attempt-id> --machine <node>` clears one.
+The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
+reloads every 30 seconds and opens when a start needs attention. Each row shows the reason when one
+is known, such as `Start unconfirmed after 3 minutes`, with **Check pane**, **Release** and
+**Cancel**. A row without buttons either reads `Launch slot is still held`, until the slot can be
+freed, or is a start that has ended because its terminal closed. An ended start stays listed for a
+day and holds nothing. From a terminal, `cairn lane starts list --machine <node>` lists them, marking
+ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
+has not ended.
+
+After a Herdr restart, the home page shows, for each machine, the agents that did not come back, each
+with its reason, **Dismiss**, and the command that resumes it where there is one. While a machine is
+still working, it reads `Restarting agents`. `No answer` means the machine did not answer the last read.
+`Not dismissed` beside an agent means its dismissal did not happen. A machine that is not set to resume
+agents shows nothing.
+
+After a Herdr restart, `cairn lane not-back` lists the agents on this machine that did not come back,
+each with its reason and, where one can be given, the command that resumes it on that machine. Add
+`--machine <node>` for another machine or `--all` for every machine.
+`cairn lane not-back dismiss <agent id>` drops an entry, or says why it did not and exits 1. An agent
+stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
+unless it is set to resume agents after a Herdr restart. The director session reads the same list
+with the `agents_not_back_read` tool and drops an entry with `agents_not_back_dismiss`.
 
 ## Corpus and agent documents
 
@@ -260,6 +324,9 @@ lists them and `cairn lane starts clear <attempt-id> --machine <node>` clears on
 discard`. Open one and choose **Promote** to publish it or **Discard** to drop it. When
 **Require my approval before agent docs are published** is on in Settings, new agent documents wait
 here. The inbox is open only to an operator signed in through Cloudflare Access.
+
+A link to a document opens its text. One that is still waiting is marked `Waiting for approval`.
+If there is nothing to show, the page reads `Not found: <name>` or `Couldn't open <name>`.
 
 ## Settings
 
@@ -302,7 +369,10 @@ repository's **Releases** on GitHub.
   is working until its next refused request.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
-  evidence is. A live inference gateway reads **Reachable**. An unhealthy service has a **Troubleshoot**
+  evidence is. A live inference gateway reads **Reachable**, or
+  **No accounts** while it lists none for that provider. Then no agent of that
+  provider (Claude or Codex) is [started on it](../claude-accounts-in-settings.md#before-the-first-account). A Codex gateway stops a start only when Cairn reads Codex usage from it. A missing or old
+  reading stops nothing. An unhealthy service has a **Troubleshoot**
   section with a link to the relevant settings or service page. When the
   inference gateway cannot manage a balancer's keys for some minutes, its row also says **Cannot
   manage keys**, **Key left:** with a removed machine's name, or **No key:** with a machine that has

@@ -1,11 +1,11 @@
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
-import type { PageMember, ProjectDetail, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import { readyTicketText, type PageMember, type ProjectDetail, type ReadyTicket, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 
 import { Panel } from "../../shared/components/Panel.tsx";
 import { formatEastern } from "../../shared/easternTime.ts";
 import { MAP_STYLE } from "../../shared/keel-map/mapStyle.ts";
 import {
-  blockedMembers, inFlightElsewhere, latestCompletion, MERGE_WORDS, outsideKeel, refKey, sectionGroups, stagesByTask, STAGE_WORDS, ticketElsewhere, ticketNames, type KeelTask, type TaskGroup,
+  blockedMembers, inFlightElsewhere, latestCompletion, listedGroups, MERGE_WORDS, outsideKeel, readyTicketOf, readyWithoutRow, refKey, sectionGroups, stagesByTask, STAGE_WORDS, ticketElsewhere, ticketNames, type KeelTask, type TaskGroup,
 } from "./issuesBottomModel.ts";
 import { askOn, type TaskOpenRequest } from "./issues/issuesModel.ts";
 import { AskLink } from "./issues/links.tsx";
@@ -75,6 +75,14 @@ function WaitsFor({ task }: { task: KeelTask }): React.JSX.Element | null {
   return task.waitsFor === undefined ? null : <span className="tw-muted tw-waits">{MAP_STYLE.waitsFor(task.waitsFor)}</span>;
 }
 
+/** Why the task's ticket was not read, and the unread or missing tickets before it. */
+function Unread({ task: { notRead, afterUnread } }: { task: KeelTask }): React.JSX.Element {
+  return <>
+    {notRead !== undefined && <span className="tw-muted">{MAP_STYLE.notReadReason(notRead)}</span>}
+    {afterUnread !== undefined && <span className="tw-muted tw-waits">{MAP_STYLE.afterUnread(afterUnread)}</span>}
+  </>;
+}
+
 /** Only for a task the page says has no ticket; one whose ticket has not been read yet shows nothing. */
 function NoTicket({ task }: { task: KeelTask }): React.JSX.Element | null {
   return task.ticket === null ? <span className="tw-muted">{MAP_STYLE.noTicket}</span> : null;
@@ -86,8 +94,15 @@ function TaskTicket({ task, onOpenProjectTicket }: { task: KeelTask } & Pick<Iss
   return ticket === null ? null : <OtherProjectTicket ticket={ticket} onOpenProjectTicket={onOpenProjectTicket} />;
 }
 
-function TaskGroups({ groups, onOpenTask, onOpenProjectTicket, lane, askOf, stages }: {
+/** A row's lane text: how long its ready ticket waits or why that is not known, with the ticket's key unless the row shows it, or that no lane is on it. */
+function NoLane({ ready, shownKey, lane }: { ready: ReadyTicket | undefined; shownKey?: string | undefined; lane: boolean }): React.JSX.Element | null {
+  if (ready === undefined) return lane ? <span className="tw-muted">No lane</span> : null;
+  return <>{ready.identifier !== shownKey && <code>{ready.identifier}</code>}<span className="tw-muted">{readyTicketText(ready, formatEastern)}</span></>;
+}
+
+function TaskGroups({ groups, onOpenTask, onOpenProjectTicket, lane, askOf, stages, readyOf }: {
   groups: readonly TaskGroup[]; onOpenTask: IssuesSectionProps["onOpenTask"]; onOpenProjectTicket: OpenProjectTicket | undefined; lane: boolean; askOf?: AskOf<KeelTask>; stages?: ReadonlyMap<string, PageMember["stage"]>;
+  readyOf?: (task: KeelTask) => ReadyTicket | undefined;
 }) {
   return groups.map((group) => (
     <Fold key={group.label} summary={group.label} count={group.tasks.length}>
@@ -98,10 +113,11 @@ function TaskGroups({ groups, onOpenTask, onOpenProjectTicket, lane, askOf, stag
             <Title title={task.title} request={{ kind: "task", task: task.task }} onOpenTask={onOpenTask} />
             <TaskTicket task={task} onOpenProjectTicket={onOpenProjectTicket} />
             <NoTicket task={task} />
-            {lane && ticketElsewhere(task)?.where !== "tracked" && <span className="tw-muted">No lane</span>}
+            <NoLane ready={readyOf?.(task)} shownKey={ticketElsewhere(task)?.identifier} lane={lane && ticketElsewhere(task)?.where !== "tracked"} />
             <Stage stage={stages?.get(task.task)} />
             <AskChip askId={askOf?.(task)} />
             <WaitsFor task={task} />
+            <Unread task={task} />
           </li>
         ))}
       </ul>
@@ -109,14 +125,14 @@ function TaskGroups({ groups, onOpenTask, onOpenProjectTicket, lane, askOf, stag
   ));
 }
 
-function MemberRows({ members, lane, onOpenTask, askOf }: { members: readonly PageMember[]; lane: boolean; onOpenTask: IssuesSectionProps["onOpenTask"]; askOf?: AskOf<PageMember> }): React.JSX.Element {
+function MemberRows({ members, lane, onOpenTask, askOf, readyOf }: { members: readonly PageMember[]; lane: boolean; onOpenTask: IssuesSectionProps["onOpenTask"]; askOf?: AskOf<PageMember>; readyOf?: (member: PageMember) => ReadyTicket | undefined }): React.JSX.Element {
   return (
     <ul className="tw-rows">
       {members.map((member) => (
         <li key={member.identifier}>
           <TicketLink member={member} />
           <Title title={member.title} request={{ kind: "ticket", issueRef: member.issueRef }} onOpenTask={onOpenTask} />
-          {lane && <span className="tw-muted">No lane</span>}
+          <NoLane ready={readyOf?.(member)} shownKey={member.identifier} lane={lane} />
           <Stage stage={member.stage} />
           <AskChip askId={askOf?.(member)} />
         </li>
@@ -127,30 +143,37 @@ function MemberRows({ members, lane, onOpenTask, askOf }: { members: readonly Pa
 
 const taskCount = (groups: readonly TaskGroup[]) => groups.reduce((sum, group) => sum + group.tasks.length, 0);
 
-/** Ready and waiting keel tasks by state then section, tasks in flight in another project, and open tickets outside the keel with no lane. */
+/** Keel tasks that are ready, waiting, not read or not found, by state then section, tasks in flight in another project, and open tickets outside the keel with no lane. */
 export function OtherOpenIssues({ detail, onOpenTask, onOpenProjectTicket, notSetUp }: IssuesSectionProps): React.JSX.Element {
   const { openUnassigned } = outsideKeel(detail);
   const lane = notSetUp?.has("assignments") !== true;
   const inFlight = detail.keel === null ? [] : inFlightElsewhere(detail.keel);
-  const ready = detail.keel === null ? [] : sectionGroups(detail.keel, "ready");
-  const waiting = detail.keel === null ? [] : sectionGroups(detail.keel, "waiting");
+  const listed = listedGroups(detail.keel);
+  const { ready, waiting } = listed;
+  const unread = (["not-read", "not-found"] as const).flatMap((state) => (listed[state].length === 0 ? [] : [{ groups: listed[state], label: MAP_STYLE.states[state].label }]));
   const members = new Map((detail.members ?? []).map((member) => [refKey(member.issueRef), member]));
   const memberAsk: AskOf<PageMember> = (member) => askOn(detail.asks, member)?.askId;
   const taskMembers = new Map(detail.taskMapping.map(({ task, issueRef }) => [task, members.get(refKey(issueRef)) ?? null]));
   const taskAsk: AskOf<KeelTask> = (task) => askOn(detail.asks, taskMembers.get(task.task) ?? null)?.askId;
+  const readyOf = ({ task }: KeelTask) => readyTicketOf(detail, task, null);
+  const withoutRow = readyWithoutRow(detail);
   const parts = [
-    ...(detail.keel === null ? ["No keel"] : [...(inFlight.length > 0 ? [`${taskCount(inFlight)} in flight`] : []), `${taskCount(ready)} ready`, `${taskCount(waiting)} waiting`]),
+    ...(detail.keel === null ? ["No keel"] : [...(inFlight.length > 0 ? [`${taskCount(inFlight)} in flight`] : []), `${taskCount(ready)} ready`, `${taskCount(waiting)} waiting`, ...unread.map(({ groups, label }) => `${taskCount(groups)} ${label.toLowerCase()}`)]),
     ...(detail.members === null ? [NOT_READ] : openUnassigned.length > 0 ? [`${openUnassigned.length} outside`] : []),
   ];
-  const outside = <MemberRows members={openUnassigned} lane={lane} onOpenTask={onOpenTask} askOf={memberAsk} />;
+  const outside = <MemberRows members={openUnassigned} lane={lane} onOpenTask={onOpenTask} askOf={memberAsk} readyOf={({ issueRef }) => readyTicketOf(detail, null, issueRef)} />;
   return (
-    <Fold boxed summary="Other open issues" count={taskCount(inFlight) + taskCount(ready) + taskCount(waiting) + openUnassigned.length} extra={parts.join(" · ")}>
+    <Fold boxed summary="Other open issues" count={taskCount(inFlight) + taskCount(ready) + taskCount(waiting) + taskCount(unread.flatMap(({ groups }) => groups)) + openUnassigned.length + withoutRow.length} extra={parts.join(" · ")}>
       {detail.keel !== null && <>
-        {inFlight.length > 0 && <Fold summary="In flight" count={taskCount(inFlight)}><TaskGroups groups={inFlight} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} /></Fold>}
-        <Fold summary="Ready" count={taskCount(ready)}><TaskGroups groups={ready} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} /></Fold>
-        <Fold summary="Waiting" count={taskCount(waiting)}><TaskGroups groups={waiting} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} /></Fold>
+        {inFlight.length > 0 && <Fold summary="In flight" count={taskCount(inFlight)}><TaskGroups groups={inFlight} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} readyOf={readyOf} /></Fold>}
+        <Fold summary="Ready" count={taskCount(ready)}><TaskGroups groups={ready} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} readyOf={readyOf} /></Fold>
+        <Fold summary="Waiting" count={taskCount(waiting)}><TaskGroups groups={waiting} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} readyOf={readyOf} /></Fold>
+        {unread.map(({ groups, label }) => <Fold key={label} summary={label} count={taskCount(groups)}><TaskGroups groups={groups} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} readyOf={readyOf} /></Fold>)}
       </>}
       {openUnassigned.length > 0 && (detail.keel === null ? outside : <Fold summary="Outside the keel" count={openUnassigned.length}>{outside}</Fold>)}
+      {withoutRow.length > 0 && <Fold summary="Other ready tickets" count={withoutRow.length}>
+        <ul className="tw-rows">{withoutRow.map((ticket) => <li key={refKey(ticket.issueRef)}><NoLane ready={ticket} lane={false} /></li>)}</ul>
+      </Fold>}
     </Fold>
   );
 }
@@ -196,7 +219,7 @@ function SectionHeading({ title, count }: { title: string; count?: string | unde
   return <div className="tw-heading"><h3>{title}</h3>{count !== undefined && <span className="tw-count">{count}</span>}</div>;
 }
 
-/** Project asks, open tickets with open blockers, and keel tasks waiting on prerequisites or an outside event. */
+/** Project asks, open tickets with open blockers or open earlier tasks, and keel tasks waiting on prerequisites or an outside event. */
 export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }: IssuesSectionProps): React.JSX.Element {
   const { asks, assignments } = detail;
   const asksSetUp = notSetUp?.has("asks") !== true;
@@ -204,9 +227,11 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
   const label = (ref: PageMember["issueRef"]) => { const name = names(ref); return name.task === null ? name.identifier : `Task ${name.task}`; };
   const laneOf = new Map(assignments.flatMap((entry) => (entry.issueRef ? [[refKey(entry.issueRef), entry.lane.name] as const] : [])));
   const blocked = detail.members === null ? null : blockedMembers(detail.members);
-  const waiting = detail.keel?.tasks.filter((task) => task.state === "waiting") ?? [];
   const done = new Set(detail.keel?.tasks.filter((task) => task.state === "done").map((task) => task.task));
   const openPrerequisites = (task: KeelTask) => task.dependsOn.filter((prerequisite) => !done.has(prerequisite)).join(", ");
+  // A task whose ticket is unread or missing is listed only when something else holds it too.
+  const waiting = detail.keel?.tasks.filter((task) => task.state === "waiting"
+    || ((task.state === "not-read" || task.state === "not-found") && (openPrerequisites(task) !== "" || task.waitsFor !== undefined))) ?? [];
   return (
     <div className="tw-section"><Panel>
       <SectionHeading title="Blocked by" />
@@ -236,6 +261,7 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
                   {blocker.title === null && <span className="tw-muted">{blocker.projectName ?? "Other project"}</span>}
                 </Fragment>
               ))}
+              {member.earlierTasks?.filter(({ ticket }) => !member.blockedBy.some(({ identifier }) => identifier === ticket)).map(({ task, ticket }) => <span key={task}>{[`Task ${task}`, ticket].filter(Boolean).join(" · ")}</span>)}
             </li>
           ))}
         </ul>
@@ -249,8 +275,10 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
                 <Title title={task.title} request={{ kind: "task", task: task.task }} onOpenTask={onOpenTask} />
                 <TaskTicket task={task} onOpenProjectTicket={onOpenProjectTicket} />
                 <NoTicket task={task} />
+                {task.state !== "waiting" && <span className="tw-muted">{MAP_STYLE.states[task.state].label}</span>}
                 {openPrerequisites(task) !== "" && <span className="tw-muted">waits for {openPrerequisites(task)}</span>}
                 <WaitsFor task={task} />
+                <Unread task={task} />
               </li>
             ))}
           </ul>

@@ -1,4 +1,10 @@
 [
+  ["packages/connector/smoke/gateway-keys\u002emts", [{"className": "hostname", "values": ["host\u002edocker\u002einternal"], "reason": "The throwaway container reaches the smoke check's stand-in on its host"}]],
+  ["packages/connector/test/uplink-ack\u002etest\u002emts", [{ "className": "hostname", "values": ["host\u002eexample", "10\u002e0\u002e0\u002e2"], "reason": "Made-up uplink addresses a key may or may not cross" }]],
+  ["packages/contract/src/provider-accounts\u002ets", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The vendors' sign-in addresses, the only links Settings may show; they are not settings"}]],
+  ["packages/connector/test/codex-lb-accounts\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","auth\u002eopenai\u002ecom\u002eexample\u002einvalid"], "reason": "The fake codex-lb returns OpenAI's device link, and one case checks that a look-alike is not shown"}]],
+  ["apps/web/test/usage-account-state\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The page cases check the links they show against the vendors' sign-in addresses written by hand"}]],
+  ["packages/connector/test/gateway-key-scripts\u002etest\u002emts", [{"className": "hostname", "values": ["claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The fake TeamClaude returns Anthropic's sign-in link"}]],
   ["packages/cli/src/model-gateway-update\u002ets", [{"className": "hostname", "values": ["reply\u002eok", "body\u002eok", "body\u002eaccounts", "body\u002edrain", "process\u002eexit", "process\u002estdout\u002ewrite", "account\u002ename", "account\u002estatus", "account\u002edisabled", "AbortSignal\u002etimeout", "JSON\u002estringify", "Array\u002eisArray"], "reason": "The script run inside the TeamClaude container reads object properties"}]],
   ["LICENSE", [{"className": "hostname", "values": ["fsf\u002eorg", "www\u002egnu\u002eorg"], "reason": "The canonical GNU AGPL-3.0 license text links to the Free Software Foundation and GNU license directory"}]],
   ["scripts/hide-windows-ci-runner\u002emts", [{"className": "hostname", "values": ["conhost\u002eexe", "IO\u002ePath", "action\u002eCommand"], "reason": "The runner action names a Windows executable, a .NET type, and a task XML field"}]],
@@ -1279,6 +1285,31 @@
     ]
   ],
   [
+    "packages\u002fconnector\u002ftest\u002ffixtures\u002fteamclaude-1\u002e1\u002e37-image-inspect\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "docker-entrypoint\u002esh",
+          "ghcr\u002eio",
+          "github\u002ecom",
+          "org\u002eopencontainers\u002eimage\u002ecreated",
+          "org\u002eopencontainers\u002eimage\u002edescription",
+          "org\u002eopencontainers\u002eimage\u002elicenses",
+          "org\u002eopencontainers\u002eimage\u002erevision",
+          "org\u002eopencontainers\u002eimage\u002esource",
+          "org\u002eopencontainers\u002eimage\u002etitle",
+          "org\u002eopencontainers\u002eimage\u002eurl",
+          "org\u002eopencontainers\u002eimage\u002eversion",
+          "process\u002eenv",
+          "process\u002eexit",
+          "r\u002eok"
+  ],
+        "reason": "The public TeamClaude image inspect capture contains registry and source metadata and an embedded health check\u002e"
+      }
+    ]
+  ],
+  [
     "packages\u002fcli\u002ftest\u002fmodel-gateway-install\u002etest\u002emts",
     [
       {
@@ -1550,9 +1581,12 @@
       {
         "className": "hostname",
         "values": [
-          "example\u002etest"
+          "example\u002etest",
+          "claude\u002eai",
+          "console\u002eanthropic\u002ecom",
+          "claude\u002eexample"
         ],
-        "reason": "The contract test uses an example origin as a validator fixture\u002e"
+        "reason": "The contract test uses an example origin as a validator fixture, and writes Anthropic's sign-in address and a look-alike by hand\u002e"
       }
     ]
   ],

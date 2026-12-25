@@ -23,6 +23,8 @@ import {
   type MessageDefinition,
   type RefinementCondition,
 } from "../src/index.ts";
+import { claudeSignInUrl, providerAccountsRequestSchema } from "../src/provider-accounts.ts";
+import { otherProvidersKey } from "../src/provider-keys.ts";
 import { LANE_TICKET_PATTERN } from "../src/fleet/lane-ticket.ts";
 
 function captureParseError(parseMessage: () => unknown): ZodError {
@@ -67,6 +69,8 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "operator.ruling.request",
   "director.inbox.request",
   "director.startup-asks.request",
+  "director.gateway.request", // The gateway machine is set in config.
+  "agent.restarts.request", // No nodeId asks every machine of the fleet.
   "fleet.rail-groups.request",
   // The record names the machine of a terminal, so none of these carries one.
   "terminal.keys",
@@ -77,6 +81,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.page.get",
   "tracked-work.summary.get",
   "tracked-work.slice.get",
+  "tracked-work.may-start.get",
   "tracked-work.register",
   "tracked-work.remove",
   "tracked-work.orchestrator.set",
@@ -671,10 +676,15 @@ void test("the action capability list is exactly the connector actions the sidec
     "agent.parent.set",
     "agent.ticket.set",
     "agent.sessions.list",
+    "agent.restarts",
+    "agent.settings.read",
+    "agent.command.proof",
     "gateway.key.issue",
     "gateway.key.store",
     "gateway.keys.reconcile",
   "balancer.accounts",
+  "balancer.gatewayEndpoints",
+  "balancer.providerKeys",
   ];
   const actionCapabilitiesField =
     wireMessageTable["agent.feed.status"].fields.actionCapabilities;
@@ -1017,4 +1027,26 @@ void test("the director's tracked-work message is strict, leaves a bad address o
     assert.deepEqual(parseServerMessage(answer(code)), answer(code));
   }
   assert.throws(() => parseServerMessage(answer("host-unreachable")), "the caller's own words are not the host's");
+});
+
+void test("a Claude sign-in link goes only to Anthropic with its own fields, and a refused code is in no error", () => {
+  const link = `https://claude.ai/oauth/authorize?code=true&redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&state=s`;
+  assert.equal(claudeSignInUrl.safeParse(link).success, true);
+  for (const other of [link.replace("claude.ai", "claude.example"), `${link}&login_hint=a`, `${link}&state=t`, link.replace("console.anthropic.com", "example.invalid"), link.replace("state=s", "state=a%40b")]) {
+    assert.equal(claudeSignInUrl.safeParse(other).success, false, other);
+  }
+  const refused = providerAccountsRequestSchema.safeParse({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made up code" });
+  assert.equal(refused.success, false);
+  assert.doesNotMatch(refused.error.message, /made up code/u);
+});
+
+void test("each key field refuses the other provider's key", () => {
+  const made = (...parts: string[]) => [...parts, "made", "up", "0123456789"].join("-");
+  for (const [shape, key, claude, gemini] of [
+    ["Anthropic", made("sk", "ant"), undefined, "not-google-key"],
+    ["another provider", made("sk"), "not-anthropic-key", "not-google-key"],
+    ["neither", made("google"), "not-anthropic-key", undefined],
+  ] as const) {
+    assert.deepEqual([otherProvidersKey("claude", key), otherProvidersKey("gemini", key)], [claude, gemini], shape);
+  }
 });

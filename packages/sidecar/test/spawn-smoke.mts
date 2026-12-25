@@ -437,7 +437,7 @@ function readBoolean(record: Record<string, unknown> | undefined, key: string): 
   return typeof value === "boolean" ? value : undefined;
 }
 
-const handler = new SpawnHandler({
+const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
   machines: new LocalMachineDirectory(),
   port: new HerdrSpawnPort(),
   directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,

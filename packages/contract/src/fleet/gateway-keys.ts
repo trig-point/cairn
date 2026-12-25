@@ -17,9 +17,9 @@ export type EarlierGatewayPin = GatewayImage & Readonly<{ keys: boolean }>;
 /** Registry tags and manifest digests for the model gateway balancers. A release that changes a pin moves the old one to `earlier`. */
 export const MODEL_GATEWAY_IMAGES: Readonly<Record<ModelBalancerId, GatewayImage & Readonly<{ earlier: readonly EarlierGatewayPin[] }>>> = {
   claude: {
-    reference: "ghcr.io/karpeleslab/teamclaude:1.1.32",
-    repoDigest: "ghcr.io/karpeleslab/teamclaude@sha256:9d25c4a069d5f8828796023949c5782e823dc04b1ebda368067fabab3fc2702b",
-    earlier: [],
+    reference: "ghcr.io/karpeleslab/teamclaude:1.1.37",
+    repoDigest: "ghcr.io/karpeleslab/teamclaude@sha256:af72ebffea5b452614e43a5e09d4c882f3a4669eac7b46e71a4e9bd9a184adf1",
+    earlier: [{ reference: "ghcr.io/karpeleslab/teamclaude:1.1.32", repoDigest: "ghcr.io/karpeleslab/teamclaude@sha256:9d25c4a069d5f8828796023949c5782e823dc04b1ebda368067fabab3fc2702b", keys: true }],
   },
   codex: {
     reference: "ghcr.io/soju06/codex-lb:1.25.0-beta.9",
@@ -57,6 +57,7 @@ export function isAcceptedGatewayImage(kind: ModelBalancerId, reported: Reported
 export const GEMINI_GATEWAY_MODELS = [
   "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
   "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-helium",
+  "gemini-3.1-flash-lite",
 ] as const;
 
 const NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;

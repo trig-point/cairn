@@ -249,6 +249,21 @@ void sharedTest("uninstall removes the architecture store beside a configured st
   assert.equal(await readFile(neighbour, "utf8"), "{}");
 }));
 
+void sharedTest("uninstall removes the setup check folder under a configured spawn root and nothing else there", async () => sandbox(async (fixture) => {
+  const hostConfig = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { connector?: { paths: { spawnRoot?: string } } };
+  const spawnRoot = join(fixture.root, "agents");
+  assert.ok(hostConfig.connector, "the host config has a connector");
+  hostConfig.connector.paths.spawnRoot = spawnRoot;
+  await put(fixture.paths.configPath, JSON.stringify(hostConfig));
+  const probe = join(spawnRoot, ".cairn", "setup-check");
+  const inHome = join(fixture.paths.home, ".cairn", "setup-check");
+  const neighbours = [join(spawnRoot, ".cairn", "notes.txt"), join(spawnRoot, "project.txt")];
+  for (const path of [join(probe, "probe.txt"), join(inHome, "probe.txt"), ...neighbours]) await put(path, "{}");
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  for (const path of [probe, inHome]) await assert.rejects(lstat(path), { code: "ENOENT" }, path);
+  for (const path of neighbours) assert.equal(await readFile(path, "utf8"), "{}");
+}));
+
 for (const platform of ["darwin", "win32"] as const) void sharedTest(`archive uninstall ${platform} removes the installed tree and a killed bootstrap's partial stage`, async () => sandbox(async (fixture) => {
   const local = join(fixture.root, "local");
   const windows = platform === "win32" ? await windowsServices(fixture) : undefined;

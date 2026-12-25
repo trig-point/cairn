@@ -335,6 +335,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private started = false;
   private closed = false;
 
+  private reviewPullRequests: ReadonlyMap<string, number> = new Map();
+
   public constructor(
     sources: readonly DaemonFeedSource[],
     options: FeedConsumerOptions,
@@ -605,7 +607,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
       for (const record of machine.agents.values()) {
         if (record.message !== undefined) {
-          this.deliverToListener(listenerId, attributedState(
+          this.deliverToListener(listenerId, this.attributed(
             machine.source.nodeId,
             refreshAgentStateSidecarNow(record.message, this.now()),
           ));
@@ -744,6 +746,25 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
+  /** Sets which open pull request each ticket has, and re-sends the rows whose answer changed. */
+  public setReviewPullRequests(next: ReadonlyMap<string, number>): void {
+    const previous = this.reviewPullRequests;
+    this.reviewPullRequests = next;
+    for (const machine of this.machines.values()) {
+      if (!machine.available) continue;
+      for (const { message } of machine.agents.values()) {
+        if (message === undefined || reviewPullRequestOf(message, previous) === reviewPullRequestOf(message, next)) continue;
+        this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
+      }
+    }
+  }
+
+  /** Every delivered or listed row passes here, so none leaves without its label. */
+  private attributed(nodeId: string, message: AgentStateMessage): AttributedAgentStateMessage {
+    const reviewPullRequest = reviewPullRequestOf(message, this.reviewPullRequests);
+    return attributedState(nodeId, reviewPullRequest === undefined ? message : { ...message, reviewPullRequest });
+  }
+
   public republishStatus(nodeId: string): void {
     if (this.closed) {
       throw new Error("Cannot republish a status from a closed feed consumer");
@@ -774,7 +795,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       for (const record of machine.agents.values()) {
         if (completedOnly && record.absenceObserved) continue;
         if (record.message !== undefined) {
-          roster.push(attributedState(
+          roster.push(this.attributed(
             machine.source.nodeId,
             refreshAgentStateSidecarNow(record.message, this.now()),
           ));
@@ -992,6 +1013,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     agentId: string;
     sessionId: string | null;
     agentStatus: DaemonAgentStatus;
+    name?: string | undefined;
+    agentKind?: SupportedAgentKind | undefined;
   } | undefined {
     const machine = this.machines.get(nodeId);
     if (machine === undefined || !machine.available) {
@@ -1004,6 +1027,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           agentId,
           sessionId: record.sessionId ?? null,
           agentStatus: record.snapshot.agent_status,
+          name: record.snapshot.name ?? undefined,
+          agentKind: agentKindForSnapshot(record.snapshot),
         };
       }
     }
@@ -1661,7 +1686,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         : unchangedSeat(previousRecord, startsLaunch),
     });
     if (publishesState && message !== undefined) {
-      this.publish(attributedState(machine.source.nodeId, message));
+      this.publish(this.attributed(machine.source.nodeId, message));
     }
     if (
       snapshot.native_columns !== undefined
@@ -2103,7 +2128,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       announced: true,
       publishedSeat: frameSeat(machine, message),
     });
-    this.publish(attributedState(machine.source.nodeId, message));
+    this.publish(this.attributed(machine.source.nodeId, message));
   }
 
   private notifyRawObservers(machine: MachineState, observation: RawRecordObservation): void {
@@ -2514,6 +2539,10 @@ export function sameAgentState(
     && previousMessage.replaces?.occurrenceId === currentMessage.replaces?.occurrenceId
     && previousMessage.replaces?.sessionId === currentMessage.replaces?.sessionId
     && previousMessage.state === currentMessage.state;
+}
+
+function reviewPullRequestOf(message: AgentStateMessage, byTicket: ReadonlyMap<string, number>): number | undefined {
+  return message.role === "lane" && message.ticket?.status === "known" ? byTicket.get(message.ticket.key) : undefined;
 }
 
 function ticketReading(message: AgentStateMessage): string | undefined {

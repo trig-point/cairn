@@ -1,10 +1,11 @@
 import type { ExternalRef, Observation, RefreshResult, StoredSnapshot } from "@cairn/contract/tracked-work";
 import { refKey } from "./tracked-work-keys.ts";
+import { BUDGET_REFUSALS } from "./tracked-work-linear-quota.ts";
 import { dueOnTick, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** The limits that stop a link read before it is sent. */
-export const OPEN_LINKS_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "hourly-request-budget", "hourly-points-budget", "rate-limited"]);
+export const OPEN_LINKS_REFUSALS = BUDGET_REFUSALS;
 
 type TicketPrs = readonly Readonly<{ prRef: ExternalRef; row: Observation<"pr-status"> }>[];
 export type StartedPrReads = ReadonlyMap<string, TicketPrs>;
@@ -14,7 +15,7 @@ export type StartedPrReads = ReadonlyMap<string, TicketPrs>;
  */
 export type TicketPrReads = Readonly<{ latest: "unread" | "refused" | "failed" | "absent" | "read"; confirmed: Readonly<{ readAt: string; pullRequests: TicketPrs }> | null }>;
 
-function presentMembers(membership: Observation<"membership">) {
+export function presentMembers(membership: Observation<"membership">) {
   const members = "confirmed" in membership && membership.confirmed?.outcome === "read" ? membership.confirmed.snapshot.members : [];
   return members.filter((member) => member.presence === "present");
 }
@@ -23,10 +24,14 @@ export function startedMembers(membership: Observation<"membership">): ExternalR
   return presentMembers(membership).filter(({ category }) => category === "started").map(({ issueRef }) => issueRef);
 }
 
-/** The members whose pull requests are read: started first, then ready. */
+/** The one rule for whose pull requests are read, over a project's present members: started first, then ready. */
+export function withReadPullRequests<Member extends Readonly<{ issueRef: ExternalRef; category: string }>>(present: readonly Member[], ready: ReadonlySet<string>): Member[] {
+  return [...present.filter(({ category }) => category === "started"),
+    ...present.filter(({ category, issueRef }) => category !== "started" && ready.has(refKey(issueRef)))];
+}
+
 export function membersToRead(membership: Observation<"membership">, ready: ReadonlySet<string>): ExternalRef[] {
-  return [...startedMembers(membership), ...presentMembers(membership)
-    .filter(({ category, issueRef }) => category !== "started" && ready.has(refKey(issueRef))).map(({ issueRef }) => issueRef)];
+  return withReadPullRequests(presentMembers(membership), ready).map(({ issueRef }) => issueRef);
 }
 
 export function ticketPrReads(store: TrackedWorkStore, issueRef: ExternalRef,

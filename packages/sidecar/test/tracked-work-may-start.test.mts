@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import type { MayStartAnswer } from "@cairn/contract";
+import { GITHUB_HOST } from "@cairn/contract/config";
+import type { KeelSource } from "@cairn/contract/tracked-work";
+import { chooseTicketConnection } from "../src/linear-ticket-lookup.ts";
+import { LinearTeamKeys } from "../src/linear-team-keys.ts";
+import { KeptReads } from "../src/operator-lookup.ts";
+import { GitHubMergeReader } from "../src/tracked-work-github.ts";
+import { LinearDriver } from "../src/tracked-work-linear.ts";
+import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
+import { createMayStart } from "../src/tracked-work-may-start.ts";
+import { TrackedWorkStore } from "../src/tracked-work-store.ts";
+import { tasksFile } from "./support/tracked-work-keel-sample.mts";
+import { fakeLinear, notFound, type Call } from "./tracked-work-linear-fake.mts";
+
+const NOW = new Date("2026-12-23T12:00:00.000Z");
+type Rows = Parameters<typeof tasksFile>[0];
+type Project = "board" | "other" | "planless" | "elsewhere";
+type World = {
+  /** Linear now: a ticket's state type, or its project too when that is not the board. */
+  tickets: Record<string, string | Readonly<{ type: string; project: Project | null }>>;
+  /** GitHub now, by change ID. */
+  plans: Record<string, Rows | string>;
+  boardLink?: string;
+  /** The other project's Keel links in Linear now, by default the stored one; `refused` is a read that Linear fails. */
+  otherLinks?: readonly string[] | "refused" | "deleted";
+  /** Keys that CAI-2 had in other teams. */
+  earlierKeys?: readonly string[];
+  /** Further projects on the board, without a plan. */
+  extraProjects?: number;
+};
+const UUIDS: Readonly<Record<Project, string>> = {
+  board: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e70", other: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e71",
+  planless: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e72", elsewhere: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e73",
+};
+const source = (changeId: string): KeelSource => ({ repository: "acme/app", ref: "main", changeId });
+const LINK = `https://${GITHUB_HOST}/acme/app/tree/main/openspec/changes`;
+/** The stored copy of the board's plan and tickets, an hour old and wrong in every row that differs from it. */
+const STORED: Rows = [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }, { task: "1.3", ticket: "CAI-3" }];
+
+const boardLinkOf = ({ boardLink }: World) => boardLink ?? `${LINK}/board-plan`;
+
+/** Linear's reply to one request for the Keel links of several projects. */
+function projectLinks(world: World, variables: Call["variables"]) {
+  const { otherLinks = [`${LINK}/other-plan`] } = world;
+  const asked = Object.entries(variables).map(([alias, id]) => [alias.replace("id", "project"), id] as const);
+  const other = asked.find(([, id]) => id === UUIDS.other)?.[0];
+  if (other !== undefined && typeof otherLinks === "string") return { errors: [otherLinks === "refused" ? { message: "refused", path: [other] } : notFound(other, "Project")], data: null };
+  const urlsOf = (id: unknown) => id === UUIDS.board ? [boardLinkOf(world)] : id === UUIDS.other ? otherLinks as readonly string[] : [];
+  return { data: Object.fromEntries(asked.map(([alias, id]) => [alias, { externalLinks: { nodes: urlsOf(id).map((url) => ({ label: "Keel", url })) } }])) };
+}
+
+function setup(context: TestContext, world: World, storedType: "completed" | "started" = "completed") {
+  const directory = mkdtempSync(join(tmpdir(), "may-start-"));
+  const opened = TrackedWorkStore.open(join(directory, "state.tracked-work"), {
+    platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") });
+  if (opened.kind !== "opened") return assert.fail(opened.kind);
+  const { store } = opened;
+  context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const readAt = "2026-12-23T11:00:00.000Z";
+  const extra = Array.from({ length: world.extraProjects ?? 0 }, (_, index) => `extra-${index}`);
+  for (const project of ["board", "other", "planless", ...extra]) {
+    const projectRef = { connectionId: "work", externalId: `slug-${project}` };
+    const registered = store.register({ projectRef, words: project, tier: "now", doneCheck: { kind: "merged-prs" } });
+    if (registered.kind !== "registered") return assert.fail(registered.kind);
+    const begun = store.beginRefresh(projectRef, { role: "project" }, readAt, registered.itemId);
+    if (begun.kind !== "begun") return assert.fail(begun.kind);
+    const keelSource = project === "board" || project === "other" ? source(`${project}-plan`) : null;
+    store.commitRefresh(begun.ticket, { outcome: "read", snapshot: { name: project, url: `https://localhost/${project}`, keelSource }, readAt, sourceChangedAt: null }, { canonicalProjectId: UUIDS[project as Project] ?? randomUUID() });
+  }
+  const board = store.listItems().find(({ words }) => words === "board")!;
+  const membership = store.beginRefresh(board.projectRef, { role: "membership" }, readAt, board.itemId);
+  if (membership.kind !== "begun") return assert.fail(membership.kind);
+  store.commitRefresh(membership.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { members: ["CAI-1", "CAI-2", "CAI-3"].map((key) => ({ issueRef: { connectionId: "work", externalId: key }, presence: "present", identifier: key,
+    title: key, url: `https://localhost/${key}`, teamId: "team", workflowStateId: "state", workflowStateName: "state", category: key === "CAI-1" ? storedType : "unstarted", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: readAt, completedAt: key === "CAI-1" && storedType === "completed" ? readAt : null })) } });
+  const keel = store.beginRefresh(board.projectRef, { role: "keel", ...source("board-plan") }, readAt, board.itemId);
+  if (keel.kind !== "begun") return assert.fail(keel.kind);
+  store.commitRefresh(keel.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { sections: [{ section: 1, title: "Build" }],
+    tasks: STORED.map(({ task, ticket, dependsOn }) => ({ task, section: 1, title: task, text: task, checked: false, ticket, noPr: null, dependsOn: [...dependsOn ?? []], complexity: null })) } });
+
+  const ticketOf = (key: unknown) => {
+    const ticket = world.tickets[String(key)];
+    return ticket === undefined ? undefined : typeof ticket === "string" ? { type: ticket, project: "board" as const } : ticket;
+  };
+  const linear = fakeLinear({ issues: [], workspace: { urlKey: "acme", teams: ["CAI"] }, respond: (call: Call) => {
+    const { name, variables } = call;
+    if (name === "TicketByKey") {
+      const ticket = ticketOf(variables.id);
+      if (ticket === undefined) return { errors: [notFound("issue")], data: null };
+      const project = ticket.project === null ? null : { id: UUIDS[ticket.project], slugId: `slug-${ticket.project}`, name: ticket.project,
+        externalLinks: { nodes: ticket.project === "planless" ? [] : [{ label: "Keel", url: ticket.project === "board" ? boardLinkOf(world) : `${LINK}/${ticket.project}-plan` }] } };
+      return { data: { issue: { identifier: variables.id, previousIdentifiers: world.earlierKeys ?? [], title: "A ticket", updatedAt: NOW.toISOString(), trashed: null, state: { name: ticket.type, type: ticket.type }, project } } };
+    }
+    if (name === "ProjectLinks") return projectLinks(world, variables);
+    if (name !== "IssueTickets") return undefined;
+    const asked = Object.entries(variables).map(([alias, key]) => [alias.replace("id", "issue"), String(key), ticketOf(key)] as const);
+    const gone = asked.find(([, , ticket]) => ticket === undefined);
+    if (gone !== undefined) return { errors: [notFound(gone[0])], data: null };
+    return { data: Object.fromEntries(asked.map(([alias, key, ticket]) => [alias, { id: `uuid-${key}`, identifier: key, url: `https://localhost/${key}`, trashed: null, state: { name: ticket!.type, type: ticket!.type } }])) };
+  } });
+  const plansAsked: string[][] = [];
+  const github = { wait: undefined as Promise<void> | undefined };
+  const fetchPlans = (async (_url: string, init: RequestInit) => {
+    const { variables } = JSON.parse(init.body as string) as { variables: Record<string, string> };
+    const changes = Object.entries(variables).filter(([name]) => name.startsWith("expression")).map(([, expression]) => /^main:openspec\/changes\/([^/]+)\/tasks\.md$/u.exec(expression)![1]!);
+    plansAsked.push(changes);
+    await github.wait;
+    const plans = changes.map((change, index) => {
+      const plan = world.plans[change];
+      return [`plan${index}`, { nameWithOwner: "Acme/app", object: plan === undefined ? null : { text: typeof plan === "string" ? plan : tasksFile(plan), isTruncated: false } }];
+    });
+    return Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-23T13:00:00Z" }, ...Object.fromEntries(plans) as object } });
+  }) as typeof fetch;
+  const now = () => NOW;
+  const driver = new LinearDriver({ connectionId: "work", connection: { reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 },
+    keySource: () => Promise.resolve({ kind: "key", key: "fixture" }), fetchRequest: linear.fetchRequest, now, quota: new LinearQuota(now) });
+  const teamKeys = new LinearTeamKeys(() => {});
+  const timers = new Set<() => void>();
+  const delays: number[] = [];
+  const mayStart = createMayStart({
+    store: () => store, reads: new KeptReads<MayStartAnswer>(0), shutdown: new AbortController().signal, diagnostics: (message) => assert.fail(String(message)),
+    choose: (teamKey) => chooseTicketConnection([["work", driver]], true, teamKeys, teamKey),
+    github: new GitHubMergeReader({ access: () => Promise.resolve({ kind: "ready", token: "fixture", generation: "one" }), refreshIntervalMs: 900_000, fetchRequest: fetchPlans, now }),
+    schedule: (delay, callback) => { delays.push(delay); timers.add(callback); return () => void timers.delete(callback); },
+  });
+  const ready = teamKeys.read("work", driver, new AbortController().signal).then(() => { linear.calls.length = 0; });
+  return { store, github, plansAsked, linearCalls: linear.calls, delays, fireTimers: () => { for (const callback of [...timers]) callback(); },
+    ask: async (key: string) => { await ready; return mayStart(key, (work) => work()); } };
+}
+
+const waitsFor = (ticket: string | null, task: string) => ({ kind: "waits-for-task", task, ticket, title: `Task ${task}` });
+const notInPlan = { kind: "not-in-plan", repository: "acme/app", ref: "main", file: "openspec/changes/board-plan/tasks.md" };
+const notRead = (reason: string) => ({ kind: "not-read", reason });
+const other = (type: string) => ({ type, project: "other" }) as const;
+
+void test("the answer follows the plan and Linear as they are now, not the stored copy", async (context) => {
+  const chain: Rows = [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }];
+  const rows: readonly (readonly [string, World, unknown, ("completed" | "started")?])[] = [
+    ["an earlier ticket finished since the refresh", { tickets: { "CAI-1": "completed", "CAI-2": "unstarted" }, plans: { "board-plan": chain } }, { kind: "ready" }, "started"],
+    ["an earlier ticket reopened since the refresh", { tickets: { "CAI-1": "started", "CAI-2": "unstarted" }, plans: { "board-plan": chain } }, waitsFor("CAI-1", "1.1")],
+    ["a row added since the refresh", { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "2.1", ticket: "CAI-2" }] } }, { kind: "ready" }],
+    ["a dependency added since the refresh", { tickets: { "CAI-2": "unstarted", "CAI-3": "backlog" }, plans: { "board-plan": [{ task: "1.2", ticket: "CAI-2", dependsOn: ["1.3"] }, { task: "1.3", ticket: "CAI-3" }] } }, waitsFor("CAI-3", "1.3")],
+    ["a Keel link changed since the refresh", { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": chain, "new-plan": [{ task: "1.1", ticket: "CAI-2" }] }, boardLink: `${LINK}/new-plan` }, { kind: "ready" }],
+    ["another project's Keel link changed since the refresh", { tickets: { "CAI-2": "unstarted", "CAI-3": "backlog" }, plans: { "board-plan": [], "other-plan": [],
+      "new-plan": [{ task: "1.1", ticket: "CAI-3" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }] }, otherLinks: [`${LINK}/new-plan`] }, waitsFor("CAI-3", "1.1")],
+    ["another project's Keel link removed since the refresh", { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [], "other-plan": chain }, otherLinks: [] }, notInPlan],
+  ];
+  for (const [name, world, expected, storedType] of rows) assert.deepEqual(await setup(context, world, storedType).ask("CAI-2"), expected, name);
+});
+
+void test("each state of the ticket, its plan and its earlier tasks gives its own answer", async (context) => {
+  const open = "unstarted";
+  const one: Rows = [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }];
+  const elsewhere: Rows = [{ task: "7.1", ticket: "CAI-7" }, { task: "7.2", ticket: "CAI-2", dependsOn: ["7.1"] }];
+  const lone: Rows = [{ task: "1.1", ticket: "CAI-1" }];
+  const rows: readonly (readonly [string, World, unknown])[] = [
+    ["finished", { tickets: { "CAI-2": "completed" }, plans: {} }, { kind: "finished" }],
+    ["started", { tickets: { "CAI-2": "started" }, plans: {} }, { kind: "already-started" }],
+    ["a canceled earlier ticket is finished", { tickets: { "CAI-1": "canceled", "CAI-2": open }, plans: { "board-plan": one } }, { kind: "ready" }],
+    ["an earlier task without a ticket", { tickets: { "CAI-2": open }, plans: { "board-plan": [{ task: "4.12", ticket: null }, { task: "5.1", ticket: "CAI-2", dependsOn: ["4.12"] }] } }, waitsFor(null, "4.12")],
+    ["a ticked earlier task without a ticket", { tickets: { "CAI-2": open }, plans: { "board-plan": [{ task: "4.12", ticket: null, checked: true }, { task: "5.1", ticket: "CAI-2", dependsOn: ["4.12"] }] } }, { kind: "ready" }],
+    ["the first open task in plan order", { tickets: { "CAI-1": open, "CAI-2": open, "CAI-3": open }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-3" }, { task: "2.1", ticket: "CAI-2", dependsOn: ["1.2", "1.1"] }] } }, waitsFor("CAI-1", "1.1")],
+    ["an open task before an outside event", { tickets: { "CAI-1": open, "CAI-2": open }, plans: { "board-plan": [one[0]!, { ...one[1]!, waitsFor: "a vendor reply" }] } }, waitsFor("CAI-1", "1.1")],
+    ["an outside event alone", { tickets: { "CAI-1": "completed", "CAI-2": open }, plans: { "board-plan": [one[0]!, { ...one[1]!, waitsFor: "a vendor reply" }] } }, { kind: "waits-for-event", event: "a vendor reply" }],
+    ["an earlier ticket that cannot be read", { tickets: { "CAI-2": open }, plans: { "board-plan": one } }, notRead("Earlier ticket CAI-1 could not be read")],
+    ["a rejected plan", { tickets: { "CAI-2": open }, plans: { "board-plan": [...one, { task: "1.3", ticket: "CAI-2" }] } }, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-rejected:duplicate-ticket")],
+    ["a missing plan", { tickets: { "CAI-2": open }, plans: {} }, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-not-found")],
+    ["no plan holds it", { tickets: { "CAI-2": open }, plans: { "board-plan": lone, "other-plan": [] } }, notInPlan],
+    ["no plan holds it, but one was not read", { tickets: { "CAI-2": open }, plans: { "board-plan": lone } }, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-not-found")],
+    ["no plan holds it, but one has no known place", { tickets: { "CAI-2": open }, plans: { "board-plan": lone }, otherLinks: [`${LINK}`] }, notRead("Plan of other: its Keel link is not read or names no plan")],
+    ["no plan holds it, but Linear did not give one's link", { tickets: { "CAI-2": open }, plans: { "board-plan": lone }, otherLinks: "refused" }, notRead("Plan of other: its Keel link is not read or names no plan")],
+    ["no plan holds it, and another project is gone from Linear", { tickets: { "CAI-2": open }, plans: { "board-plan": lone }, otherLinks: "deleted" }, notInPlan],
+    ["its plan names the key it had in another team", { tickets: { "CAI-1": open, "CAI-2": open }, plans: { "board-plan": [one[0]!, { ...one[1]!, ticket: "OLD-9" }] }, earlierKeys: ["OLD-9"] }, waitsFor("CAI-1", "1.1")],
+    ["its plan names both its keys", { tickets: { "CAI-2": open }, plans: { "board-plan": [{ task: "1.1", ticket: "OLD-9" }, { task: "1.2", ticket: "CAI-2" }] }, earlierKeys: ["OLD-9"] }, notRead("Tasks 1.1 and 1.2 both name this ticket")],
+    ["another project's plan holds it", { tickets: { "CAI-2": open, "CAI-7": open }, plans: { "board-plan": lone, "other-plan": elsewhere } }, waitsFor("CAI-7", "7.1")],
+    ["two plans hold it, and its own project's decides", { tickets: { "CAI-1": "completed", "CAI-2": open, "CAI-7": open }, plans: { "board-plan": one, "other-plan": elsewhere } }, { kind: "ready" }],
+    ["its own project's plan decides when that is not the first on the board", { tickets: { "CAI-1": "completed", "CAI-2": other(open), "CAI-7": open }, plans: { "board-plan": one, "other-plan": elsewhere } }, waitsFor("CAI-7", "7.1")],
+    ["no project", { tickets: { "CAI-2": { type: open, project: null } }, plans: { "board-plan": lone, "other-plan": [] } }, { kind: "no-project" }],
+    ["no project, but a plan holds it", { tickets: { "CAI-1": "completed", "CAI-2": { type: open, project: null } }, plans: { "board-plan": one, "other-plan": [] } }, { kind: "ready" }],
+    ["a project that is not on the board", { tickets: { "CAI-2": { type: open, project: "elsewhere" } }, plans: { "board-plan": lone, "other-plan": [] } }, { kind: "project-not-on-board" }],
+    ["a project without a plan", { tickets: { "CAI-2": { type: open, project: "planless" } }, plans: { "board-plan": lone, "other-plan": [] } }, { kind: "project-has-no-plan" }],
+    ["a ticket Linear does not have", { tickets: {}, plans: {} }, notRead("Linear has no such ticket")],
+  ];
+  for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
+});
+
+void test("one question asks for the ticket, one plan and its earlier tickets twenty-five to a request, and stores nothing", async (context) => {
+  const earlier = Array.from({ length: 27 }, (_, index) => ({ task: `1.${index + 1}`, ticket: `CAI-${index + 10}` }));
+  const run = setup(context, { tickets: { "CAI-2": "backlog", ...Object.fromEntries(earlier.map(({ ticket }) => [ticket, "completed"])) },
+    plans: { "board-plan": [...earlier, { task: "2.1", ticket: "CAI-2", dependsOn: earlier.map(({ task }) => task) }] } });
+  const kept = () => run.store.listItems().map((item) => (["project", "membership", "keel"] as const).map((role) => run.store.listObservations(role, item.projectRef)));
+  const before = kept();
+  assert.deepEqual(await run.ask("CAI-2"), { kind: "ready" });
+  assert.deepEqual([run.linearCalls.map(({ name, variables }) => `${name} ${Object.keys(variables).length}`), run.plansAsked], [["TicketByKey 1", "IssueTickets 25", "IssueTickets 2"], [["board-plan"]]]);
+  assert.deepEqual([kept(), run.store.outsideTickets("work").size], [before, 0]);
+  const wide = setup(context, { tickets: { "CAI-2": "backlog" }, plans: { "board-plan": [], "other-plan": [] }, extraProjects: 9 });
+  assert.deepEqual(await wide.ask("CAI-2"), notInPlan);
+  assert.deepEqual([wide.linearCalls.map(({ name, variables }) => `${name} ${Object.keys(variables).length}`), wide.plansAsked], [["TicketByKey 1", "ProjectLinks 10", "ProjectLinks 1"], [["board-plan"], ["other-plan"]]]);
+});
+
+void test("a slow read ends as not read at the limit and frees its slot, and a question past the bound is told the host is busy", async (context) => {
+  const run = setup(context, { tickets: { "CAI-2": "backlog" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] } });
+  const never = Promise.withResolvers<void>();
+  run.github.wait = never.promise;
+  const waiting = Array.from({ length: 4 }, () => run.ask("CAI-2"));
+  assert.equal(await run.ask("CAI-2"), "busy");
+  run.fireTimers();
+  assert.deepEqual(await Promise.all(waiting), waiting.map(() => notRead("Host ran out of time")));
+  assert.deepEqual(new Set(run.delays), new Set([10_000]));
+  // The four reads have still not ended: the slots come free with their answers.
+  assert.deepEqual(await run.ask("CAI-3"), notRead("Linear has no such ticket"));
+  never.resolve();
+});

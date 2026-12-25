@@ -1,5 +1,4 @@
 import { fleetParentRefFromWire, resolveFleetParentRef } from "@cairn/contract";
-import type { CairnConfig } from "@cairn/contract/config";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import type { AuthoritativeList, DaemonAgentStatus, FeedConsumer } from "../feed/index.ts";
 import type { SessionInputHandler } from "../input/index.ts";
@@ -10,7 +9,18 @@ import type { NoticeTarget, QueuedReport, ReportPrompts } from "./report-prompts
 import type { RouterDiagnostics } from "./router.ts";
 
 const CLOSE_DELAY_MS = 30_000;
-type Settings = CairnConfig["sidecar"]["laneAutoClose"];
+/** Skips the parent is not told about: the lane is working or gone, or there is no parent to tell. */
+const QUIET_SKIPS = new Set(["not-one-shot", "not-parent", "awaiting-follow-up", "lane-changed", "parent-departed", "parent-blocked", "shutdown"]);
+const WHY_OPEN: ReadonlyMap<string, string> = new Map(Object.entries({
+  "unsupported-kind": "this kind cannot be closed",
+  "not-reopenable": "it could not be reopened",
+  "missing-saved-row": "no saved record",
+  "invalid-saved-row": "its saved record is unreadable",
+  "report-unconfirmed": "its report was not confirmed",
+  "live-child": "it has lanes of its own",
+  "lane-in-use": "someone is using it",
+  "departure-unconfirmed": "the close was not confirmed",
+}));
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "laneCountInventory" | "locateOccurrence" | "lookupKillTarget" | "onAuthoritativeList" | "registerPendingKill" | "subscribe">;
   reports: Pick<ReportPrompts, "onReportAttempts" | "submitNotice">;
@@ -28,10 +38,14 @@ type Lane = {
   turn: "running" | "ended" | "awaiting-follow-up";
   stopped?: "later-turn" | "unsupported-kind" | undefined;
   candidate?: Candidate | undefined;
+  /** Why it stays open, kept until the turn ends because the lane can still send its report. */
+  unconfirmed?: Candidate | undefined;
+  told?: true;
 };
 type Candidate = {
   report: QueuedReport;
   sender: NoticeTarget;
+  name: string;
   parent: NoticeTarget;
   headline: string;
   state: CloseState;
@@ -52,12 +66,10 @@ export class LaneAutoClose {
   private readonly listeners: readonly (() => void)[];
   private readonly timer: FenceReadinessTimer;
   private readonly options: Options;
-  private settings: Settings;
   private closed = false;
 
-  public constructor(options: Options, settings: Settings) {
+  public constructor(options: Options) {
     this.options = options;
-    this.settings = settings;
     this.timer = options.timer ?? ((callback, delay) => {
       const timer = setTimeout(callback, delay).unref();
       return () => clearTimeout(timer);
@@ -82,14 +94,6 @@ export class LaneAutoClose {
       } })];
   }
 
-  public updateSettings(settings: Settings): void {
-    this.settings = settings;
-    for (const lane of this.lanes.values()) {
-      const candidate = lane.candidate;
-      if (candidate !== undefined && !closeWasSent(candidate) && !this.enabled(candidate.sender.nodeId)) this.clear(lane, "cancel", "disabled");
-    }
-  }
-
   public inputWritten(nodeId: string, occurrenceId: string, startedAfterWrite = false): void {
     const lane = this.lanes.get(laneKey(nodeId, occurrenceId));
     if (lane === undefined || lane.stopped === "unsupported-kind" || closeWasSent(lane.candidate)) return;
@@ -106,11 +110,6 @@ export class LaneAutoClose {
     this.lanes.clear();
   }
 
-  private enabled(nodeId: string): boolean {
-    const machines = this.settings?.machines;
-    return machines !== undefined && Object.hasOwn(machines, nodeId) ? machines[nodeId] === true : this.settings?.enabled === true;
-  }
-
   private listed({ nodeId, turns, complete }: AuthoritativeList): void {
     for (const { lane: row, status, completed, recovered } of turns) {
       if (row.role !== "lane") continue;
@@ -120,6 +119,7 @@ export class LaneAutoClose {
       if (lane.turn === "ended") this.laterTurn(lane);
       lane.turn = "ended";
       this.arm(lane);
+      if (lane.unconfirmed !== undefined) this.tellStaysOpen(lane, lane.unconfirmed, "report-unconfirmed");
     }
     if (!complete) return;
     const listed = new Set(turns.map(({ lane }) => laneKey(nodeId, lane.occurrenceId)));
@@ -155,20 +155,20 @@ export class LaneAutoClose {
       if (completionHeadline !== undefined) this.log({ sender, report }, "skip", "awaiting-follow-up");
       return;
     }
+    lane.unconfirmed = undefined;
     this.clear(lane, "cancel", "newer-report");
     if (completionHeadline === undefined || target.occurrenceId === undefined) return;
-    lane.candidate = { report, sender: { ...sender, sessionId: sender.sessionId },
-      parent: { ...target, occurrenceId: target.occurrenceId }, headline: completionHeadline, state: { kind: "awaiting-report" } };
-    if (!this.enabled(sender.nodeId)) return this.clear(lane, "skip", "disabled");
     const roster = this.roster();
     const source = roster.find(row => row.nodeId === sender.nodeId && row.occurrenceId === sender.occurrenceId);
+    lane.candidate = { report, sender: { ...sender, sessionId: sender.sessionId }, name: source?.name ?? "",
+      parent: { ...target, occurrenceId: target.occurrenceId }, headline: completionHeadline, state: { kind: "awaiting-report" } };
     const parent = source?.parentRef === undefined ? undefined : resolveFleetParentRef(roster, fleetParentRefFromWire(source.parentRef));
     if (source?.role !== "lane" || parent === undefined || parent.nodeId !== target.nodeId || parent.sessionId !== target.sessionId
       || parent.occurrenceId !== target.occurrenceId) return this.clear(lane, "skip", "not-parent");
     const saved = this.options.reservations?.autoCloseAttempt(sender.nodeId, source);
     if (saved?.kind !== "reopenable") {
       if (saved?.kind === "unsupported-kind") lane.stopped = "unsupported-kind";
-      return this.clear(lane, "skip", saved?.kind ?? "missing-saved-row");
+      return this.clear(lane, "skip", saved?.kind ?? "not-one-shot");
     }
     this.pending.set(report.attemptId, lane);
   }
@@ -200,12 +200,12 @@ export class LaneAutoClose {
 
   private check(candidate: Candidate) {
     const { sender, parent } = candidate;
-    if (this.closed || !this.enabled(sender.nodeId)) return { kind: "disabled" } as const;
+    if (this.closed) return { kind: "shutdown" } as const;
     const roster = this.roster();
     const source = roster.find(row => row.nodeId === sender.nodeId && row.occurrenceId === sender.occurrenceId && row.sessionId === sender.sessionId);
     const raw = source === undefined ? undefined : this.options.feed.lookupKillTarget(sender.nodeId, source.agentId);
     if (source?.role !== "lane" || raw?.announced !== true || raw.occurrenceId !== sender.occurrenceId
-      || (raw.agentStatus !== "idle" && raw.agentStatus !== "done")) {
+      || (raw.agentStatus !== "idle" && raw.agentStatus !== "done") || source.state === "question") {
       return { kind: "lane-changed" } as const;
     }
     const currentParent = source.parentRef === undefined ? undefined : resolveFleetParentRef(roster, fleetParentRefFromWire(source.parentRef));
@@ -221,7 +221,7 @@ export class LaneAutoClose {
     if ([...roster, ...inventory].some(child => child.role === "lane" && child.parentRef !== undefined
       && resolveFleetParentRef([source], fleetParentRefFromWire(child.parentRef)) !== undefined)) return { kind: "live-child" } as const;
     const saved = this.options.reservations?.autoCloseAttempt(sender.nodeId, source);
-    if (saved?.kind !== "reopenable") return { kind: saved?.kind ?? "missing-saved-row" } as const;
+    if (saved?.kind !== "reopenable") return { kind: saved?.kind ?? "not-one-shot" } as const;
     return { ...saved, source, raw };
   }
 
@@ -335,6 +335,18 @@ export class LaneAutoClose {
     }
     this.pending.delete(candidate.report.attemptId);
     this.log(candidate, event, reason);
+    if (event === "skip" && reason !== undefined && !QUIET_SKIPS.has(reason)) this.tellStaysOpen(lane, candidate, reason);
+  }
+
+  private tellStaysOpen(lane: Lane, candidate: Candidate, reason: string): void {
+    lane.unconfirmed = reason === "report-unconfirmed" && lane.turn !== "ended" ? candidate : undefined;
+    if (lane.unconfirmed !== undefined || lane.told) return;
+    lane.told = true;
+    const { name, parent } = candidate;
+    const text = reason === "reopen-record-unavailable"
+      ? `one-shot lane ${name} closed, but cannot be reopened`
+      : `one-shot lane ${name} stays open: ${WHY_OPEN.get(reason) ?? "the close failed"}`;
+    this.options.reports.submitNotice(parent, `Automated notice: ${text}.`);
   }
 
   private log({ sender, report }: { sender: NonNullable<QueuedReport["sender"]>; report: QueuedReport },

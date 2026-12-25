@@ -12,13 +12,9 @@ void test("C1: a sidecar restart rebases a lower fence before a mutation dispatc
   const harness = await fenceHarness();
   try {
     await harness.settle();
-    for (let raiseNumber = 1; raiseNumber <= 8; raiseNumber += 1) {
-      harness.emitLease({
-        key: INITIAL_OWNER.sessionKey,
-        kind: "granted",
-        ownerId: INITIAL_OWNER.ownerId,
-        epoch: raiseNumber,
-      });
+    harness.emitLease({ key: INITIAL_OWNER.sessionKey, kind: "granted", ownerId: INITIAL_OWNER.ownerId, epoch: 1 });
+    for (let raiseNumber = 2; raiseNumber <= 8; raiseNumber += 1) {
+      harness.authority.credentialGenerationChanged([HARNESS_NODE_ID]);
     }
     await harness.settle();
 

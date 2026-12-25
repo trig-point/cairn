@@ -1,4 +1,7 @@
+import { transportDebugEnabled } from "@cairn/host-service";
+import { CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
+import type { CommandProofReader } from "../claude-command-proof.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
@@ -25,6 +28,7 @@ import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, 
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
+import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
@@ -100,7 +104,11 @@ import {
   type AcceptedActionResult,
   type AgentForgetActionResult,
   type AgentRenameActionResult,
+  type AgentRestartsResult,
+  type AgentSettingsReadResult,
+  type AgentCommandProof,
   type AgentSessionsListActionResult,
+  type ConversationCheck,
   type AgentStartActionResult,
   type PaneOccupant,
   type CorpusDiscardActionResult,
@@ -132,7 +140,8 @@ import {
 } from "@cairn/contract/fleet";
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
-import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, type SessionLister } from "../sessions/index.ts";
+import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, SessionSavedTwice, type SessionLister } from "../sessions/index.ts";
+import type { SessionFindRequest } from "../sessions/types.ts";
 import type {
   AgentIdentityRecord,
   AgentIdentityStoreRead,
@@ -142,6 +151,7 @@ import type {
   RelaunchIdentityOutcome,
   RelaunchIdentityRequest,
   SavedLaunchSettings,
+  SessionSettings,
 } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import { MuseSessionError, type OpenMuseSession } from "../muse-session.ts";
@@ -153,7 +163,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
@@ -161,6 +171,7 @@ import {
   classifyPaneAgent,
   promptBaseline,
   readComposer,
+  readIdleEmptyComposer,
   holdsFirstBrief,
   latestTextTurn,
   readPromptScreen,
@@ -175,8 +186,13 @@ import type { CorpusApprovalPort } from "../corpus/publish-approval.ts";
 import type { CorpusApprovalResult } from "@cairn/contract/fleet";
 import type { CorpusInboxPort } from "../corpus/inbox-port.ts";
 import type { GatewayKeyActionName, GatewayKeyActions } from "../model-gateway/key-actions.ts";
-import type { ProviderAccountsPort } from "../uplink/codex-lb-accounts.ts";
+import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
+import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
+import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysRequest, ProviderKeysResult } from "@cairn/contract";
+import { otherProvidersKey } from "@cairn/contract";
+import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
+import type { BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
 import type { CorpusPublisherPort } from "../corpus/publisher.ts";
 import { isDefinitePublisherReply, isUnconfirmedPublisherCode } from "../corpus/publisher-reply.ts";
@@ -376,7 +392,7 @@ export type ActionExecutorOptions = Readonly<{
    * leaves every agent.start unseeded and its reply without the outcome field.
    */
   seedTrust?: (
-    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv }>,
+    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; readTrusted?: true }>,
   ) => Promise<TrustSeedOutcome>;
   /**
    * The machine's process table, for the kill report's pane.processes and process.status. Absent,
@@ -392,6 +408,8 @@ export type ActionExecutorOptions = Readonly<{
    * before and reports it unrecorded with reason no-store.
    */
   identities?: AgentIdentityPort;
+  /** Reads what the person changed inside a session being resumed; absent, the saved values apply. */
+  sessionSettings?: SessionSettingsReader | undefined;
   /**
    * The vendor readers for transcript.read and transcript.item.read. Each is offered only while a
    * reader that serves it is registered and controlBufferedBytes is present, since a reply paced by
@@ -406,7 +424,10 @@ export type ActionExecutorOptions = Readonly<{
   /** The gateway key actions; each is offered only where this machine serves it. */
   gatewayKeys?: GatewayKeyActions;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
-  providerAccounts?: ProviderAccountsPort;
+  providerAccounts?: BalancerAccounts;
+  providerEndpoints?: GatewayEndpointsPort;
+  /** Given only where the uplink may carry a key. */
+  providerKeys?: BalancerKeys;
   /**
    * Where agent.prompt writes attached images. Absent, the hello does not offer them and a prompt
    * that carries any is refused before anything is typed.
@@ -417,6 +438,9 @@ export type ActionExecutorOptions = Readonly<{
    * neither offered nor run; it also needs a configured root, since the directory is resolved first.
    */
   sessionLister?: SessionLister;
+  /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
+  agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
+  commandProof?: CommandProofReader | undefined;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
     launchInPane: typeof resumeClaudeInPane;
@@ -498,6 +522,8 @@ type PendingAction = {
   failureCause: string | undefined;
   /** An agent.start's role: the wire's, or a resume's saved one; undefined uses the role its name implies. */
   startRole?: AgentRole | null | undefined;
+  /** A resume whose session chose `/effort auto`, saved with the launch. */
+  effortAuto?: boolean | undefined;
   startFailureDetail?: string;
   startInternalFailure?: string;
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
@@ -510,10 +536,13 @@ type PendingAction = {
 };
 
 type ActionResult =
+  | AgentSettingsReadResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
+  | ProviderEndpointsResult
+  | ProviderKeysResult
   | GatewayKeyStoreActionResult
   | GatewayKeysReconcileActionResult
   | TranscriptReadResult
@@ -540,6 +569,8 @@ type ActionResult =
   | DirectoryListActionResult
   | DirectoryResolveActionResult
   | AgentSessionsListActionResult
+  | AgentRestartsResult
+  | AgentCommandProof
   | TerminalOpenActionResult
   | TerminalListActionResult
   | TerminalCloseActionResult
@@ -571,9 +602,17 @@ const CLOSE_STATUS_RESERVE_MS = 250;
 const CLOSE_DAEMON_RESERVE_MS = 1_250;
 // Held back from the action budget so a launch route's refusal settles before the budget does.
 const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
-// Bounds finding the lane shell, sending its setup and waiting for the ready marker (Windows: the wait has its own).
+// Bounds finding the lane shell, sending its setup and waiting for the ready marker. On Windows a new start's wait
+// for the marker has its own; a resume has one later end for all three.
 // Setup measured 0.7 to 1.4 s and once over 2 s on Windows (CAI-5669), 1.7 to 2.4 s in Mac login shells.
 export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
+// What a resume keeps of its budget for the launch, its proof and the answer once the shell has confirmed.
+const RESUME_AFTER_SHELL_RESERVE_MS = 20_000;
+const LANE_SHELL_UNIDENTIFIED = "Could not identify a supported lane shell.";
+const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
+const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
+const LANE_SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
+const LANE_SHELL_PROCESSES_UNREAD = "Lane shell processes unavailable.";
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -587,6 +626,9 @@ const TEXT_PROMPT_WRITE_RESERVE_MS = 750;
 const TEXT_PROMPT_VERIFY_LIMIT_MS = 850;
 // Claude redraws its composer within a few hundred ms of a resize, so a guarded prompt re-reads at this pace.
 const COMPOSER_REREAD_INTERVAL_MS = 100;
+const COMMAND_PROOF_POLL_MILLISECONDS = 250;
+/** Past Claude's own start limit, for it to write the two entries. */
+const COMMAND_PROOF_GRACE_MILLISECONDS = 5_000;
 // Measures a reply before its duration is known, at the widest value the field can hold.
 const WIDEST_EXECUTION_DURATION_MS = Number.MAX_SAFE_INTEGER;
 
@@ -738,18 +780,27 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "transcript.item.read": new Map(),
   // A list reads session stores, never the daemon.
   "agent.sessions.list": new Map(),
+  // The restart list reads the connector's marks and its last agent list.
+  "agent.restarts": new Map(),
+  // It reads a session's transcript and the saved launch.
+  "agent.settings.read": new Map(),
+  // Reads the session's own transcript file.
+  "agent.command.proof": new Map(),
   // The gateway key actions run Docker and write a file; none reaches the daemon.
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
   "gateway.keys.reconcile": new Map(),
   // It reads codex-lb over loopback; nothing reaches the daemon.
   "balancer.accounts": new Map(),
+  "balancer.gatewayEndpoints": new Map(),
+  "balancer.providerKeys": new Map(),
   "terminal.open": new Map(),
   "terminal.list": new Map(),
   "terminal.close": new Map(),
   "terminal.run": new Map([["pane_not_found", "not-found"]]),
   "terminal.run.read": new Map([["pane_not_found", "not-found"]]),
 };
+const PANE_FOLDER_MILLISECONDS = 2_000;
 const INBOX_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["corpus.inbox", "corpus.promote", "corpus.discard"]);
 const TRANSCRIPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["transcript.read", "transcript.item.read"]);
 const GATEWAY_KEY_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile"]);
@@ -759,11 +810,15 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   ...TRANSCRIPT_ACTIONS,
   ...GATEWAY_KEY_ACTIONS,
   "balancer.accounts",
+  "balancer.gatewayEndpoints",
+  "balancer.providerKeys",
   "pane.read",
+  "agent.settings.read",
   "corpus.approval.read",
   "review-round.checkpoint",
   "terminal.list",
   "terminal.run.read",
+  "agent.command.proof",
 ]);
 
 /** Some relayed `internal` messages report that nothing was published, which would contradict the unconfirmed record. */
@@ -771,12 +826,15 @@ function unconfirmedPublisherCause(code: string, message: string): string {
   return code === "internal" ? "The relay reported an internal error" : `${code}: ${message}`;
 }
 
+/** A resume whose folder is settled. */
+type PlacedResume = LocalResume & Readonly<{ cwd: string }>;
 type LocalResumeAttempt = {
-  target: LocalResume;
+  target: PlacedResume;
   priorLaunch?: AgentIdentityRecord;
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
+  asks?: true;
   settledUnwritten?: Promise<boolean>;
   /** Herdr refused the typed start without effect, so nothing of it is in the pane. */
   startRefused?: true;
@@ -785,6 +843,11 @@ type LocalResumeAttempt = {
   /** Undoing that write failed, so the saved record may still name this launch. */
   identityRestoreFailed?: true;
 };
+
+const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
+  LANE_SHELL_UNIDENTIFIED, LANE_SHELL_UNPREPARED, LANE_SHELL_UNSENT, LANE_SHELL_UNCONFIRMED,
+  LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
+]);
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
@@ -797,6 +860,8 @@ function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorA
     const name = kind.slice(0, 1).toUpperCase() + kind.slice(1);
     return reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`;
   }
+  // Other causes can be bare Herdr codes, so only the shell setup's own sentences are shown.
+  if (reason.code === "daemon-refused" && reason.cause !== undefined && LANE_SHELL_REFUSALS.has(reason.cause)) return reason.cause;
   return `Session resume refused (${reason.code}).`;
 }
 
@@ -816,6 +881,8 @@ export class ActionExecutor {
   private readonly supportsStartLaunchProof: ActionExecutorOptions["supportsStartLaunchProof"];
   private readonly managedLaunchPanes = new Map<string, PendingAction>();
   private readonly managedLaunchNames = new Map<string, PendingAction>();
+  /** Each agent.start runner until it has ended, its undo included: a refusal replies before that. */
+  private readonly runningStarts = new Map<PendingAction, Promise<void>>();
   private readonly isAdmittedLink: ActionExecutorOptions["isAdmittedLink"];
   private readonly nodeId: string;
   private readonly agentProfileStateRoot: string | undefined;
@@ -851,6 +918,7 @@ export class ActionExecutor {
   private readonly launchRoute: ActionExecutorOptions["launchRoute"];
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
   private readonly identities: ActionExecutorOptions["identities"];
+  private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
   private readonly corpusInbox: CorpusInboxPort | undefined;
@@ -886,12 +954,16 @@ export class ActionExecutor {
   private readonly replayEvictions = new WeakMap<Set<string>, { startedAtMs: number; count: number }>();
   private readonly transcripts: ActionExecutorOptions["transcripts"];
   private readonly gatewayKeys: GatewayKeyActions | undefined;
-  private readonly providerAccounts: ProviderAccountsPort | undefined;
+  private readonly providerAccounts: BalancerAccounts | undefined;
+  private readonly providerEndpoints: GatewayEndpointsPort | undefined;
+  private readonly providerKeys: BalancerKeys | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
   /** The latest transcript.read per session, whose reply the next one on that session waits behind. */
   private readonly transcriptTails = new Map<string, PendingAction>();
   private readonly promptAttachments: PromptAttachmentPort | undefined;
   private readonly sessionLister: SessionLister | undefined;
+  private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
+  private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
     link: ActionControlLink; generation: number; terminalId: string; cwd: string; expiresAt: number;
@@ -940,11 +1012,14 @@ export class ActionExecutor {
     this.probeAgentSignedOut = options.probeAgentSignedOut;
     this.probeClaudeNeverOpened = options.probeClaudeNeverOpened;
     this.identities = options.identities;
+    this.sessionSettings = options.sessionSettings;
     this.startProcessReader = options.startProcessReader;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
     this.transcripts = options.transcripts;
     this.gatewayKeys = options.gatewayKeys;
     this.providerAccounts = options.providerAccounts;
+    this.providerEndpoints = options.providerEndpoints;
+    this.providerKeys = options.providerKeys;
     this.controlBufferedBytes = options.controlBufferedBytes;
     this.corpusInbox = options.corpusInbox;
     this.corpusApproval = options.corpusApproval;
@@ -963,7 +1038,9 @@ export class ActionExecutor {
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
-        && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)),
+        && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
+        && (actionName !== "balancer.gatewayEndpoints" || options.providerEndpoints !== undefined)
+        && (actionName !== "balancer.providerKeys" || options.providerKeys !== undefined)),
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
@@ -983,6 +1060,8 @@ export class ActionExecutor {
     this.seedTrust = options.seedTrust;
     this.promptAttachments = options.promptAttachments;
     this.sessionLister = options.sessionLister;
+    this.agentRestarts = options.agentRestarts;
+    this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
     this.allowBypass = options.allowBypass === true;
     this.processTable = options.processTable;
@@ -1018,7 +1097,7 @@ export class ActionExecutor {
         && actionName !== "terminal.run" && actionName !== "terminal.run.read"
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
-        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save"
+        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.settings.read"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
         && (actionName !== "corpus.write" || this.corpusPublisher !== undefined)
@@ -1042,7 +1121,7 @@ export class ActionExecutor {
     return this.allowBypass ? "allowed" : "not-allowed";
   }
 
-  /** A resume first checks that the conversation is held for its folder, which needs the session reader. */
+  /** A resume first checks that the conversation can be resumed, which needs the session reader. */
   public servesResume(): boolean {
     return this.sessionLister !== undefined;
   }
@@ -1060,7 +1139,8 @@ export class ActionExecutor {
   public advertisedHelloActions(control: boolean) {
     const bulkMoveHold = control ? this.bulkMoveHold() : undefined;
     return {
-      capabilities: this.advertisedActions(),
+      // With transport debug on, Node would print a received key. Only the control hello offers to take one.
+      capabilities: this.advertisedActions().filter((action) => action !== "balancer.providerKeys" || (control && !transportDebugEnabled())),
       terminals: {
         ...(this.supportedActions.has("terminal.open") ? { terminals: true as const } : {}),
         ...(this.supportedActions.has("terminal.close") ? { terminalClose: true as const } : {}),
@@ -1086,7 +1166,8 @@ export class ActionExecutor {
     this.fence = fence;
   }
 
-  public async resumeInPane(target: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
+  public async resumeInPane(request: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
+    const target = { ...request, cwd: request.cwd ?? await this.paneFolder(request.paneId) };
     const connection = this.currentLaunchConnection?.();
     if (!this.accepting || connection === undefined) {
       throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
@@ -1113,7 +1194,8 @@ export class ActionExecutor {
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
-          ...replayedSettings(local.settings) },
+          ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
+          ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
       // Unset means receive() refused before admitting the action, so nothing was sent.
@@ -1127,7 +1209,9 @@ export class ActionExecutor {
     if (reason.code === "stale-fence" && unwritten) throw new UnwrittenResumeFenceError();
     const refusal = resumeRefusalLine(target.kind, reason);
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing);
+    const argumentsRefused = reason.code === "daemon-refused"
+      && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -1219,6 +1303,7 @@ export class ActionExecutor {
     this.pending.set(request.requestId, entry);
     this.armDeadline(entry);
     const running = this.run(entry);
+    if (request.action === "agent.start") this.runningStarts.set(entry, running.finally(() => this.runningStarts.delete(entry)));
     const local = this.localResumes.get(request.requestId);
     if (local !== undefined) local.settledUnwritten = running.then(() => (!entry.sent || local.startRefused === true)
       && local.identityWriteFailed !== true && local.identityRestoreFailed !== true);
@@ -1316,8 +1401,11 @@ export class ActionExecutor {
       case "agent.start.attempt":
         return await this.readStartAttempt(entry, entry.request);
       case "workspace.create":
-      case "agent.start":
+      case "agent.start": {
+        const earlier = this.earlierStarts(entry);
+        if (earlier.length > 0) await this.waitForEarlierStarts(entry, earlier);
         return await this.executeStartAttempt(entry, entry.request);
+      }
       case "pane.occupancy":
         return await this.readPaneOccupancy(entry, entry.request.payload.paneId);
       case "pane.readiness":
@@ -1404,15 +1492,61 @@ export class ActionExecutor {
         return await this.executeTranscriptItemRead(entry);
       case "agent.sessions.list":
         return await this.executeAgentSessionsList(entry);
+      case "agent.settings.read":
+        return await this.readResumedSettings(entry, entry.request.payload);
+      case "agent.restarts":
+        if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
+        this.assertRunnable(entry);
+        return await this.agentRestarts(entry.request.payload.dismiss, () => this.assertRunnable(entry));
+      case "agent.command.proof":
+        return await this.executeCommandProof(entry, entry.request.payload);
       case "gateway.key.issue":
       case "gateway.key.store":
       case "gateway.keys.reconcile":
         return await this.executeGatewayKeyAction(entry.request, entry);
       case "balancer.accounts":
         if (this.providerAccounts === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no balancer accounts");
-        return await this.providerAccounts.list(AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]));
+        return await this.executeBalancerAccounts(this.providerAccounts, entry.request.payload, entry);
+      case "balancer.gatewayEndpoints":
+        if (this.providerEndpoints === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway endpoints");
+        return await this.executeBalancerEndpoints(this.providerEndpoints, entry.request.payload, entry);
+      case "balancer.providerKeys": {
+        if (this.providerKeys === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys list");
+        return await this.executeProviderKeys(this.providerKeys, entry.request.payload, entry);
+      }
     }
     throw new ActionRefusalError("unsupported-action", "Action is not supported");
+  }
+
+  private async executeProviderKeys(stores: BalancerKeys, request: ProviderKeysRequest, entry: PendingAction): Promise<ActionResult> {
+    const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    const store = stores[request.balancer];
+    if (store === undefined) return { status: "unavailable", reason: "not-configured" };
+    if (request.op === "list") return await store.list(signal);
+    const wrong = otherProvidersKey(request.balancer, request.key);
+    if (wrong !== undefined) return { status: "unavailable", reason: wrong };
+    return await store.add(request.key, signal, request.balancer === "claude" ? request.name : undefined);
+  }
+
+  private async executeBalancerAccounts(
+    accounts: BalancerAccounts, request: ProviderAccountsRequest, entry: PendingAction,
+  ): Promise<ActionResult> {
+    const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    const port = accounts[request.balancer];
+    if (port === undefined) return { status: "unavailable", reason: "not-configured" };
+    if (request.op === "list") return await port.list(signal);
+    // The contract lets each of these name only the balancer that has it.
+    if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
+    if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
+    if (request.op === "sign-in-code") return await accounts.claude!.signIn(request, signal);
+    return await accounts[request.balancer]!.signIn(request, signal);
+  }
+
+  private async executeBalancerEndpoints(
+    endpoints: GatewayEndpointsPort, request: ProviderEndpointsRequest, entry: PendingAction,
+  ): Promise<ActionResult> {
+    const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    return request.op === "list" ? await endpoints.list(signal) : await endpoints.write(request, signal);
   }
 
   /** A refusal carries only its code: nothing about a key reaches the reply or a diagnostic. */
@@ -1460,7 +1594,10 @@ export class ActionExecutor {
     if (request.action !== "agent.sessions.list" || sessionLister === undefined) {
       throw new ActionRefusalError("unsupported-action", "This connector lists no past conversations");
     }
-    const { kind, workingDirectory } = request.payload;
+    const { kind, workingDirectory, sessionId } = request.payload;
+    if (kind === "claude" && sessionId !== undefined) {
+      return await this.answerResume(entry, sessionId, workingDirectory);
+    }
     if (kind === "muse" || kind === "gemini") {
       throw new ActionRefusalError("unsupported-action", `This connector lists no past ${kind} conversations`);
     }
@@ -2092,7 +2229,7 @@ export class ActionExecutor {
     const processInfo = paneProcessInfoFrom(requireRecord(infoOutcome.value.process_info, "pane.process_info process_info"));
     const { conversationId } = request.payload;
     const conversation = conversationId === undefined ? undefined
-      : this.geminiConversation(request.payload.paneId, conversationId);
+      : await this.capturedGeminiConversation(entry, request.payload.paneId, conversationId);
     const geminiConversation = conversation === "unrecorded" ? "unreadable" as const : conversation;
     const capture = wireCapture(captureProcessTree({
       processInfo,
@@ -2528,11 +2665,14 @@ export class ActionExecutor {
       ? await this.textPromptBaseline(entry, payload.paneId)
       : undefined;
     let prompted: Readonly<Record<string, unknown>>;
+    let transcriptMark: number | undefined;
     let firstBriefTarget: ClaudeOccupant | undefined;
     try {
       if (payload.expectedAgent !== undefined) await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent);
       // The identity read can yield while a menu opens.
-      if (payload.composerGuard === true) {
+      if (payload.requireIdleEmpty !== undefined) {
+        transcriptMark = await this.refuseUnlessIdleAndEmpty(entry, payload.paneId, payload.requireIdleEmpty.claudeSessionId);
+      } else if (payload.composerGuard === true) {
         const first = this.platform === "win32" && images === undefined ? payload.firstClaudeBrief : undefined;
         firstBriefTarget = await this.refuseUnlessComposerReady(entry, payload.paneId, first);
       }
@@ -2552,11 +2692,13 @@ export class ActionExecutor {
     if (firstBriefTarget !== undefined && sameClaudeOccupant(prompted.agent, firstBriefTarget)) {
       await this.submitHeldFirstBrief(entry, firstBriefTarget, payload.text);
     }
+    // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
+    const mark = transcriptMark === undefined ? {} : { transcriptMark };
     if (images === undefined && payload.verifySubmission === true) {
-      return this.textPromptResult(entry, payload.text, prompted.agent, textBaseline);
+      return { ...await this.textPromptResult(entry, payload.text, prompted.agent, textBaseline), ...mark };
     }
     if (images === undefined || asOptionalRecord(prompted.agent)?.agent !== "claude") {
-      return images?.result ?? { accepted: true };
+      return { ...images?.result ?? { accepted: true }, ...mark };
     }
     const submission = baseline === undefined
       ? "unconfirmed"
@@ -2564,7 +2706,53 @@ export class ActionExecutor {
         text: payload.text,
         imagePaths: images.result.attachmentPaths ?? [],
       });
-    return { ...images.result, submission };
+    return { ...images.result, submission, ...mark };
+  }
+
+  /**
+   * The strict form of the composer guard: the named Claude session, idle, over an empty box, read once
+   * right before the send. Returns where its transcript ends.
+   */
+  private async refuseUnlessIdleAndEmpty(entry: PendingAction, paneId: string, sessionId: string): Promise<number> {
+    const refuse = (reading: string, why: string): never => {
+      entry.composerReading = reading;
+      throw new ActionRefusalError(reading === "menu" ? "prompt-menu-open" : "prompt-composer-unconfirmed", why);
+    };
+    if (this.commandProof === undefined) refuse("unsupported", "this connector cannot check an idle empty composer");
+    await this.resizesSettled(entry, paneId);
+    const agent = await this.paneAgent(entry, paneId, { readOnly: true });
+    if (classifyPaneAgent(agent) !== "claude" || claudeOccupantOf(agent)?.sessionId !== sessionId) {
+      refuse("not-claude", "the pane does not hold that Claude session");
+    }
+    const status = asOptionalRecord(agent)?.agent_status;
+    if (status !== "idle" && status !== "done") refuse("busy", "the agent is not idle");
+    const mark = await this.commandProof!.mark(sessionId);
+    const screen = await this.requestDaemon(entry, "pane.read",
+      { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
+    const reading = readIdleEmptyComposer(requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read"));
+    entry.composerReads += 1;
+    if (reading !== "ready") refuse(reading, `the composer reads ${reading}`);
+    entry.composerReading = reading;
+    return mark;
+  }
+
+  /** Waits for the command's own output: Claude writes it only once the command ends. */
+  private async executeCommandProof(
+    entry: PendingAction, { claudeSessionId, command, from }: Extract<ConnectorActionRequestFrame, { action: "agent.command.proof" }>["payload"],
+  ): Promise<AgentCommandProof> {
+    const reader = this.commandProof;
+    if (reader === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no command proof");
+    const until = Deadline.after(Math.min(
+      CLAUDE_MCP_START_TIMEOUT_MILLISECONDS + COMMAND_PROOF_GRACE_MILLISECONDS,
+      Math.max(0, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS),
+    ), this.clock);
+    for (;;) {
+      this.assertRunnable(entry);
+      const proof = await reader.read(claudeSessionId, command, from);
+      if (proof !== undefined) return proof;
+      if (until.remainingMs() < COMMAND_PROOF_POLL_MILLISECONDS) return { state: "not-confirmed" };
+      await this.pause(COMMAND_PROOF_POLL_MILLISECONDS, entry.abort.signal);
+    }
   }
 
   private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: NonNullable<PromptInputActionPayload["expectedAgent"]>): Promise<void> {
@@ -3131,6 +3319,28 @@ export class ActionExecutor {
     }
   }
 
+  private earlierStarts(entry: PendingAction): Promise<void>[] {
+    const start = entry.request;
+    if (start.action !== "agent.start") return [];
+    const { paneId, resumeSessionId } = start.payload;
+    // An earlier start that has not replied is still refused by the claims below; only its undo is waited for.
+    return [...this.runningStarts].flatMap(([{ request, settled }, ended]) => settled && request.action === "agent.start"
+      && (request.payload.paneId === paneId || (resumeSessionId !== undefined && request.payload.resumeSessionId === resumeSessionId))
+      ? [ended] : []);
+  }
+
+  private async waitForEarlierStarts(entry: PendingAction, earlier: readonly Promise<void>[]): Promise<void> {
+    const waited = await new Promise<boolean>((resolve) => {
+      const cancel = this.timer(() => resolve(false),
+        Math.max(0, Math.floor(entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS)));
+      const end = () => { cancel(); resolve(true); };
+      entry.abort.signal.addEventListener("abort", end, { once: true });
+      void Promise.allSettled(earlier).then(end);
+    });
+    if (!waited) throw new ActionRefusalError("busy", "An earlier launch for this pane or session has not ended");
+    this.assertRunnable(entry);
+  }
+
   private claimStartStore(claim: string): () => void {
     this.claimedStartAttempts.add(claim);
     return () => {
@@ -3628,7 +3838,8 @@ export class ActionExecutor {
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
     const needsGateway = this.resumeNeedsGateway(local, kind);
-    const asksGateway = this.asksGeminiGateway(request.payload);
+    const folder = await this.geminiResumeFolder(entry, request.payload);
+    const asksGateway = this.asksGeminiGateway(request.payload, folder);
     const resolveRoute = () => this.resolveStartRoute(entry, request.payload, needsGateway, asksGateway);
     const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway, resolveRoute);
     const permissionFlags = this.agentPermissionFlags(request);
@@ -3648,7 +3859,7 @@ export class ActionExecutor {
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
     // After the Claude workspace check above, which compares what was sent with what was verified.
-    request = entry.request = await this.withSavedLaunch(request, resume, { newResumePane, local, pinned });
+    request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
     await this.placeRole(entry, request.payload, resume);
@@ -3721,22 +3932,52 @@ export class ActionExecutor {
       ?? { accepted: true, flags: [] } satisfies StandardLaunchRoute;
   }
 
-  private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): boolean {
+  private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+    folder: string | undefined): boolean {
     if (payload.kind !== "gemini") return false;
     const requested = payload.expectedRoute?.label === "Gemini gateway";
     if (payload.resumeSessionId === undefined) return requested;
-    const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId);
+    const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId, folder);
     if (conversation === "unreadable") throw geminiLaunchRefused("Conversation records cannot be read.");
     if (conversation === "unrecorded") throw geminiLaunchRefused("Gateway conversation was not recorded.");
     if (conversation === "gateway" && payload.expectedRoute !== undefined && !requested) {
       throw geminiLaunchRefused("Conversation runs on the gateway.");
     }
-    return requested || conversation === "gateway";
+    if (conversation === "own-login" && requested) throw geminiLaunchRefused("Conversation runs on its own sign-in.");
+    return conversation === "gateway";
   }
 
-  private geminiConversation(paneId: string, sessionId: string): "gateway" | "own-login" | "unrecorded" | "unreadable" {
+  /** Read only for an unknown conversation an unsaved gateway start could match, on half the time left. */
+  private async geminiPaneFolder(entry: PendingAction, paneId: string, sessionId: string): Promise<string | undefined> {
+    let decides = false;
+    try { decides = this.startAttempts?.geminiFolderDecides(sessionId) === true; }
+    catch (error: unknown) { this.onDiagnostic("Gemini conversation records could not be read.", error); }
+    if (!decides) return undefined;
+    const deadline = Deadline.after(Math.floor(entry.deadline.remainingMs() / 2), this.clock);
+    const reply = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", deadline, { readOnly: true });
+    const cwd = asOptionalRecord(reply.pane)?.cwd;
+    return typeof cwd === "string" ? cwd : undefined;
+  }
+
+  private async geminiResumeFolder(entry: PendingAction,
+    { kind, paneId, resumeSessionId, workingDirectory }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]) {
+    if (kind !== "gemini" || resumeSessionId === undefined || workingDirectory !== undefined) return workingDirectory;
+    return await this.geminiPaneFolder(entry, paneId, resumeSessionId);
+  }
+
+  private async capturedGeminiConversation(entry: PendingAction, paneId: string, sessionId: string) {
+    let folder: string | undefined;
+    try { folder = await this.geminiPaneFolder(entry, paneId, sessionId); }
+    catch (error: unknown) {
+      this.onDiagnostic("Gemini capture could not read the pane's folder", error);
+      return "unreadable";
+    }
+    return this.geminiConversation(paneId, sessionId, folder);
+  }
+
+  private geminiConversation(paneId: string, sessionId: string, folder?: string): "gateway" | "own-login" | "unrecorded" | "unreadable" {
     try {
-      return this.startAttempts?.geminiConversationRoute(sessionId, paneId) ?? "own-login";
+      return this.startAttempts?.geminiConversationRoute(sessionId, paneId, folder) ?? "own-login";
     } catch (error: unknown) {
       this.onDiagnostic("Gemini conversation records could not be read.", error);
       return "unreadable";
@@ -3865,22 +4106,83 @@ export class ActionExecutor {
     return undefined;
   }
 
-  /** Each of model and effort: the one sent, else the one saved for this conversation. */
-  private async withSavedLaunch(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+  /** Each of model and effort: the one typed, else the session's change if it is newer than the launch, else the known one. */
+  private async withSavedLaunch(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     resume: ResumeTarget | undefined, start: Readonly<{ newResumePane: boolean; local: LocalResume | undefined; pinned: CheckedCodexLaunch | undefined }>,
   ): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
     if (resume === undefined) return request;
+    // A permission switch read them before it closed the session.
+    if (request.payload.settingsFinal === true) {
+      entry.effortAuto = request.payload.effortAuto;
+      return request;
+    }
     const stored = await this.identities?.read();
     if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
-    // A member upgrade already sent all that applies; the record may describe an earlier launch.
-    const saved = stored?.kind === "ok" && start.local?.duringUpgrade !== true ? sessionRecords(stored.records, resume)[0]?.launchSettings : undefined;
-    const launched = resumedModelAndEffort(resume.kind, request.payload, saved);
+    const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
+    // A member upgrade saves its own settings: the record may describe an earlier launch.
+    const upgrade = start.local?.duringUpgrade === true ? this.localResumes.get(request.requestId) : undefined;
+    const saved = start.local?.duringUpgrade === true ? upgrade?.settings : record?.launchSettings;
+    const launchedAtMs = currentLaunchAtMs(upgrade, record);
+    // A pinned session's flags are compared in full, so nothing may change them.
+    const changed = start.pinned?.launch.resumeFlags === undefined
+      ? await this.sessionChange(entry, resume, launchedAtMs) : {};
+    const { effortAuto, ...launched } = resumedModelAndEffort(resume.kind, request.payload, saved,
+      { ...changed, newer: launchedAtMs !== undefined });
+    entry.effortAuto = effortAuto;
     // Only a pane made for this resume has no agent to lose; a pinned session's flags are fixed by its pin.
     const refusable = start.newResumePane && start.local === undefined && start.pinned?.launch.resumeFlags === undefined;
     if (refusable && resume.kind === "codex" && launched.model === undefined) {
       throw new ActionRefusalError("resume-model-unknown", "No saved model for this Codex session. Give a model.");
     }
-    return { ...request, payload: { ...request.payload, ...launched } };
+    const payload = { ...request.payload } as { model?: string; effort?: AgentEffortLevel; settingsAreFallback?: boolean };
+    delete payload.model;
+    delete payload.effort;
+    delete payload.settingsAreFallback;
+    return { ...request, payload: { ...payload as typeof request.payload, ...launched } };
+  }
+
+  /** What a resume with these values would launch. It answers only when sure, and refuses otherwise. */
+  private async readResumedSettings(entry: PendingAction, { kind, sessionId, model, effort }:
+    Extract<ConnectorActionRequestFrame, { action: "agent.settings.read" }>["payload"]): Promise<AgentSettingsReadResult> {
+    const resume = { kind, sessionId };
+    const stored = await this.identities?.read();
+    if (stored?.kind === "unreadable") throw new ActionRefusalError("resume-model-unknown", "The saved launch settings are unreadable.");
+    const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
+    const launchedAtMs = currentLaunchAtMs(undefined, record);
+    if (this.sessionSettings === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no session settings");
+    const limit = new AbortController();
+    const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs()));
+    let changed: SessionSettings;
+    let unnamed = false;
+    try {
+      changed = await readSessionSettingsWithin(this.sessionSettings,
+        { kind, sessionId, sinceMs: launchedAtMs, onUnnamedModel: () => { unnamed = true; } },
+        AbortSignal.any([entry.abort.signal, limit.signal]), reason => { throw reason; });
+    } finally {
+      cancelTimer();
+    }
+    if (unnamed) throw new ActionRefusalError("resume-model-unknown", "The model picked last is not named yet.");
+    const { effortAuto, ...launched } = resumedModelAndEffort(kind, { ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }), settingsAreFallback: true }, record?.launchSettings,
+    { ...changed, newer: launchedAtMs !== undefined });
+    return { ...launched, ...(effortAuto === true ? { effortAuto } : {}) };
+  }
+
+  /** An unreadable or slow session never holds up a resume: the saved values apply. */
+  private async sessionChange(entry: PendingAction, { kind, sessionId }: ResumeTarget, sinceMs: number | undefined): Promise<SessionSettings> {
+    if (this.sessionSettings === undefined || (kind !== "claude" && kind !== "codex")) return {};
+    const limit = new AbortController();
+    const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs() / 2));
+    const signal = AbortSignal.any([entry.abort.signal, limit.signal]);
+    try {
+      return await readSessionSettingsWithin(this.sessionSettings, { kind, sessionId, sinceMs }, signal,
+        reason => this.onDiagnostic(`Session settings read cut off for ${kind} session ${sessionId}; using what it found.`, reason));
+    } catch (error: unknown) {
+      this.onDiagnostic(`Session settings unreadable for ${kind} session ${sessionId}.`, error);
+      return {};
+    } finally {
+      cancelTimer();
+    }
   }
 
   /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
@@ -3911,7 +4213,18 @@ export class ActionExecutor {
     return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
   }
 
-  private async checkLocalResumePane(entry: PendingAction, local: LocalResume): Promise<void> {
+  /** The folder a resume runs in when its command names none: the one the pane's shell is in. */
+  private async paneFolder(paneId: string): Promise<string> {
+    const generation = this.currentLaunchConnection?.()?.generation;
+    if (generation === undefined) throw new LocalResumeRefusal("Session resume refused: the pane could not be read.", "not-authorized", true);
+    const reply = await this.client.request(this.nodeId, "pane.get", { pane_id: paneId }, "pane_info",
+      { expectedGeneration: generation, deadline: Deadline.after(PANE_FOLDER_MILLISECONDS, this.clock) });
+    const cwd = asOptionalRecord(reply.pane)?.cwd;
+    if (typeof cwd === "string" && (this.platform === "win32" ? win32 : posix).isAbsolute(cwd)) return cwd;
+    throw new LocalResumeRefusal("Session resume refused: the pane has no folder.", "not-authorized", true);
+  }
+
+  private async checkLocalResumePane(entry: PendingAction, local: PlacedResume): Promise<void> {
     let cwd: unknown;
     const terminal = await this.readPaneTerminalId(entry, local.paneId, pane => { cwd = pane.cwd; });
     const directory = (path: string) => this.platform === "win32" && local.duringUpgrade === true
@@ -4210,15 +4523,19 @@ export class ActionExecutor {
     try {
       trustSeeded = profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted";
       if (request.payload.kind === "claude" && trustSeeded === "not-applicable") this.refuseClaudeHomeFolder(entry);
+      // Ahead of the gate below, which must see a copy that could not be made.
+      const run = this.carryGeminiTrust(request, [...routeFlags, ...request.payload.args, ...harnessFlags], trustSeeded);
+      trustSeeded = run.trustSeeded;
       // A kind with no trust step (not-applicable) resumes as a fresh start would; Claude's case was refused above.
-      if (local?.duringUpgrade === true && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
+      if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
+        this.noteAsks(request.requestId);
         throw new ActionRefusalError("not-authorized", "Resume workspace trust could not be confirmed.");
       }
       if (pinned !== undefined && resume !== undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
       finishGit = await this.githubWorktreeStep(async () => await github.worktree?.install());
       start = await this.writeAgentStart(entry, request, launch, [
         ...ownPane.process, ...identity.prefixArgs,
-        ...routeFlags, ...request.payload.args, ...harnessFlags, ...museTrustFlags(request.payload.kind, trustSeeded),
+        ...run.flags, ...museTrustFlags(request.payload.kind, trustSeeded),
         ...identity.launchFlags, ...corpusFlags, ...pinFlags, ...shellFlags, ...ownPane.pane,
       ], resume?.sessionId, identity, trustSeeded, repo, route, pinned);
       keepGit = true;
@@ -4306,14 +4623,17 @@ export class ActionExecutor {
     // Herdr's own agent.start inherits the pane shell, so an unmarked start carries its environment there.
     if (!setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const local = this.localResumes.get(request.requestId)?.target;
-    if (local?.duringUpgrade === true && kind === "codex") await this.confirmResumeHookTrust(entry, local, args);
+    const checked = (local?.duringUpgrade === true || local?.unasked === true) && kind === "codex"
+      ? await this.confirmResumeHookTrust(entry, local, args) : undefined;
     const probe = await this.checkCodexVersion(entry, { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
-    const launchArgs = kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args;
+    // A second listing could fail and drop the switch-off the first one passed with, and Codex would ask.
+    const unaskedArgs = local?.unasked === true && checked !== undefined ? [...args, ...checked] : undefined;
+    const launchArgs = unaskedArgs ?? (kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args);
     const fallback = attempt === undefined || receipt === undefined ? undefined : {
       requestId: request.requestId, attemptId: attempt.id, generation: request.daemonGeneration,
       paneId, terminalId: attempt.terminalId, name, receipt,
     };
-    const result = await this.writeFallbackStart(entry, request, launch, { args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
+    const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
   }
@@ -4385,7 +4705,8 @@ export class ActionExecutor {
     }
   }
 
-  private async confirmResumeHookTrust(entry: PendingAction, local: LocalResume, args: readonly string[]): Promise<void> {
+  /** The flags the passing verdict needs, which never include the trust bypass. */
+  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[]): Promise<readonly string[]> {
     const check = this.identities?.codexHookTrust;
     await this.checkLocalResumePane(entry, local);
     const target = this.platform === "win32" ? undefined : await this.resolvePaneExecutable(entry, local.paneId, "codex");
@@ -4395,9 +4716,15 @@ export class ActionExecutor {
       const verdict = await check({ ...context, executable: target.executable }, args, entry.abort.signal,
         entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
       this.onDiagnostic(verdict.message);
-      if (verdict.reviewNotNeeded === true) return;
+      if (verdict.reviewNotNeeded === true) return verdict.flags;
     }
+    this.noteAsks(entry.request.requestId);
     throw new ActionRefusalError("launch-precondition-failed", "Resume hook trust could not be confirmed.");
+  }
+
+  private noteAsks(requestId: string): void {
+    const attempt = this.localResumes.get(requestId);
+    if (attempt !== undefined) attempt.asks = true;
   }
 
   private async checkFallbackHookTrust(
@@ -4478,14 +4805,15 @@ export class ActionExecutor {
     terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
     const commands = this.githubLaneCommands;
     if (commands === undefined) return;
-    const deadline = Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
+    const resuming = this.localResumes.has(entry.request.requestId);
+    const deadline = this.laneShellDeadline(entry, resuming);
     let directory: string | undefined;
     // A shell that has the setup but has not confirmed may still write the marker, so its folder must outlive a refusal.
     let awaitingMarker = false;
-    let cause = "Could not identify a supported lane shell.";
+    let cause = LANE_SHELL_UNIDENTIFIED;
     try {
       const shell = await this.readGitHubLaneShell(entry, paneId, deadline);
-      cause = "Could not prepare GitHub lane shell setup.";
+      cause = LANE_SHELL_UNPREPARED;
       directory = await mkdtemp(shell?.kind === "cmd" ? join(commands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
       const ready = join(directory, "ready");
       const check = `: > ${shellArguments([ready])}`;
@@ -4493,12 +4821,13 @@ export class ActionExecutor {
       const text = shell !== undefined ? await prepareWindowsGitHubShell(commands, ready, shell.kind, repo, claude, announce, environment)
         : repo === undefined ? `${posixEnvironment}${skipGitHubLaneSetup(commands)}; ${check}`
           : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; [ "$(command -v gh)" = ${shellArguments([commands])}/gh ] && ${check}`;
-      cause = "Could not send GitHub lane shell setup.";
+      cause = LANE_SHELL_UNSENT;
       await this.sendGitHubLaneSetup(entry, paneId, terminalId, shell, text, deadline);
-      cause = "GitHub lane shell did not confirm setup.";
+      cause = LANE_SHELL_UNCONFIRMED;
       awaitingMarker = true;
-      const readyDeadline = shell === undefined ? deadline : Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
-      while (!readyDeadline.expired()) {
+      const readyDeadline = shell === undefined || resuming ? deadline
+        : Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
+      while (!readyDeadline.expired() && !entry.abort.signal.aborted) {
         if (await stat(ready).then(() => true, () => false)) { awaitingMarker = false; return; }
         await this.waitForLaunchPoll(readyDeadline);
       }
@@ -4514,6 +4843,13 @@ export class ActionExecutor {
       else if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
         .catch((error: unknown) => this.onDiagnostic("GitHub lane shell setup cleanup failed", error));
     }
+  }
+
+  /** A resume has this one end for the whole setup: its budget but for the reserve, and never under the ceiling. */
+  private laneShellDeadline(entry: PendingAction, resuming: boolean): Deadline {
+    const remaining = entry.deadline.remainingMs();
+    const spare = resuming ? remaining - RESUME_AFTER_SHELL_RESERVE_MS : 0;
+    return Deadline.after(Math.min(remaining, Math.max(GITHUB_LANE_SHELL_CEILING_MS, spare)), this.clock);
   }
 
   private requireGitHubLaneReady(): void {
@@ -4565,8 +4901,7 @@ export class ActionExecutor {
     const result = await this.readTable(entry, processTable, Math.floor(deadline.remainingMs()));
     const state = windowsShellState(result, shell.pid);
     if (state.kind === "unread") {
-      const cause = "Lane shell processes unavailable.";
-      throw new ActionRefusalError("daemon-refused", cause, cause);
+      throw new ActionRefusalError("daemon-refused", LANE_SHELL_PROCESSES_UNREAD, LANE_SHELL_PROCESSES_UNREAD);
     }
     if (state.kind !== "idle" || programName(state.basename) !== shell.name) {
       throw new ActionRefusalError("busy", "Lane shell is busy or changed.");
@@ -4689,7 +5024,7 @@ export class ActionExecutor {
         if (reading !== undefined) {
           if (reading.kind !== "file") return undefined;
           // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
-          const program = await readingPastLaunchShim(kind, reading, gateway);
+          const program = readingPastLaunchShim(kind, reading, gateway);
           const { path: executable, cwd, home, cliHome, shellPath, sqliteHome } = program;
           const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
           if (copy === undefined) return undefined;
@@ -4750,7 +5085,7 @@ export class ActionExecutor {
       await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 })
         .catch((error: unknown) => this.onDiagnostic("Codex version probe cleanup failed", error));
     }
-    reading = await readingPastLaunchShim("codex", reading, prior?.pastShim);
+    reading = readingPastLaunchShim("codex", reading, prior?.pastShim);
     if (prior !== undefined && reading?.kind === "file" && (reading.path !== prior.reading.path
       || reading.cwd !== prior.reading.cwd || reading.cliHome !== prior.reading.cliHome
       || await paneCliCopyIdentity(family, reading.path).catch(() => undefined) !== prior.copy)) {
@@ -4848,7 +5183,7 @@ export class ActionExecutor {
     )).process_info;
     const shellPid = asOptionalRecord(info)?.shell_pid;
     const shell = typeof shellPid === "number" && shellPid > 0 ? await this.startProcessReader?.readBirth(shellPid) : undefined;
-    return { workspaceId: pane.workspace_id, info, shell };
+    return { workspaceId: pane.workspace_id, info, shell, folder: typeof pane.cwd === "string" ? pane.cwd : undefined };
   }
 
   private async writeMarkedLaunch(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
@@ -4977,6 +5312,8 @@ export class ActionExecutor {
       }
       runtime = { workspaceId: bound.pane.workspaceId, shell: current.shell, kind };
     }
+    // The launcher runs in the pane's folder, so that is where agy runs.
+    const folder = current.folder ?? request.payload.workingDirectory;
     const notBeforeMs = await this.readLaunchProcessClockMs();
     if (notBeforeMs === undefined) throw new ActionRefusalError("launch-precondition-failed", "Managed launch process clock unavailable", "Managed launch process clock unavailable");
     const leg = this.managedLaunchLegs.get(entry.link) ?? randomUUID();
@@ -4985,6 +5322,7 @@ export class ActionExecutor {
       await this.writeManagedStart(entry, request, "pane.send_input", {
         params: { pane_id: receipt.result.paneId, text: launcher.command, keys: ["Enter"] },
         terminalId: receipt.result.agentId, receipt: { ...receipt, launch: { ...launcher.marker, notBeforeMs, leg,
+          ...(launcher.marker.childEnv === undefined || folder === undefined ? {} : { folder }),
           ...(runtime === undefined ? {} : { runtime }),
           ...(!readiness || runtime === undefined || current.baseline === undefined ? {} : { ready: { name, baseline: current.baseline } }) } },
         admitProfile, beforeWrite, deadline: Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),
@@ -5243,36 +5581,59 @@ export class ActionExecutor {
     if ((kind !== "claude" && kind !== "codex" && kind !== "muse" && kind !== "gemini") || workingDirectory === undefined) {
       throw new ActionRefusalError("invalid-payload", "a resume needs a Claude Code, Codex, muse or gemini kind and a working directory");
     }
-    if (!verifiedCodex) await this.assertProfileCanResume(entry, kind, sessionId);
-    const sessionLister = this.sessionLister;
-    if (sessionLister === undefined) {
-      throw new ActionRefusalError("unsupported-action", "This connector cannot resume a conversation");
-    }
     let found: boolean;
     try {
       const gatewayRoute = route?.childEnv === undefined ? undefined : route;
-      if (gatewayRoute !== undefined) {
-        await verifyGeminiRoute(gatewayRoute);
-        this.assertRunnable(entry);
-      }
-      found = await sessionLister.find({
-        kind,
-        sessionId,
-        aliases: directoryAliases(workingDirectory, workingDirectory, process.platform),
-        resolvedDirectory: workingDirectory,
-        signal: entry.abort.signal,
-        remainingMs: () => entry.deadline.remainingMs(),
-        gatewayRoute,
-        ...(kind === "claude" && this.localResumes.has(request.requestId) ? { movedClaude: true as const } : {}),
-      });
+      found = await this.checkResume(entry, { kind, sessionId, workingDirectory, gatewayRoute }, verifiedCodex);
     } catch (error: unknown) {
-      throw sessionFindFailure(error);
+      throw error instanceof ActionRefusalError ? error : sessionFindFailure(error);
     }
     if (!found) {
       throw new ActionRefusalError("session-not-found", `${kind} conversation ${sessionId} is not held for ${workingDirectory}`);
     }
     this.assertRunnable(entry);
     return { kind, sessionId };
+  }
+
+  /** Shared by a start and the question a switch asks before it closes the agent. */
+  private async checkResume(entry: PendingAction,
+    { kind, sessionId, workingDirectory, gatewayRoute }: Pick<SessionFindRequest, "kind" | "sessionId" | "gatewayRoute"> & { workingDirectory: string },
+    verifiedCodex = false): Promise<boolean> {
+    if (!verifiedCodex) await this.assertProfileCanResume(entry, kind, sessionId);
+    const sessionLister = this.sessionLister;
+    if (sessionLister === undefined) {
+      throw new ActionRefusalError("unsupported-action", "This connector cannot resume a conversation");
+    }
+    if (gatewayRoute !== undefined) {
+      await verifyGeminiRoute(gatewayRoute);
+      this.assertRunnable(entry);
+    }
+    return await sessionLister.find({
+      kind,
+      sessionId,
+      aliases: directoryAliases(workingDirectory, workingDirectory, process.platform),
+      resolvedDirectory: workingDirectory,
+      signal: entry.abort.signal,
+      remainingMs: () => entry.deadline.remainingMs(),
+      gatewayRoute,
+    });
+  }
+
+  /** Answers a switch before it closes the agent, so every refusal of the start must show here. */
+  private async answerResume(entry: PendingAction, sessionId: string,
+    workingDirectory: string): Promise<AgentSessionsListActionResult> {
+    let conversation: ConversationCheck;
+    try {
+      conversation = isResumeSessionId(sessionId) && await this.checkResume(entry,
+        { kind: "claude", sessionId, workingDirectory, gatewayRoute: undefined }) ? "held" : "not-held";
+    } catch (error: unknown) {
+      if (error instanceof SessionSavedTwice) conversation = "saved-twice";
+      else if (error instanceof SessionListRefusal) conversation = "unreadable";
+      else if (error instanceof ActionRefusalError && error.code === "unsupported-action") conversation = "profile-unverified";
+      else throw error;
+      this.onDiagnostic("Claude conversation could not be resumed.", error);
+    }
+    return { entries: [], olderCount: 0, complete: false, unreadable: 0, conversation };
   }
 
   private async assertProfileCanResume(entry: PendingAction, kind: ResumeTarget["kind"], sessionId: string): Promise<void> {
@@ -5327,7 +5688,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: resumeSettingsOf(request.payload, entry.startRole),
+      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}) },
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
@@ -5400,6 +5761,16 @@ export class ActionExecutor {
       : new ActionRefusalError("launch-precondition-failed", reason);
   }
 
+  private carryGeminiTrust(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    flags: readonly string[], trustSeeded: AgentStartActionResult["trustSeeded"]) {
+    const { kind, name, workingDirectory } = request.payload;
+    if (kind !== "gemini" || trustSeeded !== "seeded" || workingDirectory === undefined) return { flags, trustSeeded };
+    const carried = geminiTrustFlags(flags, workingDirectory);
+    if (carried.accepted) return { flags: carried.flags, trustSeeded };
+    this.onDiagnostic(`agent ${name} workspace trust: failed for ${workingDirectory}: ${carried.reason}`);
+    return { flags, trustSeeded: "failed" as const };
+  }
+
   private async seedWorkspaceTrust(
     request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     pinnedClaude?: Readonly<{ cwd: string; environment: NodeJS.ProcessEnv }>,
@@ -5409,9 +5780,12 @@ export class ActionExecutor {
       return undefined;
     }
     try {
+      const local = this.localResumes.get(request.requestId)?.target;
       const outcome = await this.seedTrust({ kind: request.payload.kind, workingDirectory,
         ...(request.payload.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}),
-        ...(pinnedClaude === undefined ? {} : { pinnedClaudeEnvironment: pinnedClaude.environment }) });
+        ...(pinnedClaude === undefined ? {} : { pinnedClaudeEnvironment: pinnedClaude.environment }),
+        // agy's own list may already trust an upgraded Gemini lane's folder outside the spawn root.
+        ...(local?.unasked === true || (local?.duringUpgrade === true && request.payload.kind === "gemini") ? { readTrusted: true as const } : {}) });
       if (outcome !== "seeded" && outcome !== "already-trusted") {
         this.onDiagnostic(`agent ${request.payload.name} workspace trust: ${outcome} for ${workingDirectory}`);
       }
@@ -6237,7 +6611,7 @@ export class ActionExecutor {
     if (request.action !== "agent.prompt") {
       return;
     }
-    const guard = seen.composer ?? (request.payload.composerGuard === true ? "not-reached" : "unguarded");
+    const guard = seen.composer ?? (request.payload.composerGuard === true || request.payload.requireIdleEmpty !== undefined ? "not-reached" : "unguarded");
     const submission = reply.outcome === "ok" ? asOptionalRecord(reply.result)?.submission : undefined;
     const submissionLabel = submission === "confirmed" ? "submitted"
       : submission === "held" ? "still-in-box" : submission === "unconfirmed" ? "unconfirmed" : "not-checked";
@@ -6674,12 +7048,25 @@ function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeT
     && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId);
 }
 
-function resumedModelAndEffort(kind: ResumeTarget["kind"], sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>,
-  saved: SavedLaunchSettings | undefined): { model?: string; effort?: AgentEffortLevel } {
-  const model = sent.model ?? saved?.model;
-  const effort = sent.effort ?? saved?.effort;
+/** An upgrade's record counts only if the upgrade matched it: another one may describe an earlier launch. */
+function currentLaunchAtMs(upgrade: LocalResumeAttempt | undefined, record: AgentIdentityRecord | undefined): number | undefined {
+  const launch = upgrade === undefined ? record : upgrade.priorLaunch;
+  return upgrade?.target.priorProcess?.startedAtMs ?? launch?.launchProcess?.startedAtMs ?? launch?.launchedAtMs;
+}
+
+function resumedModelAndEffort(kind: ResumeTarget["kind"],
+  sent: Readonly<{ model?: string; effort?: AgentEffortLevel; settingsAreFallback?: boolean }>,
+  saved: SavedLaunchSettings | undefined, changed: SessionSettings & Readonly<{ newer: boolean }>): { model?: string; effort?: AgentEffortLevel; effortAuto?: boolean } {
+  const typed = sent.settingsAreFallback === true ? {} : sent;
+  // A change not known to be newer than the launch only fills an empty field.
+  const newer: SessionSettings = changed.newer ? changed : {};
+  const model = typed.model ?? newer.model ?? saved?.model ?? sent.model ?? changed.model;
+  const chosen = typed.effort ?? newer.effort ?? saved?.effort
+    ?? (saved?.effortAuto === true ? "auto" : sent.effort ?? changed.effort);
+  const effort = chosen === "auto" ? undefined : chosen;
   if (kind === "gemini") return resumedGeminiLaunch(sent, model, saved?.effort);
-  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
+    ...(chosen === "auto" ? { effortAuto: true } : {}) };
 }
 
 /** A gemini name can carry its effort: it is split off only where the effort starts apart from the name. */
@@ -6780,7 +7167,8 @@ function resumeReadinessTimeoutMs(remainingMs: number): number {
 }
 
 const GEMINI_CONVERSATION_REFUSALS: ReadonlySet<StartRefusalCause> = new Set([
-  "Conversation runs on the gateway.", "Gateway conversation was not recorded.", "Conversation records cannot be read.",
+  "Conversation runs on the gateway.", "Conversation runs on its own sign-in.", "Gateway conversation was not recorded.",
+  "Conversation records cannot be read.",
 ]);
 
 function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {

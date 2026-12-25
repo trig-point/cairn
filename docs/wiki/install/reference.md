@@ -18,6 +18,8 @@ accepts, and what it prints. The install pages link here for details.
 
 Setup asks for each selected kind's sign-in on the gateway machine, whether host or member. Docker must be running there, and the machine must stay awake.
 
+On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign-in when every selected kind's sign-in already works. Otherwise it stops with `Complete gateway sign-in in this terminal.`
+
 - At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
 - At `Also sign in to Claude? [Y/n]`, choose whether to add a personal account.
 - For personal Claude sign-in, press Enter if setup asks `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. Setup prints `Sign in:` followed by the address. Open it, sign in, and copy the code. Setup opens a file in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, setup asks for it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
@@ -109,6 +111,7 @@ and the gateway member repeats `--model-gateway`.
 | `--herdr <absolute path>` | both | Use a different herdr binary. |
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
+| `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
 | `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys and endpoints. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
@@ -196,6 +199,15 @@ takes it. With that flag the install checks for Docker and runs the declared bal
 only Codex needs no Claude CA. You never type or copy a gateway client key, because each machine
 gets its own from the plane after admission.
 
+On a macOS or Windows member whose fleet shares Codex accounts, the member install also makes
+the gateway the default for a `codex` you start yourself. It adds a block between
+`# >>> cairn model gateway >>>` marks to `config.toml` in your Codex folder (`CODEX_HOME`, else
+`.codex` in your home folder). If that file already picks a model provider or a profile, the
+install leaves it alone and says so. To keep your own sign-in, add `model_provider = "openai"` to
+that file before the install. Once the block is there, change its `model_provider` line to
+`model_provider = "openai"` instead: Codex refuses a file that sets it twice. Start a new conversation afterwards: one you began earlier keeps its
+old sign-in when you resume it. Cairn rewrites its own lines inside the marks. Uninstall removes the block.
+
 Gateway Claude agents don't need a local Claude login. Claude Code may ask you to choose a
 theme, read its security notes, set up the terminal, trust the project folder or approve its
 MCP servers. Answer those in the agent's pane. If the agent inherits `ANTHROPIC_API_KEY` from
@@ -256,6 +268,43 @@ Removing `gemini` deletes its container, its volume, your Google keys, your endp
 keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
 something to remove by hand, remove that first, then run the same install again.
 
+## Review judge on a member
+
+A member can score the findings of a recorded review round with its own judge. Set these in the
+member config under `reviewHistory`, with absolute paths. The data host takes none. Set
+`claudeJudge`, `codexJudge` or both; `subscriptionJudge` stands alone, and a config that sets it
+with another is refused. Take `claudeJudge` when the machine reaches Claude through the model
+gateway, and `subscriptionJudge` when it has its own Claude sign-in. Keep `subscriptionJudge` with
+`account` where findings must be scored on one account only. Take `codexJudge` when the findings
+may go to the shared Codex accounts.
+
+With both `claudeJudge` and `codexJudge` set, each new round reads the account usage and takes the
+judge whose best account has more room; a tie goes to Claude. A provider with less than 10% left
+does not start a round, and the reply says what each had. No second judge takes over a round that
+failed. `review_query` shows the room each provider had when the judge was picked.
+
+- Codex usage numbers carry no age, so they can be old and still count.
+- An account listed as active can still fail to serve a request.
+
+- `subscriptionJudge`: Claude Code, signed in on that machine (`command`, `profile`, `registryPath`).
+  Set `account` to the Claude email address the judge must be signed in to; `profile` must then be a folder of its own, not your everyday Claude folder. To see how that folder is signed in, run `claude auth status --json` with `CLAUDE_CONFIG_DIR` set to it. Check that its `orgId` is the approved organization before copying it into `organization` (which requires `account`); the judge refuses to score on any other sign-in. After saving these settings, run `cairn-connector restart` on that machine; until then the running connector uses the settings it read at its start. While `account` is set, paid rounds are off.
+- `claudeJudge`: Claude Code through the Claude gateway route on that machine (`command`, `registryPath`).
+  It needs no Claude sign-in; the gateway picks the account.
+- `codexJudge`: the Codex CLI through the Codex gateway route on that machine (`command`, `registryPath`).
+  It needs no Codex sign-in; the gateway picks the account.
+
+`codexJudge.command` must name the Codex program itself. A `codex` installed with npm is a script,
+which is refused. The program is inside the package, at
+`lib/node_modules/@openai/codex/node_modules/@openai/codex-<system>/vendor/<target>/bin/codex`
+under your Node folder. With the standalone installer, the `codex` command already points at the program.
+The model registry named by `registryPath` must hold these three lines:
+
+```
+MODEL_JUDGE_CODEX=gpt-6.2-sol
+EFFORT_JUDGE_CODEX=high
+POOL_JUDGE_CODEX=codex-cap
+```
+
 ## OpenAI-compatible endpoints
 
 The Gemini gateway can also pass requests to other OpenAI-compatible endpoints. Run these on the
@@ -274,9 +323,54 @@ cairn model-gateway endpoint list
 Call an endpoint's model as `name/model` on the gateway's API. The one exception is the model
 `auto`, which lets the gateway pick any model it serves, endpoints included. Every machine's
 gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
-asks for the key again. The base URL must work from inside the gateway's container, where
+asks for the key again. Settings, Providers lists the endpoints and renames, turns off, turns on
+and removes them; adding one and setting a key stay with the commands above. The base URL must work from inside the gateway's container, where
 `127.0.0.1` is the container itself. Never put a key into `--base-url`, because the shell history
 keeps it. Cairn's lanes don't use these endpoints.
+
+## yo adapter
+
+On a Mac that has `yo`, `cairn install member` can run a small local program that lets review
+seats reach models through `yo`. It runs only on a macOS member whose config sets
+`connector.yoAdapter.role` to `provider`.
+
+Before the install, create `.config/cairn/review/adapter.json` in your home folder, owned by you with mode 600.
+No command creates it. `listenPort` must equal `connector.yoAdapter.adapterPort`, and
+`tokenSha256` is the SHA-256 of the review token, in lowercase hex. Keep every other value as shown:
+
+```json
+{
+  "listenPort": 4152,
+  "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "yoOrigin": "http://127.0.0.1:4141",
+  "requestHeaderBytes": 16384,
+  "requestHeaderFields": 32,
+  "requestHeaderMilliseconds": 5000,
+  "requestBodyMilliseconds": 30000,
+  "requestBodyBytes": 4194304,
+  "maxUnauthenticated": 16,
+  "maxActive": 8,
+  "responseHeaderBytes": 16384,
+  "responseHeaderFields": 128,
+  "responseBytes": 16777216,
+  "eventBytes": 1048576,
+  "responseHeaderMilliseconds": 1200000,
+  "responseIdleMilliseconds": 1200000,
+  "absoluteMilliseconds": 1200000,
+  "secretMilliseconds": 5000,
+  "stopMilliseconds": 5000
+}
+```
+
+The install prints one `yo adapter:` line when it registers the program or cannot. A problem with
+it never fails the install. It needs a login session, and Cairn keeps its log.
+
+When the program starts, it reads a secret with `yo llm proxy secret`. If that gives nothing, the program
+stops and is started again, and no ask is posted. An ask to sign in is posted only when a running
+program is refused because the `yo` sign-in expired.
+
+To remove it, take `connector.yoAdapter` out of the config and run `cairn install member` again.
+Uninstall removes it, keeps `adapter.json`, and prints the ID of a sign-in ask that may still be open.
 
 ## Linux limitation
 
@@ -491,6 +585,11 @@ release refuses a version 8 store, so tracked work reads stay off until you rest
 before upgrading. The restore also reverts the operator asks (and the rulings, if the backup has them) to the
 backup, so anything added since is gone. Run `cairn tracked-work restore <that folder> --if-unchanged` to
 refuse the restore when the asks, the rulings or your tracked projects changed after the backup.
+
+A release that stores a plan's `next` list adds it on its first read of that plan, with no store migration. An older
+release then fails every project's page and summary with `Could not read tracked work` until you restore the backup
+taken before the upgrade. The restore also reverts the operator asks (and the rulings, if the backup has them), and
+`--if-unchanged` refuses it when something was added since.
 
 ## Uninstall details
 

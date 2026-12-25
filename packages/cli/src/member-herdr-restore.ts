@@ -5,8 +5,9 @@ import { herdrAgentKindFor, herdrSessionSourceFor, isValidAgentName, supportedAg
 import { parseExistingConfig, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
-import { agentProcessId, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, parseLocalResume, readLegacyLaunchSettings, readPosixProcessStartedAtMs, readWindowsProcessStartedAtMs, requestLocalResume, UnwrittenResumeFenceError } from "@cairn/connector";
+import { agentProcessId, HERDR_CONFIG_BACKUP, isKeptHerdrBackup, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, parseLocalResume, readLegacyLaunchSettings, readPosixProcessStartedAtMs, readWindowsProcessStartedAtMs, requestLocalResume, UnwrittenResumeFenceError } from "@cairn/connector";
 import { decodeUnixSocketPath, HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
+import { herdrWindowsSocketPath } from "@cairn/host-service";
 import { parse, stringify, type TomlTable } from "smol-toml";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { FENCE_CEILING_MILLISECONDS, FENCE_NOT_READY, retryAfterFenceRefusal, waitForConnectorFence } from "./fence-retry.ts";
@@ -17,7 +18,7 @@ import type { ResolvedMemberContext } from "./member-install-types.ts";
 import type { HerdrResumeIssue, MemberHerdrRead } from "./install-shared-types.ts";
 import { quotePowerShell, shellCommandLine } from "./setup-tool-platform.ts";
 
-type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>>;
+type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>> & Readonly<{ cwd: string }>;
 type RestoreContext = Pick<ResolvedMemberContext, "clock" | "environment" | "herdrRead" | "phases" | "platform" | "print" | "progress" | "signal" | "writeOperations">;
 type RestorePaths = Pick<MemberPaths, "home" | "herdr" | "configPath">;
 const HERDR_READ_MILLISECONDS = 2_000;
@@ -27,7 +28,6 @@ export const HERDR_RESTORE_CEILING_MILLISECONDS = 300_000;
 const RESUME_BATCH_SIZE = 4;
 const UPGRADE_INTERRUPTED = "Upgrade interrupted";
 const TOML_READ = { integersAsBigInt: "asNeeded" } as const;
-const HERDR_CONFIG_BACKUP = "config.toml.cairn-member-restore.json";
 
 export class MemberHerdrConfigRecoveryError extends Error {}
 
@@ -59,8 +59,9 @@ function targetFrom(agent: RawAgentSnapshot, platform: NodeJS.Platform): Restore
     || session?.agent !== agent.agent || session.kind !== "id" || session.source !== herdrSessionSourceFor(kind)
     || agent.name == null || !isValidAgentName(agent.name) || agent.cwd == null
     || !(platform === "win32" ? win32.isAbsolute(agent.cwd) : isAbsolute(agent.cwd))) return;
-  return parseLocalResume({ type: "session.resume", name: agent.name, kind, paneId: agent.pane_id,
+  const target = parseLocalResume({ type: "session.resume", name: agent.name, kind, paneId: agent.pane_id,
     terminalId: agent.terminal_id, cwd: agent.cwd, sessionId: session.value, duringUpgrade: true });
+  return target && { ...target, cwd: agent.cwd };
 }
 
 function agentLabel(agent: RawAgentSnapshot): string {
@@ -113,7 +114,7 @@ async function checkHerdrDirectory(paths: RestorePaths): Promise<void> {
   if (problems.length > 0) throw new Error("Herdr config directory is not safely writable");
 }
 
-async function herdrConfigFile(path: string) {
+export async function herdrConfigFile(path: string) {
   const file = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
@@ -124,7 +125,7 @@ async function herdrConfigFile(path: string) {
   return file;
 }
 
-async function readHerdrConfig(path: string): Promise<string | null> {
+export async function readHerdrConfig(path: string): Promise<string | null> {
   await herdrConfigFile(path);
   const bytes = await readOptionalBytes(path);
   if (bytes === undefined) return null;
@@ -135,18 +136,19 @@ async function readHerdrConfig(path: string): Promise<string | null> {
 
 type HerdrSessionTable = TomlTable & { resume_agents_on_restore?: boolean };
 
-function sessionTable(document: TomlTable): HerdrSessionTable | undefined {
+export function sessionTable(document: TomlTable): HerdrSessionTable | undefined {
   const session = document.session;
   if (session !== undefined && (typeof session !== "object" || session instanceof Date || Array.isArray(session))) throw new Error("Invalid Herdr session config");
   if (session?.resume_agents_on_restore !== undefined && typeof session.resume_agents_on_restore !== "boolean") throw new Error("Invalid Herdr restore setting");
   return session;
 }
 
-async function readNativeRestore(paths: RestorePaths) {
+export async function readNativeRestore(paths: RestorePaths) {
   await checkHerdrDirectory(paths);
   const path = join(paths.herdr, "config.toml");
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
-  if (await herdrConfigFile(backup) !== undefined) return { problem: "Rerun the install to recover the Herdr restore backup." };
+  const unfinished = await herdrConfigFile(backup) !== undefined && !isKeptHerdrBackup(await readHerdrConfig(backup) ?? "");
+  if (unfinished) return { problem: "Rerun the install to recover the Herdr restore backup." };
   const previous = await herdrConfigFile(path);
   if (previous !== undefined && previous.nlink !== 1) return { problem: "Herdr config is hard-linked." };
   const original = await readHerdrConfig(path);
@@ -185,8 +187,19 @@ function restoreEditedConfig(current: string, original: string | null): string {
   return edited;
 }
 
+/** What the config should hold again: Cairn's setting alone is undone, and a config the person removed since stays removed. */
+function configToPutBack(current: string | null, { original, disabled, lasting }: { original: string | null; disabled: string; lasting: boolean }): string | null {
+  if (current === null) return lasting ? null : original;
+  return current === disabled ? original : restoreEditedConfig(current, original);
+}
+
+/** A write leaves the file private; one that was there keeps the mode it had. */
+async function keepMode(path: string, present: Readonly<{ mode: number }> | undefined, platform: NodeJS.Platform): Promise<void> {
+  if (platform !== "win32" && present !== undefined) await chmod(path, present.mode & 0o777);
+}
+
 export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: NodeJS.Platform,
-  writeOperations: ResolvedMemberContext["writeOperations"]): Promise<void> {
+  writeOperations: ResolvedMemberContext["writeOperations"], kept: "leave" | "restore" = "leave"): Promise<void> {
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
   try {
     const entry = await herdrConfigFile(backup);
@@ -194,6 +207,8 @@ export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: No
     await checkHerdrDirectory(paths);
     if (platform !== "win32" && (entry.mode & 0o077) !== 0) throw new Error("Herdr config backup is not private");
     const saved = await readHerdrConfig(backup);
+    // A kept backup holds the value to put back at uninstall, so an upgrade must not consume it.
+    if (kept === "leave" && isKeptHerdrBackup(saved ?? "")) return;
     const { original, disabled, mode } = (JSON.parse(saved ?? "") as { original?: unknown; disabled?: unknown; mode?: unknown } | null) ?? {};
     if ((original !== null && typeof original !== "string") || typeof disabled !== "string"
       || typeof mode !== "number" || !Number.isInteger(mode) || mode < 0 || mode > 0o777) {
@@ -201,15 +216,20 @@ export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: No
     }
     const path = join(paths.herdr, "config.toml");
     const current = await readHerdrConfig(path);
-    const restored = current === disabled || current === null ? original : restoreEditedConfig(current, original);
+    const lasting = isKeptHerdrBackup(saved ?? "");
+    const restored = configToPutBack(current, { original, disabled, lasting });
+    const present = lasting ? await herdrConfigFile(path) : undefined;
     if (restored !== current) {
       if (await readHerdrConfig(path) !== current) throw new Error("Herdr config changed during recovery");
       if (restored === null) await unlink(path);
-      else await writeConfigFileAtomically(path, restored, { replaceExisting: current !== null }, writeOperations);
+      else {
+        await writeConfigFileAtomically(path, restored, { replaceExisting: current !== null }, writeOperations);
+        await keepMode(path, present, platform);
+      }
     }
     if (await readHerdrConfig(path) !== restored) throw new Error("Herdr config restore readback failed");
     const file = await herdrConfigFile(path);
-    if (original !== null && platform !== "win32" && file?.nlink === 1 && (file.mode & 0o777) === 0o600 && mode !== 0o600) await chmod(path, mode);
+    if (!lasting && original !== null && platform !== "win32" && file?.nlink === 1 && (file.mode & 0o777) === 0o600 && mode !== 0o600) await chmod(path, mode);
     await unlink(backup);
   } catch (error) {
     throw new MemberHerdrConfigRecoveryError(`Herdr config restore failed. Retry the same install (backup at ${backup}).`, { cause: error });
@@ -229,8 +249,7 @@ function runningRestoreProblem(priorText: string | undefined, paths: RestorePath
   if (before?.daemon.stateFeedUrl !== config.daemon.stateFeedUrl) return "Herdr socket would change. Stop Herdr and retry.";
   const { HERDR_PANE_ID: pane, HERDR_SOCKET_PATH: socket } = context.environment;
   if (context.platform === "win32" && pane && socket
-    && decodeUnixSocketPath(config.daemon.stateFeedUrl).replaceAll("/", "\\").toLowerCase()
-      === (socket.startsWith("\\\\.\\pipe\\") ? socket : `\\\\.\\pipe\\${socket}`).toLowerCase()) {
+    && herdrWindowsSocketPath(config.daemon.stateFeedUrl)?.toLowerCase() === socket.replace(/^\\\\\.\\pipe\\/iu, "").toLowerCase()) {
     return "Run the installer outside this Herdr session.";
   }
   return undefined;
@@ -256,17 +275,18 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     }
     return signal.aborted ? UPGRADE_INTERRUPTED : restoreProblem;
   };
-  const duringRestore = <Result>(label: string, operation: (clock: AdmissionClock, signal: AbortSignal, endLine: () => void) => Promise<Result>) => {
+  const duringRestore = <Result>(label: string, operation: (clock: AdmissionClock, signal: AbortSignal, endLine: () => void) => Promise<Result>,
+    over: AbortSignal | undefined = context.signal) => {
     const clock = context.clock ?? admissionClock;
-    return installWait({ phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: context.signal, heartbeat: true },
-      label, clock, endLine => operation(clock, context.signal ?? new AbortController().signal, endLine));
+    return installWait({ phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: over, heartbeat: true },
+      label, clock, endLine => operation(clock, over ?? new AbortController().signal, endLine));
   };
   // A bare herdr call follows the window's environment, so the socket setup talked to goes with it.
   const paneLookup = (paneId: string): string => {
     const socket = decodeUnixSocketPath(config.daemon.stateFeedUrl);
     const command = shellCommandLine(context.platform, ["herdr", "pane", "get", paneId]);
     return context.platform === "win32"
-      ? `$env:HERDR_SOCKET_PATH=${quotePowerShell(socket.replaceAll("/", "\\").replace(/^\\\\\.\\pipe\\/u, ""))}; ${command}`
+      ? `$env:HERDR_SOCKET_PATH=${quotePowerShell(herdrWindowsSocketPath(config.daemon.stateFeedUrl) ?? socket)}; ${command}`
       : `HERDR_SOCKET_PATH=${shellCommandLine(context.platform, [socket])} ${command}`;
   };
   // null: Herdr answered and the pane is not a confirmed restored shell. undefined: Herdr did not say.
@@ -303,13 +323,13 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     }
     return issues;
   };
-  const interrupted = async (reason = UPGRADE_INTERRUPTED): Promise<HerdrResumeIssue[]> => {
+  const interrupted = async (reason = UPGRADE_INTERRUPTED, over?: AbortSignal): Promise<HerdrResumeIssue[]> => {
     if (targets.length === 0) return [];
     return duringRestore("waiting for Herdr to restore", async (clock, signal, endLine) => {
       const problem = await waitForRestore(clock, signal);
       endLine();
       return leftOut(problem === undefined || signal.aborted ? reason : `${reason}; ${problem}`);
-    });
+    }, over);
   };
   const preflight = async (running: boolean) => {
     const problem = running ? runningRestoreProblem(plan.priorText, plan.paths, config, context) : undefined;
@@ -361,7 +381,8 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     async restored(this: void): Promise<void> {
       if (targets.length > 0) await duringRestore("waiting for Herdr to restore", waitForRestore);
     },
-    async finish(): Promise<HerdrResumeIssue[]> {
+    /** `over` replaces the caller's cancel signal, for resumes that must finish after one. */
+    async finish(over?: AbortSignal): Promise<HerdrResumeIssue[]> {
       if (targets.length === 0) return [];
       const issues = await duringRestore("resuming saved sessions", async (clock, signal, endLine) => {
         const problem = await waitForRestore(clock, signal);
@@ -395,10 +416,20 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
           }
           return issues;
         } finally { key.fill(0); }
-      });
+      }, over);
       targets = [];
       return issues;
     },
     interrupted,
+    /** The agents a restart would resume now, by name. */
+    async attached(): Promise<string[]> {
+      return (await planResumes(read, context.platform)).targets.map(target => target.name);
+    },
+    /** Why Herdr does not answer yet; clears it, so a restarted old Herdr gets its own wait. */
+    async answering(): Promise<string | undefined> {
+      const problem = await duringRestore("waiting for Herdr to restore", waitForRestore);
+      restoreProblem = undefined;
+      return problem;
+    },
   };
 }

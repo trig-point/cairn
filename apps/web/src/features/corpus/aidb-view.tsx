@@ -1,7 +1,7 @@
 // The desktop tokens are scoped to .corpus-desktop, which this component's root
 // carries. Importing here means no consumer, route or story, can forget them.
 import "./ui/corpus-desktop.css";
-import {useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps} from "react";
 import {Loader2Icon, RefreshCcw} from "lucide-react";
 import {scoreBm25, tokenize} from "./core/index.ts";
 import {bodyIndexCoverage, bodyIndexFor, indexBodySlice, type BodyIndexCoverage} from "./body-index.ts";
@@ -9,6 +9,7 @@ import {buildLaunchPlan} from "./adapters/claude-code-launcher.ts";
 import {openPath} from "./adapters/opener.ts";
 import {ProjectResolver} from "./adapters/project-resolver.ts";
 import {useDebouncedValue} from "./adapters/use-debounced-value.ts";
+import {useLayoutRange} from "../../shared/layoutRange.ts";
 import {CorpusDesktop, ResizeHandle} from "./ui/index.ts";
 import {Button, Input} from "../../shared/ui/index.ts";
 import {DetailHost} from "./adapters/detail-host.tsx";
@@ -22,6 +23,7 @@ import {
 	PEEK_RAIL_MIN_WIDTH,
 	type PeekRailItem,
 } from "./adapters/peek-rail.tsx";
+import {useLinkedDocument, type InboxMachine, type LinkedDocument} from "./linked-document.ts";
 import {rowIndicator} from "./row-indicator.ts";
 import {useAidbNav, useNavStoreApi, usePatchAidb} from "./adapters/nav-context.tsx";
 import {VIEWS} from "./adapters/views.ts";
@@ -36,6 +38,7 @@ import {dispatchDocRowPrimaryAction, DocRow} from "./doc-row.tsx";
 import {getPrimaryEpic, type PreTicketEntry} from "./adapters/status-store.ts";
 import {SUFFIX_FILTERS, entryBucket, type StatusFilter} from "./filters.ts";
 import {toast} from "sonner";
+import type {ParsedDoc} from "./core/index.ts";
 import {useVirtualizer} from "@tanstack/react-virtual";
 
 /** Trailing debounce on the search query before BM25 re-ranks (CAI-163). */
@@ -80,7 +83,13 @@ function isTextEditingTarget(t: EventTarget | null): boolean {
 	return t.isContentEditable;
 }
 
-export function AidbView() {
+const NO_INBOX_MACHINE: InboxMachine = {nodeId: undefined, known: false};
+
+function HiddenOnPhone({children}: {children: React.ReactNode}): React.ReactNode {
+	return useLayoutRange() === "phone" ? null : children;
+}
+
+export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 	// C28.1 - per-field selectors. The docs list no longer re-renders when
 	// unrelated slices change (topics/handoffs/journal/secrets/jiraMirror/
 	// ticketCache). All are stable refs: data fields + useCallback'd writers.
@@ -144,14 +153,16 @@ export function AidbView() {
 
 	// C18.0r - the active doc for the full-panel reader. Identity lives in
 	// shell-context (single source of truth); resolve it to a ParsedDoc
-	// here. A stale/unknown path falls back to the list.
-	const readerDoc = useMemo(
+	// here; a path outside the listing is read, or looked for among the waiting documents.
+	const listedDoc = useMemo(
 		() => (readerDocPath ? aidbDocs.find((d) => d.path === readerDocPath) ?? null : null),
 		[readerDocPath, aidbDocs],
 	);
+	const linked = useLinkedDocument(listedDoc ? null : readerDocPath, aidbReady, inbox);
+	const readerDoc = listedDoc ?? (linked?.kind === "shown" ? linked.doc : null);
 	const aidbUnreadableBodies = useStore((s) => s.aidbUnreadableBodies);
-	const readerBodyKey = readerDoc ? `${aidbRoot ?? ""}/${readerDoc.path}` : undefined;
-	const readerBody = readerBodyKey === undefined ? undefined : aidbBodies.get(readerBodyKey);
+	const readerBodyKey = listedDoc ? `${aidbRoot ?? ""}/${listedDoc.path}` : undefined;
+	const readerBody = readerBodyText(linked, readerBodyKey, aidbBodies);
 	const aidbUnconfirmedBodies = useStore((s) => s.aidbUnconfirmedBodies);
 	const readerBodyUnconfirmed = readerBodyKey !== undefined && aidbUnconfirmedBodies.has(readerBodyKey);
 	const readerBodyLoading = readerBodyKey !== undefined
@@ -173,7 +184,7 @@ export function AidbView() {
 	 * label can pass through untrimmed at any length.
 	 */
 	const readerBackLabel = useMemo(() => {
-		if (!readerDoc) return undefined;
+		if (readerDocPath === null) return undefined;
 		const active = tabs[activeTabIndex];
 		if (!active || active.content.kind !== "doc") return undefined;
 		if (readerDepth > 1) {
@@ -194,7 +205,7 @@ export function AidbView() {
 		}
 		// depth 1 → back to the origin floor's list.
 		return VIEWS.find((v) => v.id === active.origin)?.label ?? "Back";
-	}, [readerDoc, readerDepth, tabs, activeTabIndex, aidbDocs]);
+	}, [readerDocPath, readerDepth, tabs, activeTabIndex, aidbDocs]);
 
 	const tags = useMemo(() => allKnownTags(settings.statuses), [settings.statuses]);
 
@@ -583,47 +594,51 @@ export function AidbView() {
 	// don't belong in the chrome.
 	return (
 		<CorpusDesktop className="flex h-full flex-col gap-3">
-			{readerDoc ? (
+			{readerDocPath !== null ? (
 				// CAI-99 (E0 B2) - the list collapses to a 52 px peek rail beside
 				// the reader instead of vanishing. The full list stays mounted-
 				// but-hidden below (scroll/focus preserved on Back); the rail is
 				// the visible minimap while reading.
 				<div className="flex h-full min-h-0 flex-1 overflow-hidden">
-					{railWidth > 0 ? (
-						<PeekRail
-							items={railItems}
-							activeId={readerDoc.path}
-							selectedIds={selected}
-							onActivate={onRailActivate}
-							width={railWidth}
-							ariaLabel="Docs minimap"
+					{/* A phone has room for the document alone; Back returns to the list. */}
+					<HiddenOnPhone>
+						{railWidth > 0 ? (
+							<PeekRail
+								items={railItems}
+								activeId={readerDocPath}
+								selectedIds={selected}
+								onActivate={onRailActivate}
+								width={railWidth}
+								ariaLabel="Docs minimap"
+							/>
+						) : null}
+						{/* Resizable separator - drag to widen (titles appear past the
+						 *  threshold), double-click to collapse/restore. */}
+						<ResizeHandle
+							value={railWidth}
+							min={PEEK_RAIL_MIN_WIDTH}
+							max={PEEK_RAIL_MAX_WIDTH}
+							onResize={onRailResize}
+							onCommit={persistRailWidth}
+							onToggle={toggleRailCollapsed}
+							side="left"
+							ariaLabel="Resize document minimap"
 						/>
-					) : null}
-					{/* Resizable separator - drag to widen (titles appear past the
-					 *  threshold), double-click to collapse/restore. */}
-					<ResizeHandle
-						value={railWidth}
-						min={PEEK_RAIL_MIN_WIDTH}
-						max={PEEK_RAIL_MAX_WIDTH}
-						onResize={onRailResize}
-						onCommit={persistRailWidth}
-						onToggle={toggleRailCollapsed}
-						side="left"
-						ariaLabel="Resize document minimap"
-					/>
-					<div className="min-w-0 flex-1 pl-3">
+					</HiddenOnPhone>
+					<div className="min-w-0 flex-1 not-first:pl-3">
 						<DetailHost
 							bareBody
 							header={
 								<DetailHostHeader
 									kind="doc"
-									title={readerDoc.h1 ?? readerDoc.basename}
+									title={readerTitle(readerDoc, linked)}
 									backLabel={readerBackLabel}
 									onBack={readerBackPreservingScroll}
 								/>
 							}
 						>
-							<DocReader
+							<ReaderContent
+								linked={linked}
 								doc={readerDoc}
 								body={readerBody}
 								bodyLoading={readerBodyLoading}
@@ -631,8 +646,8 @@ export function AidbView() {
 								root={aidbRoot ?? ""}
 								onBack={readerBackPreservingScroll}
 								onClose={closeReader}
-								onEditMetadata={() => patchAidb({detailPath: readerDoc.path})}
-								metadataOpen={detailPath === readerDoc.path}
+								onEditMetadata={(path) => patchAidb({detailPath: path})}
+								detailPath={detailPath}
 							/>
 						</DetailHost>
 					</div>
@@ -641,7 +656,7 @@ export function AidbView() {
 			{/* `hidden` (not conditional render) keeps this subtree mounted so the
 			    browser preserves its scroll position when the reader closes. */}
 			<div
-				hidden={readerDoc !== null}
+				hidden={readerDocPath !== null}
 				className="flex h-full min-h-0 flex-1 flex-col gap-3"
 			>
 				<div className="flex items-baseline justify-between gap-2">
@@ -823,6 +838,78 @@ export function AidbView() {
 				onClose={() => patchAidb({detailPath: null})}
 			/>
 		</CorpusDesktop>
+	);
+}
+
+function readerTitle(doc: ParsedDoc | null, linked: LinkedDocument | null): string {
+	if (doc !== null) return doc.h1 ?? doc.basename;
+	return linked?.kind === "message" ? linked.name : "";
+}
+
+function readerBodyText(
+	linked: LinkedDocument | null,
+	bodyKey: string | undefined,
+	bodies: Map<string, string>,
+): string | undefined {
+	if (linked?.kind === "shown") return linked.body;
+	return bodyKey === undefined ? undefined : bodies.get(bodyKey);
+}
+
+/** The line shown with no document; Escape and Backspace leave it as they leave one. */
+function UnlistedMessage({text, onBack, onClose}: {text: string; onBack: () => void; onClose: () => void}) {
+	useEffect(() => {
+		function onKey(event: KeyboardEvent) {
+			if (event.key !== "Escape" && event.key !== "Backspace") return;
+			event.preventDefault();
+			if (event.key === "Escape") onClose();
+			else onBack();
+		}
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [onBack, onClose]);
+	return (
+		<p role="status" data-walk="corpus-reader-unlisted" className="px-5 py-4 text-sm text-muted-foreground">
+			{text}
+		</p>
+	);
+}
+
+/** The reader pane: the document and its marks, or the one line saying why there is none. */
+function ReaderContent({
+	linked,
+	doc,
+	detailPath,
+	onEditMetadata,
+	...reader
+}: Omit<ComponentProps<typeof DocReader>, "doc" | "onEditMetadata" | "metadataOpen"> & {
+	linked: LinkedDocument | null;
+	doc: ParsedDoc | null;
+	detailPath: string | null;
+	onEditMetadata: (path: string) => void;
+}) {
+	if (doc === null) {
+		return <UnlistedMessage text={linked?.kind === "message" ? linked.text : ""} onBack={reader.onBack} onClose={reader.onClose} />;
+	}
+	const shown = linked?.kind === "shown" ? linked : null;
+	return (
+		<>
+			{shown?.waiting ? (
+				<p data-walk="corpus-reader-waiting" className="px-5 pt-3 text-xs text-caution">
+					Waiting for approval
+				</p>
+			) : null}
+			{shown?.truncated ? (
+				<p data-walk="corpus-reader-truncated" className="px-5 pt-1 text-xs text-muted-foreground">
+					Showing only the start of this document.
+				</p>
+			) : null}
+			<DocReader
+				{...reader}
+				doc={doc}
+				onEditMetadata={() => onEditMetadata(doc.path)}
+				metadataOpen={detailPath === doc.path}
+			/>
+		</>
 	);
 }
 

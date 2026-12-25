@@ -38,7 +38,12 @@ export type ReportAttemptListener = Readonly<{
   /** `closing` is true when the attempt ended because the sidecar is closing. */
   settled: (attemptId: string, outcome: ReportOutcome, closing: boolean) => void;
 }>;
-export type NoticeReceipts = Readonly<{ written: () => void; settled: (outcome: ReportOutcome) => void }>;
+export type NoticeReceipts = Readonly<{
+  written: () => void;
+  settled: (outcome: ReportOutcome) => void;
+  /** Checked right before the text is typed; false ends the notice as not-written. */
+  wanted?: () => boolean;
+}>;
 
 type ReportRecord = {
   readonly id: string;
@@ -61,6 +66,7 @@ type ReportAttempt = {
   readonly cancelTimer: () => void;
   epoch?: number | undefined;
   started?: boolean;
+  withdrawn?: boolean;
   finished?: boolean;
   writtenAt?: number;
 };
@@ -174,7 +180,8 @@ export class ReportPrompts {
     }
     const deadline = receivedAt + REPORT_HOLD_MS;
     if (deadline <= now) { turnedAway(refusal(message.requestId, "no-lease", "Report wait expired"), sendId); return false; }
-    if (this.options.authority.controlReadiness(message.nodeId).leg === undefined) {
+    // Not every sender repeats a refused notice, so a notice waits for the link; a lane can retry its own report.
+    if (!notice && this.options.authority.controlReadiness(message.nodeId).leg === undefined) {
       turnedAway(refusal(message.requestId, "machine-not-connected", "Report target is offline"), sendId);
       return false;
     }
@@ -370,7 +377,12 @@ export class ReportPrompts {
   private deliver(key: string, attempt: ReportAttempt, epoch: number, occurrenceId: string): void {
     attempt.started = true;
     const message = { ...attempt.message, requestId: attempt.record.id, epoch, occurrenceId };
-    const current = () => !attempt.finished && currentLane(attempt.context) && this.now() < attempt.deadline;
+    const wanted = () => {
+      if (attempt.record.status !== "queued" || attempt.notice?.wanted?.() !== false) return true;
+      attempt.withdrawn = true;
+      return false;
+    };
+    const current = () => !attempt.finished && currentLane(attempt.context) && this.now() < attempt.deadline && wanted();
     const reply = (response: ServerMessage) => {
       if (currentLane(attempt.context)) attempt.context.send(replyTo(response, attempt.message.requestId));
     };
@@ -439,7 +451,8 @@ export class ReportPrompts {
   private complete(key: string, attempt: ReportAttempt, response: ServerMessage): void {
     if (attempt.finished) return;
     const reply = this.finalReply(attempt, response);
-    this.finish(key, attempt, response.type === "error" ? `${response.code} ${response.message}` : undefined);
+    const failedFor = attempt.withdrawn ? "no longer wanted" : response.type === "error" ? `${response.code} ${response.message}` : undefined;
+    this.finish(key, attempt, failedFor);
     if (currentLane(attempt.context)) attempt.context.send(reply);
   }
 

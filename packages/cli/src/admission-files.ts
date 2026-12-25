@@ -5,8 +5,8 @@ import type { FleetJoinResultMessage } from "@cairn/contract";
 import { parseRevocationDocument, readRegistrySnapshot, type RegistrySnapshotRead } from "@cairn/contract/fleet-revocation";
 import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, type NativeFileIdentity } from "@cairn/host-service";
 
-/** The host platform, and the Windows owner and access-list reader; both are replaceable in tests. */
-export type ProtectedFilePlatform = Readonly<{ platform?: NodeJS.Platform; inspect?: typeof inspectNativeFile }>;
+/** The host platform and the Windows owner and access-list reader, both replaceable in tests, and what to do with a folder just made. */
+export type ProtectedFilePlatform = Readonly<{ platform?: NodeJS.Platform; inspect?: typeof inspectNativeFile; narrowNew?: ((path: string) => Promise<unknown>) | undefined }>;
 
 export type AdmissionRefusalReason = NonNullable<FleetJoinResultMessage["refusal"]>;
 type ProtectedFileRefusal = Extract<AdmissionRefusalReason, `Unsafe protected ${string}` | `Protected ${string}`>;
@@ -44,6 +44,7 @@ export async function qualifyProtectedDirectory(path: string, create = false, ho
       await mkdir(current, { mode: 0o700 });
       entry = await lstat(current);
       created = true;
+      await host.narrowNew?.(current);
     }
     if (windows(host)) await assertWindowsDirectory(current, entry, created || current === path, host);
     else assertQualifiedDirectory(entry, created || current === path);

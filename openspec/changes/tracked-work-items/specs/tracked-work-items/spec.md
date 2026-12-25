@@ -294,7 +294,7 @@ For Linear progress, use the current workflow category and workflow transition h
 
 ### Requirement: Cairn derives staleness, owner, and next step
 
-Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and select the first open member by issue priority with a deterministic tie-break. That selection SHALL skip a member that has not started while its task in the last accepted keel waits for an outside event, and SHALL give no next step when it skips every open member. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
+Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and name the next step. For a project without a plan it SHALL select the first open member by issue priority with a deterministic tie-break. For a project with a plan the candidates SHALL be the ready tickets with nobody on them, or, where lanes were never set up, the ready tasks' tickets; a task without a ticket SHALL never be next. Candidates SHALL go in this order: the tasks the plan's `next` list names, in its order; then the longest chain of unfinished tasks behind, counted in tasks; then the larger class; then plan order. The step SHALL say why, as data. It SHALL name no ticket and read "not read" when the plan or the project's tickets have no current read, the ready answer is in doubt, or a ticket it cannot judge would come before the first candidate. With no candidate and everything read, it SHALL say what the first open task that nobody works on waits for. The project status text in Linear SHALL leave the next step out for a project with a plan. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. It SHALL also mark a member that has not started blocked while its task in a current keel read has an earlier task that is confirmed open, and show each such task. An earlier task in an unknown state, or a keel read that failed or is stale, SHALL mark nothing. The number of blocked members SHALL count each member once, and the page, the CLI and the list of blocked members SHALL use the same members. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
 
 #### Scenario: Fetching unchanged work leaves it stale
 
@@ -307,15 +307,21 @@ Cairn SHALL compute staleness from the source change time of the last observed p
 - **THEN** the item shows that member as blocked with the blocking issue's identifier
 - **AND** the member stops showing as blocked once a current read shows the blocking issue completed or canceled, or the relation removed
 
+#### Scenario: A member waits only for an earlier task of the keel
+
+- **WHEN** a member that has not started has a task whose earlier task is open, and Linear has no blocked-by relation between them
+- **THEN** the item counts that member as blocked and shows the earlier task
+- **AND** it stops counting the member once the member starts, the earlier task is finished, or the keel read is no longer current
+
 #### Scenario: Priorities and assignments change
 
 - **WHEN** the highest-priority open member closes and the current owner assignment disappears
-- **THEN** the next open member by priority becomes the next step and the item shows Unowned
+- **THEN** for a project without a plan the next open member by priority becomes the next step and the item shows Unowned
 - **AND** an item with no open members has no next step
 
 ### Requirement: A keel task can wait for an outside event
 
-A row of the keel block MAY carry `waitsFor`, the outside event the task waits for, as one line of 1 to 200 characters after trimming. Cairn SHALL read null as no wait and SHALL reject the whole keel for any other value. An open task with `waitsFor` SHALL NOT be ready until an accepted keel read no longer has the field; Cairn SHALL NOT decide by itself that the event happened. The field SHALL leave dependencies and waves unchanged, and SHALL NOT refuse a start. Such a task SHALL get no part when free lanes split its wave, and SHALL NOT be reported as a task without a ticket.
+A row of the keel block MAY carry `waitsFor`, the outside event the task waits for, as one line of 1 to 200 characters after trimming. Cairn SHALL read null as no wait and SHALL reject the whole keel for any other value. An open task with `waitsFor` SHALL NOT be ready until an accepted keel read no longer has the field; Cairn SHALL NOT decide by itself that the event happened. The field SHALL leave dependencies and waves unchanged. The lane check SHALL refuse a start only on a complete `waits-for-task`, `waits-for-event` or `not-in-plan` answer of `cairn tracked-work may-start`. An Urgent ticket SHALL pass `not-in-plan` only. Every other answer, `finished` included, SHALL admit the start. The check SHALL send each answer as `plan.answer`, one word from the list in the telemetry contract. Such a task SHALL get no part when free lanes split its wave, and SHALL NOT be reported as a task without a ticket.
 
 The page SHALL show the event on waiting and in-flight tasks and never on done ones, and `cairn tracked-work show` SHALL print it for each waiting task.
 
@@ -342,6 +348,51 @@ The page SHALL show the event on waiting and in-flight tasks and never on done o
 - **THEN** the task is in flight and still shows the event
 - **AND** once the ticket is completed or canceled the task is done and shows no event
 
+### Requirement: A keel block can name the tasks that go first
+
+The keel block MAY carry `next` beside `tasks`, a list of task numbers that go first. Cairn SHALL read a missing field, null and an empty list as an empty list. It SHALL reject the whole keel for a list that names a task twice (`repeated-next`) or a task the plan does not have (`unknown-next`), naming the task, and as `invalid-block` for any other value; a ticked task MAY be in the list. The list SHALL NOT change the plan, its waves or its ready tasks, and the board SHALL store it with the plan and use it only to order the next step. The keel log check SHALL ask for an `order` line when the order of the open tasks in the list changed, comparing both lists without ticked and removed tasks and reading old task numbers under their new ones.
+
+#### Scenario: The list changes
+
+- **WHEN** a change puts the open tasks of `next` in another order, adds one to the list or takes one out, and the log gains no `order` line
+- **THEN** the check asks for an `order` line naming the first task where the old and new lists differ
+
+#### Scenario: A listed task is finished, removed or renumbered
+
+- **WHEN** a task in `next` is ticked, leaves the plan or gets a new number, and the order of the others is the same
+- **THEN** the check asks for no `order` line
+
+#### Scenario: The list names an unknown task
+
+- **WHEN** `next` names a task that is not in the plan
+- **THEN** the whole keel is rejected as `unknown-next` with that task
+
+### Requirement: The board names the blocking links that a plan does not have
+
+A plan SHALL be the one owner of the dependencies between its tasks. The page SHALL list a Linear blocking link between two tickets of the plan only when both tickets are open and the plan does not have that dependency, directly or through other tasks, and SHALL say whether the plan has no order between the two or the reverse one. A task without a ticket SHALL count as a step between two tasks. A dependency that only the plan has, and a link to a ticket outside the plan, SHALL give no line. The newest read that knows the blocker SHALL decide whether it is open: the project's own read of the ticket, the read that holds the link, or a later read that shows it finished. Tickets SHALL be matched by the plan's rows, even when another tracked project holds one of them, and links without a current read SHALL give no line. While the plan or the project's own membership has no current read, the page SHALL say the check was skipped and SHALL NOT show an empty list. Cairn SHALL NOT change the plan or the link: the crew that owns the project puts the dependency into the plan or removes the link.
+
+#### Scenario: Only Linear has the dependency
+
+- **WHEN** a current read shows that CAI-1 blocks CAI-2, both are open, and the plan has no order between their tasks
+- **THEN** the page shows "CAI-1 blocks CAI-2 only in Linear"
+- **AND** the line goes once the plan has the dependency, the link is removed, or either ticket is finished
+
+#### Scenario: The plan has the reverse order
+
+- **WHEN** Linear says CAI-1 blocks CAI-2 and the task of CAI-1 depends on the task of CAI-2, directly or through other tasks
+- **THEN** the page shows "CAI-1 blocks CAI-2 in Linear, the plan has the reverse"
+
+#### Scenario: Two reads disagree about the blocker
+
+- **WHEN** the project's own read shows CAI-1 open, and a newer read of the project that holds CAI-2 shows CAI-1 finished in the link
+- **THEN** the page shows no line for the link
+- **AND** when the own read is the newer one and shows CAI-1 open again, the line stands
+
+#### Scenario: The plan reaches the blocker through a task without a ticket
+
+- **WHEN** Linear says CAI-1 blocks CAI-2, and the task of CAI-2 depends on a task without a ticket that depends on the task of CAI-1
+- **THEN** the page shows no line for the link
+
 ### Requirement: The operator names a project's orchestrator
 
 Cairn SHALL let the operator and the director named on the Operator asks page name the orchestrator of a tracked project, or none. It SHALL store the exact agent name, never a machine, without changing the item version. It SHALL refuse the write from every other lane, a setup host, automation, and a revoked or expired connection. The answer to the director SHALL give the name's state. Agents SHALL be able to read the name and its state. Cairn SHALL record who last set or cleared the name, keep that record when the name is cleared, and show it in the project's detail.
@@ -355,7 +406,7 @@ Everything that asks which orchestrator a project has SHALL use the stored name 
 | Unknown | The fleet could not be read, or no agent has the name while a connected machine has no current roster. |
 | Not running | No agent has the name otherwise, an offline machine's agents included. |
 
-A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown or it has no session, and go to the director when it is not running or ambiguous, naming it and the reason. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
+A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown, and go to the director when it cannot be reached, naming it and the reason. It cannot be reached when it is not running or ambiguous, or when two rounds that could judge it found it without a session; a round that could not judge it counts for neither side, and a refused message proves nothing. The director SHALL also get one copy of a ticket a day after the project's orchestrator was told of it, if the ticket is still outside the plan, or still ready with nobody on it. When the orchestrator cannot be reached, the notice SHALL name only tickets no orchestrator was told of and those told a day ago or more. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
 
 The name SHALL stay until the operator or the named director clears it or the project is removed. An initiative sync that drops a project forgets its name; the project has none if it returns.
 
@@ -364,6 +415,22 @@ The name SHALL stay until the operator or the named director clears it or the pr
 - **WHEN** the operator named an orchestrator, no agent has that name, every connected machine has a current roster, and another orchestrator's lane works on the project
 - **THEN** the page and the CLI show the stored name as not running, and the lane shows its own orchestrator
 - **AND** a notice about the project goes to the director and names the stored orchestrator
+
+#### Scenario: A crew leaves a ticket outside the plan for a day
+
+- **WHEN** the running orchestrator of a directed crew was told of a ticket a day ago and the ticket is still outside the plan
+- **THEN** the director gets one copy that names the ticket, and no other copy while the ticket waits
+
+#### Scenario: Nobody starts a ready ticket
+
+- **WHEN** a ticket was ready with no lane and no open pull request for 6 hours, no open question names it, none of its pull requests is merged, and the setting is "send"
+- **THEN** the project's one notice of the hour names it beside the tickets outside the plan, to the crew twice, a day apart, and to the director once
+- **AND** a ticket that gets a lane or a pull request, is blocked or finishes, and later waits again, is told as new after 6 hours
+
+#### Scenario: The ready ticket notices are only logged
+
+- **WHEN** the setting is "log" (the default)
+- **THEN** the host's log records once per notice what would be sent and to whom, and nothing about ready tickets is sent or stored as told
 
 #### Scenario: The operator clears the name
 
@@ -384,6 +451,15 @@ The name SHALL stay until the operator or the named director clears it or the pr
 
 - **WHEN** no agent has the stored name and a connected machine's roster is stale
 - **THEN** the state is unknown and a notice waits
+
+### Requirement: An unconfirmed lane start keeps its ticket
+
+The host SHALL save a lane start's ticket before it sends the start to a machine. For a ticket, it SHALL list the starts that are still being sent and those that are not confirmed, and count the open starts whose ticket was not recorded. Only proof about the same start ends it.
+
+#### Scenario: The host restarts before a start is confirmed
+
+- **WHEN** a lane start for a ticket gets no answer and the host restarts
+- **THEN** the ticket still has an open start, with its machine, its time and the reason once there is one, until that start is confirmed or proved ended
 
 ### Requirement: Linear receives the project mirror
 
@@ -452,9 +528,64 @@ Item input updates SHALL compare the caller's item version with the stored versi
 - **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
 - **THEN** the update is rejected and the stored item is unchanged
 
+### Requirement: The host keeps each open pull request's last review round
+
+While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged and its time, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+
+#### Scenario: The newest round has no stored result
+
+- **WHEN** a pull request's newest round was stored without a result
+- **THEN** the answer gives that round's number and commit with "result not recorded", never an earlier round's result
+
+#### Scenario: An earlier round is corrected late
+
+- **WHEN** a corrected record of round 1 is stored after round 2
+- **THEN** round 2 stays the last round
+
+#### Scenario: The review store cannot be read
+
+- **WHEN** a read fails after a good one
+- **THEN** the last good answer stays with its age, and the failure is recorded
+- **AND** a pull request that the last good read did not ask for reads "not read yet"
+
+#### Scenario: A new commit arrives after the round
+
+- **WHEN** the confirmed head commit is not the commit the last round judged
+- **THEN** the round reads as judged on another commit, with no extra read of the review store
+- **AND** without a confirmed head commit it reads that the current commit is unknown
+
+### Requirement: The host keeps which agent session worked on which ticket
+
+From the agent lists it already holds, the host SHALL store one row per machine, agent kind, session and ticket reading, with the first and last time it was seen. The reading SHALL be the ticket key, "none" when the agent is proved to have no ticket, or "unknown", and SHALL NOT come from a name. A changed reading SHALL begin a new row, also when it goes back to an earlier ticket. A machine without a current list SHALL change nothing. Rows last seen more than 90 days ago SHALL be deleted. A file that cannot be used SHALL be reported once, SHALL NOT stop the host, and SHALL read "unavailable", never as an empty list.
+
+#### Scenario: A session goes to another ticket and back
+
+- **WHEN** a session works on one ticket, then on a second one, then on the first again
+- **THEN** it has three rows, and each earlier row ends when its reading was last seen
+
+#### Scenario: The host restarts while a session works
+
+- **WHEN** the host restarts and the same session is listed with the same ticket
+- **THEN** its row goes on, and no second row begins
+
+### Requirement: The review store keeps each approach check with its tickets
+
+`cairn review-panel --mode approach` SHALL print a second-round (R2) check first and store it after that, with every ticket it names, the asked seats with each one's word or a fixed reason for none, whether the run was complete, and the time it ended. The first and third rounds and isolated runs SHALL NOT be stored, and no text of a seat's reasons or requirements SHALL be. A stored second round SHALL name every seat the check asked, those of the run included, and SHALL be refused before any seat starts when it does not. All tickets of a run SHALL be stored in one write. A check SHALL be approved only when the run was complete and every asked seat answered APPROVE or APPROVE WITH REQUIREMENTS, and the run that ended last SHALL count. In the read of the review rounds, the host SHALL also ask for the last check of every open ticket whose class was read as judgment, also when no pull request is open. A ticket whose class was not read SHALL read "not read yet", never "none".
+
+#### Scenario: The store cannot be reached after a check
+
+- **WHEN** a check has finished and its result cannot be stored
+- **THEN** the verdicts are printed, and the command exits with an error that says to repeat the same request
+- **AND** the repeat starts no seat and sends the same end time
+
+#### Scenario: One seat of three ran
+
+- **WHEN** a run names three asked seats and only one of them ran and approved
+- **THEN** the check reads "not approved", with 1 of 3 seats approving
+
 ### Requirement: Agent delivery uses the store-first channel
 
-The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, next-step notices, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path.
+The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.
 
 #### Scenario: The recipient reads later
 

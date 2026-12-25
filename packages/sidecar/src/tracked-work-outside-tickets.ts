@@ -1,4 +1,4 @@
-import { workflowCategorySchema, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { workflowCategorySchema, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { ReadCost } from "./tracked-work-drivers.ts";
 
 /** How long an answer about a ticket that no tracked project holds is kept before it is asked again. */
@@ -9,7 +9,7 @@ export type OutsideTicket = Readonly<{ issueId: string; key: string; url: string
 /** `ticket` is null when Linear has no ticket with this key, or has it only in the trash. */
 type OutsideAnswer = Readonly<{ readAt: string; ticket: OutsideTicket | null }>;
 /** What is known about one asked key. A failure is kept beside the last answer and never replaces it. */
-type OutsideEntry = Readonly<{ answer: OutsideAnswer | null; failure: Readonly<{ at: string; reason: string }> | null }>;
+export type OutsideEntry = Readonly<{ answer: OutsideAnswer | null; failure: Readonly<{ at: string; reason: string }> | null }>;
 /** One connection's entries by the uppercase key its plans name. */
 export type OutsideEntries = ReadonlyMap<string, OutsideEntry>;
 
@@ -22,6 +22,16 @@ export const readsOutsideTickets = <Driver extends object>(driver: Driver): driv
 
 const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
 
+/** The issue behind a plan's uppercase key, by Linear's id, under the key it has now. */
+export function outsideMemberOf(entries: OutsideEntries, connectionId: string, key: string): Readonly<{ issueRef: ExternalRef; identifier: string }> | undefined {
+  const ticket = entries.get(key)?.answer?.ticket;
+  return ticket ? { issueRef: { connectionId, externalId: ticket.issueId }, identifier: ticket.key } : undefined;
+}
+
+/** Whether an answer about an open or missing ticket no longer counts. */
+export const tooOld = (readAt: string, now: number, staleAfterMs: number | null): boolean =>
+  staleAfterMs !== null && now - Date.parse(readAt) > OUTSIDE_TICKET_MS + staleAfterMs;
+
 /**
  * Each answered key's category at `now`. A finished ticket stays finished, while an open or started one expires
  * once it is older than `OUTSIDE_TICKET_MS` plus the stale limit; with a null limit it never does.
@@ -30,8 +40,7 @@ export function outsideCategories(entries: OutsideEntries, now: number, staleAft
   return new Map([...entries].flatMap(([key, { answer }]): [string, WorkflowCategory][] => {
     if (answer === null || answer.ticket === null) return [];
     const { category } = answer.ticket;
-    const tooOld = staleAfterMs !== null && now - Date.parse(answer.readAt) > OUTSIDE_TICKET_MS + staleAfterMs;
-    return tooOld && !isFinished(category) ? [] : [[key, category]];
+    return tooOld(answer.readAt, now, staleAfterMs) && !isFinished(category) ? [] : [[key, category]];
   }));
 }
 

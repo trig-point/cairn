@@ -111,6 +111,24 @@ async function startClientFleet(codexAvailable = true, supportsRegistryVersion?:
 
 const table = new LaunchRouteTable({});
 
+/** The gateway is told its ports before it binds them, so one taken in between means a new fleet on other ports. */
+async function startFleetOnFreePorts(begin: (fleet: Fleet) => Promise<void>): Promise<Fleet> {
+  for (let attempt = 1; ; attempt++) {
+    const fleet = await startClientFleet(true, undefined, true);
+    try {
+      await begin(fleet);
+      return fleet;
+    } catch (error: unknown) {
+      // A taken Gemini port is reported as a diagnostic, not thrown.
+      const taken = (error as NodeJS.ErrnoException).code === "EADDRINUSE" ||
+        fleet.diagnostics.includes("Gemini relay client port unavailable");
+      await fleet.gateway.stop();
+      await fleet.close();
+      if (!taken || attempt === 3) throw error;
+    }
+  }
+}
+
 void test("a spawn starts when the relay, the gateway machine's stream and the balancer are all up", options, async () => {
   const fleet = await startClientFleet();
   try {
@@ -459,7 +477,7 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
   writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
   const restoreGate = new HerdrRestoreGate(generation => generation === 1 ? {
     configPath, executable: process.execPath, installConfigDirectory: paths.root,
-  } : undefined, () => Promise.resolve(true));
+  } : undefined, (path) => Promise.resolve({ path }), () => Promise.resolve(true));
   const member = new ModelGateway({ config: { ...common, mode: "client", gemini: { port: await freePort() } },
     secret: FLEET_SECRET, nodeId: "probe-node", stateRoot: join(paths.root, "member-state"), clock: harness.clock,
     geminiRestoreGate: restoreGate, onDiagnostic: () => undefined });
@@ -513,26 +531,28 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
 });
 
 void test("Claude Codex and Muse readiness resolves while Gemini ingress startup is pending", options, async context => {
-  const fleet = await startClientFleet(true, undefined, true);
   const opening = Promise.withResolvers<void>();
-  const entered = Promise.withResolvers<void>();
   let geminiSettled = false;
   let coreReady = false;
-  const openIngress = fleet.gateway.route.startGeminiIngress.bind(fleet.gateway.route);
-  context.mock.method(fleet.gateway.route, "startGeminiIngress", async (signal?: AbortSignal) => {
-    entered.resolve();
-    await opening.promise;
-    await openIngress(signal);
-    geminiSettled = true;
-  });
-  try {
-    const starting = fleet.gateway.start().then(started => {
+  let starting!: ReturnType<ModelGateway["start"]>;
+  const fleet = await startFleetOnFreePorts(async (candidate) => {
+    const entered = Promise.withResolvers<void>();
+    const openIngress = candidate.gateway.route.startGeminiIngress.bind(candidate.gateway.route);
+    context.mock.method(candidate.gateway.route, "startGeminiIngress", async (signal?: AbortSignal) => {
+      entered.resolve();
+      await opening.promise;
+      await openIngress(signal);
+      geminiSettled = true;
+    });
+    starting = candidate.gateway.start().then(started => {
       coreReady = true;
       return started;
     });
     // A start that fails, or gives up on Gemini, never calls the ingress, so its end has to end this wait too.
     await Promise.race([entered.promise, starting.then(({ geminiReady }) => geminiReady).then(() =>
-      assert.fail(`startup ended before the Gemini ingress: ${fleet.diagnostics.join("; ")}`))]);
+      assert.fail(`startup ended before the Gemini ingress: ${candidate.diagnostics.join("; ")}`))]);
+  });
+  try {
     assert.equal(coreReady, true);
     const { geminiReady } = await starting;
     assert.equal((await fleet.gateway.sampleHealth(["claude", "codex"])).claude?.reachable, true);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { claimsFromRoster, findOrchestrator, readFleet, stampCheck, ticketIndex } from "../src/tracked-work-owners.ts";
+import { claimsFromRoster, findOrchestrator, fleetReader, readFleet, stampCheck, ticketIndex } from "../src/tracked-work-owners.ts";
 import type { NotReportingMachine } from "@cairn/contract/tracked-work-page";
 import type { ItemEvidence } from "../src/tracked-work-state.ts";
 import { agent, DEFAULT_NODE, restoredAgent } from "./tracked-work-fleet-fixture.mts";
@@ -83,6 +83,16 @@ void test("CAI-5693: readFleet gives each silent machine its own reason: offline
     ["down", "offline"], ["fresh", "never-connected"], ["old", "connector-too-old"], ["quiet", "roster-not-sent"], ["lagging", "roster-stale"],
   ]);
   assert.deepEqual([...reading.stamping], ["ok"]);
+});
+
+void test("a machine that is connected without its agent feed has sent no lane list, and only one without a connection reads offline", () => {
+  const feed = fleetFeed({ up: { unavailable: "offline" }, dialed: { unavailable: "never-connected" }, host: { unavailable: "offline" }, gone: { unavailable: "offline" }, old: { unavailable: "version-mismatch" } });
+  const connected = new Set(["up", "dialed", "old"]);
+  const read = (hostHasConnector: boolean) => fleetReader(feed, { hostNodeId: "host", hostHasUplink: true, hostHasConnector, protocolOf: (node) => (connected.has(node) ? 60 : undefined) }, () => undefined)();
+  assert.equal(read(false).notReporting.get("host")?.reason, "host-not-set-up");
+  assert.deepEqual([...read(true).notReporting].map(([node, { reason }]) => [node, reason]), [
+    ["up", "roster-not-sent"], ["dialed", "roster-not-sent"], ["host", "roster-not-sent"], ["gone", "offline"], ["old", "connector-too-old"],
+  ]);
 });
 
 void test("CAI-5693: readFleet takes the reason of a fresh machine that cannot stamp from the stamp check, and leaves a revoked machine out", () => {

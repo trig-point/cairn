@@ -303,7 +303,7 @@ for (const [label, crews] of [["absent", undefined], ["empty", []]] as const) {
       const composed = await composeSidecar(world, config, { onDiagnostic: message => world.diagnostics.push(message) });
       try {
         assert.deepEqual(world.diagnostics.filter(message => String(message).startsWith("Director copies disabled")),
-          ["Director copies disabled. No crews configured."]);
+          ["Director copies disabled. No directed crews."]);
       } finally {
         await composed.close();
       }

@@ -151,6 +151,16 @@ void test("CAI-5462: a keel task, an outside ticket and a completed-slice ticket
   assert.doesNotMatch(body("9.8"), />History</u);
 });
 
+void test("the panel says why a ticket was not read and which such tickets come before the task", () => {
+  const shown = (more: object) => {
+    const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((task) => (task.task === "1.1" ? { ...task, ...more } : task)) };
+    const markup = renderToStaticMarkup(createElement(TaskDetailBody, { view: taskDetail({ ...detail, keel }, { kind: "task", task: "1.1" }) ?? assert.fail("no task 1.1") }));
+    return ["State", "Order"].map((name) => new RegExp(`<dt[^>]*>${name}</dt><dd[^>]*>(.*?)</dd>`, "u").exec(markup)?.[1]);
+  };
+  assert.deepEqual(shown({ state: "not-read", notRead: "failed", afterUnread: [{ ticket: "PER-1", state: "not-found" }] }), ["Not read: Read failed", "After PER-1 (not found)"]);
+  assert.deepEqual(shown({ state: "not-found" }), ["Not found", undefined]);
+});
+
 void test("CAI-6069: the panel shows the event a task waits for, and no such field without one", () => {
   const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((task) => (task.task === "1.1" ? { ...task, waitsFor: "three green nights" } : task)) };
   const view = taskDetail({ ...detail, keel }, { kind: "task", task: "1.1" }) ?? assert.fail("no task 1.1");
@@ -172,6 +182,7 @@ void test("CAI-6188: the panel names a ticket outside the project and points at 
   assert.deepEqual(panel(tracked, open), ["See Billing", "ACME-7 Billing In Review Linear", "Open ACME-7 in Billing", tracked.url]);
   assert.deepEqual(panel(tracked), ["See Billing", "ACME-7 Billing In Review Linear", undefined, tracked.url]);
   assert.deepEqual(panel({ where: "external", identifier: "EXT-3" }, open), ["Unknown", "EXT-3 External", undefined, undefined]);
+  assert.deepEqual(panel({ where: "external", identifier: "EXT-3", url: tracked.url }, open), ["Unknown", "EXT-3 External", undefined, tracked.url], "Linear's address opens an outside ticket");
   assert.deepEqual(panel(undefined, open), ["Unknown", "Unknown", undefined, undefined]);
 });
 
@@ -187,4 +198,21 @@ void test("CAI-6286: the opened task shows its row's state word and checks link 
     const board = /<dt[^>]*>On board<\/dt><dd[^>]*>(.*?)<\/dd>/u.exec(renderToStaticMarkup(createElement(TaskDetailBody, { view })))?.[1] ?? "";
     assert.deepEqual([board.replace(/<[^>]+>/gu, ""), /href="([^"]*)"/u.exec(board)?.[1], view.lane], [word, checks, "lane-y · Idle"], word);
   }
+});
+
+void test("the panel of a waiting or in-flight task, and of a ticket without a task, says why its wait is not known", () => {
+  const reason = "lanes-not-read" as const;
+  const issueRef = { connectionId: "linear", externalId: "id-1" };
+  for (const state of ["waiting", "in-flight"]) {
+    const { task } = detail.keel?.tasks.find((entry) => entry.state === state) ?? assert.fail(state);
+    assert.equal(taskDetail({ ...detail, readyTickets: [{ issueRef, identifier: "CAI-1", task, reason }] }, { kind: "task", task })?.lane, "Cannot tell if waiting: lanes not read", state);
+  }
+  const request = { kind: "ticket", issueRef: { connectionId: "linear-personal", externalId: "CAI-3931" } } as const;
+  assert.equal(taskDetail({ ...detail, readyTickets: [{ issueRef: request.issueRef, identifier: "CAI-3931", task: null, reason }] }, request)?.lane, "Cannot tell if waiting: lanes not read");
+});
+
+void test("the panel of a ready task says the same wait as its row", () => {
+  const { task } = detail.keel?.tasks.find(({ state }) => state === "ready") ?? assert.fail("no ready task");
+  const readyTickets = [{ issueRef: { connectionId: "linear", externalId: "id-1" }, identifier: "CAI-1", task, since: "2026-12-24T12:00:00.000Z" }];
+  assert.equal(taskDetail({ ...detail, readyTickets }, { kind: "task", task })?.lane, "Ready, no lane, seen since Dec 24, 7:00 AM ET");
 });

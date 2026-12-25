@@ -15,3 +15,34 @@
 - 2026-12-24 | 10.92 | added | bug | Two machines had never set up review admission, and the refusal did not say so.
 - 2026-12-24 | 10.93 | added | bug | The bot sweep on one machine made two review starts there fail with "busy".
 - 2026-12-24 | 10.46 | out-of-order | other | The code of 10.77 is merged and only its live proof is open. 10.46 needed the code.
+- 2026-12-24 | 10.94 | added | missed | The review launcher and the vote do not know the Neon seat of 10.89.
+- 2026-12-24 | 10.95 | added | missed | The test failed once in CI on Dec 24 and passed on the rerun.
+- 2026-12-24 | 10.96 | added | split | The approach gate of 10.29 cut it at the store and the claim, which change stored data.
+- 2026-12-24 | 10.97 | added | split | The judge helper in agent-config knows only the Sonnet setting.
+- 2026-12-24 | 10.98 | added | bug | The macOS job cut the test file at its time limit twice on one pull request.
+- 2026-12-24 | 10.29 | dependency | other | It no longer waits for the live Sonnet judge of 10.28; it needs 10.96 and 10.97.
+- 2026-12-24 | 10.28 | stalled | other | The judge's sign-in is at its weekly limit. The reason is now in waitsFor.
+- 2026-12-24 | 10.50 | stalled | operator | The gate wants one signed-in request on Windows before the build. The reason is now in waitsFor.
+- 2026-12-24 | 10.64 | stalled | operator | It waits for the operator's sign-in there. The reason is now in waitsFor.
+- 2026-12-24 | 10.99 | added | missed | #689 merged without a real round scored by the Codex judge; this row holds that proof and the switch.
+- 2026-12-24 | 10.100, 10.101 | added | bug | One full review wrote a 30 GB search index and filled the host Mac's disk; first the check, then the size.
+- 2026-12-24 | 10.102 | added | split | Split off 10.30 at its approach gate: the choice compares shared accounts, so the Claude judge must be able to use them first.
+- 2026-12-24 | 10.30 | dependency | split | It now waits for 10.102.
+- 2026-12-24 | 10.103 | added | missed | The judge's setting names the account by its address, and one address can have a team and a personal plan.
+- 2026-12-24 | 10.104 | added | bug | A trial score on the host Mac's Team login was refused, because Claude Code loads its own guard plugin there.
+- 2026-12-24 | 10.64 | dependency | bug | It now waits for 10.104.
+- 2026-12-24 | 10.105 | added | bug | The round gate refused a first round, because it reads every old run folder and nothing removes one.
+- 2026-12-24 | 10.106 | added | missed | The store records the account of a judge run but does not compare it on a later claim.
+- 2026-12-24 | 10.107 | added | bug | A round on the Windows host broke off, and its place stayed locked although every program was gone.
+- 2026-12-24 | 10.108 | added | split | The line that names the failure ships before the change that frees the place.
+- 2026-12-24 | 10.50 | dependency | other | The relay now lists the Windows host, and a model answered it through the gateway, so the build can start.
+- 2026-12-24 | 10.43 | dependency | other | The full round on the Windows host needs the installed build with #777; the next fleet update brings it.
+- 2026-12-24 | 10.49 | dependency | other | Its proof, one gateway seat reviewed on the Windows host, needs the same update.
+- 2026-12-24 | 10.109 | added | bug | The review launcher offered at most four of nine reviewers on native Windows.
+- 2026-12-24 | 10.110 | added | bug | The first full round on the Windows host lost three of nine reviewers to a 5-second version check.
+- 2026-12-24 | 10.43 | dependency | other | The build with #777 is installed; the full round now waits for 10.110.
+- 2026-12-24 | 10.99 | dependency | other | The M1 now runs a release with the Codex judge.
+- 2026-12-25 | 10.79 | dependency | other | The full round on member-b broke off after 18 seconds; the reason must be known before the task is done.
+- 2026-12-25 | 10.45 | dependency | other | The calibration harness fails on a perfect machine in most tries, so each machine is proven with real reviews instead.
+- 2026-12-25 | 2.1 | dependency | other | Waits with 10.45 until a proven number turns out wrong.
+- 2026-12-25 | 3.2 | dependency | other | The proof with real reviews needs no harness and no measured record.

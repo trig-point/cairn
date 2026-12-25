@@ -311,6 +311,7 @@ function actionWorld(
     startAttempts?: ActionExecutorOptions["startAttempts"];
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
+    sessionSettings?: ActionExecutorOptions["sessionSettings"];
     accounts?: Pick<ActionExecutorOptions, "providerAccounts">;
     platform?: NodeJS.Platform;
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
@@ -369,6 +370,7 @@ function actionWorld(
     ...(options.observesProfileEpoch === undefined ? {} : { observesProfileEpoch: options.observesProfileEpoch }),
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
     ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
+    sessionSettings: options.sessionSettings,
     ...options.accounts,
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...options.terminals,
@@ -4701,6 +4703,46 @@ void test("a Gemini conversation refused for want of a sign-in is named so, and 
   }
 });
 
+void test("a marked gateway launch saves the pane's folder", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const { options, queue, cwd } = geminiResumeFixture(context);
+  const store = new StartAttempts(cwd, NODE_ID);
+  context.after(() => store.close());
+  const attempt = { id: "create-marked", terminalId: "term-a" };
+  const paneFolder = join(cwd, "pane-folder");
+  const pane = { pane_id: "pane-a", workspace_id: "work-a", terminal_id: attempt.terminalId, cwd: paneFolder };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
+  const client = new FakeDaemonClient();
+  for (let count = 0; count < 4; count++) client.enqueue("pane.get", { result: { pane } });
+  queue(client, 0);
+  client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  let saved: unknown;
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+    const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
+    try { saved = database.prepare("SELECT json_extract(result, '$.launch.folder') AS folder FROM start_receipts").get()?.folder; }
+    finally { database.close(); }
+  } });
+  const unexpected = () => assert.fail("unexpected identity operation");
+  const world = actionWorld(client, { ...options, startAttempts: store,
+    githubLane: { supportsStartRefusalCause: () => true },
+    launchRoute: () => ({ accepted: true, flags: ["--settings", join(cwd, "agy.json")],
+      managedRoute: { label: "Gemini gateway", revision: "fixture" },
+      childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) }),
+    identities: {
+      herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
+      record: () => Promise.resolve({ kind: "recorded" as const }), relaunch: unexpected, forget: () => Promise.resolve(true),
+      newClaudeSessionId: unexpected, openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected,
+      openGeminiSession: () => Promise.resolve({ sessionId: "33333333-3333-4333-8333-333333333333", reap: () => Promise.resolve() }),
+    },
+  });
+  world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: pane.pane_id, args: [], attempt,
+    workingDirectory: cwd, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-marked"), world.link);
+  await until(() => saved !== undefined || replies(world.link).length > 0);
+  assert.equal(saved, paneFolder, JSON.stringify(replies(world.link)));
+});
+
 function geminiResumeFixture(context: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-gemini-resume-"));
   const previous = process.env.CAIRN_AGY_PATH;
@@ -4786,7 +4828,7 @@ void test("a Gemini resume refuses a rotated gateway key before lookup or the da
   const clientKeyPath = join(cwd, "client-key");
   writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
   const gate = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: cwd }),
-    () => Promise.resolve(true));
+    (path) => Promise.resolve({ path }), () => Promise.resolve(true));
   const gateway = new GatewayLaunchRoute({ ports: { gemini: 1 }, clientKeyPath, routeDirectory: join(cwd, "routes"),
     geminiIngressPortPath: join(cwd, "port"), geminiRestoreGate: gate });
   context.after(() => gateway.stop());
@@ -5337,7 +5379,9 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
   const resumeFlags = ["--no-daemon", "resume", sessionId, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"];
   const client = new FakeDaemonClient();
   const diagnostics: string[] = [];
+  const sessionReads: string[] = [];
   const world = actionWorld(client, { diagnostics, platform: "darwin", startAttempts: store, isAdmittedLink: () => true,
+    sessionSettings: target => { sessionReads.push(target.sessionId); return Promise.resolve({ model: "gpt-changed" }); },
     refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
     sessionLister: { find: () => Promise.resolve(true), list: unexpected },
     identities: { herdrSession: "default", read: () => Promise.resolve({ kind: "ok" as const, records: [{
@@ -5360,6 +5404,7 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
   // The unmarked fake launch is refused further on; the point is which check refuses it.
   const reply = replies(world.link)[1];
   assert.deepEqual(reply?.outcome === "refused" && reply.reason, { code: "profile-unverified" });
+  assert.deepEqual(sessionReads, [], "a pinned session is never read for changed settings");
 });
 
 // The two texts agent-config's installer writes, spelled out here so the product's pattern is not its own oracle.
@@ -5550,14 +5595,74 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
 
 void test("cancelling a balancer account list aborts the read", async () => {
   let signal: AbortSignal | undefined;
-  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { list: (given) => {
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { codex: { signIn: () => Promise.reject(new Error("unused")), write: () => Promise.reject(new Error("unused")), list: (given) => {
     signal = given;
     return new Promise((_resolve, reject) => { given.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
-  } } } });
+  } } } } });
   world.executor.receive(actionRequest("balancer.accounts", { balancer: "codex", op: "list" }, "list"), world.link);
   await flushActionWork();
   assert.equal(signal?.aborted, false);
   world.executor.receive(actionRequest("cancel", { targetRequestId: "list" }, "cancel-list"), world.link);
   await flushActionWork();
   assert.equal(signal?.aborted, true);
+});
+
+void test("a Claude account list reaches the Claude port, and reads not configured without one", async (context) => {
+  const unused = () => Promise.reject(new Error("unused"));
+  const listed = { status: "unavailable", reason: "unsupported" } as const;
+  for (const [claude, result] of [[{ list: () => Promise.resolve(listed), signIn: unused, write: unused }, listed], [undefined, { status: "unavailable", reason: "not-configured" }]] as const) {
+    const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: {
+      codex: { list: unused, write: unused, signIn: unused }, ...(claude === undefined ? {} : { claude }) } } });
+    world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "list" }, "claude-list"), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "ok", result });
+  }
+});
+
+void test("a balancer sign-in reaches the sign-in port and not the writes", async (context) => {
+  const asked: unknown[] = [];
+  const unused = () => Promise.reject(new Error("unused"));
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { codex: { list: unused, write: unused,
+    signIn: (request) => { asked.push(request); return Promise.resolve({ status: "pending" }); } } } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "codex", op: "add" }, "add"), world.link);
+  await until(() => replies(world.link).length > 0, context.signal);
+  assert.deepEqual(asked, [{ balancer: "codex", op: "add" }]);
+});
+
+void test("a Claude account change reaches the Claude port and not codex-lb", async (context) => {
+  const asked: unknown[] = [];
+  const unused = () => Promise.reject(new Error("unused"));
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { codex: { list: unused, write: unused, signIn: unused },
+    claude: { list: unused, signIn: unused, write: (request) => { asked.push(request.op); return Promise.resolve({ status: "done" }); } } } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "remove", handle: "a".repeat(43) }, "claude-remove"), world.link);
+  await until(() => replies(world.link).length > 0, context.signal);
+  assert.deepEqual(asked, ["remove"]);
+});
+
+void test("a Gemini start passes its trusted folder in the launch's own settings file", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-agy-trust-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const settings = join(root, "agy.json");
+  writeFileSync(settings, JSON.stringify({ modelProvider: "gemini" }));
+  const start = async (flags: readonly string[], requestId: string) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    const world = actionWorld(client, { agentCliPresence: () => ({ gemini: "present" }),
+      launchRoute: () => ({ accepted: true, flags }), workspaceTrust: { seedTrust: () => Promise.resolve("seeded") } });
+    world.executor.receive(actionRequest("agent.start",
+      { paneId: "pane-a", name: "lane", kind: "gemini", args: [], workingDirectory: root }, requestId), world.link);
+    await until(() => replies(world.link).length > 0);
+    const reply = replies(world.link)[0] as { result?: { trustSeeded?: string } };
+    return { args: client.calls.find(call => call.method === "agent.start")?.params.args as string[], trust: reply.result?.trustSeeded };
+  };
+
+  const carried = await start(["--settings", settings], "carried");
+  assert.equal(carried.trust, "seeded");
+  assert.equal(carried.args.filter(flag => flag === "--settings").length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(carried.args[1]!, "utf8")), { modelProvider: "gemini", trustedWorkspaces: [root] });
+  assert.equal(readFileSync(settings, "utf8"), JSON.stringify({ modelProvider: "gemini" }));
+
+  assert.deepEqual(await start([], "nowhere"), { args: [], trust: "failed" });
 });

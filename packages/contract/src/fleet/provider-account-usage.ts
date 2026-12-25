@@ -4,7 +4,11 @@ export const PROVIDER_USAGE_VERSION = 2;
 export const MAX_PROVIDER_USAGE_ACCOUNTS = 256;
 export const MAX_PROVIDER_USAGE_BYTES = 256 * 1024;
 export const MAX_USAGE_SNAPSHOT_BYTES = 2 * MAX_PROVIDER_USAGE_BYTES + 4 * 1024;
+/** The switched-off API-key row that keeps a TeamClaude with no account running. No list shows it. */
+export const TEAMCLAUDE_PLACEHOLDER_ACCOUNT = "cairn-placeholder";
 export const MAX_USAGE_FRESHNESS_MS = 180_000;
+/** A window measured longer ago than this no longer describes the account. */
+export const MAX_USAGE_MEASUREMENT_AGE_MS = 15 * 60_000;
 
 const MAX_DISPLAY_LABEL_CHARACTERS = 80;
 const MAX_MEASUREMENT_SKEW_MS = 30_000;

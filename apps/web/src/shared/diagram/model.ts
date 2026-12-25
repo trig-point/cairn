@@ -51,6 +51,8 @@ export type DiagramNode = {
   readonly label: string;
   /** Hover text for a label that may be truncated. */
   readonly title?: string;
+  /** Hover text for the whole card. */
+  readonly hover?: string;
   /** Drawn under the title and clamped to four lines, so a preset that shows it needs a taller nodeHeight. */
   readonly description?: string;
   readonly ariaLabel: string;

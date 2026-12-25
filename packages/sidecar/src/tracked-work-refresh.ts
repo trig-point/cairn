@@ -2,28 +2,32 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
-import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { isFinalMergeSnapshot, REVIEWS_SUBJECT, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
+import type { ReviewsInput } from "@cairn/contract/review-history-tools";
+import { readReviews, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
+import { createMayStart } from "./tracked-work-may-start.ts";
 import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
 import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
-import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows } from "@cairn/contract";
+import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
-import { SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
+import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
+import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
-import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
-import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
+import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
+import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
-import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
+import { deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
 import { LinearWebhookRegistry, readsWebhooks } from "./linear-webhook-registry.ts";
@@ -59,6 +63,8 @@ export type TrackedWorkRefresherOptions = Readonly<{
   /** Called when a project read first brings a Keel link, or brings a different one. */
   onKeelSource?: ((repository: string) => void) | undefined;
   ticketReads?: KeptReads<TicketRead> | undefined;
+  /** Reads the review store; unset where the host has none to read. */
+  readReviewHistory?: HostReviewRead | undefined;
 }>;
 
 /** One PR and the scope each current completed member's link gives it; `completedAt` is the latest of those completions. */
@@ -67,7 +73,8 @@ type MergeGroup = Readonly<{ prRef: ExternalRef; scopes: ScopeFor<"merge">[]; co
 type FollowUp = Readonly<{ request: RefreshRequest; key: string; dueAt: number }>;
 type InFlight = Readonly<{ targeted: boolean; done: Promise<void> }>;
 
-const LINK_BATCH = 10;
+/** Merge tickets written between two yields to the event loop. */
+const MERGE_WRITE_BATCH = 10;
 type StatusAnswer = Awaited<ReturnType<MergePhase["readPrStatuses"]>>["reads"] extends ReadonlyMap<string, infer Answer> ? Answer : never;
 /** One shared status read to run: every pull request due at `tickAt`, or only those in `found` for the tick's follow-up. */
 type StatusRead = Readonly<{ tickAt: number; found?: ReadonlySet<string> }>;
@@ -138,6 +145,8 @@ export class TrackedWorkRefresher {
   /** Merge reads that sent nothing and wrote nothing, not asked again until the item's next tick. */
   readonly #suppressed = new Map<string, Set<string>>();
   readonly #background = new Set<Promise<void>>();
+  readonly #readReviewHistory: HostReviewRead | undefined;
+  #reviewsCancel: (() => void) | undefined;
   #sweepCancel: (() => void) | undefined;
   #wakeCancel: (() => void) | undefined;
   /** The latest tick of the one status grid. The first use sets it, and it advances only by whole intervals. */
@@ -150,7 +159,7 @@ export class TrackedWorkRefresher {
   readonly #linkSweeps = new Map<string, Promise<readonly string[]>>();
   readonly #linkTicks = new Map<string, number>();
   /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. The age of an outside answer does not matter here: an open one and an expired one both leave dependent tasks waiting. */
-  #ready: Readonly<{ key: string; tickets: ReadonlySet<string> }> | undefined;
+  #ready: Readonly<{ key: string; tickets: Readonly<{ members: ReadonlySet<string>; outside: ReadonlyMap<string, readonly ExternalRef[]> }> }> | undefined;
   readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
@@ -166,6 +175,7 @@ export class TrackedWorkRefresher {
   readonly #ticketReads: KeptReads<TicketRead> | undefined;
   /** The stored webhook signals; unset while webhooks are off or stopping. */
   #signals: Pick<WebhookStore, "pending" | "settle"> | undefined;
+  readonly #contentQuestioned = new Set<string>();
   /** The signal generation each project was last read early for; a served read or the project's poll clears it. */
   readonly #asked = new Map<string, number>();
   /** When the next signal's read may start, and Infinity while one runs. */
@@ -188,12 +198,14 @@ export class TrackedWorkRefresher {
     this.#webhooks = options.webhooks;
     this.#onKeelSource = options.onKeelSource ?? (() => {});
     this.#ticketReads = options.ticketReads;
+    this.#readReviewHistory = options.readReviewHistory;
   }
 
   start(): Promise<void> {
     const connections = this.#registry.connections();
     for (const [connectionId, driver] of connections) this.#arm(connectionId, driver.refreshIntervalMs);
     this.#armSweep();
+    this.#armReviews();
     if (!this.#awaiting) this.#dropOutsideTickets();
     const pass = this.#pass(() => this.#store.listItems(), connections.map(([connectionId]) => connectionId));
     for (const [connectionId] of connections) void this.#enqueue(connectionId, () => pass);
@@ -360,7 +372,7 @@ export class TrackedWorkRefresher {
   }
 
   /** One read per item at a time: a second call while a whole-item read is in flight joins it, and one behind a follow-up waits for it. */
-  refreshItem(itemId: string, notices?: KeelNoticePass): Promise<void> {
+  refreshItem(itemId: string): Promise<void> {
     // Checked before the store read: once stop() resolves, the store may close while a sweep is still looping.
     if (this.#shutdown.signal.aborted) return Promise.resolve();
     const item = this.#store.item(itemId);
@@ -371,8 +383,8 @@ export class TrackedWorkRefresher {
       return Promise.resolve();
     }
     const running = this.#inFlight.get(itemId);
-    if (running !== undefined) return running.targeted ? running.done.then(() => this.refreshItem(itemId, notices)) : running.done;
-    return this.#track(itemId, false, (signal) => this.#read(item, signal, notices));
+    if (running !== undefined) return running.targeted ? running.done.then(() => this.refreshItem(itemId)) : running.done;
+    return this.#track(itemId, false, (signal) => this.#read(item, signal));
   }
 
   /** Aborts the item's read before the next send or write, and the shared status read when no active item is left. */
@@ -391,7 +403,7 @@ export class TrackedWorkRefresher {
   /** Aborts reads in flight and waits for them, so nothing is written once this resolves and the store may close. */
   async stop(): Promise<void> {
     this.#shutdown.abort();
-    for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel, this.#tickCancel]) cancel?.();
+    for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel, this.#tickCancel, this.#reviewsCancel]) cancel?.();
     this.#timers.clear();
     await this.idle();
   }
@@ -417,12 +429,15 @@ export class TrackedWorkRefresher {
    * A `fresh` pass waits out a read in flight and starts its own, so the read uses the connection as it is now.
    */
   async #pass(items: () => readonly TrackedItem[], connectionIds: readonly string[], fresh = false): Promise<void> {
-    const notices = this.#notices?.pass();
     for (const connectionId of connectionIds) {
       this.#passing.add(connectionId);
       this.readTeamKeys(connectionId);
       this.readWebhook(connectionId);
     }
+    const rounds = connectionIds.flatMap((connectionId) => {
+      const driver = this.#driverOf(connectionId);
+      return driver !== undefined && sharesRounds(driver) ? [driver.openRound()] : [];
+    });
     try {
       // Without a tracked initiative the pass starts its first read in the same tick.
       const ours = (initiative: StoredInitiative) => connectionIds.includes(initiative.ref.connectionId);
@@ -430,16 +445,25 @@ export class TrackedWorkRefresher {
       for (const item of items()) {
         if (this.#shutdown.signal.aborted) return;
         if (fresh) await this.#inFlight.get(item.itemId)?.done;
-        await this.refreshItem(item.itemId, notices);
+        await this.refreshItem(item.itemId);
         await yieldToEventLoop();
       }
       // Still marked as passing, so no poll, follow-up or sweep staging overlaps the mirror's writes.
       for (const connectionId of connectionIds) await this.#drain(connectionId);
       for (const connectionId of connectionIds) await this.#readOutsideTickets(connectionId);
+      this.#logHourlyUse(connectionIds);
     } finally {
       for (const connectionId of connectionIds) this.#passing.delete(connectionId);
+      for (const close of rounds) close();
     }
-    await this.#dispatchDue(notices);
+    await this.#dispatchDue();
+  }
+
+  /** Every Linear send of the last hour, this round's and those between rounds. */
+  #logHourlyUse(connectionIds: readonly string[]): void {
+    const used = this.#quota?.used();
+    if (connectionIds.length === 0 || used === undefined || used.requests === 0) return;
+    this.#diagnostics(`Tracked work: Linear used ${used.requests} requests and ${used.points} points in the last hour.`);
   }
 
   /** Applies each wanted initiative's current project list; a read that fails or finds no initiative leaves its projects as they were. Returns the new item IDs. */
@@ -519,18 +543,45 @@ export class TrackedWorkRefresher {
     const now = this.#now().getTime();
     const overdue = new Set([...this.#pollDue].filter(([connectionId, due]) => now >= due && !this.#passing.has(connectionId)).map(([connectionId]) => connectionId));
     for (const connectionId of overdue) this.#poll(connectionId);
-    const notices = this.#notices?.pass();
     for (const item of this.#store.listItems()) {
       await yieldToEventLoop();
       if (this.#shutdown.signal.aborted) return;
       const { connectionId } = item.projectRef;
-      if (!overdue.has(connectionId) && !this.#passing.has(connectionId)) this.#evaluate(item.itemId, notices);
+      if (!overdue.has(connectionId) && !this.#passing.has(connectionId)) this.#evaluate(item.itemId);
     }
-    await this.#dispatchDue(notices);
+    await this.#sendNotices();
+    await this.#dispatchDue();
+  }
+
+  /** One round of notices over all projects; only a sweep starts it. */
+  async #sendNotices(): Promise<void> {
+    const round = this.#notices?.pass();
+    if (round === undefined) return;
+    const judged: KeelNoticeInput[] = [];
+    for (const { itemId } of this.#store.listItems()) {
+      await yieldToEventLoop();
+      if (this.#shutdown.signal.aborted) return;
+      const item = this.#store.item(itemId);
+      const policy = item === undefined ? undefined : this.#policies.get(item.projectRef.connectionId);
+      const driver = item === undefined ? undefined : this.#driverOf(item.projectRef.connectionId);
+      if (item === undefined || policy === undefined || driver === undefined) continue;
+      try {
+        const input = { item, evidence: loadItemEvidence(this.#store, item), evaluatedAt: this.#now().getTime(), policy, refreshIntervalMs: driver.refreshIntervalMs };
+        judged.push(input);
+        this.#notices?.evaluate(input, round);
+      } catch (error) {
+        this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    try {
+      this.#notices?.tellUnreadable(judged, round);
+    } catch (error) {
+      this.#diagnostics(`Tracked work: notice about unreadable plans failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Derives the item from its stored rows and keeps the reads a repeat could answer, each with the time its wait ends. */
-  #evaluate(itemId: string, notices?: KeelNoticePass): void {
+  #evaluate(itemId: string): void {
     if (this.#shutdown.signal.aborted) return;
     const item = this.#store.item(itemId);
     const policy = item === undefined ? undefined : this.#policies.get(item.projectRef.connectionId);
@@ -556,11 +607,6 @@ export class TrackedWorkRefresher {
       if (!retryable(request, latest?.failure ?? null)) return [];
       return [{ request, key, dueAt: this.#ledger.dueAt(itemId, key, latest === undefined ? 0 : Date.parse(latest.startedAt), driver.refreshIntervalMs) }];
     }));
-    try {
-      this.#notices?.evaluate({ item, evidence: input.evidence, evaluatedAt: input.evaluatedAt, policy, refreshIntervalMs: driver.refreshIntervalMs }, notices);
-    } catch (error) {
-      this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
     this.#waits?.evaluate(item, policy.staleAfterMs);
   }
 
@@ -571,18 +617,18 @@ export class TrackedWorkRefresher {
   }
 
   /** Polls come first: nothing is read again while a pass runs, and each pass calls back here when it finishes. */
-  async #dispatchDue(notices = this.#notices?.pass()): Promise<void> {
+  async #dispatchDue(): Promise<void> {
     for (const itemId of [...this.#plans.keys()]) {
       await yieldToEventLoop();
       if (this.#shutdown.signal.aborted || this.#passing.size > 0) return;
       if (this.#inFlight.has(itemId)) continue;
-      this.#evaluate(itemId, notices);
+      this.#evaluate(itemId);
       const item = this.#store.item(itemId);
       const due = (this.#plans.get(itemId) ?? []).filter((entry) => entry.dueAt <= this.#now().getTime());
-      if (item !== undefined && due.length > 0) await this.#followUp(item, due, notices);
+      if (item !== undefined && due.length > 0) await this.#followUp(item, due);
     }
     const next = this.#now().getTime() < this.#signalAfter ? undefined : this.#nextSignal();
-    if (next !== undefined) await this.#readSignalled(next.item, next.signalled, notices);
+    if (next !== undefined) await this.#readSignalled(next.item, next.signalled);
     this.#rearm();
   }
 
@@ -602,7 +648,7 @@ export class TrackedWorkRefresher {
   }
 
   /** Project and membership requests are one membership read; links and merges are each one targeted read of the requested subjects. */
-  #followUp(item: TrackedItem, due: readonly FollowUp[], notices?: KeelNoticePass): Promise<void> {
+  #followUp(item: TrackedItem, due: readonly FollowUp[]): Promise<void> {
     const { itemId } = item;
     if (this.#held.has(item.projectRef.connectionId)) return Promise.resolve();
     return this.#track(itemId, true, async (signal) => {
@@ -618,13 +664,13 @@ export class TrackedWorkRefresher {
         if (read !== undefined) this.#log(item.projectRef, read.outcome, read.cost);
         if (read?.stored && driver !== undefined && this.#merges !== undefined) await this.#readOpenLinks(item, driver, signal);
       });
-      // One batch is one budgeted read; only its keys are charged, so members past ten wait for the next follow-up.
-      const batch = this.#linksBlocked(item) ? [] : named("links").slice(0, LINK_BATCH);
+      // One batch is one budgeted read; only its keys are charged, so members past one batch wait for the next follow-up.
+      const batch = this.#linksBlocked(item) ? [] : named("links").slice(0, LIGHT_BATCH);
       const ids = new Set(batch.map((entry) => entry.request.subject.externalId));
       await step(batch, async (linear) => void await this.#readLinks(item.projectRef, linear, itemId, signal, { ids, refusal: this.#quota?.headroom() ?? undefined }));
       const prs = new Set(named("merge").map((entry) => refKey(entry.request.subject)));
       await step(named("merge"), (github) => this.#readMerges(item.projectRef, github.refreshIntervalMs, itemId, signal, prs));
-      this.#evaluate(itemId, notices);
+      this.#evaluate(itemId);
     });
   }
 
@@ -656,7 +702,7 @@ export class TrackedWorkRefresher {
   }
 
   /** The project with its tickets, and the links and blockers of the tickets the signal names; the poll keeps everything else. */
-  #readSignalled(item: TrackedItem, signalled: PendingProject, notices?: KeelNoticePass): Promise<void> {
+  #readSignalled(item: TrackedItem, signalled: PendingProject): Promise<void> {
     const ref = item.projectRef;
     this.#signalAfter = Infinity;
     this.#asked.set(refKey(ref), signalled.generation);
@@ -679,7 +725,7 @@ export class TrackedWorkRefresher {
       } finally {
         this.#signalAfter = this.#now().getTime() + cost.requests * SIGNAL_REQUEST_PACE_MS;
       }
-      this.#evaluate(item.itemId, notices);
+      this.#evaluate(item.itemId);
     });
   }
 
@@ -700,7 +746,7 @@ export class TrackedWorkRefresher {
       && open.every((issueRef) => asked(this.#store.readObservation(issueRef, { role: "open-links" })));
   }
 
-  async #read(item: TrackedItem, signal: AbortSignal, notices?: KeelNoticePass): Promise<void> {
+  async #read(item: TrackedItem, signal: AbortSignal): Promise<void> {
     const passAt = this.#now().getTime();
     this.#ledger.poll(item.itemId);
     this.#suppressed.delete(item.itemId);
@@ -724,7 +770,7 @@ export class TrackedWorkRefresher {
     }
     this.#asked.delete(refKey(ref));
     if (signalled !== undefined && !signal.aborted && membership?.accepted === true && this.#coversNamed(ref, new Set(signalled.forcedIssueIds), passAt)) this.#settleSignal(signalled, true);
-    this.#evaluate(item.itemId, notices);
+    this.#evaluate(item.itemId);
   }
 
   /**
@@ -756,7 +802,11 @@ export class TrackedWorkRefresher {
     const link = this.#keepKeelLink(ref, read.project);
     const committed = this.#commit(project.ticket, link.project, read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
     if (committed === "accepted" && link.changed !== undefined) this.#onKeelSource(link.changed.repository);
+    // The row keeps only the latest attempt, so what it says about the content is remembered before this result replaces it.
+    const earlier = this.#store.readObservation(ref, { role: "membership" });
+    if ("latest" in earlier && earlier.latest.outcome === "failed" && !leavesContentUnquestioned(earlier.latest.failure)) this.#contentQuestioned.add(refKey(ref));
     const stored = this.#commit(membership.ticket, read.membership);
+    if (stored === "accepted" && read.membership.outcome !== "failed") this.#contentQuestioned.delete(refKey(ref));
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     const accepted = committed === "accepted" && stored === "accepted" && read.project.outcome !== "failed" && read.membership.outcome !== "failed";
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", accepted, outcome, cost: read.cost };
@@ -786,7 +836,7 @@ export class TrackedWorkRefresher {
   }
 
   /**
-   * The accepted members, reusable only when the latest membership attempt is that read. A completed member's stored
+   * The accepted members, reusable unless a later membership attempt failed in a way that questions the content. A completed member's stored
    * blockers are due when its link scope is, so they share the hourly sweep; a signal's read asks only for those of the tickets it names. No lane assignment reaches the refresher yet.
    */
   #baseline(ref: ExternalRef, intervalMs: number, named?: ReadonlySet<string>): MembershipBaseline | undefined {
@@ -795,7 +845,9 @@ export class TrackedWorkRefresher {
     const { members } = observation.confirmed.snapshot;
     const blockersDue = new Set(members.flatMap((member) => member.presence === "present" && member.completion !== null && member.blockedBy.length > 0
       && (named?.has(member.issueRef.externalId) ?? this.#linkDue(member.issueRef, member.completion, intervalMs)) ? [member.issueRef.externalId] : []));
-    return { members, reusable: observation.latest.sequence === observation.confirmed.sequence, blockersDue };
+    const { latest, confirmed } = observation;
+    const reusable = !this.#contentQuestioned.has(refKey(ref)) && (latest.sequence === confirmed.sequence || leavesContentUnquestioned(latest.failure));
+    return { members, reusable, blockersDue };
   }
 
   /** A link scope is due when never read, when its last attempt failed, or on the hourly sweep. */
@@ -820,10 +872,10 @@ export class TrackedWorkRefresher {
       .filter((member) => only === undefined ? this.#linkDue(member.issueRef, member.completion, driver.refreshIntervalMs)
         : only.ids.has(member.issueRef.externalId) && !this.#holds(member.issueRef, { role: "links", completion: member.completion }, only.refusal))
       .map((member) => member.issueRef.externalId);
-    for (let start = 0; start < memberIds.length; start += LINK_BATCH) {
+    for (let start = 0; start < memberIds.length; start += LIGHT_BATCH) {
       const tickets: RefreshTicket<"links">[] = [];
       const completed = this.#completedMembers(projectRef);
-      for (const memberId of memberIds.slice(start, start + LINK_BATCH)) {
+      for (const memberId of memberIds.slice(start, start + LIGHT_BATCH)) {
         const member = completed.get(memberId);
         if (member === undefined) continue;
         const begun = this.#begin(member.issueRef, { role: "links", completion: member.completion }, this.#now().toISOString(), itemId);
@@ -875,7 +927,7 @@ export class TrackedWorkRefresher {
     const startedAt = this.#now().toISOString();
     for (const [index, { group }] of ordered.entries()) {
       // Each ticket is a synchronous store write, so a large project hands the event loop back every batch.
-      if (index > 0 && index % LINK_BATCH === 0) await yieldToEventLoop();
+      if (index > 0 && index % MERGE_WRITE_BATCH === 0) await yieldToEventLoop();
       const begun = group.scopes.map((scope) => this.#begin(group.prRef, scope, startedAt, itemId));
       const tickets = begun.flatMap((entry) => (entry.kind === "begun" ? [entry.ticket] : []));
       if (tickets.length === begun.length) bound.push({ group, tickets });
@@ -892,7 +944,7 @@ export class TrackedWorkRefresher {
    */
   async #recordMerges(bound: readonly Readonly<{ group: MergeGroup; tickets: readonly RefreshTicket<"merge">[] }>[], reads: MergeReads["reads"], signal: AbortSignal, itemId: string): Promise<void> {
     for (const [index, { group, tickets }] of bound.entries()) {
-      if (index > 0 && index % LINK_BATCH === 0) await yieldToEventLoop();
+      if (index > 0 && index % MERGE_WRITE_BATCH === 0) await yieldToEventLoop();
       if (signal.aborted) return;
       const key = refKey(group.prRef);
       const read = reads.get(key);
@@ -1043,7 +1095,10 @@ export class TrackedWorkRefresher {
 
   /** The one rule for whose pull requests are read: the project's started tickets, then its ready ones. */
   #ticketsToRead(projectRef: ExternalRef): ExternalRef[] {
-    return membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), this.#readyTickets());
+    const { members, outside } = this.#readyTickets();
+    const own = membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), members);
+    // A moved ticket can be both a member under its new key and outside under the plan's old one.
+    return [...new Map([...own, ...outside.get(refKey(projectRef)) ?? []].map((issue) => [refKey(issue), issue])).values()];
   }
 
   #keelItems(items: readonly TrackedItem[]) {
@@ -1054,13 +1109,22 @@ export class TrackedWorkRefresher {
     } }));
   }
 
-  #readyTickets(): ReadonlySet<string> {
+  readyTickets(): ReadonlySet<string> {
+    return this.#readyTickets().members;
+  }
+
+  #readyTickets() {
     const items = this.#store.listItems();
     const key = JSON.stringify([this.#store.membershipStamp(), this.#store.outsideStamp(), items]);
     if (this.#ready?.key !== key) {
       const answers = new Map([...new Set(items.map((item) => item.projectRef.connectionId))].map((connectionId) =>
         [connectionId, outsideCategories(this.#store.outsideTickets(connectionId), this.#now().getTime(), (this.#policies.get(connectionId) ?? unconfigured).staleAfterMs)]));
-      this.#ready = { key, tickets: readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!) };
+      const outside = new Map<string, ExternalRef[]>();
+      const members = readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!, ({ projectRef }, planKey) => {
+        const found = outsideMemberOf(this.#store.outsideTickets(projectRef.connectionId), projectRef.connectionId, planKey);
+        if (found !== undefined) outside.set(refKey(projectRef), [...outside.get(refKey(projectRef)) ?? [], found.issueRef]);
+      });
+      this.#ready = { key, tickets: { members, outside } };
     }
     return this.#ready.tickets;
   }
@@ -1074,6 +1138,56 @@ export class TrackedWorkRefresher {
   /** Each pull request linked by the given items' started and ready tickets, once, with one item that links it. */
   #linkedPrs(items: readonly TrackedItem[]): Map<string, Readonly<{ ref: ExternalRef; itemId: string }>> {
     return new Map(items.flatMap((item) => this.#ticketsToRead(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
+  }
+
+  /**
+   * What the review store is asked for, read one project per turn of the event loop; nothing once the refresher stops.
+   * Tickets are the open ones whose class was read as judgment. Pull requests are those the board has open: an
+   * unfinished ticket's counts until it is read as merged or closed, a finished one's only when it was read as open.
+   */
+  async #reviewsToRead(): Promise<ReviewsInput> {
+    const statusOf = (ref: ExternalRef) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
+    const open: ExternalRef[] = [];
+    const tickets = new Set<string>();
+    for (const item of this.#store.listItems()) {
+      await yieldToEventLoop();
+      if (this.#shutdown.signal.aborted) return { pullRequests: [], tickets: [] };
+      const membership = this.#store.readObservation(item.projectRef, { role: "membership" });
+      for (const member of "latest" in membership && membership.confirmed?.outcome === "read" ? membership.confirmed.snapshot.members : []) {
+        if (member.presence === "present" && isOpen(member.category) && member.classLabels?.includes("judgment")) tickets.add(member.identifier);
+      }
+      open.push(...[...this.#linkedPrs([item]).values()].map(({ ref }) => ref).filter((ref) => (statusOf(ref) ?? "open") === "open"));
+      for (const { prRef, scopes } of this.#mergeGroups(item.projectRef).values()) {
+        const states = scopes.flatMap((scope) => {
+          const row = this.#store.readObservation(prRef, scope);
+          return "latest" in row && row.confirmed?.outcome === "read" ? [row.confirmed.snapshot.state] : [];
+        });
+        // Until the first merge read, the status from when the ticket was unfinished still tells.
+        if (states.length === 0 ? statusOf(prRef) === "open" : states.includes("open")) open.push(prRef);
+      }
+    }
+    const asked = new Map(open.map(({ externalId }) => [externalId.toLowerCase(), PULL_REQUEST_REF.exec(externalId)]));
+    return { tickets: [...tickets],
+      pullRequests: [...asked.values()].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]) };
+  }
+
+  /** On its own timer, since the status timer stops with the last active project. The next wait starts when a read ends, so two never overlap. */
+  #armReviews(): void {
+    const read = this.#readReviewHistory;
+    if (read === undefined || this.#shutdown.signal.aborted) return;
+    this.#reviewsCancel = this.#schedule(REVIEWS_INTERVAL_MS, () => void this.#refreshReviews(read).catch(this.#diagnostics).finally(() => this.#armReviews()));
+  }
+
+  /** Not among the reads `stop` waits for: an answer after the stop is dropped before the store is touched. */
+  async #refreshReviews(read: HostReviewRead): Promise<void> {
+    const asked = await this.#reviewsToRead();
+    if (asked.pullRequests.length === 0 && asked.tickets.length === 0) return;
+    const startedAt = this.#now().toISOString();
+    const result = await readReviews(read, asked, this.#now);
+    if (this.#shutdown.signal.aborted) return;
+    if (result.outcome === "failed") this.#diagnostics(`Tracked work: review rounds and approach checks: ${result.failure}.`);
+    const begun = this.#begin(REVIEWS_SUBJECT, { role: "reviews" }, startedAt);
+    if (begun.kind === "begun") this.#commit(begun.ticket, result);
   }
 
   #latestTick(): number {
@@ -1181,9 +1295,9 @@ export class TrackedWorkRefresher {
     const intervalOf = (issue: ExternalRef) => started.has(refKey(issue)) ? OPEN_LINKS_INTERVAL_MS : READY_LINKS_INTERVAL_MS;
     const due = this.#ticketsToRead(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), intervalOf(issue))
       && (sweep || this.#linksNeverRead(issue))));
-    for (let index = 0; index < due.length; index += LINK_BATCH) {
+    for (let index = 0; index < due.length; index += LIGHT_BATCH) {
       if (signal.aborted) return spent;
-      const batch = due.slice(index, index + LINK_BATCH);
+      const batch = due.slice(index, index + LIGHT_BATCH);
       const startedAt = this.#now().toISOString();
       const asked = batch.map(({ externalId }) => externalId);
       refusal ??= this.#quota.headroom();
@@ -1265,7 +1379,7 @@ export class TrackedWorkRefresher {
   }
 
   /** A busy store skips the read with nothing written, so each busy begin is the only trace the read leaves. */
-  #begin<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope, startedAt: string, itemId: string): BeginResult<Scope["role"]> {
+  #begin<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope, startedAt: string, itemId?: string): BeginResult<Scope["role"]> {
     const begun = this.#store.beginRefresh(subject, scope, startedAt, itemId);
     if (begun.kind === "busy") this.#diagnostics(`Tracked work: ${subject.connectionId}/${subject.externalId} ${scope.role}: the store was busy at begin, so the read was skipped.`);
     return begun;
@@ -1280,8 +1394,13 @@ export class TrackedWorkRefresher {
   }
 }
 
-function keelNoticesFor(store: TrackedWorkStore | undefined, readers: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> | undefined, diagnostics: (message: unknown) => void): KeelNotices | undefined {
-  return store === undefined || readers === undefined ? undefined : new KeelNotices({ ...readers, store, diagnostics });
+type KeelNoticeReaders = Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> & Readonly<{ ready?: Omit<NonNullable<KeelNoticeOptions["ready"]>, "answer"> }>;
+
+function keelNoticesFor(store: TrackedWorkStore | undefined, readers: KeelNoticeReaders | undefined, waits: ReadyWaits | undefined, diagnostics: (message: unknown) => void): KeelNotices | undefined {
+  if (store === undefined || readers === undefined) return undefined;
+  const { ready, ...others } = readers;
+  return new KeelNotices({ ...others, store, diagnostics,
+    ...ready === undefined || waits === undefined ? {} : { ready: { ...ready, answer: (item, staleAfterMs) => waits.answer(item, staleAfterMs) } } });
 }
 
 /** How long `stop` waits for a vault read still running: the Keychain call's own ceiling. */
@@ -1309,9 +1428,10 @@ export async function startTrackedWork(options: Readonly<{
   linearWebhookVault?: CredentialVault | undefined;
   schedule?: LeaseScheduler;
   fetchRequest?: typeof fetch;
-  /** The fleet, director and pane transport for outside-keel notices; without them none is sent. */
-  keelNotices?: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> & Readonly<{ onLaneList?: (listener: () => void) => () => void }> | undefined;
+  /** The fleet, director, questions and pane transport for the notices about tickets; without them none is sent. */
+  keelNotices?: KeelNoticeReaders & Readonly<{ onLaneList?: (listener: () => void) => () => void }> | undefined;
   onKeelSource?: ((repository: string) => void) | undefined;
+  readReviewHistory?: HostReviewRead | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void }>> {
   const { quota, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
@@ -1356,7 +1476,7 @@ export async function startTrackedWork(options: Readonly<{
     logged = next.diagnostics.join("\n");
     webhooks?.connect(snapshot);
     refresher?.reconcile(snapshot.registry, snapshot.policies, replaced);
-    return Promise.all(refresher === undefined ? [] : gone.map((name) => refresher.passConnection(name)));
+    return Promise.all(gone.map(async (name) => { await Promise.all([mayStarts.forget(name), refresher?.passConnection(name)]); }));
   };
   const discover = () => {
     if (settled || discovering !== undefined || !open || vault === undefined) return;
@@ -1382,17 +1502,18 @@ export async function startTrackedWork(options: Readonly<{
     retryCancel?.();
     retryCancel = undefined;
   };
-  const notices = keelNoticesFor(store, options.keelNotices, diagnostics);
   const waits = store === undefined || options.keelNotices === undefined ? undefined : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics });
+  const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
   const teamKeys = new LinearTeamKeys(diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
+  const mayStarts = new KeptReads<MayStartAnswer>(0);
   const lookups = new AbortController();
   const webhooks = options.linearWebhookVault === undefined || options.config.sidecar.webhooks === undefined ? undefined : new LinearWebhookRegistry({
     vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory });
   const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
   void refresher?.start();
   discover();
@@ -1414,7 +1535,7 @@ export async function startTrackedWork(options: Readonly<{
       const generations = new Map(prior.map((row) => [row.name, row.generation]));
       const replaced = next.filter((row) => kept.has(row.name) && !Object.hasOwn(connections, row.name) && generations.has(row.name) && generations.get(row.name) !== row.generation).map((row) => row.name);
       const retiring = [...removed, ...replaced];
-      for (const name of retiring) await refresher?.hold(name);
+      for (const name of retiring) await Promise.all([refresher?.hold(name), mayStarts.forget(name)]);
       try {
         await write();
       } catch (error) {
@@ -1439,10 +1560,10 @@ export async function startTrackedWork(options: Readonly<{
     const observation = store.readObservation(item.projectRef, { role: "membership" });
     return { item, members: "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [] };
   }) : undefined) });
+  const choose = (teamKey: string) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey);
   return {
     linear,
-    lookUpTicket: createTicketLookUp({ reads: ticketReads, diagnostics, shutdown: refresher?.shutdownSignal, stopping: lookups.signal,
-      choose: (teamKey) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey) }),
+    lookUpTicket: createTicketLookUp({ reads: ticketReads, diagnostics, shutdown: refresher?.shutdownSignal, stopping: lookups.signal, choose }),
     stopLookups: () => lookups.abort(),
     teamKeys: () => {
       if (refresher === undefined) return { teams: [], incomplete: "unavailable" };
@@ -1458,6 +1579,12 @@ export async function startTrackedWork(options: Readonly<{
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
       linearUpdatesPaused: () => webhooks?.paused() ?? [],
+      // A removed connection reads no team; while the vault has not answered, a connection may still arrive.
+      readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
+        : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
+      readyWaits: waits,
+      ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
+        shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }) },
     },
     stop: async () => {
       open = false;

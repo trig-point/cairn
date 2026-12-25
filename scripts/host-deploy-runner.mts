@@ -6,7 +6,7 @@
  * Flow: read-only checks (REFUSED), the line after which a failure is FAILED, task stop, store backup, install, task start,
  * receipt. Only install-host manages Herdr. The herdr track passes --restart-herdr and the cairn track checks
  * that Herdr's process and panes survive. A failure after the backup rolls back here and writes
- * ROLLED-BACK; a failed rollback is FAILED and left to the M5 watchdog. `register` installs and registers it.
+ * ROLLED-BACK; after a failed rollback it writes FAILED, and the watchdog only alerts. `register` installs and registers it.
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -44,18 +44,16 @@ const LABEL = /^[A-Za-z0-9._:-]{1,64}$/u;
 const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/u;
 export const STAGE = /^cairn-stage-([0-9a-f]{8})-[A-Za-z0-9-]{1,32}$/u;
 const PRODUCT_TASK = /^cairn\.[a-z0-9-]{1,32}$/u;
-const PATH_SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/u;
 /** The managed Herdr under %LOCALAPPDATA%\Cairn\tools; a test keeps it equal to the product's MANAGED_HERDR_DIRECTORY. */
 export const MANAGED_HERDR_DIRECTORY = "herdr-0.9.5";
 const LITERAL = "'((?:[^']|'')*)'";
 
 export class Refused extends Error {}
 type Release = { sha: string; stage: string; archiveSha256: string };
-type KitFile = { path: string; sha256: string };
 export type Allowed = { name: string | null; pane: string; session_id: string };
 export type Track = "cairn" | "herdr";
 export type Go = {
-  mode: "dry" | "run"; nodeId: string; issuedAt: string; notAfter: string; target: Release; rollback: Release & { kit: KitFile[] };
+  mode: "dry" | "run"; nodeId: string; issuedAt: string; notAfter: string; target: Release; rollback: Release;
   allow: Allowed[]; expectedTasks: string[]; runnerSha256: string; track: Track;
 };
 export type Agent = { name: string | null; pane: string; sessionId: string | undefined; status: string; terminalId: string | undefined };
@@ -93,12 +91,12 @@ function list<T>(value: unknown, most: number, where: string, item: (entry: unkn
   return value.map((entry, index) => item(entry, `${where}[${String(index)}]`));
 }
 
-function release(value: unknown, where: string, extra: string[] = []): Release & Record<string, unknown> {
-  const fields = object(value, ["sha", "stage", "archiveSha256", ...extra], where);
+function release(value: unknown, where: string): Release {
+  const fields = object(value, ["sha", "stage", "archiveSha256"], where);
   const sha = text(fields.sha, SHA, `${where}.sha`);
   const stage = text(fields.stage, STAGE, `${where}.stage`);
   if (STAGE.exec(stage)?.[1] !== sha.slice(0, 8)) throw new Refused(`${where}.stage does not name ${where}.sha`);
-  return { ...fields, sha, stage, archiveSha256: text(fields.archiveSha256, DIGEST, `${where}.archiveSha256`) };
+  return { sha, stage, archiveSha256: text(fields.archiveSha256, DIGEST, `${where}.archiveSha256`) };
 }
 
 /** Parses the go file strictly. Every problem is a refusal, and `track` has no default. */
@@ -115,14 +113,8 @@ export function parseGo(bytes: Buffer, now: number): Go {
   if (!(notAfter > issuedAt && notAfter - issuedAt <= GO_VALIDITY_MS)) throw new Refused("go validity window is wrong");
   if (now < issuedAt - CLOCK_SKEW_MS || now > notAfter) throw new Refused("go file is not valid now");
   const target = release(fields.target, "go.target");
-  const pinned = release(fields.rollback, "go.rollback", ["kit"]);
+  const pinned = release(fields.rollback, "go.rollback");
   if (target.stage === pinned.stage) throw new Refused("target stage is the rollback stage");
-  const kit = list(pinned.kit, 16, "go.rollback.kit", (entry, at) => {
-    const file = object(entry, ["path", "sha256"], at);
-    const path = text(file.path, /^[^\\:]{1,200}$/u, `${at}.path`);
-    if (!path.split("/").every((segment) => PATH_SEGMENT.test(segment))) throw new Refused(`${at}.path leaves the stage root`);
-    return { path, sha256: text(file.sha256, DIGEST, `${at}.sha256`) };
-  });
   const allow = list(fields.allow, 32, "go.allow", (entry, at) => {
     const agent = object(entry, ["name", "pane", "session_id"], at);
     return { name: agent.name === null ? null : text(agent.name, LABEL, `${at}.name`), pane: text(agent.pane, LABEL, `${at}.pane`), session_id: text(agent.session_id, SESSION_ID, `${at}.session_id`) };
@@ -130,8 +122,8 @@ export function parseGo(bytes: Buffer, now: number): Go {
   const expectedTasks = list(fields.expectedTasks, 16, "go.expectedTasks", (entry, at) => text(entry, PRODUCT_TASK, at));
   if (!expectedTasks.includes("cairn.herdr")) throw new Refused("go.expectedTasks must include cairn.herdr");
   return {
-    mode: fields.mode, nodeId: text(fields.nodeId, LABEL, "go.nodeId"), issuedAt: fields.issuedAt as string, notAfter: fields.notAfter as string, target: { sha: target.sha, stage: target.stage, archiveSha256: target.archiveSha256 },
-    rollback: { sha: pinned.sha, stage: pinned.stage, archiveSha256: pinned.archiveSha256, kit }, allow, expectedTasks, runnerSha256: text(fields.runnerSha256, DIGEST, "go.runnerSha256"), track: fields.track,
+    mode: fields.mode, nodeId: text(fields.nodeId, LABEL, "go.nodeId"), issuedAt: fields.issuedAt as string, notAfter: fields.notAfter as string, target,
+    rollback: pinned, allow, expectedTasks, runnerSha256: text(fields.runnerSha256, DIGEST, "go.runnerSha256"), track: fields.track,
   };
 }
 
@@ -929,7 +921,6 @@ async function preflight({ go, paths, receipt, left }: Run): Promise<Checked> {
   const rollbackDir = rollbackRelease(releases, stageOf(go.rollback), go.rollback.sha);
   receipt.rollbackRelease = rollbackDir;
   if (readFileSync(win32.join(rollbackDir, "SOURCE_SHA.txt"), "utf8").trim() !== go.rollback.sha) problems.push("rollback release is not the pinned sha");
-  for (const file of go.rollback.kit) if (sha256(readFileSync(win32.join(STAGE_ROOT, ...file.path.split("/")))) !== file.sha256) problems.push(`kit file ${file.path} does not match`);
   const statePath = config.sidecar?.fleet?.statePath;
   const storeBytes = storeSizes(typeof statePath === "string" ? statePath : win32.join(paths.profile, ".local", "state", "cairn", "fleet-revocation.json"), problems);
   const archiveBytes = verifiedArchive(archiveOf(go.target), go.target.archiveSha256);
@@ -1535,7 +1526,7 @@ function recordRollbackFailure(receipt: Record<string, unknown>, failure: unknow
   return { outcome: "FAILED", reason: `rollback failed at ${String(receipt.step)}: ${reason}` };
 }
 
-/** Why the runner leaves the rollback to the watchdog, or undefined when it rolls back itself. */
+/** Why the runner does not roll back, or undefined when it does. */
 const skippedRollback = (status: unknown): string | undefined => (status === "available" ? undefined : `runner rollback ${String(status)}`);
 
 /** A dry run changes nothing, so the staging must be reusable by the real run that follows it. */

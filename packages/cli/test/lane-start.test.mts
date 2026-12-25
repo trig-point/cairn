@@ -7,6 +7,7 @@ import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveSp
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
 import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
 import { withSharedPowerShell } from "@cairn/host-service";
+import { CALLER_PANE_REFUSALS } from "@cairn/host-service/plane-client";
 import { parseLaneStartArguments, runLaneStartCommand, undoGitBashPathConversion } from "../src/lane-start.ts";
 import { runLaneCanaryCommand } from "../src/lane-canary.ts";
 // scripts/ci-nightly-selection.mts picks this file for a source change only through direct ../src imports.
@@ -73,7 +74,7 @@ for (const kind of ["claude", "codex"] as const) void test(`lane options preserv
   const sessionId = "11111111-1111-4111-8111-111111111111";
   assert.deepEqual(parseLaneStartArguments([...flags.map(value => value === "codex" ? kind : value), "--parent", "crew-orch", "--bypass", "--resume", sessionId]), {
     name: "worker", nodeId: "member", kind, workingDirectory: "C:\\work", briefPath: "brief.md",
-    parentName: "crew-orch", ...pins, permissionMode: "bypass", resumeSessionId: sessionId, keepOpen: false,
+    parentName: "crew-orch", ...pins, permissionMode: "bypass", resumeSessionId: sessionId, oneShot: false,
   });
 });
 
@@ -101,11 +102,20 @@ void test("--ticket takes a key from any Linear team with --parent, and --manage
   }
 });
 
-void test("lane start --keep-open sets keepOpen, and its absence sends false", () => {
-  assert.equal(parseLaneStartArguments([...flags, "--keep-open"]).keepOpen, true);
-  assert.equal(parseLaneStartArguments(flags).keepOpen, false);
-  assert.throws(() => parseLaneStartArguments([...flags, "--keep-open", "--keep-open"]), /lane-start-usage/u);
-  assert.throws(() => parseLaneStartArguments([...flags, "--keep-open=false"]));
+void test("lane start --one-shot sets oneShot, and its absence sends false", () => {
+  assert.equal(parseLaneStartArguments([...flags, "--one-shot"]).oneShot, true);
+  assert.equal(parseLaneStartArguments(flags).oneShot, false);
+  assert.throws(() => parseLaneStartArguments([...flags, "--one-shot", "--one-shot"]), /lane-start-usage/u);
+  assert.throws(() => parseLaneStartArguments([...flags, "--one-shot=false"]));
+});
+
+void test("lane start --one-shot is refused where the lane could never be closed", () => {
+  const oneShot = (...changed: string[]) => () => parseLaneStartArguments([...changed, "--one-shot"]);
+  const muse = ["start", "worker", "--machine", "member", "--kind", "muse", "--cwd", "/work", "--brief", "brief.md", "--parent", "crew-orch"];
+  assert.throws(oneShot(...muse), { message: "Muse lanes cannot be one-shot" });
+  assert.throws(oneShot(...flags, "--managed", "--ticket", "CAI-4200", "--parent", "crew-orch"), { message: "Managed lanes cannot be one-shot" });
+  assert.throws(oneShot(...muse.slice(0, -2).map(value => value === "muse" ? "codex" : value), "--model", "gpt-6.3", "--effort", "high", "--standalone"),
+    { message: "One-shot needs a parent" });
 });
 
 void test("a POSIX --cwd that Git Bash rewrote under its install root is mapped back", () => {
@@ -128,6 +138,11 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual([result.exit, result.stdout.trim(), requests], [0, "Session resumed.", []], result.stderr);
       assert.deepEqual(resumes.at(-1), { type: "session.resume", kind: "codex", name: "worker", cwd: root,
         paneId: "w1:p1", terminalId: "terminal", sessionId: resumeSessionId });
+      const chosen = ["resume", "worker", "--kind", "codex", "--pane", "w1:p1", "--terminal", "terminal", "--session", resumeSessionId, "--permission-mode"];
+      assert.equal((await callCli([...chosen, "plan"], [])).exit, 2);
+      assert.equal((await runCli([...chosen, "bypass"], [])).exit, 0);
+      const { cwd, permissionMode } = resumes.at(-1) as { cwd: string; permissionMode: string };
+      assert.deepEqual([cwd, permissionMode], [undefined, "bypass"], "with no folder named, the connector takes the pane's");
     });
     await context.test("a resume with no recorded settings says so", async () => {
       hooks.resumeNotice = "launch-settings-unavailable";
@@ -137,17 +152,19 @@ void test("the command dispatches one authenticated request and reports confirme
     });
     const usualReply = hooks.reply;
     hooks.reply = { ...facts, outcome: "started", model: "gpt-saved", effort: UNRECORDED_LAUNCH_VALUE };
-    assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch", "--bypass"], options), 0);
+    const noSender = `cairn: the brief will show no sender: ${CALLER_PANE_REFUSALS["no-pane-id"]}`;
+    const inPane = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p7" } };
+    assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch", "--bypass"], inPane), 0);
     hooks.reply = usualReply;
     assert.deepEqual(requests[0], { relay: 1, nodeId: "member", name: "worker", kind: "codex", workingDirectory: "C:\\work",
-      firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", keepOpen: false });
+      firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", oneShot: false, senderPane: "w1:p7" });
     await context.test("confirmed start names its explicit parent", () => { assert.deepEqual(output, ["started worker on member in w1:p1 under crew-orch", "Cairn agent ID cairn-agent", "workspace trust: unreported", "model gpt-saved, effort machine default", "brief submitted"]); });
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
     await context.test("a parent link that was not stored prints the not-grouped line with the reason and exits 1", async () => {
       const groupedReply = hooks.reply;
       output.length = 0;
       hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
-      assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch"], options), 1);
+      assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch"], inPane), 1);
       assert.deepEqual([output[0], warnings], ["started, not grouped: worker on member in w1:p1", ["cairn: roster write failed", "cairn: do not retry"]]);
       hooks.reply = groupedReply;
       output.length = warnings.length = 0;
@@ -157,21 +174,33 @@ void test("the command dispatches one authenticated request and reports confirme
       const groupedReply = hooks.reply;
       hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
       assert.equal(await runLaneStartCommand(args, options), 0);
-      assert.deepEqual([output[0], output.at(-1), warnings], ["started worker on member in w1:p1 standalone", "No parent orchestrator", []]);
+      assert.deepEqual([output[0], output.at(-1), warnings], ["started worker on member in w1:p1 standalone", "No parent orchestrator", [noSender]]);
       hooks.reply = groupedReply;
     });
-    for (const [unconfirmed, brief] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered"],
-      [{ outcome: "started-not-delivered", reasonCode: "shell-prompt" }, "brief not delivered"], [{ outcome: "delivery-unconfirmed" }, "brief delivery unconfirmed"],
-      [{ outcome: "delivery-unconfirmed", reasonCode: "brief-in-composer" }, "brief typed, not submitted in pane w1:p1"],
-      [{ outcome: "delivery-unconfirmed", reasonCode: "start-not-observed" }, "brief sent, start not seen"]] as const) {
+    await context.test("a one-shot start that finds no parent sends nothing", async () => {
+      const sent = requests.length;
+      warnings.length = 0;
+      assert.equal(await runLaneStartCommand([...args, "--one-shot"], options), 2);
+      assert.deepEqual([requests.length - sent, warnings], [0, ["cairn: One-shot needs a parent"]]);
+      warnings.length = 0;
+    });
+    const pane = { HERDR_PANE_ID: "w1:p7" };
+    for (const [unconfirmed, brief, caller, refused, why] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered", {}, undefined, CALLER_PANE_REFUSALS["no-pane-id"]],
+      [{ outcome: "started-not-delivered", reasonCode: "shell-prompt" }, "brief not delivered", { ...pane, CLAUDE_JOB_DIR: "/jobs/one" }, undefined, CALLER_PANE_REFUSALS["background-session"]],
+      [{ outcome: "delivery-unconfirmed" }, "brief delivery unconfirmed", pane, { refusal: "not-in-pane" }, CALLER_PANE_REFUSALS["not-in-pane"]],
+      [{ outcome: "delivery-unconfirmed", reasonCode: "brief-in-composer" }, "brief typed, not submitted in pane w1:p1", pane, { refusal: "pane-unchecked", cause: "transport" }, `${CALLER_PANE_REFUSALS["pane-unchecked"]} (transport)`],
+      [{ outcome: "delivery-unconfirmed", reasonCode: "start-not-observed" }, "brief sent, start not seen", {}, undefined, CALLER_PANE_REFUSALS["no-pane-id"]]] as const) {
       const { outcome } = unconfirmed;
       const reasonCode = "reasonCode" in unconfirmed ? unconfirmed.reasonCode : undefined;
       output.length = warnings.length = 0;
       hooks.reply = { ...facts, ...unconfirmed };
-      assert.equal(await runLaneStartCommand(args, options), 1);
+      // Without --standalone, a start in a pane first reads its caller's parent.
+      const unproven = { ...options, environment: { ...environment, ...caller }, checkPane: () => Promise.resolve(refused) };
+      assert.equal(await runLaneStartCommand("HERDR_PANE_ID" in caller ? [...args, "--standalone"] : args, unproven), 1);
+      assert.equal(requests.at(-1)?.senderPane, undefined);
       await context.test(`${outcome} ${reasonCode ?? "without a reason"} marks standalone start and its brief`, () => { assert.equal(output[0], `started worker on member in w1:p1 standalone; ${brief}`); });
       assert.equal(output.includes("brief submitted"), false);
-      assert.deepEqual(warnings, [...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}`, "cairn: do not retry"]);
+      assert.deepEqual(warnings, [`cairn: the brief will show no sender: ${why}`, ...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}`, "cairn: do not retry"]);
     }
     for (const facts of [{}, { nodeId: "member" }, { nodeId: "member", paneId: "w1:p2", code: "spawn-failed", message: "The shell on member took too long to start." }]) {
       hooks.reply = { relay: 1, outcome: "delivery-unconfirmed", ...facts };
@@ -193,7 +222,7 @@ void test("the command dispatches one authenticated request and reports confirme
       hooks.reply = { relay: 1, outcome: "refused", code: "muse-cli-missing", message: "Muse is not installed" };
       assert.match((await callCli([], muse)).stderr, /Muse is not installed/u);
       assert.deepEqual(requests.at(-1), { relay: 1, kind: "muse", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
-        profile: null, firstPrompt: brief, ...pins, keepOpen: false });
+        profile: null, firstPrompt: brief, ...pins, oneShot: false });
       hooks.reply = { ...facts, nodeId: "host", outcome: "started" };
       assert.match((await callCli([], muse.filter(value => value !== "--machine" && value !== "member"))).stdout, /started worker on host/u);
       assert.partialDeepStrictEqual(requests.at(-1), { nodeId: "host" });
@@ -206,14 +235,14 @@ void test("the command dispatches one authenticated request and reports confirme
         assert.equal(started.exit, 0, started.stderr);
         assert.deepEqual(requests.at(-1), {
           relay: 1, kind: "gemini", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
-          profile: null, firstPrompt: brief, keepOpen: false, permissionMode: "bypass", model: "gemini-4-neon", effort: "high",
+          profile: null, firstPrompt: brief, oneShot: false, permissionMode: "bypass", model: "gemini-4-neon", effort: "high",
         });
         const resumeId = "0dbb7b98-54b0-45fc-a3d5-eafc3deca51d";
         const resumed = await callCli(["--resume", resumeId], geminiArgs);
         assert.equal(resumed.exit, 0, resumed.stderr);
         assert.deepEqual(requests.at(-1), {
           relay: 1, kind: "gemini", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
-          profile: null, firstPrompt: brief, keepOpen: false, model: "gemini-4-neon", effort: "high", resumeSessionId: resumeId,
+          profile: null, firstPrompt: brief, oneShot: false, model: "gemini-4-neon", effort: "high", resumeSessionId: resumeId,
         });
       }
       const agyResume = await callCli([], ["resume", "worker", "--kind", "agy", "--pane", "w1:p1", "--terminal", "t1", "--cwd", root, "--session", "0dbb7b98-54b0-45fc-a3d5-eafc3deca51d"]);
@@ -248,7 +277,7 @@ void test("the command dispatches one authenticated request and reports confirme
         hooks.onFenceRead = () => undefined;
         if (laterReply === "unreachable") await rename(`${socketPath}.moved`, socketPath);
         assert.equal(requests.length - before, sends, String(line));
-        assert.match(exit === 0 ? output[0] ?? "" : warnings.join("\n"), line);
+        assert.match(exit === 0 ? output[0] ?? "" : warnings.filter(warning => warning !== noSender).join("\n"), line);
         if (exit !== 0 && line !== fenceLine) assert.doesNotMatch(warnings.join("\n"), /stale-fence/u);
         assert.equal(clock.pendingTimers(), 0);
       }
@@ -311,7 +340,7 @@ void test("the command dispatches one authenticated request and reports confirme
       const result = await runCli(ticketed);
       assert.equal(result.exit, 0, result.stderr);
       assert.deepEqual(requests.slice(before), [{ relay: 1, nodeId: facts.nodeId, name: "worker", kind: "codex",
-        workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "CAI-4200", keepOpen: false }]);
+        workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "CAI-4200", oneShot: false }]);
       const longName = "w".repeat(30);
       environment.CAIRN_TEST_APPROVAL = "WAR-205 approved\n";
       environment.CAIRN_TEST_APPROVAL_ARGV = join(root, "approval-argv.json");
@@ -320,7 +349,7 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.equal(warStart.exit, 0, warStart.stderr);
       assert.deepEqual(JSON.parse(await readFile(join(root, "approval-argv.json"), "utf8")), ["lane-ticket-check.mts", "--ticket", "WAR-205", "--name", longName, "--kind", "codex", "--model", pins.model, "--effort", pins.effort]);
       assert.deepEqual(requests.at(-1), { relay: 1, nodeId: facts.nodeId, name: longName, kind: "codex",
-        workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "WAR-205", keepOpen: false });
+        workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "WAR-205", oneShot: false });
       plane.handshakeHeaders.length = 0;
     });
     await context.test("a start that may have left a lane running ends with one do-not-retry line, and a refused one with none", async () => {
@@ -423,7 +452,7 @@ void test("managed resume confirms an operator assignment to the recorded leader
 void test("managed resume rejects an on-chain parent that differs from the recorded leader", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "assigned-elsewhere")));
 void test("managed resume refuses an on-chain alternate parent when both receipt reads fail", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "unreadable")));
 void test("managed resume reports a capacity refusal on its explicit node", () => withSharedPowerShell(async () => {
-  const { requests, hooks, lastPlacement, placementOffer, callCli } = managedStarts();
+  const { environment, requests, hooks, lastPlacement, placementOffer, callCli } = managedStarts();
   const before = requests.length;
   const resumeSessionId = "11111111-1111-4111-8111-111111111111";
   const resumeFlags = [...managed, "--resume", resumeSessionId];
@@ -441,11 +470,20 @@ void test("managed resume reports a capacity refusal on its explicit node", () =
       ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId), resumeOfferProof }
       : { relay: 1, outcome: "delivery-unconfirmed" };
   };
-  assert.match((await callCli(resumeFlags)).stderr, /repeat the same command and brief/u);
-  assert.partialDeepStrictEqual(lastPlacement(), { resumeSessionId, resumeOfferProof });
+  environment.HERDR_PANE_ID = "w1:p7";
+  try { assert.match((await callCli(resumeFlags)).stderr, /repeat the same command and brief/u); } finally { delete environment.HERDR_PANE_ID; }
+  assert.partialDeepStrictEqual(lastPlacement(), { resumeSessionId, resumeOfferProof, senderPane: "w1:p7" });
   hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay" }; };
   assert.match((await callCli(resumeFlags)).stderr, /Start unconfirmed/u);
   assert.deepEqual(lastPlacement(), requests[before + 2]);
+  hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", reason: "Start unconfirmed after 3 minutes" }; };
+  const unconfirmed = (await callCli(resumeFlags)).stderr;
+  assert.match(unconfirmed, /Start unconfirmed after 3 minutes[^]*Repeat the same command and brief/u);
+  assert.doesNotMatch(unconfirmed, /choosing a new lane name/u);
+  hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", message: "Terminal closed before the start was confirmed" }; };
+  const settled = (await callCli(resumeFlags)).stderr;
+  assert.match(settled, /Terminal closed before the start was confirmed[^]*Confirm no lane started before choosing a new lane name/u);
+  assert.doesNotMatch(settled, /Repeat the same command/u);
 }));
 
 void test("standalone with parent refuses", () => {
@@ -493,27 +531,34 @@ void test("an unticketed standalone start skips the caller-parent read", () => w
 
 void test("a managed standalone start makes no grouping read and has no parent", () => withSharedPowerShell(async () => {
   const { requests, hooks, facts, plane, lastPlacement, placementOffer, args, environment, options, output, warnings, progress } = managedStarts();
-  const relayHook = hooks.onRelay;
+  const { onRelay, fenceSettled } = hooks;
+  let refusals = 1;
+  hooks.fenceSettled = true;
   const before = [requests.length, plane.handshakeHeaders.length];
   hooks.onRelay = () => {
     const { placement } = lastPlacement();
     hooks.reply = placement.confirmation === undefined
       ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
-      : { ...facts, outcome: "started" };
+      : refusals-- > 0 ? { relay: 1, outcome: "refused", code: "stale-fence" } : { ...facts, outcome: "started" };
   };
   try {
     // A terminal shows warnings and progress together, so the checker's note must start a line of its own.
     output.length = warnings.length = 0;
     const terminal = progress.length;
-    const noteOptions = { ...options, environment: { ...environment, CAIRN_TEST_APPROVAL_STDERR: "Cairn release: /opt/cairn/release\nnot checked: ZZZ-1\n" },
+    const noteOptions = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p7", CAIRN_TEST_APPROVAL_STDERR: "Cairn release: /opt/cairn/release\nnot checked: ZZZ-1\n" },
       warn: (line: string) => progress.push(`${line}\n`) };
     assert.equal(await runLaneStartCommand([...args, "--managed", "--ticket", "CAI-4200", "--standalone"], noteOptions), 0);
     assert.match(progress.slice(terminal).join(""), /^cairn: lane check: not checked: ZZZ-1$/mu);
     assert.match(output.join("\n"), /standalone/u);
     assert.equal(output.at(-1), "No parent orchestrator");
     assert.equal(plane.handshakeHeaders.length, before[1]);
-    assert.ok(requests.slice(before[0]).every(request => request.parentName === undefined));
-  } finally { hooks.onRelay = relayHook; }
+    const sent = requests.slice(before[0]);
+    assert.ok(sent.every(request => request.parentName === undefined));
+    // Only the send that can launch names the caller's pane, and so does the second one, under a new start ID.
+    const confirmed = sent.filter(request => "placement" in request && request.placement.confirmation !== undefined);
+    assert.deepEqual(confirmed.map(request => request.senderPane), ["w1:p7", "w1:p7"]);
+    assert.equal(sent.filter(request => request.senderPane !== undefined).length, 2);
+  } finally { Object.assign(hooks, { onRelay, fenceSettled }); }
 }));
 
 void test("a repeated standalone start prints the same grouping text as the first for delivery unconfirmed", () => withSharedPowerShell(async () => {
@@ -571,7 +616,7 @@ void test("lane canary prints one JSON receipt without creating a journal or ros
     const unsupported = await fixture.callCli([], args);
     assert.equal(unsupported.exit, 1);
     assert.partialDeepStrictEqual(JSON.parse(unsupported.stdout), { code: "start-only-unsupported", dispatch: "not dispatched" });
-    const fields = ["keepOpen", "kind", "name", "nodeId", "relay", "requestId", "startOnly", "workingDirectory"];
+    const fields = ["kind", "name", "nodeId", "oneShot", "relay", "requestId", "startOnly", "workingDirectory"];
     assert.deepEqual(fixture.requests.map(value => Object.keys(value).sort()), [fields, fields, ["deadlineAt", ...fields]]);
     const deadlineRequest = fixture.requests[2];
     assert.equal(Number.isSafeInteger(deadlineRequest?.startOnly === true ? deadlineRequest.deadlineAt : undefined), true);

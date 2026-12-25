@@ -113,6 +113,14 @@ export type WaitCover = Readonly<{ kind: "lane"; node: string; name: string }> |
 /** `since` is null until a pass confirms that nobody is on the ticket. `planKey` is the key the plan last named it by; a move to another team changes the ticket's own. */
 export type ReadyWaitRow = Readonly<{ issueRef: ExternalRef; since: string | null; cover: WaitCover | null; planKey: string }>;
 
+/**
+ * A ticket seen outside its project's plan or, with `kind`, one told of as ready with nobody on it: then `outsideSince`
+ * is the start of that wait, which tells it from the ticket's next wait. `crew` is the orchestrator last sent a message about it, `toldTimes` how
+ * often a typed one named it to that crew, and `lastNoticeAt` the last message that was, or may have been, typed.
+ * A `plan` row is about the project's unreadable plan: `issueId` is empty and `outsideSince` is the last good read.
+ */
+export type KeelNoticeRow = Readonly<{ kind?: "ready" | "plan"; issueId: string; outsideSince: string; crew: string | null; toldTimes: number; directorToldAt: string | null; lastNoticeAt: string | null }>;
+
 /** The retained rows that name a repository: a project's keel link, completed members' PR links and PR merge reads. */
 export const REPOSITORY_SOURCES = ["keel", "links", "merge"] as const;
 type RepositorySource = (typeof REPOSITORY_SOURCES)[number];
@@ -185,6 +193,14 @@ export const MIGRATIONS = [
   "CREATE TABLE outside_tickets (connection_id TEXT PRIMARY KEY, entries TEXT NOT NULL) STRICT",
   `CREATE TABLE ready_waits (item_id TEXT NOT NULL, connection_id TEXT NOT NULL, issue_id TEXT NOT NULL, since TEXT, covered_by TEXT,
     plan_key TEXT NOT NULL, PRIMARY KEY (item_id, connection_id, issue_id)) STRICT`,
+  // An old row does not say who was told: its time counts as the director's, so only the crew hears of the ticket again.
+  `ALTER TABLE keel_notices RENAME COLUMN noticed_at TO outside_since;
+    ALTER TABLE keel_notices ADD COLUMN crew TEXT;
+    ALTER TABLE keel_notices ADD COLUMN told_times INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE keel_notices ADD COLUMN director_told_at TEXT;
+    ALTER TABLE keel_notices ADD COLUMN last_notice_at TEXT;
+    UPDATE keel_notices SET director_told_at = outside_since, last_notice_at = outside_since`,
+  "ALTER TABLE keel_notices ADD COLUMN kind TEXT NOT NULL DEFAULT 'outside'",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -443,27 +459,21 @@ export class TrackedWorkStore {
     });
   }
 
-  /** The issue IDs an outside-keel notice already named for the item. */
-  public keelNotices(itemId: string): ReadonlySet<string> {
-    return new Set(this.#database.prepare("SELECT issue_id FROM keel_notices WHERE item_id = ?").all(itemId).map((row) => text(row.issue_id)));
+  /** The project's tickets seen outside its plan, for which a row alone does not mean that anyone was told, the ready ones told of, and its plan row. */
+  public keelNotices(itemId: string): readonly KeelNoticeRow[] {
+    return this.#database.prepare("SELECT * FROM keel_notices WHERE item_id = ? ORDER BY issue_id").all(itemId).map(readNoticeRow);
   }
 
-  /** Records the issues named in a written notice; `not-found` when the item was removed first, leaving no orphan row. */
-  public recordKeelNotices(itemId: string, issueIds: readonly string[]): Busy | Readonly<{ kind: "recorded" | "not-found" }> {
-    const noticedAt = this.#now().toISOString();
+  /** One transaction for the project; `not-found` when the item was removed first, leaving no orphan row. */
+  public saveKeelNotices(itemId: string, kept: readonly KeelNoticeRow[], gone: readonly string[] = []): Busy | Readonly<{ kind: "saved" | "not-found" }> {
     return writeTransaction(this.#database, () => {
       if (this.item(itemId) === undefined) return { kind: "not-found" } as const;
-      const insert = this.#database.prepare("INSERT INTO keel_notices VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
-      for (const issueId of issueIds) insert.run(itemId, issueId, noticedAt);
-      return { kind: "recorded" } as const;
-    });
-  }
-
-  public clearKeelNotices(itemId: string, issueIds: readonly string[]): Busy | Readonly<{ kind: "cleared" }> {
-    return writeTransaction(this.#database, () => {
       const drop = this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ? AND issue_id = ?");
-      for (const issueId of issueIds) drop.run(itemId, issueId);
-      return { kind: "cleared" } as const;
+      for (const issueId of gone) drop.run(itemId, issueId);
+      const save = this.#database.prepare(`INSERT OR REPLACE INTO keel_notices
+        (item_id, issue_id, outside_since, crew, told_times, director_told_at, last_notice_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const row of kept) save.run(itemId, row.issueId, row.outsideSince, row.crew, row.toldTimes, row.directorToldAt, row.lastNoticeAt, row.kind ?? "outside");
+      return { kind: "saved" } as const;
     });
   }
 
@@ -626,6 +636,13 @@ export class TrackedWorkStore {
   public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {
     const row = this.#database.prepare(SELECT_OBSERVATION).get(scope.role, subject.connectionId, subject.externalId, scopeKey(scope));
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
+  }
+
+  /** Changes with every stored confirmed membership read, and tells that without parsing the snapshot. */
+  public confirmedMembershipSequence(project: ExternalRef): number | undefined {
+    const sequence = this.#database.prepare("SELECT confirmed_sequence FROM observations WHERE role = 'membership' AND connection_id = ? AND external_id = ?")
+      .get(project.connectionId, project.externalId)?.["confirmed_sequence"];
+    return typeof sequence === "number" ? sequence : undefined;
   }
 
   /** Every scope row of one subject, newest sequence first, so an earlier scope stays readable as last known evidence. */
@@ -885,6 +902,14 @@ function readItem(row: Row): TrackedItem {
     abandonment: abandonedAt === null ? null : { recordedAt: abandonedAt },
     registeredAt: text(row.registered_at),
     version: positiveInteger(row.version),
+  };
+}
+
+function readNoticeRow(row: Row): KeelNoticeRow {
+  const time = (value: unknown): string | null => value === null ? null : timestamp.parse(value);
+  return {
+    ...(row.kind === "ready" || row.kind === "plan" ? { kind: row.kind } : {}), issueId: text(row.issue_id), outsideSince: timestamp.parse(row.outside_since), crew: nullableText(row.crew), toldTimes: Number(row.told_times),
+    directorToldAt: time(row.director_told_at), lastNoticeAt: time(row.last_notice_at),
   };
 }
 

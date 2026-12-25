@@ -443,6 +443,24 @@ export const webhookSettingsSchema = zod.object({
   }).strict().optional(),
 }).strict();
 
+function validateReviewJudges(judges: { subscriptionJudge?: { account?: string | undefined; organization?: string | undefined } | undefined;
+  codexJudge?: unknown; claudeJudge?: unknown }, isDataHost: boolean,
+  context: zod.RefinementCtx): void {
+  const set = (["subscriptionJudge", "codexJudge", "claudeJudge"] as const).filter((key) => judges[key] !== undefined);
+  for (const key of isDataHost ? set : []) {
+    context.addIssue({ code: "custom", path: ["reviewHistory", key], message: "Subscription judging requires a separate executor" });
+  }
+  // The two gateway judges may be set together: each round takes the one with more room.
+  if (judges.subscriptionJudge !== undefined && set.length > 1) {
+    const rule = "reviewHistory.subscriptionJudge stands alone: remove it, or remove the other review judge settings";
+    context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge"], message: rule, params: { rule } });
+  }
+  if (judges.subscriptionJudge?.organization !== undefined && judges.subscriptionJudge.account === undefined) {
+    const rule = "reviewHistory.subscriptionJudge.organization needs reviewHistory.subscriptionJudge.account";
+    context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge", "organization"], message: rule, params: { rule } });
+  }
+}
+
 export const configSchemaForHome = (home?: string) => zod
   .object({
     notifications: zod.unknown().transform(readNotificationConfig).optional(),
@@ -461,19 +479,20 @@ export const configSchemaForHome = (home?: string) => zod
     sidecar: zod
       .object({
         providerUsage: providerUsageSourcesSchema.optional(),
-        laneAutoClose: zod.object({
-          enabled: zod.boolean().optional(),
-          machines: zod.record(zod.string().min(1), zod.boolean()).optional(),
-        }).strict().optional(),
+        // Retired: accepted so an older config file still loads, and never read.
+        laneAutoClose: zod.unknown().optional(),
         bindHost: zod.string().min(1),
         port: zod.number().int().min(0).max(65535),
         helloTimeoutMilliseconds: timerDelayMillisecondsSchema,
         allowedOrigins: zod.array(zod.string().url()).min(1),
         authToken: nullableSecretConfigValueSchema,
+        // The list until the operator first changes it on the asks page; not read after that.
         directorCopyCrews: zod.array(zod.string()
           .refine((crew) => crew.trim().length > 0, { abort: true, params: { rule: "Crew name must not be empty" } })
           .refine((crew) => crew === crew.trim(), { abort: true, params: { rule: "Use one line without leading or trailing whitespace" } })
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
+        // Notices about ready tickets with nobody on them: only in the host's log until set to "send". Read at start.
+        readyTicketNotices: zod.enum(["log", "send"]).optional(),
         // Node IDs of the machines whose sent images the host never keeps.
         sentImages: zod.object({ notKeptOn: zod.array(zod.string().trim().min(1)) }).strict().optional(),
         // Omitted on machines without a web build; HTTP then names the missing configuration.
@@ -813,6 +832,8 @@ export const configSchemaForHome = (home?: string) => zod
           "Claude and Codex review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed)."),
         reviewPanelSlots: zod.number().int().min(1).max(8).optional().describe(
           "How many review panels may run at once on this machine while no capacity measurement is valid. Without the key, 1."),
+        reviewNeonSignInFolder: zod.string().min(1).optional().describe(
+          "The absolute folder agy uses as its home for the Neon review seat, holding that account's sign-in: a subscription sign-in and no API key. Without it the seat is unavailable."),
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),
@@ -924,6 +945,15 @@ export const configSchemaForHome = (home?: string) => zod
         profile: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
         account: zod.string().trim().toLowerCase().pipe(zod.email()).optional(),
+        organization: zod.string().trim().toLowerCase().pipe(zod.uuid()).optional(),
+      }).optional(),
+      codexJudge: zod.strictObject({
+        command: zod.string().refine(isAbsoluteLocalFilePath),
+        registryPath: zod.string().refine(isAbsoluteLocalFilePath),
+      }).optional(),
+      claudeJudge: zod.strictObject({
+        command: zod.string().refine(isAbsoluteLocalFilePath),
+        registryPath: zod.string().refine(isAbsoluteLocalFilePath),
       }).optional(),
     }).optional(),
     paths: zod
@@ -955,9 +985,7 @@ export const configSchemaForHome = (home?: string) => zod
         context.addIssue({ code: "custom", path: ["daemon", "nodeId"], message: "Review history requires a fleet node ID" });
       }
       const isDataHost = reviewHistory.dataHostNodeId === config.daemon.nodeId;
-      if (isDataHost && reviewHistory.subscriptionJudge !== undefined) {
-        context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge"], message: "Subscription judging requires a separate executor" });
-      }
+      validateReviewJudges(reviewHistory, isDataHost, context);
       if (reviewHistory.judgeWrites === true && (!isDataHost || reviewHistory.serveOnDataHost !== true)) {
         context.addIssue({ code: "custom", path: ["reviewHistory", "judgeWrites"], message: "Judge writes require the selected review data host" });
       }

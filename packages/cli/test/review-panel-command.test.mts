@@ -16,9 +16,9 @@ import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCr
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, launchSeat, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { roundStop, roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
+import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
@@ -107,6 +107,8 @@ void test("approach accepts brief-only rounds and requires a full commit for rep
 void test("approach preserves the verdict formats for all three rounds", () => {
   assert.equal(approachVerdict("Reason\nAPPROVE\n", "R1"), "APPROVE");
   assert.equal(approachVerdict("F1: AGREE\nREVISE Change the command", "R2"), "REVISE Change the command");
+  for (const round of ["R1", "R2"] as const) assert.equal(approachVerdict("1. Name the owner.\nAPPROVE WITH REQUIREMENTS", round), "APPROVE WITH REQUIREMENTS");
+  assert.equal(approachVerdict("APPROVE WITH REQUIREMENTS: name the owner", "R2"), undefined);
   assert.equal(approachVerdict("CHOICE: AC-EQUIVALENT\nWHY: Same effect.", "R3"), "CHOICE: AC-EQUIVALENT\nWHY: Same effect.");
   assert.equal(approachVerdict("VERDICT: UNSOUND\nTOP-CONCERN: Missing result.", "R3"), "VERDICT: UNSOUND\nTOP-CONCERN: Missing result.");
   assert.equal(approachVerdict("VERDICT: SHIP", "R1"), undefined);
@@ -286,6 +288,94 @@ void test("a run records each seat that finished a review, also one whose result
   assert.deepEqual(recorded, [["panel-kept", "reviewed", 1], ["panel-discarded", "config_error", 1], ["approach-kept", 0, 1]]);
 });
 
+void test("a patch too large for a signed-in seat starts no seat and leaves the request ID free", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const commit = (message: string) => {
+    gitIn(repo, ["add", "-A"]);
+    gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message]);
+  };
+  const lines = (count: number) => Array.from({ length: count }, (_, line) => `const line${line} = "0123456789012345678901234567890123456789";`).join("\n") + "\n";
+  gitIn(repo, ["init", "-q"]);
+  writeFileSync(join(repo, "removed.ts"), lines(1_500));
+  writeFileSync(join(repo, "large.ts"), lines(2_500));
+  commit("base");
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
+  // Stand-ins, so no seat can reach a signed-in CLI of this machine.
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  for (const name of ["claude", "codex"]) writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  // Deleting a file puts its bytes in the patch and leaves no post-image to drop.
+  rmSync(join(repo, "removed.ts"));
+  commit("remove");
+  let requests = 0;
+  const server = createHttpServer((request, response) => {
+    if (request.method === "GET") return void response.writeHead(404).end();
+    requests += 1;
+    void text(request).then(() => response.writeHead(400).end());
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, file: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.file === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.file;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  const errors: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
+  const header = writeGatewayHeader(scratch, baseUrl);
+  const run = async (id: string, promptBytes: number, include = "sonnet,qwen3.8") => {
+    writeFileSync(prompt, "x".repeat(promptBytes));
+    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
+    errors.length = 0;
+    requests = 0;
+    const output: string[] = [];
+    const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
+      "--include", include], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    const sizes = /no seat started\. (?:sonnet|conventions): Committed patch is (\d+) bytes and the prompt has room for (\d+)\n/u.exec(errors.join(""));
+    const seats = output[0] ? (JSON.parse(output[0]) as { seats: unknown[] }).seats.length : 0;
+    return { exitCode, sizes, seats, requests };
+  };
+  const far = 100_000;
+  const over = await run("patch-fit", far);
+  assert.ok(over.sizes, "the refusal names both sizes");
+  assert.deepEqual([over.exitCode, over.seats, over.requests], [2, 0, 0]);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "patch-fit")), false);
+  // One prompt byte takes one byte of room, so this prompt leaves exactly the patch's size.
+  const fitting = far - (Number(over.sizes[1]) - Number(over.sizes[2]));
+  const byOne = await run("patch-fit", fitting + 1);
+  assert.equal(Number(byOne.sizes?.[1]) - Number(byOne.sizes?.[2]), 1);
+  assert.deepEqual([byOne.exitCode, byOne.seats, byOne.requests], [2, 0, 0]);
+  const fits = await run("patch-fit", fitting);
+  assert.deepEqual([fits.sizes, fits.seats], [null, 2]);
+  assert.ok(fits.requests > 0, "the gateway seat started");
+
+  // Codex holds this prompt and conventions, with its longer focus, does not.
+  process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
+  rmSync(join(bin, "claude"));
+  const uninstalled = await run("patch-no-claude", fitting, "codex-gpt-6.2-sol,conventions,qwen3.8");
+  assert.deepEqual([uninstalled.sizes, uninstalled.seats], [null, 3]);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  const replayed = await run("patch-no-claude", fitting, "codex-gpt-6.2-sol,conventions,qwen3.8");
+  assert.deepEqual([replayed.sizes, replayed.seats, replayed.requests], [null, 3, 0]);
+  const installed = await run("patch-claude", fitting, "codex-gpt-6.2-sol,conventions,qwen3.8");
+  assert.deepEqual([installed.exitCode, installed.seats, installed.requests], [2, 0, 0]);
+  assert.ok(installed.sizes, "conventions does not fit once it can run");
+
+  writeFileSync(join(repo, "large.ts"), lines(2_500) + "const added = 1;\n");
+  commit("touch a large file");
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD~1"]);
+  const leftOut = await run("patch-left-out", 100);
+  assert.deepEqual([leftOut.sizes, leftOut.seats], [null, 2]);
+});
+
 void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "cairn-ended-panel-")));
   const profile = process.env.USERPROFILE;
@@ -306,6 +396,18 @@ void test("a start that admission refuses has still removed an ended panel's sea
     { openAdmission: () => Promise.reject(new Error("Review ownership unknown")) }), 2);
   assert.deepEqual(messages, ["cairn review-panel: Review ownership unknown\n"]);
   assert.equal(existsSync(ended), false);
+});
+
+void test("a panel on a machine never activated prints the command that sets it up", posix, async context => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "cairn-panel-unset-")));
+  context.after(() => rmSync(base, { recursive: true, force: true }));
+  const prompt = join(base, "prompt.md");
+  writeFileSync(prompt, "Check the committed change.");
+  const messages: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
+  const args = ["--prompt-file", prompt, "--request-id", "unset-round", "--include", "codex-gpt-6.2-sol"];
+  assert.equal(await runReviewPanelCommand(args, () => {}, { openAdmission: () => ReviewAdmission.open(join(base, "admission")) }), 2);
+  assert.deepEqual(messages, ["cairn review-panel: Review admission is not set up on this machine; run cairn review-panel activate\n"]);
 });
 
 void test("rejects an API stage outside the credential budget and invalid seat IDs", () => {
@@ -854,7 +956,7 @@ void test("the config's slot setting reaches admission, and an unreadable config
   assert.deepEqual(await read("slots-invalid", "{"), [1, 1]);
 });
 
-async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void,
+async function approachGateway(context: TestContext, asked: (database: DatabaseSync) => string | undefined,
   opened: (admission: ReviewAdmission) => void = () => {}) {
   const { scratch, prompt } = requestSandbox(context);
   const directory = await admissionFixture(context);
@@ -863,8 +965,8 @@ async function approachGatewayRound(context: TestContext, asked: (database: Data
   const server = createHttpServer((request, response) => {
     void text(request).then(body => {
       const { model } = JSON.parse(body) as { model: string };
-      asked(database);
-      response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
+      const review = asked(database);
+      if (review !== undefined) response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model, review));
     });
   }).listen(0, "127.0.0.1");
   context.after(() => server.close());
@@ -884,10 +986,71 @@ async function approachGatewayRound(context: TestContext, asked: (database: Data
     opened(admission);
     return admission;
   };
+  return { prompt, scratch, stderr, database, openAdmission };
+}
+
+async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void, opened?: (admission: ReviewAdmission) => void) {
+  const { prompt, stderr, database, openAdmission } = await approachGateway(context, seen => { asked(seen); return shipReview; }, opened);
   const args = [...approachArgs(prompt, "approach-gateway"), "--include", "qwen3.8"];
   const exitCode = await runReviewPanelCommand(args, () => {}, { openAdmission });
   return { exitCode, stderr: stderr.join(""), rows: database.prepare("SELECT phase FROM panels").all().map(row => row.phase) };
 }
+
+const secondRound = (prompt: string, id: string, ...more: string[]) =>
+  ["--mode", "approach", "--prompt-file", prompt, "--request-id", id, "--ticket", "cai-2,CAI-1,CAI-2", "--round", "R2", "--include", "qwen3.8", ...more];
+
+void test("a round-two check is stored after its verdicts are printed, and a repeat after a failed store sends the same record", posix, async context => {
+  let asked = 0;
+  let reply = "1. Name the owner.\nAPPROVE WITH REQUIREMENTS";
+  const { prompt, scratch, stderr, openAdmission } = await approachGateway(context, () => { asked += 1; return reply; });
+  const events: unknown[] = [];
+  const storeApproach = (operation: unknown) => { events.push(operation); return Promise.resolve(undefined); };
+  const run = (args: string[], more: object = {}) => runReviewPanelCommand(args, line => events.push(line), { openAdmission, storeApproach, ...more });
+  const command = secondRound(prompt, "approach-stored", "--asked", "codex,qwen3.8");
+  assert.equal(await runReviewPanelCommand(command, line => events.push(line), { openAdmission }), 1, "no review store is configured here");
+  assert.match(stderr.join(""), /not stored: .*not-configured.*\nRepeat the same request to store it/u);
+  assert.deepEqual([await run(command), await run(command)], [0, 0]);
+  assert.equal(await run([...command, "--ticket", "CAI-3"]), 2, "another list of tickets is another request");
+  assert.match(stderr.join(""), /Request ID was used for a different review/u);
+  const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), "approach-stored"));
+  assert.ok(manifest.kind === "ok" && manifest.manifest.mode === "approach");
+  assert.deepEqual(manifest.manifest.tickets, ["CAI-1", "CAI-2"]);
+  const [printed, , sent] = events;
+  assert.deepEqual(events, [printed, printed, sent, printed, sent]);
+  assert.deepEqual((sent as { arguments: unknown }).arguments, { tickets: ["CAI-1", "CAI-2"], runId: "approach-stored", round: "R2", complete: true, endedAt: manifest.manifest.endedAt,
+    seats: [{ seatId: "qwen3.8", word: "APPROVE WITH REQUIREMENTS" }, { seatId: "codex", noWord: "not-run" }] });
+  assert.equal(asked, 1);
+  events.length = 0;
+  assert.equal(await run([...approachArgs(prompt, "approach-round-one"), "--include", "qwen3.8"]), 0);
+  assert.equal(await run(secondRound(prompt, "approach-isolated"), { artifactRoot: join(scratch, "isolated", "runs") }), 0);
+  assert.deepEqual(events.map(event => typeof event), ["string", "string"], "round one and an isolated run store nothing");
+  for (const [id, answer, expected] of [["approach-revise", "REVISE Name the owner", { word: "REVISE" }], ["approach-silent", "No verdict", { noWord: "no-verdict" }]] as const) {
+    reply = answer;
+    assert.equal(await run(secondRound(prompt, id, "--asked", "qwen3.8")), 0);
+    assert.deepEqual((events.at(-1) as { arguments: { seats: unknown } }).arguments.seats, [{ seatId: "qwen3.8", ...expected }]);
+  }
+});
+
+void test("a round-two check at its time limit is stored as not complete, with the limit as the seat's reason", posix, async context => {
+  const limit = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => milliseconds === 654_321 ? limit.signal : timeout(milliseconds));
+  const { prompt, openAdmission } = await approachGateway(context, () => { limit.abort(new DOMException("Expired", "TimeoutError")); return undefined; });
+  const stored: { arguments: unknown }[] = [];
+  const storeApproach = (operation: { arguments: unknown }) => { stored.push(operation); return Promise.resolve(undefined); };
+  assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-limit", "--timeout-ms", "654321", "--asked", "qwen3.8"), () => {}, { openAdmission, storeApproach }), 2);
+  const { complete, seats } = stored[0]!.arguments as { complete: boolean; seats: unknown };
+  assert.deepEqual([complete, seats], [false, [{ seatId: "qwen3.8", noWord: "time-limit" }]]);
+});
+
+void test("a wrong ticket key or asked seat stops an approach round before admission", async context => {
+  const { prompt } = requestSandbox(context);
+  const openAdmission = () => assert.fail("The round reached admission");
+  for (const more of [["--ticket", "not a key"], ["--ticket", ""], ["--asked", "codex"], ["--asked", "qwen3.8,nobody"], []]) {
+    assert.throws(() => parseApproachOptions(secondRound(prompt, "approach-wrong", ...more)), /--ticket: Expected a ticket key|--asked requires|R2 requires --asked: name every/u, more.join(" "));
+    assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-wrong", ...more), () => {}, { openAdmission }), 2);
+  }
+});
 
 void test("an approach round's start phase ends once every seat has launched or ended without a launch", posix, async context => {
   const seen: unknown[] = [];
@@ -1455,7 +1618,8 @@ type Listing = { status: number; body: unknown; held?: (response: ServerResponse
 type Launch = ReviewAdmission["launch"];
 /** What a test does to a round: a model request it holds open, or its own answer to a seat's launch. */
 type Disturbance = { heldModel?: (response: ServerResponse, model: string) => void; seatLaunch?: (launch: Launch) => Launch;
-  opened?: (admission: ReviewAdmission, directory: string) => Promise<void> };
+  opened?: (admission: ReviewAdmission, directory: string) => Promise<void>;
+  prepare?: (scratch: string, repo: string, bin: string) => void };
 
 async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
   aroundListLaunch = <Result,>(start: () => Result): Result => start(), disturbance: Disturbance = {}) {
@@ -1467,6 +1631,7 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   mkdirSync(bin);
   writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  disturbance.prepare?.(scratch, repo, bin);
   const requests: string[] = [];
   const server = createHttpServer((request, response) => {
     void text(request).then(body => {
@@ -1520,6 +1685,32 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   const stopped = stderr.join("").split("\n").filter(line => line.startsWith("Review round stopped: "));
   return { requests, seats, listLaunches, stderr: stderr.join(""), exitCode, stopReason: envelope.stopReason, stopped };
 }
+
+void test("a hung Neon seat is left out at its own limit and the round passes", posix, async context => {
+  const limit = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (ms: number) => ms === 300_000 ? limit.signal : timeout(ms));
+  let started = "";
+  const expire = () => {
+    if (existsSync(started)) return limit.abort(new DOMException("fixture", "TimeoutError"));
+    if (!context.signal.aborted) setImmediate(expire);
+  };
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+    prepare: (scratch, repo, bin) => {
+      started = join(scratch, "agy-started");
+      writeFileSync(join(bin, "agy"), `#!/bin/sh\n: > '${started}'\nexec sleep 1000\n`, { mode: 0o700 });
+      writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = https://${["github", "com"].join(".")}/trig-point/cairn.git\n`);
+      mkdirSync(join(scratch, "cairn"), { recursive: true });
+      const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+        environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+      config.connector!.reviewNeonSignInFolder = scratch;
+      writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
+      expire();
+    },
+  });
+  assert.deepEqual(round.seats.get("neon-agy"), ["unavailable", "The Neon seat passed its time limit of 300 s"], round.stderr);
+  assert.equal(round.exitCode, 0, round.stderr);
+});
 
 const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
 
@@ -1772,8 +1963,8 @@ void test("a seat process that fails unverified is named as the stop and keeps i
   assert.equal(stoppedAtExit, true);
 });
 
-function reviewStream(model: string): string {
-  const review = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+const shipReview = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+function reviewStream(model: string, review = shipReview): string {
   return [
     { model, choices: [{ index: 0, delta: { role: "assistant", content: review }, finish_reason: null }] },
     { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
@@ -1853,7 +2044,7 @@ async function assertSeatsStart(context: TestContext, listing: { status: number;
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
   assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
   assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
-  assert.match(round.stderr, /^Review gateway model list could not be read; gateway seats start unchecked$/mu);
+  assert.match(round.stderr, /^Yo adapter model list could not be read; gateway seats start unchecked$/mu);
 }
 
 void test("a refused model list lets the gateway seats start", posix, async context => {
@@ -1930,4 +2121,41 @@ void test("a checkout made with CRLF line endings is clean until its content cha
   writeFileSync(file, "first\r\nsecond\r\n");
   writeFileSync(join(repo, "extra.txt"), "untracked\r\n");
   assert.equal(await review("crlf-untracked"), refused);
+});
+
+void test("the Neon seat runs only when named and does not vote", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "default-seats"];
+  const full = parseReviewPanelOptions(args);
+  const named = parseReviewPanelOptions([...args, "--include", "neon-agy"]);
+  if (full === "help" || named === "help") assert.fail("Expected review options");
+  assert.equal(full.seats.some(seat => seat.id === "neon-agy"), false);
+  assert.deepEqual(named.seats.map(seat => [seat.id, seat.voteWeight, seat.pool]), [["neon-agy", 0, null]]);
+});
+
+void test("a transport's words reach the seat's reason and the round's", () => {
+  const panel = new AbortController();
+  let drains = 0;
+  const exit = seatExit("glm-gw", panel, () => { drains += 1; });
+  exit.stop("outcome deadline");
+  exit.stop();
+  assert.deepEqual([drains, roundStopReason(panel.signal), exit.stopped({ status: "harness_error", reason: exit.reason() }, panel.signal)],
+    [2, "Seat exit unverified: outcome deadline for seat glm-gw",
+      { status: "harness_error", reason: "Seat exit unverified: outcome deadline" }]);
+});
+
+void test("a record failure through the seat gate keeps its words after the refusal", async () => {
+  const panel = new AbortController();
+  const failure = new Error("database is locked");
+  const admission: Pick<ReviewAdmission, "launch"> = {
+    launch: (_request, _signal, start) => Promise.resolve().then(() => Promise.resolve(start(() => { throw failure; }))),
+  };
+  const gate = panelSeatGate(admission, "fixture", panel.signal, panel, "gemini-4-neon", () => {});
+  await assert.rejects(gate(record => record(42)), error => error === failure);
+  const round = roundExitWords();
+  const exit = seatExit("gemini-4-neon", panel, words => round.note(words));
+  exit.stop("outcome record failed");
+  exit.stop("outcome no receipt");
+  assert.equal(round.reason(panel.signal), "Launch refused for seat gemini-4-neon: outcome record failed");
+  assert.deepEqual(exit.stopped({ status: "harness_error", reason: exit.reason() }, panel.signal),
+    { status: "harness_error", reason: "Launch refused for seat gemini-4-neon: outcome record failed" });
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { parseDispatchRoster } from "@cairn/connector";
+import { parseDispatchRoster } from "@cairn/connector/dispatch-roster";
 import { loadConfig, resolveDispatchRosterPath } from "@cairn/contract/config";
 import { fleetParentRefFromWire, resolveFleetParentRef, stableAgentRef } from "@cairn/contract/fleet";
 import type { PlaneConnection } from "@cairn/host-service/plane-client";

@@ -25,7 +25,13 @@ export const CODEX_LB_ROUTES = {
   passwordLogin: "/api/dashboard-auth/password/login",
   accounts: "/api/accounts",
   session: "/api/dashboard-auth/session",
+  signInStart: "/api/oauth/start",
+  signInStatus: "/api/oauth/status",
 } as const;
+/** The refusals codex-lb answers a change with, as probed on the pinned version. */
+const WRITE_REFUSALS = [
+  "account_not_found", "authentication_required", "cross_site_request_rejected", "permission_required", "read_only_access",
+] as const;
 const header = { provider: "codex", version: PROVIDER_USAGE_VERSION } as const;
 const unavailableWindow = { status: "unavailable" } as const;
 type Failure = Extract<ProviderUsageUpdate, { status: "unavailable" }>;
@@ -49,6 +55,8 @@ export type CodexLbInventory = Readonly<{
 }>;
 
 type NotCodexLb = Readonly<{ status: "unavailable"; reason: "not-codex-lb" }>;
+
+export type CodexLbChange = Readonly<{ method: "GET" | "POST" | "PUT" | "DELETE"; path: string; body?: string }>;
 
 type ReaderDependencies = Readonly<{
   now?: () => number; wallClock?: () => number; readKey?: typeof readPrivateClientKey;
@@ -235,6 +243,20 @@ export function createCodexLbInventoryReader(parse: (text: string) => CodexLbLog
     const current = session;
     return {
       isCurrent: file.isCurrent,
+      /** Sends one request with the cookie of the last read, never twice. Undefined: nothing was sent; `answered` false: no reply came. */
+      async send({ method, path, body }: CodexLbChange, requestSignal: AbortSignal): Promise<Readonly<{ answered: boolean; refusal: string | undefined; body?: unknown }> | undefined> {
+        const { cookie } = current;
+        if (cookie === undefined || !await file.requireCurrent(requestSignal)) return undefined;
+        return await withUsageDeadline(requestSignal, async (limit) => {
+          const reply = await requestUsageJson({
+            port, path, method, maxBytes: MAX_LOGIN_BYTES, signal: limit, errorCodes: WRITE_REFUSALS,
+            headers: { cookie, ...(body === undefined ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) }) },
+            ...(body === undefined ? {} : { body }),
+          });
+          const answered = reply.status !== undefined;
+          return reply.ok ? { answered, refusal: undefined, body: reply.body } : { answered, refusal: reply.code };
+        });
+      },
       async read(requestSignal: AbortSignal): Promise<CodexLbInventory | Failure | NotCodexLb> {
         if (!await file.requireCurrent(requestSignal) || transportDebugEnabled()) return unavailable("read-failed");
         if (now() < current.blockedUntil) return unavailable("authentication-failed");

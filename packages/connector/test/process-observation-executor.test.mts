@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { herdrSessionSourceFor } from "@cairn/contract";
-import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 import { runScript, withSharedPowerShell } from "@cairn/host-service";
 import {
   parseConnectorFrame,
@@ -299,6 +299,139 @@ void test("a permission switch is told which login began the Gemini conversation
   assert.equal(await capture({ startAttempts: attempts }, conversationId), "gateway");
   context.mock.method(attempts, "geminiGatewayConversation", () => { throw new Error("database disk image is malformed"); });
   assert.equal(await capture({ startAttempts: attempts }, conversationId), "unreadable");
+});
+
+void test("a permission switch matches an unsaved gateway start by the pane's folder", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-conversation-folder-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  attempts.consumeCreate("start", 7);
+  attempts.bind("start", 7, { workspaceId: "w1", paneId: "w9:p9", terminalId: "term-9" });
+  attempts.consumeStart("start", 7, "w9:p9", "term-9", { result: { sessionId: null },
+    launch: { childEnv: { set: {}, unset: [] }, folder: "/work/repo" } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  const { executor, link, replies, tableReads, client } = world({ windows: true, startAttempts: attempts });
+  executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16,
+    conversationId: "22222222-2222-4222-8222-222222222222" }, 1_000), link);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+  tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
+  await turns(20);
+  client.calls[1]?.resolve({ pane: { pane_id: "w1:p1", terminal_id: "term-1", cwd: "/work/repo" } });
+  await turns(20);
+  const reply = replies[0];
+  assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+  assert.equal(reply.result.geminiConversation, "unreadable");
+});
+
+for (const outcome of ["refused", "fenced", "no-write"] as const) void test(`a gateway start that was ${outcome} refuses no resume`, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-agy-unrun-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  attempts.consumeCreate("start", 7);
+  attempts.bind("start", 7, { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" });
+  attempts.journalLaunch("request", 7, "w1:p1", "test", () => attempts.consumeStart("start", 7, "w1:p1", "term-1",
+    { result: { sessionId: null }, launch: { childEnv: { set: {}, unset: [] } } } as unknown as
+      Parameters<StartAttempts["consumeStart"]>[4]), "start");
+  const route = () => attempts.geminiConversationRoute("22222222-2222-4222-8222-222222222222", "w1:p1");
+  assert.equal(route(), "unrecorded");
+  if (outcome === "refused") attempts.refuse("start", 7, false, "invalid-payload");
+  else attempts.settleLaunch("request", outcome);
+  assert.equal(route(), "own-login");
+});
+
+void test("a failed pane read in the capture is bounded and named", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-conversation-pane-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  attempts.consumeCreate("start", 7);
+  attempts.bind("start", 7, { workspaceId: "w1", paneId: "w9:p9", terminalId: "term-9" });
+  attempts.consumeStart("start", 7, "w9:p9", "term-9", { result: { sessionId: null },
+    launch: { childEnv: { set: {}, unset: [] } } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  const { executor, link, replies, tableReads, client, diagnostics } = world({ windows: true, startAttempts: attempts });
+  executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16,
+    conversationId: "22222222-2222-4222-8222-222222222222" }, 1_000), link);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+  tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
+  await turns(20);
+  assert.equal(client.calls[1]?.options.deadline?.remainingMs(), 500);
+  client.calls[1]?.reject(new Error("pane unavailable"));
+  await turns(20);
+  const reply = replies[0];
+  assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+  assert.equal(reply.result.geminiConversation, "unreadable");
+  assert.deepEqual(diagnostics, ["Gemini capture could not read the pane's folder"]);
+});
+
+void test("a recorded gateway conversation is captured without reading the pane", async context => {
+  const conversationId = "22222222-2222-4222-8222-222222222222";
+  const root = await mkdtemp(join(tmpdir(), "cairn-conversation-known-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  for (const [id, paneId, sessionId] of [["known", "w8:p8", conversationId], ["unsaved", "w9:p9", null]] as const) {
+    attempts.consumeCreate(id, 7);
+    attempts.bind(id, 7, { workspaceId: "w1", paneId, terminalId: `term-${id}` });
+    attempts.consumeStart(id, 7, paneId, `term-${id}`, { result: { sessionId },
+      launch: { childEnv: { set: {}, unset: [] } } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  }
+  const { executor, link, replies, tableReads, client } = world({ windows: true, startAttempts: attempts });
+  executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16, conversationId }, 1_000), link);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+  tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
+  await turns(20);
+  client.calls[1]?.reject(new Error("pane unavailable"));
+  await turns(20);
+  const reply = replies[0];
+  assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+  assert.equal(reply.result.geminiConversation, "gateway");
+});
+
+void test("a second conversation is recorded as a gateway one only inside a verified gateway lane", async context => {
+  const [first, second, unverified, ownLogin] = [1, 2, 3, 4].map(n => `${n}1111111-1111-4111-8111-111111111111`) as [string, string, string, string];
+  const root = await mkdtemp(join(tmpdir(), "cairn-agy-second-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  const current = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
+  const link = join(root, "agy");
+  const argv = [link];
+  const baseUrl = "http://127.0.0.1:18470";
+  const childEnv = geminiChildEnvironment(baseUrl);
+  const start = (id: string, pane: typeof current, sessionId: string | null, launch: object, expectedSessionId?: string) => {
+    attempts.consumeCreate(id, 7);
+    attempts.bind(id, 7, pane);
+    assert.equal(attempts.consumeStart(id, 7, pane.paneId, pane.terminalId,
+      { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId }, launch, daemonIdentity: "daemon", expectedSessionId } as unknown as
+        Parameters<StartAttempts["consumeStart"]>[4]), true);
+  };
+  start("own", { ...current, paneId: "w9:p9", terminalId: "term-9" }, ownLogin, {});
+  // As the real writer saves a start that names its conversation: in expectedSessionId, the result's ID still null.
+  start("gateway", current, null, { link, script: join(root, "launch"), leg: "leg", childEnv, notBeforeMs: 0,
+    argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex") }, first);
+  await writeFile(join(root, "pid"), "11\n");
+  let conversation = first;
+  let marked = true;
+  const clock = new StepClock();
+  const detector = new UnroutedGemini({
+    attempts, clock: clock.clock, timer: clock.timer, generation: () => 7, processStartResolutionMs: 1_000,
+    coverage: () => ({ served: true, baseUrl }), daemonIdentity: () => "daemon", listedAgent: () => undefined,
+    readBirth: pid => Promise.resolve({ pid, startedAtMs: 1 }), readEnvironment: () => Promise.resolve(marked),
+    diagnose: () => {}, signal: () => { throw new Error("nothing is stopped"); },
+    read: (method) => Promise.resolve(method === "pane.get"
+      ? { pane: { pane_id: current.paneId, terminal_id: current.terminalId, workspace_id: current.workspaceId, agent: "agy",
+          agent_session: { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: conversation } } }
+      : { process_info: { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy", argv }] } }),
+  });
+  const check = (next: string) => {
+    conversation = next;
+    return detector.refusal(current.paneId, 7, Deadline.after(5_000, clock.clock));
+  };
+  assert.equal(await check(first), undefined);
+  assert.equal(await check(second), undefined);
+  assert.equal(await check(ownLogin), "unrouted-agy");
+  marked = false;
+  assert.equal(await check(unverified), "unrouted-agy");
+  attempts.settleStart("gateway", { paneId: current.paneId, agentId: current.terminalId, sessionId: null });
+  assert.deepEqual([first, second, unverified, ownLogin].map(id => attempts.geminiConversationRoute(id, "w2:p2")),
+    ["gateway", "gateway", "own-login", "own-login"]);
+  assert.equal(attempts.geminiGatewayLane({ ...current, terminalId: "restored" }, "daemon", second)?.id, "gateway");
 });
 
 void test("marked Gemini capture survives reconnect while recovery requires the launch leg", {

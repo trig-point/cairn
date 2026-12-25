@@ -1,11 +1,14 @@
+import type { RESTARTING_REASON, WAITING_REASON } from "@cairn/contract";
+import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
 import type { AgentIdentityRecord } from "./agent-identities.ts";
 
 export type RestartReason =
-  | "restarting" | "waiting" | "no pane" | "folder gone" | "another folder" | "another session"
+  | typeof RESTARTING_REASON | typeof WAITING_REASON | "no pane" | "folder gone" | "another folder" | "another session"
   | "held by two panes" | "no name or settings recorded" | "bypass not allowed" | "no login route"
-  | "pinned profile" | "started but not seen" | "not supported yet" | "no saved conversation" | "start refused";
+  | "pinned profile" | "started but not seen" | "not supported yet" | "no saved conversation"
+  | "running elsewhere" | "waiting for you" | "not started on Windows" | "another Codex version" | "start refused";
 
 /** No reason until a pass has looked at it. */
 export type MissingAgent = Readonly<{ reason?: RestartReason }>;
@@ -17,10 +20,18 @@ type Home = { readonly terminalId: string; paneId: string };
 export class HerdrRun {
   /** The agents that are not back, fixed when the run is first seen; undefined until then. */
   public missing: Map<string, MissingAgent> | undefined;
+  /** For each dismissed agent, the terminals that only listed its old session. */
+  public readonly dismissed = new Map<string, Set<string>>();
+  public since = "";
   private readonly homes = new Map<string, Home>();
   private panes = new Set<string>();
   private terminals = new Set<string>();
   private generation: number | undefined;
+  private readonly wallClock: () => Date;
+
+  public constructor(wallClock: () => Date = () => new Date()) {
+    this.wallClock = wallClock;
+  }
 
   /** This connection's lists have been seen and the missing agents fixed. */
   public decided(generation: number): boolean {
@@ -47,20 +58,23 @@ export class HerdrRun {
       && !panes.some((pane) => pane.paneId === lastBoundPaneId);
   }
 
-  /** It is back or its record is gone. A closed one keeps its home, so later lists still read it as closed. */
+  /** It is back, dismissed, or its record is gone. A closed one keeps its home, so later lists still read it as closed. */
   public forget(cairnAgentId: string): void {
     this.missing?.delete(cairnAgentId);
     this.homes.delete(cairnAgentId);
   }
 
   /** `records` as stored before this list's own writes, which can move an agent onto a listed terminal. */
-  public observe(generation: number, panes: readonly ListedPane[], records: readonly AgentIdentityRecord[] | undefined): void {
+  public observe(generation: number, panes: readonly ListedPane[], records: readonly AgentIdentityRecord[] | undefined,
+    agents: readonly RawAgentSnapshot[]): void {
     // A restart gives every terminal a new ID, so a new connection that lists an old one is the same run.
     if (generation !== this.generation && !panes.some((pane) => this.terminals.has(pane.terminalId))) {
       this.panes = new Set();
       this.terminals = new Set();
       this.missing = undefined;
       this.homes.clear();
+      this.dismissed.clear();
+      this.since = this.wallClock().toISOString();
     }
     this.generation = generation;
     for (const pane of panes) {
@@ -69,6 +83,9 @@ export class HerdrRun {
     }
     for (const home of this.homes.values()) {
       home.paneId = panes.find((pane) => pane.terminalId === home.terminalId)?.paneId ?? home.paneId;
+    }
+    for (const terminals of this.dismissed.values()) {
+      for (const terminalId of terminals) if (!agents.some((agent) => agent.terminal_id === terminalId)) terminals.delete(terminalId);
     }
     if (records === undefined || this.missing !== undefined) return;
     this.missing = new Map();

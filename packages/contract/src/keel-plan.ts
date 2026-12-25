@@ -1,4 +1,5 @@
-import type { WorkflowCategory } from "./tracked-work.ts";
+import type { NextWhy, ProjectDetail } from "./tracked-work-page.ts";
+import type { TicketClass, WorkflowCategory } from "./tracked-work.ts";
 
 /**
  * `unknown` means the task's state could not be read: membership was unavailable or its ticket is
@@ -112,6 +113,19 @@ export function walkDependenciesFirst(ids: readonly string[], edges: ReadonlyMap
   return null;
 }
 
+/** Every task that `task` depends on, directly or not, in plan order with each one after its own dependencies. */
+export function earlierTasks<Task extends Pick<KeelPlanInput, "task" | "dependsOn">>(tasks: readonly Task[], task: string): Task[] {
+  const edges = new Map(tasks.map((entry) => [entry.task, entry.dependsOn]));
+  const byId = new Map(tasks.map((entry) => [entry.task, entry]));
+  const chain = new Set<string>();
+  walkDependenciesFirst([task], edges, (id) => chain.add(id));
+  chain.delete(task);
+  const ordered: Task[] = [];
+  // Only the chain's own rows start a walk: another row would pull its dependencies ahead of their place in the plan.
+  walkDependenciesFirst([...edges.keys()].filter((id) => chain.has(id)), edges, (id) => { ordered.push(byId.get(id)!); });
+  return ordered;
+}
+
 /** Walks back from the deepest task; ties go to the lowest task ID so the path is stable. */
 function longestChain(ids: readonly string[], edges: ReadonlyMap<string, readonly string[]>, depths: ReadonlyMap<string, number>): string[] {
   const lowestDeepest = (candidates: readonly string[]): string | undefined => [...candidates].sort((left, right) =>
@@ -139,7 +153,25 @@ function compareTaskIds(left: string, right: string): number {
   return 0;
 }
 
-type PartInput = Readonly<{ task: string; wave: number; state: "done" | "in-flight" | "ready" | "waiting"; dependsOn: readonly string[]; waitsFor?: string | undefined }>;
+type OrderTask = Readonly<{ task: string; dependsOn: readonly string[]; complexity: string | null; finished: boolean }>;
+const CLASS_RANK: ReadonlyMap<string | null, number> = new Map<TicketClass, number>([["judgment", 0], ["standard", 1], ["mechanical", 2]]);
+
+/** The candidates in the order to start them: the `next` list, then the longest chain behind, then the larger class, then plan order. */
+export function orderReadyTasks(tasks: readonly OrderTask[], candidates: ReadonlySet<string>, next: readonly string[]): readonly Readonly<{ task: string; why: NextWhy }>[] {
+  const open = tasks.filter((entry) => !entry.finished);
+  const behind = new Map(open.map((entry): [string, string[]] => [entry.task, []]));
+  for (const entry of open) for (const dependency of entry.dependsOn) behind.get(dependency)?.push(entry.task);
+  const depths = chainDepths([...behind.keys()], behind);
+  const listed = new Map(next.map((task, index) => [task, index]));
+  const waiting = (entry: OrderTask) => (depths.get(entry.task) ?? 1) - 1;
+  const rank = (entry: OrderTask) => CLASS_RANK.get(entry.complexity) ?? CLASS_RANK.size;
+  return tasks.filter((entry) => candidates.has(entry.task))
+    .sort((left, right) => (listed.get(left.task) ?? next.length) - (listed.get(right.task) ?? next.length) || waiting(right) - waiting(left) || rank(left) - rank(right))
+    .map((entry) => ({ task: entry.task, why: listed.has(entry.task) ? "listed" : waiting(entry) }));
+}
+
+type PageTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
+type PartInput = Readonly<{ task: string; wave: number; state: PageTask["state"]; dependsOn: readonly string[]; waitsFor?: string | undefined }>;
 
 /**
  * Splits each wave whose unstarted (ready or waiting) tasks outnumber `freeLanes` into parts of at most that many, and

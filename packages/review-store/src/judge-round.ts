@@ -1,10 +1,10 @@
-import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
+import { subscriptionJudgeIdentities, type PinnedJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES, type ReviewHistoryOperation, type ReviewHistoryResult } from "@cairn/contract/fleet";
 import {
   judgeClaimReply, judgePreflightReply, judgeTerminalReceipt, recordedJudgeRoundMatchesKey, subscriptionClaimReply, subscriptionPreflightReply, subscriptionTerminalReceipt,
-  type JudgeClaimDetails, type JudgeCompletionDetails, type JudgeFailureDetails,
+  type JudgeChoice, type JudgeClaimDetails, type JudgeCompletionDetails, type JudgeFailureDetails,
   type SubscriptionClaimReply, type JudgeSkipDetails, type JudgeTerminalReceipt, type ReviewJudgeRoundResult, type SubscriptionTerminalReceipt,
   judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type JudgeReportedCost,
 } from "@cairn/contract/judge-history";
@@ -505,18 +505,36 @@ function admissionFailure(error: unknown): Execution {
 export type SubscriptionJudgeAdmission = {
   /** The account the judge's setting names; the seat checks the login against it before the claim. */
   account?: string;
-  settled(judgeRunId: string): Promise<boolean>;
+  /** The judge this seat scores as. */
+  identity: PinnedJudgeIdentity;
   withSeat<Result>(judgeRunId: string, count: number,
     work: (execute: SubscriptionRound, signal: AbortSignal, phase?: (name: string) => void) => Promise<Result>): Promise<Result>;
 };
 
-type SubscriptionOptions = HistoryRetryOptions & { callerNodeId: string; invocationId: string; admission?: SubscriptionJudgeAdmission };
+/** A machine with several judges; `choose` takes one by the room each has, or throws when none has enough. */
+export type SubscriptionJudgeChoice = {
+  judges: readonly SubscriptionJudgeAdmission[];
+  choose(): Promise<Readonly<{ judge: SubscriptionJudgeAdmission; choice: JudgeChoice }>>;
+};
+
+type SubscriptionOptions = HistoryRetryOptions & {
+  callerNodeId: string; invocationId: string; admission?: SubscriptionJudgeAdmission | SubscriptionJudgeChoice;
+  /** For a machine with no judge: throws once the receipts show that nothing was claimed. */
+  refuseUnclaimed?: () => never;
+  /** Whether the original run's reservation has ended. Without it no run is settled. */
+  settled?: (judgeRunId: string) => Promise<boolean>;
+  /** The judge of the run this invocation claimed; never called when the answer is another caller's run. */
+  onJudge?: (identity: PinnedJudgeIdentity) => void;
+};
 type SubscriptionOwner = { roundKey: string; judgeRunId: string; claimOperationId: string };
 
-function matchesSubscriptionClaim(claim: SubscriptionClaimReply, owner: SubscriptionOwner): boolean {
+/** A new claim must name the seat that will score; a recovered one may name any pinned judge. */
+function matchesSubscriptionClaim(claim: SubscriptionClaimReply, owner: SubscriptionOwner,
+  seat?: PinnedJudgeIdentity): boolean {
   return claim.operationId === owner.claimOperationId && (claim.status === "noop" ? claim.roundKey === owner.roundKey
     : claim.judgeRunId === owner.judgeRunId && claim.round.roundKey === owner.roundKey &&
-      claim.identity.judgeVersion === subscriptionJudgeIdentity.judgeVersion && recordedJudgeRoundMatchesKey(claim.round));
+      claim.identity.judgeVersion === (seat ?? subscriptionJudgeIdentities[claim.identity.role]).judgeVersion &&
+      recordedJudgeRoundMatchesKey(claim.round));
 }
 
 function completedSubscription(receipt: Extract<SubscriptionTerminalReceipt, { status: "completed" }>,
@@ -533,16 +551,46 @@ function seatFailureCode(error: unknown): JudgeSeatFailure["code"] {
 }
 
 /** Nothing was claimed or written, so the refusal is the whole outcome. A plain error can quote a path. */
-function refusedBeforeClaim(error: unknown): SubscriptionJudgeResult {
-  if (error instanceof JudgeRoundTooLargeError || error instanceof JudgeBudgetExhaustedError || error instanceof ReviewCapacityUnavailable) throw error;
+function refusedBeforeClaim(error: unknown, named: (message: string) => string): SubscriptionJudgeResult {
+  if (error instanceof JudgeRoundTooLargeError || error instanceof JudgeBudgetExhaustedError || error instanceof ReviewCapacityUnavailable) {
+    error.message = named(error.message);
+    throw error;
+  }
   const code = seatFailureCode(error);
-  if (code === "budget_exhausted") throw new JudgeBudgetExhaustedError(error instanceof Error ? error.message : code);
+  if (code === "budget_exhausted") throw new JudgeBudgetExhaustedError(named(error instanceof Error ? error.message : code));
   const message = error instanceof JudgeSeatFailure ? error.message : "Subscription judge seat unavailable";
-  return { result: failed(code, message, null, noJudgeSpend) };
+  return { result: failed(code, named(message), null, noJudgeSpend) };
+}
+
+const reservationEnded = async (options: SubscriptionOptions, judgeRunId: string): Promise<boolean> =>
+  await options.settled?.(judgeRunId).catch(() => false) ?? false;
+
+/** The judge a round already has: its completed or live run decides, and no usage is read for it. */
+function recordedJudge(choosing: SubscriptionJudgeChoice, runs: JudgeRun[]): SubscriptionJudgeAdmission | undefined {
+  const run = activeJudgeRun(runs);
+  if (run === undefined) return undefined;
+  const same = choosing.judges.find(judge => judge.identity.model === run.model);
+  // A completed round only reads its result back, so any judge serves.
+  return same ?? (run.status === "completed" ? choosing.judges[0] : undefined);
+}
+
+/** The judge known before any choice is made: none when this machine has several and the round has no run to go on with. */
+async function judgeBeforeChoice(callHistory: JudgeHistoryCall, options: SubscriptionOptions,
+  configured: SubscriptionJudgeAdmission | SubscriptionJudgeChoice, roundKey: string) {
+  if (!("choose" in configured)) return { judge: configured };
+  const read = { name: "judge.runs", arguments: { roundKey } } satisfies JudgeRead;
+  const runs = await retryHistoryOperation(callHistory, read, judgeRuns, options);
+  return runs.kind === "receipt" ? { judge: recordedJudge(configured, runs.receipt) } : undefined;
+}
+
+/** Every failure after a choice says which judge was chosen. */
+function namingJudge(choice: JudgeChoice | undefined, judge: SubscriptionJudgeAdmission | undefined, message: string): string {
+  if (choice === undefined || judge === undefined) return message;
+  return `${judge.identity.role === "JUDGE_CODEX" ? "Codex" : "Claude"} judge: ${message}`;
 }
 
 async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: SubscriptionOptions,
-  admission: SubscriptionJudgeAdmission, ids: SubscriptionIds, repoRoot: string): Promise<SubscriptionJudgeResult | undefined> {
+  configured: SubscriptionJudgeAdmission | SubscriptionJudgeChoice, ids: SubscriptionIds, repoRoot: string): Promise<SubscriptionJudgeResult | undefined> {
   const { roundKey, judgeRunId, claimOperationId, completeOperationId, failOperationId } = ids;
   const owner = { roundKey, judgeRunId, claimOperationId };
   const readiness = await retryHistoryOperation(callHistory, { name: "judge.preflight",
@@ -555,16 +603,28 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
   let claimSent = false;
   let claimed = false;
   let execution: Execution | Extract<SubscriptionClaimReply, { status: "noop" }> | undefined;
+  const known = await judgeBeforeChoice(callHistory, options, configured, roundKey);
+  if (known === undefined) return;
+  let admission = known.judge;
+  let choice: JudgeChoice | undefined;
+  const named = (message: string) => namingJudge(choice, admission, message);
   try {
-    execution = await admission.withSeat(judgeRunId, readiness.receipt.findingCount, async (execute, signal, phase) => {
+    if (admission === undefined) {
+      const chosen = await (configured as SubscriptionJudgeChoice).choose();
+      ({ judge: admission, choice } = chosen);
+    }
+    const judge = admission;
+    execution = await judge.withSeat(judgeRunId, readiness.receipt.findingCount, async (execute, signal, phase) => {
       phase?.("claim");
       const operation = { name: "judge.claim", operationId: claimOperationId,
         arguments: { roundKey, judgeRunId, details: { subscription: 1, skip: false,
-          ...(admission.account !== undefined && { account: admission.account }) } } } satisfies JudgeWrite;
+          ...(judge.account !== undefined && { account: judge.account }),
+          ...(judge.identity.role !== "JUDGE_SONNET" && { judge: judge.identity.role }),
+          ...(choice !== undefined && { choice }) } } } satisfies JudgeWrite;
       claimSent = true;
       const claim = await retryHistoryOperation(callHistory, operation, value => {
         const parsed = subscriptionClaimReply.safeParse(value);
-        return parsed.success && matchesSubscriptionClaim(parsed.data, owner) ? parsed.data : undefined;
+        return parsed.success && matchesSubscriptionClaim(parsed.data, owner, judge.identity) ? parsed.data : undefined;
       }, { ...options, signal });
       if (claim.kind !== "receipt") return;
       if (claim.receipt.status === "noop") return claim.receipt;
@@ -583,17 +643,18 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
       return execute(live.receipt.grant.round, repoRoot, now);
     });
   } catch (error) {
-    if (!claimSent) return refusedBeforeClaim(error);
+    if (!claimSent) return refusedBeforeClaim(error, named);
     // A claim sent without a receipt may be stored, so the outcome stays in doubt.
-    if (!claimed || !await admission.settled(judgeRunId).catch(() => false)) return;
+    if (!claimed || !await reservationEnded(options, judgeRunId)) return;
     execution = {
       ok: false, code: seatFailureCode(error),
       message: error instanceof Error && error.message.trim() ? error.message : "Subscription judge could not run",
       cost: { costUsd: null, ratedCostUsd: 0, costUnavailable: "Subscription seat" },
     };
   }
-  if (execution === undefined) return;
+  if (execution === undefined || admission === undefined) return;
   if ("status" in execution) return { result: await existingResult(callHistory, roundKey, execution.run) };
+  if (!execution.ok) execution = { ...execution, message: named(execution.message) };
   const common = { roundKey, claimOperationId, updatedAt: now(), subscription: 1 as const, ...ledgerCost(execution.cost) };
   const operation: TerminalOperation = execution.ok
     ? { name: "judge.complete", operationId: completeOperationId, arguments: { judgeRunId,
@@ -610,6 +671,7 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
   }, { ...options, waitForHistoryRetry: () => Promise.resolve() });
   const receipt = written.kind === "receipt" ? written.receipt : (await readSubscriptionReceipts(callHistory, ids, options))?.terminal;
   if (receipt == null || receipt.operationId !== operation.operationId) return;
+  options.onJudge?.(admission.identity);
   return receipt.status === "completed" ? completedSubscription(receipt, common)
     : execution.ok ? undefined : { receipt, result: failed(execution.code, execution.message.slice(0, 1024), judgeRunId, recordedCost(common)) };
 }
@@ -649,8 +711,9 @@ export async function recoverSubscriptionJudgeRound(
   const ids = { roundKey, judgeRunId, claimOperationId, completeOperationId, failOperationId };
   const readReceipts = () => readSubscriptionReceipts(callHistory, ids, options);
   const original = await readReceipts();
-  if (original?.claim === null && original.terminal === null && options.admission !== undefined) {
-    return scoreFreshSubscription(callHistory, options, options.admission, ids, repoRoot);
+  if (original?.claim === null && original.terminal === null) {
+    if (options.admission !== undefined) return scoreFreshSubscription(callHistory, options, options.admission, ids, repoRoot);
+    options.refuseUnclaimed?.();
   }
   if (original?.claim?.status === "noop") {
     const current = await readJudgeRuns(callHistory, roundKey);
@@ -660,7 +723,7 @@ export async function recoverSubscriptionJudgeRound(
   }
   if (original?.claim?.status !== "claimed") return;
   if (original.terminal === null) {
-    if (options.admission !== undefined && !await options.admission.settled(judgeRunId).catch(() => false)) return;
+    if (!await reservationEnded(options, judgeRunId)) return;
     // The writer stamps settlement time, so the request can keep a stable retry payload.
     await callHistory({ name: "judge.fail", operationId: failOperationId, arguments: { judgeRunId, details: {
       roundKey, claimOperationId, subscription: 1, settledOrphan: true, updatedAt: new Date(0).toISOString(),
@@ -673,6 +736,7 @@ export async function recoverSubscriptionJudgeRound(
   const runs = await readJudgeRuns(callHistory, roundKey);
   const stored = runs.ok && runs.runs.find(run => run.judgeRunId === judgeRunId && run.status === receipt.status);
   if (!stored) return;
+  options.onJudge?.(subscriptionJudgeIdentities[original.claim.identity.role]);
   if (receipt.status === "failed") {
     return stored.status === "failed" ? { receipt, result: failed(stored.failureCode, stored.message, judgeRunId, recordedCost(stored)) } : undefined;
   }

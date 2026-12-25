@@ -33,7 +33,8 @@ import { runModelGatewayLoginCommand } from "./commands.ts";
 import { runModelGatewayUpdateCommand } from "./model-gateway-update.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
-import { LANE_START_USAGE, runLaneStartCommand } from "./lane-start.ts";
+import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
+import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
 import { LANE_CANARY_USAGE } from "./lane-canary.ts";
@@ -57,9 +58,10 @@ const USAGE = [
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
-  "  cairn install --role member --uplink-url <wss url> --review-research-host <node> --node-id <id> [--browser-origin <https origin>] [--print-admit-line] [--model-gateway] [--scheduled-review-repository <owner/repo>] [--review-data-host <node>] [--allow-bypass | --no-allow-bypass] [--session <name>] [--herdr <absolute path>] [--overwrite] [--restart-herdr]",
+  "  cairn install --role member --uplink-url <wss url> --review-research-host <node> --node-id <id> [--browser-origin <https origin>] [--print-admit-line] [--model-gateway] [--scheduled-review-repository <owner/repo>] [--review-data-host <node>] [--allow-bypass | --no-allow-bypass] [--session <name>] [--herdr <absolute path>] [--overwrite] [--restart-herdr] [--take-over-herdr [--check]]",
   "  Member rerun: recorded node, uplink, review/research host and review data host may be omitted.",
   "  --restart-herdr: consent to restart Herdr, which ends its panes. Without it, an install that would restart Herdr refuses.",
+  "  --take-over-herdr: on a macOS member, replace the Herdr Cairn does not manage with its own, which ends its panes. --check prints the plan only.",
   "  --launch-daemon: start the macOS connector and Herdr at boot. Run sudo -v first, then install as the Cairn user.",
   "  Corpus registration: --register-claude-corpus [--claude-executable <absolute path>]",
   "  Install exit 3: plane ready; notifications unconfirmed; retry record retained.",
@@ -70,6 +72,7 @@ const USAGE = [
   LANE_STARTS_USAGE,
   LANE_CANARY_USAGE,
   "  cairn agent report",
+  AGENT_COMMAND_USAGE,
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,
@@ -97,6 +100,7 @@ const USAGE = [
   "  cairn model-gateway replace gemini <fingerprint>",
   "  cairn model-gateway endpoint add|change|key|on|off|remove|list",
   "  cairn review-request < request.json",
+  "  cairn review-report [YYYY-MM-DD]",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
   "  cairn --version",
@@ -137,16 +141,25 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
     }
     if (values["scheduled-review-repository"] !== undefined) throw new UsageError("--scheduled-review-repository requires --role member");
     if (values["review-data-host"] !== undefined) throw new UsageError("--review-data-host requires --role member");
+    requireNoTakeOver(values);
     return hostArguments(values, nodeId, overwrite);
   }
   if (values.role === "member") {
-    if (values.check === true) throw new UsageError("--check requires --role host");
-    if (Object.keys(values).some((key) => !["role", "node-id", "uplink-url", "browser-origin", "review-research-host", "print-admit-line", "model-gateway", "allow-bypass", "no-allow-bypass", "session", "herdr", "corpus-repository", "scheduled-review-repository", "review-data-host", "snapshot-producer-root", "register-claude-corpus", "claude-executable", "overwrite", "restart-herdr", "launch-daemon"].includes(key))) {
+    requireTakeOverForCheck(values);
+    if (Object.keys(values).some((key) => !["role", "node-id", "uplink-url", "browser-origin", "review-research-host", "print-admit-line", "model-gateway", "allow-bypass", "no-allow-bypass", "session", "herdr", "corpus-repository", "scheduled-review-repository", "review-data-host", "snapshot-producer-root", "register-claude-corpus", "claude-executable", "overwrite", "restart-herdr", "launch-daemon", "take-over-herdr", "check"].includes(key))) {
       throw new UsageError("host options cannot be given to a member; a member runs no tunnel");
     }
     return memberArguments(values, overwrite);
   }
   throw new UsageError(values.role === undefined ? "--role is required" : "unknown role; expected host or member");
+}
+
+function requireNoTakeOver(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  if (values["take-over-herdr"] === true) throw new UsageError("--take-over-herdr requires --role member");
+}
+
+function requireTakeOverForCheck(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  if (values.check === true && values["take-over-herdr"] !== true) throw new UsageError("--check requires --role host or --take-over-herdr");
 }
 
 function memberArguments(values: Readonly<Record<string, string | boolean | undefined>>, overwrite: boolean): Extract<InstallRequest, { role: "member" }> {
@@ -162,12 +175,16 @@ function memberArguments(values: Readonly<Record<string, string | boolean | unde
     const value = values[flag];
     if (typeof value === "string") options[field] = value;
   }
-  return { role: "member", overwrite, ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values), ...(values["model-gateway"] === true ? { modelGateway: true } : {}),
+  return { role: "member", overwrite, ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values), ...(values["model-gateway"] === true ? { modelGateway: true } : {}), ...takeOverArguments(values),
     ...(values["print-admit-line"] === true ? { printAdmitLine: true } : {}), ...(values["launch-daemon"] === true ? { launchDaemon: true } : {}), ...options };
 }
 
 function restartHerdrArgument(values: Readonly<Record<string, string | boolean | undefined>>): { restartHerdr?: true } {
   return values["restart-herdr"] === true ? { restartHerdr: true } : {};
+}
+
+function takeOverArguments(values: Readonly<Record<string, string | boolean | undefined>>): { takeOverHerdr?: true; check?: true } {
+  return { ...(values["take-over-herdr"] === true ? { takeOverHerdr: true } : {}), ...(values.check === true ? { check: true } : {}) };
 }
 
 function registrationArguments(values: Readonly<Record<string, string | boolean | undefined>>) {
@@ -349,6 +366,10 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "review-report": {
+      const { runReviewReport } = await import("./review-request.ts");
+      return runReviewReport(argumentList.slice(1));
+    }
     case "review-request": {
       const { runInstalledReviewRequest } = await import("./review-request.ts");
       return runInstalledReviewRequest(argumentList.slice(1));
@@ -384,6 +405,10 @@ async function runCli(): Promise<number> {
       ?? (laneArgs[0] === "direct" ? runLaneDirectCommand(laneArgs.slice(1), options) : undefined)
       ?? runLaneStartCommand(laneArgs, { ...options, heartbeat: true });
   }
+  if (argumentList[0] === "agent" && argumentList[1] === "command") return runAgentCommand(argumentList.slice(2), {
+    progress: bindInstallProgress(), signal: commandContext.signal, environment: process.env,
+    print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
+  });
   if (argumentList[0] === "profile") return runProfileCommand(argumentList.slice(1), {
     progress: bindInstallProgress(), heartbeat: true, signal: commandContext.signal,
     environment: process.env, print: line => { process.stdout.write(`${line}\n`); },
@@ -435,7 +460,7 @@ function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof
 
 function isLaneHelp(args: readonly string[]): boolean {
   if (args[0] === "direct") return args.length === 1 || args.at(-1) === "--help";
-  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent" || args[0] === "parent" || args[0] === "stop") && args[1] === "--help";
+  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent" || args[0] === "parent" || args[0] === "stop" || args[0] === "not-back") && args[1] === "--help";
 }
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {

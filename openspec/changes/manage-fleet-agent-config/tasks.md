@@ -60,9 +60,12 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [x] 5.24 A guard's telemetry sender ends within its time limit, instead of staying behind for a day (CAI-5843) (merged: agent-config #732)
 - [x] 5.25 The Codex hook installer names the step and the kind of error that failed (CAI-5848) (merged: agent-config #727)
 - [x] 5.26 The Claude installer removes its own link for every path that the install manifest drops, with no second list to edit (CAI-5890) (merged: agent-config #729)
-- [ ] 5.27 Grok's ticket-sizing check runs on node with the shared TypeScript check, instead of a deleted python file (CAI-5575)
-- [ ] 5.28 Grok's drift-inventory and burn-window hooks run on node alone (CAI-5577)
-- [ ] 5.29 The ticket checks react to Linear's current tools for saving a ticket, not only to the old one (CAI-6846)
+- [x] 5.27 Grok's ticket-sizing check runs on node with the shared TypeScript check, instead of a deleted python file (CAI-5575) (merged: agent-config #738)
+- [x] 5.28 Grok's drift-inventory and burn-window hooks run on node alone (CAI-5577) (merged: agent-config #741)
+- [x] 5.29 The ticket checks react to Linear's current tools for saving a ticket, not only to the old one (CAI-6846) (merged: agent-config #740)
+- [x] 5.30 The agent that files a ticket gets the ticket-sizing warning itself, not only the terminal (CAI-6855) (merged: agent-config #743)
+- [x] 5.31 Grok's drift check compares with agent-config instead of the retired claude-config repository (CAI-6856) (merged: agent-config #744)
+- [x] 5.32 Muse's and OpenCode's drift checks compare with agent-config through the shared inventory (CAI-6861) (merged: agent-config #746)
 
 ## Keel
 
@@ -114,7 +117,10 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
     { "task": "5.26", "ticket": "CAI-5890", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.27", "ticket": "CAI-5575", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "CAI-5470 is merged; it brings the shared TypeScript sizing check." },
     { "task": "5.28", "ticket": "CAI-5577", "noPr": null, "dependsOn": ["5.27"], "complexity": "standard", "gate": "none" },
-    { "task": "5.29", "ticket": "CAI-6846", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "CAI-5470 is merged; both change the same ticket-sizing files." }
+    { "task": "5.29", "ticket": "CAI-6846", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "CAI-5470 is merged; both change the same ticket-sizing files." },
+    { "task": "5.30", "ticket": "CAI-6855", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.31", "ticket": "CAI-6856", "noPr": null, "dependsOn": ["5.28"], "complexity": "standard", "gate": "none" },
+    { "task": "5.32", "ticket": "CAI-6861", "noPr": null, "dependsOn": ["5.31"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

@@ -534,7 +534,7 @@ for (const recordCase of [
       result: { status: "occupied", agentRecord: recordCase.agentRecord },
     });
     const diagnostics: string[] = [];
-    const handler = new SpawnHandler({
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
       machines: { isConnected: () => true },
       port: harness.port,
       directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -595,7 +595,7 @@ void test("pre-start refusals close the empty pane and return their own error", 
     const harness = spawnHarness();
     harness.dispatcher.queue("agent.start", { outcome: "refused",
       reason: { code, ...code === "codex-version-mismatch" ? { requiredVersion: "0.175.0", found: "0.174.0" } : {} } });
-    const handler = new SpawnHandler({
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
       machines: { isConnected: () => true },
       port: harness.port,
       directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -632,7 +632,7 @@ void test("a refused start whose pane did not close carries no refusal code", as
   const harness = spawnHarness();
   harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "claude-signed-out" } });
   harness.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "daemon-refused" } });
-  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: harness.port,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
     directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, parentRoster: () => [{ nodeId: SPAWN_NODE_ID, agentId: "parent-agent",
       name: "parent-orch", parentAgentId: null, role: "orchestrator" }],
     startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
@@ -706,7 +706,7 @@ void test("two concurrent SpawnHandler calls keep their requester on every port 
       name: payload.name,
     }, `occurrence-${payload.name}`));
   };
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -734,7 +734,7 @@ void test("two concurrent SpawnHandler calls keep their requester on every port 
 void test("SpawnHandler maps a missing remote capability to validation-failed", async () => {
   const harness = spawnHarness();
   harness.capabilities.delete("agent.start");
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -815,7 +815,7 @@ function remoteStartHandler(
   time: ManualSpawnTime,
   delay?: (delayMs: number) => Promise<void>,
 ): SpawnHandler {
-  return new SpawnHandler({
+  return new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     readStartAttempt: (nodeId, id, revoke) => harness.port.recoverAttempt(nodeId, id, revoke),
@@ -1046,7 +1046,7 @@ for (const stage of ["readiness", "resume"] as const) {
   });
 }
 
-function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; keepOpen?: true; onboarding?: OnboardingClaim; startId?: string; pool?: LaneReservations }> = {}) {
+function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; oneShot?: true; onboarding?: OnboardingClaim; startId?: string; pool?: LaneReservations }> = {}) {
   const route = { label: "Own login", revision: "a".repeat(64) };
   const profile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
   const time = manualSpawnTime();
@@ -1055,7 +1055,7 @@ function managedProfileSpawn(context: TestContext, approved: boolean, saved: Rea
   const harness = spawnHarness(SPAWN_NODE_ID, { ...time, managedRouteFor: () => route,
     protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, readSpawnProfile: () => Promise.resolve(approved ? profile : "unavailable") });
   harness.capabilities.add("agent.start.attempt");
-  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: harness.port, reservations: pool,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, reservations: pool,
     startTimeoutMs: REMOTE_START_TIMEOUT_MS, readinessTimeoutMs: REMOTE_READINESS_TIMEOUT_MS, daemonCallTimeoutMs: REMOTE_DAEMON_CALL_TIMEOUT_MS,
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: WORKING_DIRECTORY }) }, placement: { nodes: () => [SPAWN_NODE_ID],
       read: () => ({ leg: harness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) }, clock: time.clock, timer: time.timer });
@@ -1068,7 +1068,7 @@ function managedProfileSpawn(context: TestContext, approved: boolean, saved: Rea
     placement: { ...placement, confirmation },
   } as const;
   const requester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", profile: { harness: message.kind, identity: profile },
-    ...(saved.keepOpen === undefined ? {} : { keepOpen: saved.keepOpen }),
+    ...(saved.oneShot === undefined ? {} : { oneShot: saved.oneShot }),
     ...(saved.onboarding === undefined ? {} : { onboarding: saved.onboarding }) };
   return { harness, pool, launch: (offer = true) => handler.handleManagedMessage(
     offer ? request : { ...request, placement }, requester, undefined, undefined, true) };
@@ -1092,20 +1092,20 @@ void test("a second managed onboarding start is refused as reusable and starts n
   assert.deepEqual(second.harness.dispatcher.actions, []);
 });
 
-void test("a spawn requester's keepOpen reaches the saved row through the real handler and create, and is absent when unset", async context => {
-  const folder = await mkdtemp(join(tmpdir(), "cairn-keep-open-spawn-"));
+void test("a spawn requester's oneShot reaches the saved row through the real handler and create, and is absent when unset", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-one-shot-spawn-"));
   try {
-    for (const keepOpen of [true, undefined] as const) {
-      const databasePath = join(folder, `${String(keepOpen)}.sqlite`);
-      const { harness, launch } = managedProfileSpawn(context, true, { path: databasePath, ...(keepOpen === undefined ? {} : { keepOpen }) });
+    for (const oneShot of [true, undefined] as const) {
+      const databasePath = join(folder, `${String(oneShot)}.sqlite`);
+      const { harness, launch } = managedProfileSpawn(context, true, { path: databasePath, ...(oneShot === undefined ? {} : { oneShot }) });
       await launch();
       assert.deepEqual(harness.dispatcher.actions, ["workspace.create"]);
       const database = new DatabaseSync(databasePath, { readOnly: true });
       try {
         const states = database.prepare("SELECT state FROM lane_attempts").all().map(row => JSON.parse(String(row.state)) as Record<string, unknown>);
         assert.equal(states.length, 1);
-        assert.equal(states[0]?.keepOpen, keepOpen);
-        assert.equal("keepOpen" in states[0]!, keepOpen !== undefined);
+        assert.equal(states[0]?.oneShot, oneShot);
+        assert.equal("oneShot" in states[0]!, oneShot !== undefined);
       } finally {
         database.close();
       }
@@ -1116,8 +1116,8 @@ void test("a spawn requester's keepOpen reaches the saved row through the real h
   }
 });
 
-void test("an unmanaged unticketed start persists keepOpen without a capacity policy", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
-  const folder = await mkdtemp(join(tmpdir(), "cairn-unmanaged-keep-open-"));
+void test("an unmanaged unticketed start persists oneShot without a capacity policy", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-unmanaged-one-shot-"));
   const databasePath = join(folder, "lanes.sqlite");
   const reservations = LaneReservations.open(databasePath, undefined, () => assert.fail("Capacity policy is disabled"));
   context.after(async () => {
@@ -1129,7 +1129,7 @@ void test("an unmanaged unticketed start persists keepOpen without a capacity po
   harness.dispatcher.onDispatch = (action) => {
     if (action === "agent.start") harness.records.emit(harness.observation());
   };
-  const spawn = new SpawnHandler({
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     reservations,
@@ -1142,15 +1142,15 @@ void test("an unmanaged unticketed start persists keepOpen without a capacity po
   const started = await spawn.handleClientMessage(request, {
     ...SPAWN_REQUESTER,
     admissionOwner: "node:operator",
-    keepOpen: true,
+    oneShot: true,
   });
   assert.equal(started.type, "agent.spawned", JSON.stringify(started));
   const database = new DatabaseSync(databasePath, { readOnly: true });
   try {
     const row = database.prepare("SELECT state FROM lane_attempts WHERE request_id = ?").get(request.requestId);
-    assert.ok(row, "a successful keep-open start must have a persisted attempt");
+    assert.ok(row, "a successful one-shot start must have a persisted attempt");
     const savedAttempt: unknown = JSON.parse(String(row.state));
-    assert.partialDeepStrictEqual(savedAttempt, { keepOpen: true });
+    assert.partialDeepStrictEqual(savedAttempt, { oneShot: true });
   } finally {
     database.close();
   }
@@ -1312,7 +1312,7 @@ void test("a remote agent.start still settles once as expired when the start tim
 void test("a start timeout above the connector budget ceiling still spawns, and agent.start crosses the wire within the ceiling; red: budget-too-large", async () => {
   const harness = await realFleetSpawnHarness({ maxActionBudgetMilliseconds: 60_000 });
   try {
-    const handler = new SpawnHandler({
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
       machines: { isConnected: () => true },
       port: harness.port,
       directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -1519,7 +1519,7 @@ void test("a reserved Gemini resume proves start from Herdr's agy row and antigr
 void test("browser router accepts direct agent.spawn for gemini without reading a managed profile", async (context) => {
   const harness = spawnHarness();
   harness.dispatcher.onDispatch = (action) => { if (action === "agent.start") harness.records.emit(harness.observation({ agent: "agy", name: "neon-web", interactive_ready: true }, "occurrence-web-agy")); };
-  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: harness.port, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
   const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
   const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError, { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("gemini must not read managed profile")) });
   context.after(() => { controller.close(); consumer.close(); });

@@ -148,8 +148,17 @@ export class RemoteInputPort implements DaemonInputPort {
     admission: InputAdmissionValidator,
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
-    options?: Readonly<{ composerGuard?: boolean; requestId?: string }>,
+    options?: Readonly<{
+      composerGuard?: boolean; requestId?: string;
+      /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
+      requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }>;
+    }>,
   ): Promise<void> {
+    const idleEmpty = options?.requireIdleEmpty;
+    // An older connector would drop the field and type over whatever the box holds.
+    if (idleEmpty !== undefined && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
+      throw new PromptAttachmentRefusal("Prompt not typed: update Cairn on that machine", "operator-session-required");
+    }
     if (attachments !== undefined && !this.#promptAttachmentsFor(nodeId)) {
       throw new PromptAttachmentRefusal(NO_ATTACHMENT_SUPPORT_TEXT, "validation-failed");
     }
@@ -172,6 +181,7 @@ export class RemoteInputPort implements DaemonInputPort {
           } : {}),
           ...(attachments === undefined ? {} : { attachments: [...attachments] }),
           ...(options?.composerGuard === true ? { composerGuard: true as const } : {}),
+          ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
           ...(attachments === undefined && options?.composerGuard === false && !isSlashPrompt(prompt)
             ? { verifySubmission: true as const } : {}),
         },
@@ -188,6 +198,8 @@ export class RemoteInputPort implements DaemonInputPort {
     if (!writesEveryImage(result)) {
       throw new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
     }
+    const mark = (result as { transcriptMark?: unknown } | undefined)?.transcriptMark;
+    if (idleEmpty !== undefined && typeof mark === "number") idleEmpty.onMark(mark);
     const unsubmitted = unsubmittedText(result, attachments !== undefined);
     if (unsubmitted !== undefined) {
       throw new PromptAttachmentRefusal(unsubmitted, "delivery-unconfirmed");

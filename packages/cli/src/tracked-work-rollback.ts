@@ -24,6 +24,7 @@ const ORIGINAL_SUFFIX = ".original";
 const RESTORE_CHANGED_EXIT_CODE = 2;
 
 export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
+  keel_notices: "Refresh records when each ticket was first seen outside its plan, and who was told of it, through KeelNotices (tracked-work-keel-notices.ts). A restore puts back the backup's times, so a crew can hear a notice again.",
   observations: "Refresh rewrites evidence through #settle (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts). The cache reset, clearMergeObservations (tracked-work-store.ts), clears re-fetchable merge evidence until the next read.",
   outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",

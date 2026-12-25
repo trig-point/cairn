@@ -1,14 +1,17 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { ReviewsInput } from "@cairn/contract/review-history-tools";
+import type { SourceSnapshot } from "@cairn/contract/tracked-work";
 import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
 import { judgeRun, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
-import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers } from "./query-review.ts";
+import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
+import { reviewPanelRoster } from "@cairn/critic-harness";
 import { canonicalReviewSeatId } from "./round/payload.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
-type ReportSeat = Readonly<{ reviewed: boolean; reason: string; vote: RoundVerdict | null }>;
+type ReportSeat = Readonly<{ reviewed: boolean; reason: string; votes: boolean; vote: RoundVerdict | null }>;
 
 export type RoundDetail = Readonly<{
   selected: readonly string[];
@@ -26,6 +29,7 @@ export type ReportRound = {
   commit: string;
   pr: number | null;
   at: number;
+  recordedAt: string;
   started: boolean;
   result: RoundVerdict | null;
   detail?: RoundDetail;
@@ -66,22 +70,29 @@ function seatTimes(database: DatabaseSync): Times {
 
 type Row = { round_key: string; correlation_id: string; repo: string; target_ref: string; recorded_at: string; pr: unknown; result: unknown };
 
-/** Every round that counts, read without its payload's review texts. */
-function readRounds(database: DatabaseSync, times: Times): ReportRound[] {
+/** Starts the label of a round that the review-bot sweep wrote. */
+const sweepLabel = "backfill:";
+/** Tested on plain columns, so another repository's or a sweep's payload is never opened. */
+const panelRoundsOf = `AND round.repo IN (SELECT value FROM json_each(?)) AND instr(round.correlation_id, '${sweepLabel}') <> 1`;
+
+/** Every round that counts, or only the panel rounds of the given repository spellings, read without its payload's review texts. */
+function readRounds(database: DatabaseSync, times: Times, spellings?: readonly string[]): ReportRound[] {
   const display = repoDisplaySpellings(storedRepoCounts(database));
   const rows = database.prepare(`SELECT round_key, correlation_id, repo, target_ref, recorded_at,
       json_extract(payload_json, '$.pr') AS pr, json_extract(payload_json, '$.roundVerdict') AS result
-    FROM review_round round WHERE ${activeReviewRoundClause("round")}`).all() as Row[];
+    FROM review_round round WHERE ${activeReviewRoundClause("round")} ${spellings === undefined ? "" : panelRoundsOf}`)
+    .all(...spellings === undefined ? [] : [JSON.stringify(spellings)]) as Row[];
   return rows.map((row) => {
     const first = times.get(row.round_key)?.first;
     if (row.result !== null && !roundVerdicts.has(row.result)) throw new Error("Review round contains an invalid round verdict");
     return {
       key: row.round_key,
-      bot: row.correlation_id.startsWith("backfill:"),
+      bot: row.correlation_id.startsWith(sweepLabel),
       repo: display.get(row.repo) ?? row.repo,
       commit: row.target_ref,
       pr: prNumber(row.pr, row.correlation_id),
       at: first ?? instant(row.recorded_at),
+      recordedAt: row.recorded_at,
       started: first !== undefined,
       result: row.result as RoundVerdict | null,
     };
@@ -94,11 +105,14 @@ type StoredPayload = {
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
-function reportSeat(outcome: Record<string, unknown>): ReportSeat {
+const nonVoting = new Set(reviewPanelRoster.filter((seat) => seat.voteWeight === 0).map((seat) => seat.id));
+
+function reportSeat(seatId: string, outcome: Record<string, unknown>): ReportSeat {
   const status = String(outcome.status);
   return {
     reviewed: status === "reviewed",
     reason: status === "quota_exhausted" ? "quota" : typeof outcome.reason === "string" ? outcome.reason : status,
+    votes: !nonVoting.has(seatId),
     vote: roundVerdicts.has(outcome.verdict) ? outcome.verdict as RoundVerdict : null,
   };
 }
@@ -118,7 +132,7 @@ function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, jud
   return {
     selected,
     runs: tokenRuns(payload, selected, judges),
-    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(entry.outcome)])),
+    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(canonicalReviewSeatId(entry.seatId), entry.outcome)])),
     findings: (payload.findings ?? []).map((finding) => ({
       seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
       assessment: finding.assessment ?? "unadjudicated",
@@ -168,4 +182,27 @@ export function readReportRounds(database: DatabaseSync, detailed: (at: number) 
   const rounds = readRounds(database, times).sort((left, right) => left.at - right.at);
   addDetails(database, rounds.filter((round) => detailed(round.at)), times, now, clock);
   return rounds;
+}
+
+/** By start, then by record time, then by key, so rounds that started together keep one order. */
+const inOrder = (left: ReportRound, right: ReportRound) => left.at - right.at ||
+  instant(left.recordedAt) - instant(right.recordedAt) || (left.key < right.key ? -1 : 1);
+/** A target may be stored as `<ref>@<commit>`. */
+const commitOf = (target: string) => /@([0-9a-f]{40})$/u.exec(target)?.[1] ?? target;
+
+/** Each asked pull request's last round. Its number counts the rounds no later record replaced, in the order they started. */
+export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"]): SourceSnapshot<"reviews">["pullRequests"] {
+  if (pullRequests.length === 0) return [];
+  const spellings = new Map([...new Set(pullRequests.map(({ repository }) => repository))].map((repository) => [repository, selectRepo(database, repository)]));
+  const display = repoDisplaySpellings(storedRepoCounts(database));
+  const keyOf = (repo: string | undefined, pr: number | null) => JSON.stringify([repo, pr]);
+  const rounds = Map.groupBy(readRounds(database, seatTimes(database), [...new Set([...spellings.values()].flat())])
+    .sort(inOrder), (round) => keyOf(round.repo, round.pr));
+  return pullRequests.map(({ repository, number }) => {
+    const [stored] = spellings.get(repository) ?? [];
+    const own = stored === undefined ? [] : rounds.get(keyOf(display.get(stored), number)) ?? [];
+    const last = own.at(-1);
+    return { repository, number, round: last === undefined ? null
+      : { number: own.length, result: last.result ?? "not-recorded", commit: commitOf(last.commit), at: new Date(last.at).toISOString() } };
+  });
 }

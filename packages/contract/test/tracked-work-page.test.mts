@@ -4,7 +4,9 @@ import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, t
 import { trackedWorkOrchestratorSetSchema } from "../src/generated/validators.ts";
 import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
 import {
+  KEEL_NOT_READ_WORDS,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
+  READY_DOUBT_TEXT,
   TRACKED_WORK_NOT_REPORTING_REASONS,
   TRACKED_WORK_PAGE_MAX_BYTES,
   TRACKED_WORK_REQUEST_MAX_BYTES,
@@ -43,6 +45,13 @@ const detailOf = (page: typeof sample) => {
 const linear = (identifier: string) => ({ connectionId: "linear-personal", externalId: identifier });
 const trackedTicket = { where: "tracked", identifier: "CAI-4295", itemId: "owner", projectName: "Review service",
   category: "completed", workflowStateName: "Done", url: "https://linear.app/cairn/issue/CAI-4295" } as const;
+
+void test("the not-read reasons are exactly these words", () => {
+  assert.deepEqual(KEEL_NOT_READ_WORDS, {
+    "never-read": "not read yet", "project-not-read": "project not read", "no-connection": "connection doesn't read this team",
+    "hourly-limit": "Linear's hourly limit reached", failed: "read failed", "too-old": "last answer too old",
+  });
+});
 
 void test("CAI-6187: keel tickets are optional and every location has a strict payload", () => {
   const full = detailOf(webV1WorstCasePage);
@@ -286,7 +295,7 @@ void test("CAI-5430: the page and the summary decode every keel note, and refuse
     { code: "task-without-ticket", task: "1.3" },
     { code: "keel-ticket-not-member", task: "1.4", ticket: "CAI-9" },
     { code: "task-state-disagrees", task: "1.2", subject: linear("CAI-2"), checked: true },
-    { code: "dependency-disagrees", task: "1.2", subject: linear("CAI-2"), blocker: "CAI-1", edgeIn: "linear" },
+    { code: "dependency-disagrees", task: "1.2", ticket: "CAI-2", blocker: "CAI-1", planHasReverse: true },
   ];
   const full = detailOf(sample);
   const list = { rows: 0, revision: "A".repeat(22) };
@@ -616,4 +625,19 @@ void test("CAI-5428: a full rail of named orchestrators and a lane orchestrator 
   assert.ok(encoded.ok, encoded.ok ? "" : encoded.detail);
   const decoded = decodeTrackedWorkSummary(encoded.value);
   assert.ok(decoded.ok && decoded.value.rail.every((entry) => entry.namedOrchestrator?.state === "running"));
+});
+
+void test("the reasons why a wait cannot be told hold exactly these words", () => {
+  assert.deepEqual(READY_DOUBT_TEXT, {
+    "readiness-not-confirmed": "plan or tickets not up to date",
+    "lanes-not-read": "lanes not read",
+    "machine-list-not-current": "a machine's lane list is not up to date",
+    "last-lane-machine-not-reporting": "its last lane's machine is not reporting",
+    "lane-ticket-not-read": "a lane's ticket was not read",
+    "host-just-started": "Cairn just started",
+    "pull-requests-not-read": "pull requests not read yet",
+    "pull-requests-refused": "pull request read limit reached",
+    "pull-requests-failed": "pull request read failed",
+    "pull-requests-too-old": "pull requests not up to date",
+  });
 });

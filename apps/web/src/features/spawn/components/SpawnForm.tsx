@@ -11,6 +11,7 @@ import {
 import {
   clearStoredSpawnDraft,
   draftFromRecentLane,
+  resumesAtSessionSettings,
   draftFromTemplate,
   templateFromDraft,
   emptySpawnDraft,
@@ -181,7 +182,7 @@ export function BypassField({ checked, availability, isPending, refusal, onChang
 
 export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onChange }: Readonly<{
   kind: string;
-  draft: Pick<SpawnDraft, "model" | "effort">;
+  draft: Pick<SpawnDraft, "model" | "effort" | "resumeSessionId">;
   machineFeed: MachineFeed | undefined;
   disabled: boolean;
   onChange: (fieldName: "model" | "effort", value: string) => void;
@@ -189,6 +190,7 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onCha
   const model = draft.model.trim();
   const effortOptions = effortOptionsForKind(kind, model, machineFeed);
   const usesModelEffort = usesGeminiModelEffort(kind, model, machineFeed);
+  const unsetLabel = draft.resumeSessionId !== undefined && resumesAtSessionSettings(kind) ? "Use session setting" : "the harness default";
   return (
     <>
       <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-model">
@@ -197,7 +199,7 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onCha
           data-walk="spawn-model"
           id="spawn-model"
           list="spawn-model-options"
-          placeholder="the harness default"
+          placeholder={unsetLabel}
           className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
           value={draft.model}
           onChange={(changeEvent) => onChange("model", changeEvent.currentTarget.value)}
@@ -220,7 +222,7 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onCha
           onChange={(changeEvent) => onChange("effort", changeEvent.currentTarget.value)}
           disabled={disabled || effortOptions.length === 0}
         >
-          <option value="">{usesModelEffort ? "set by model" : effortOptions.length === 0 ? "choose a type first" : "the harness default"}</option>
+          <option value="">{usesModelEffort ? "set by model" : effortOptions.length === 0 ? "choose a type first" : unsetLabel}</option>
           {effortOptions.map((effortLevel) => (
             <option key={effortLevel} value={effortLevel}>{effortLevel}</option>
           ))}

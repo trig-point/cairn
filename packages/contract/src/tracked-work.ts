@@ -14,6 +14,9 @@ export type ExternalRef = zod.output<typeof externalRefSchema>;
 /** The deploy record has no configured connection, so deploy subjects use this one with the target key as external ID. */
 export const DEPLOY_RECORD_CONNECTION_ID = "host-deploy-record";
 
+/** The one subject of the host's review store read, which covers every project's pull requests. */
+export const REVIEWS_SUBJECT: ExternalRef = { connectionId: "host-review-history", externalId: "reviews" };
+
 /** The only V1 done check: every PR linked to the completed members is merged or closed, with at least one merged. */
 export const doneCheckSchema = zod.object({ kind: zod.literal("merged-prs") }).strict();
 export type DoneCheck = zod.output<typeof doneCheckSchema>;
@@ -119,7 +122,7 @@ export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   version: number;
 }>;
 
-export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status"]);
+export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews"]);
 export type EvidenceRole = zod.output<typeof evidenceRoleSchema>;
 
 export const workflowCategorySchema = zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]);
@@ -277,6 +280,8 @@ const keelSnapshotSchema = zod.object({
     /** The outside event the task waits for; absent when unset. */
     waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
   }).strict()),
+  /** The tasks the plan says go first, in order; absent when it names none. */
+  next: zod.array(keelTaskNumber).optional(),
 }).strict();
 
 /** The project's name and link, plus the OpenSpec change its Keel link names, or that the link does not name one; absent on reads stored before the link was read. */
@@ -292,6 +297,30 @@ const prStatusSnapshotSchema = prStatusFields.extend({
   headOid: zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
   firstFailureAt: timestamp.optional(),
 }).strict();
+/** `at` is when the round's first seat started, or when the round was recorded if no start is known. */
+const reviewRoundSchema = zod.object({
+  number: sequence,
+  result: zod.enum(["SHIP", "HOLD", "not-recorded"]),
+  commit: zod.string().min(1),
+  at: timestamp,
+}).strict();
+export type ReviewRound = zod.output<typeof reviewRoundSchema>;
+/** The word an approach check's seat ends with. */
+export const APPROACH_WORDS = ["APPROVE", "APPROVE WITH REQUIREMENTS", "REVISE", "REJECT"] as const;
+/** A ticket's last approach check. `approved` counts the asked seats that approved, with requirements or without. */
+const approachCheckSchema = zod.object({
+  runId: zod.string().min(1),
+  result: zod.enum(["approved", "approved-with-requirements", "not-approved"]),
+  approved: nonNegative,
+  asked: sequence,
+  at: timestamp,
+}).strict();
+export type ApproachCheck = zod.output<typeof approachCheckSchema>;
+/** The review store's answer: every pull request and ticket it was asked for, with its last round or check, or null for none. */
+const reviewsSnapshotSchema = zod.object({
+  pullRequests: zod.array(zod.object({ repository: zod.string().min(1), number: sequence, round: reviewRoundSchema.nullable() }).strict()),
+  tickets: zod.array(zod.object({ ticket: zod.string().min(1), check: approachCheckSchema.nullable() }).strict()),
+}).strict();
 const openLinksSnapshotSchema = zod.object({ links: zod.array(linkInputSchema) }).strict().superRefine(checkLinks);
 
 /** What a reader hands the store. Completion identity and link generations are the store's to set, so they are absent here. */
@@ -306,6 +335,7 @@ export const sourceSnapshotSchemas = {
   keel: keelSnapshotSchema,
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
+  reviews: reviewsSnapshotSchema,
 } as const;
 
 /** What the store holds and returns: membership members carry their completion observation and retained history, links their generation. */
@@ -323,6 +353,8 @@ export const storedSnapshotSchemas = {
   keel: keelSnapshotSchema,
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
+  /** A row stored before approach checks were read has no tickets. */
+  reviews: reviewsSnapshotSchema.partial({ tickets: true }),
 } as const;
 
 export type SourceSnapshot<Role extends EvidenceRole> = zod.output<(typeof sourceSnapshotSchemas)[Role]>;
@@ -374,6 +406,7 @@ export const refreshScopeSchema = zod.discriminatedUnion("role", [
   zod.object({ role: zod.literal("membership") }).strict(),
   zod.object({ role: zod.literal("open-links") }).strict(),
   zod.object({ role: zod.literal("pr-status") }).strict(),
+  zod.object({ role: zod.literal("reviews") }).strict(),
   zod.object({ role: zod.literal("links"), completion: completionObservationSchema }).strict(),
   zod.object({
     role: zod.literal("merge"),
@@ -437,6 +470,48 @@ export type Observation<Role extends EvidenceRole> =
     lastGood: GoodResult<Role> | null;
   }>;
 
+/** `lastGood` is null when no read has ever succeeded. */
+type FromLastRead<Known> = Known | Readonly<{ state: "not-read" }>
+  | Readonly<{ state: "failed"; failure: string; lastGood: Readonly<{ review: Known; ageMs: number }> | null }>;
+type KnownReview = Readonly<{ state: "none" }> | Readonly<{ state: "round"; round: ReviewRound; judged: "current-commit" | "other-commit" | "current-commit-unknown" }>;
+export type PullRequestReview = FromLastRead<KnownReview>;
+export type TicketApproach = FromLastRead<Readonly<{ state: "none" }> | Readonly<{ state: "check"; check: ApproachCheck }>>;
+
+/** What the last good read says through `find`, and whether a later read failed. What that read was not asked for is `not-read`, also while later reads fail. */
+function fromLastRead<Known>(evidence: Observation<"reviews">, now: number, find: (snapshot: StoredSnapshot<"reviews">) => Known | undefined): FromLastRead<Known> {
+  if (!("latest" in evidence)) return { state: "not-read" };
+  const { latest, lastGood } = evidence;
+  const failure = latest.outcome === "failed" ? latest.failure ?? "unknown" : null;
+  if (lastGood === null) return failure === null ? { state: "not-read" } : { state: "failed", failure, lastGood: null };
+  const review = find(lastGood.snapshot);
+  if (review === undefined) return { state: "not-read" };
+  return failure === null ? review : { state: "failed", failure, lastGood: { review, ageMs: Math.max(0, now - Date.parse(lastGood.readAt)) } };
+}
+
+/**
+ * What the stored review read says about one pull request, for every surface that shows or acts on it. `head` is the
+ * confirmed head commit, or null when none is known.
+ */
+export function pullRequestReview(evidence: Observation<"reviews">, pullRequest: Readonly<{ repository: string; number: number }>, head: string | null, now: number): PullRequestReview {
+  const repository = pullRequest.repository.toLowerCase();
+  return fromLastRead<KnownReview>(evidence, now, ({ pullRequests }) => {
+    const entry = pullRequests.find((asked) => asked.number === pullRequest.number && asked.repository.toLowerCase() === repository);
+    if (entry === undefined) return undefined;
+    const { round } = entry;
+    return round === null ? { state: "none" }
+      : { state: "round", round, judged: head === null ? "current-commit-unknown" : round.commit === head ? "current-commit" : "other-commit" };
+  });
+}
+
+/** What the stored review read says about one ticket's last approach check. A ticket whose class was not read as judgment was not asked for, so it is `not-read`, never `none`. */
+export function ticketApproach(evidence: Observation<"reviews">, ticket: string, now: number): TicketApproach {
+  return fromLastRead(evidence, now, ({ tickets }) => {
+    const entry = tickets?.find((asked) => asked.ticket === ticket);
+    if (entry === undefined) return undefined;
+    return entry.check === null ? { state: "none" as const } : { state: "check" as const, check: entry.check };
+  });
+}
+
 /** Board states. Missing is a confirmed absence; Not read yet means a required project or membership read was never confirmed. */
 export const TRACKED_STATES = ["abandoned", "not-started", "in-progress", "in-review", "done", "missing", "not-read-yet"] as const;
 export type TrackedState = (typeof TRACKED_STATES)[number];
@@ -460,7 +535,8 @@ export const KEEL_NOTE_CODES = ["keel-check-unavailable", "ticket-not-in-keel", 
 
 /**
  * Where a project's keel and its Linear project disagree, in the EvidenceNote shape. Tasks are keel task numbers and
- * `ticket` and `blocker` are Linear identifiers; `edgeIn` names the side that holds a dependency the other lacks.
+ * `ticket` and `blocker` are Linear identifiers. `dependency-disagrees` is a blocking link that only Linear has;
+ * `planHasReverse` says whether the plan orders the two tickets the other way or not at all.
  */
 export type KeelNote =
   | Readonly<{ code: "keel-check-unavailable"; read: "keel" | "membership"; reason: (typeof KEEL_CHECK_UNAVAILABLE_REASONS)[number]; failure: string | null }>
@@ -468,7 +544,7 @@ export type KeelNote =
   | Readonly<{ code: "task-without-ticket"; task: string }>
   | Readonly<{ code: "keel-ticket-not-member"; task: string; ticket: string }>
   | Readonly<{ code: "task-state-disagrees"; task: string; issueRef: ExternalRef; checked: boolean }>
-  | Readonly<{ code: "dependency-disagrees"; task: string; issueRef: ExternalRef; blocker: string; edgeIn: "keel" | "linear" }>;
+  | Readonly<{ code: "dependency-disagrees"; task: string; ticket: string; blocker: string; planHasReverse: boolean }>;
 
 /** A read the item needs. `inconsistent` means current rows exist but contradict each other. */
 export type RefreshRequest = Readonly<{

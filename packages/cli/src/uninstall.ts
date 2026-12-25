@@ -13,6 +13,7 @@ import { LAUNCH_DAEMONS_DIRECTORY, parseWindowsTaskName, createWindowsTaskServic
 import { createCairnLaunchdManager } from "./install-launchd.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
+import { removeMemberCodexDefault } from "./member-codex-default.ts";
 import { cacheKind, checkArtifactKind, entryAt, qualifyFile, removeArtifact, treeBytes, type ArtifactKind } from "./uninstall-files.ts";
 import { bootstrapPaths, cacheFolder, ownedLaunchers } from "./uninstall-layout.ts";
 import { loginRoots, planReceiptOnlyUninstall, planUninstall, saveRetainedMember, type UninstallContext, type UninstallPlan } from "./uninstall-plan.ts";
@@ -26,6 +27,8 @@ import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-boo
 import { mcpSafeState, previewMcp, removeMcp, reportMcp } from "./uninstall-mcp.ts";
 import { stopUninstallMux } from "./uninstall-mux.ts";
 import { applyHerdrSigning, previewHerdrSigning, reportHerdrSigning } from "./uninstall-herdr-signing.ts";
+import { settleRestartPair } from "./herdr-restart-switch.ts";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { herdrSocketEntry, removeStaleHerdrSocket, type HerdrSocketState } from "./herdr-socket.ts";
 import { bootstrapRoot, CLI_ONLY_RECEIPT_WRITER } from "@cairn/contract/install-receipt";
 import { applyReplay, deleteRecordedTunnels, loadReceipt, planReplay, previewReplay, removeReceipt, removeReceiptContainers, removeRecordedWindowsHolder, replayRoots, replayWork, type LoadedReceipt, type ReplayBase, type ReplayContext, type ReplayPlan } from "./uninstall-receipt.ts";
@@ -284,6 +287,8 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     // Stop before any file goes, so the rerun that finishes the balancers can still read config and keys.
     if (plan.problems.length > beforeGateway) stopOnProblems(plan, print);
     for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
+    // Follows the config that is left: a kept one still carries the switch.
+    await settleRestartPair(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print });
     stopOnProblems(plan, print);
     if (plan.recordValid && !keepOwnershipThroughReplay(plan.record.member) && await entryAt(plan.paths.recordPath) !== undefined) {
       await check(plan.paths.recordPath);
@@ -699,7 +704,7 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     await requireNoMemberHandoff(context.environment);
     if (confirmed || context.ask !== undefined) releaseLocks = await takeMacUninstallLocks(context);
     if (releaseLocks !== undefined) await requireNoMemberHandoff(context.environment);
-    const { loaded, manager, receiptPaths, initial } = await installWait(context, "Discovering uninstall artifacts", context.clock ?? admissionClock, async () => {
+    const { loaded, manager, receiptPaths, initial, recordPath } = await installWait(context, "Discovering uninstall artifacts", context.clock ?? admissionClock, async () => {
       const paths = resolveHostInstallPaths(context.environment, "");
       const record = await readInstallRecord(paths.recordPath, []);
       // Read in full before anything changes; today's uninstall then runs as before, and the replay follows it.
@@ -719,12 +724,13 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
       const receiptPaths = (loaded.receipt?.entries ?? []).flatMap((entry) =>
         (entry.kind === "file" || entry.kind === "folder") && entry.ownership === "created" ? [entry.path] : []);
       const initial = receiptOnly ? planReceiptOnlyUninstall(context) : await planUninstall(context, manager, receiptPaths);
-      return { loaded, manager, receiptPaths, initial };
+      return { loaded, manager, receiptPaths, initial, recordPath: paths.recordPath };
     });
     const receiptPlan = await planReceipt(loaded, initial, context, replayContext(context, removeAgentClis, false, new Set()));
     const preview = receiptPlan.planned;
     const refused = await confirmUninstall({ initial, loaded, preview }, context, confirmed, removeAgentClis);
     if (refused !== undefined) return refused;
+    await removeMemberCodexDefault(recordPath, context.print);
     const lockedReplay = releaseLocks === undefined ? undefined : receiptPlan;
     const interactive = !confirmed;
     const nowIdle = initial.receiptOnly ?? (initial.nothingToRemove || initial.namedOnly);

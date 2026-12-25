@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
 import { Button } from "../../shared/ui/button.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
 import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
 import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
+import { agentRoleRefs } from "../../shared/fleet/agent-roles.ts";
 import { applyFeeds, dropUnreachable, useFleetSnapshot } from "../../features/fleet/index.ts";
+import type { FleetSnapshot } from "../../shared/fleet/model.ts";
 import { AskCommand } from "./AskCommand.tsx";
+import { listOrchestrators } from "../../features/parent/state.ts";
+import { orchestratorNames } from "../../features/tracked-work/index.ts";
 import { AskStopLane } from "./AskStopLane.tsx";
 import { preparedAnswer, runEnded } from "./askCommandModel.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
@@ -155,16 +159,52 @@ function HistoryRow({ ask }: { ask: Pick<OperatorAsk, "id" | "title" | "crew" | 
   </li>;
 }
 
-type SetDirector = Extract<AskOperation, { action: "set-director" }>;
+type SetDirector = Extract<AskOperation, { action: "set-director" | "set-directed" }>;
 
-export function DirectorRow({ director, changingFrom, change, submit, pending }: {
-  director: DirectorSnapshot; changingFrom: string | null | undefined; change: () => void; submit: (operation: SetDirector) => void; pending: boolean;
+/** The open orchestrators without the director, whether that list is whole, and the director's present name. */
+function directorCrew(fleet: FleetSnapshot | undefined, designation: DirectorSnapshot["designation"]) {
+  const agents = fleet === undefined ? [] : applyFeeds(fleet).agents;
+  const key = designation && fleetParentRefKey(fleetParentRefFromWire(designation.ref));
+  const isNamed = (row: (typeof agents)[number]) =>
+    agentRoleRefs(row).some(ref => fleetParentRefKey(fleetParentRefFromWire(ref)) === key);
+  // A restart leaves the designation on the old session, so the role marks the director too.
+  const others = agents.filter(row => row.role !== "director" && !isNamed(row));
+  return {
+    names: orchestratorNames(listOrchestrators(others), others),
+    complete: fleet !== undefined && (agents.length > 0 || fleet.feeds.length > 0)
+      && fleet.feeds.every(feed => feed.feed === "live" && feed.rosterComplete !== false) && !agents.some(agent => agent.rosterPending === true),
+    directorName: agents.find(isNamed)?.name,
+  };
+}
+
+function DirectedList({ director, names, complete, submit, pending }: {
+  director: DirectorSnapshot; names: readonly string[]; complete: boolean; submit: (operation: SetDirector) => void; pending: boolean;
+}): React.JSX.Element {
+  return <>
+    {!complete ? <p className="m-0" role="status">Names may be missing</p>
+      : names.length === 0 && <p className="m-0">No orchestrators open</p>}
+    <ul aria-label="Directed crews" className="m-0 grid max-h-64 list-none gap-2 overflow-y-auto p-0">
+      {names.map(name => <li className="flex min-w-0 flex-wrap items-center gap-3" key={name}>
+        <span className="break-words">{name}</span>
+        <label className="flex items-center gap-1">
+          <input type="checkbox" aria-label={`Directed ${name}`} checked={director.directed.includes(name)} disabled={!director.canSet || pending}
+            onChange={event => submit({ action: "set-directed", crew: name, directed: event.target.checked })} />
+          Directed
+        </label>
+      </li>)}
+    </ul>
+  </>;
+}
+
+export function DirectorRow({ director, fleet, changingFrom, change, submit, pending }: {
+  director: DirectorSnapshot; fleet?: FleetSnapshot | undefined; changingFrom: string | null | undefined; change: () => void; submit: (operation: SetDirector) => void; pending: boolean;
 }): React.JSX.Element {
   const { designation, state, candidates, canSet } = director;
   const replacements = state === "Gone" && designation !== null
     ? candidates.filter(candidate => candidate.name !== null && candidate.ref.node === designation.ref.node && candidate.name === designation.label)
     : [];
   const replacement = replacements.length === 1 ? replacements[0] : undefined;
+  const crew = directorCrew(fleet, designation);
   const revision = designation?.updatedAt ?? null;
   const changing = changingFrom === revision;
   const pick = changing || state === "Not set" || (state === "Gone" && replacement === undefined);
@@ -173,7 +213,7 @@ export function DirectorRow({ director, changingFrom, change, submit, pending }:
   });
   return <section className="grid min-w-0 gap-2 rounded border border-border p-4" aria-label="Director">
     <p className="m-0 break-words"><strong>Director · </strong>
-      {designation !== null && <>{designation.label ?? "Unnamed agent"} · {designation.ref.node} · </>}{state}
+      {designation !== null && <>{crew.directorName ?? designation.label ?? "Unnamed agent"} · {designation.ref.node} · </>}{state}
     </p>
     {!canSet ? <p className="m-0">Operator sign-in (Access) required to set the director</p> : <>
       {state !== "Not set" && <Button className="w-fit" variant="outline" disabled={pending} onClick={change}>
@@ -192,6 +232,7 @@ export function DirectorRow({ director, changingFrom, change, submit, pending }:
           </li>)}
         </ul>)}
     </>}
+    <DirectedList director={director} names={crew.names} complete={crew.complete} submit={submit} pending={pending} />
   </section>;
 }
 
@@ -199,6 +240,7 @@ function AskDirector({ client, connection }: { client: OperatorAskClient; connec
   const queryClient = useQueryClient();
   const queryKey = [...askQueryKey(connection), "director"] as const;
   const [changingFrom, setChangingFrom] = useState<string | null>();
+  const fleet = useFleetSnapshot().data;
   const read = useQuery({ queryKey, retry: false, refetchInterval: ASK_POLL_MILLISECONDS, queryFn: async () => {
     const result = await client.request({ action: "get-director" });
     if (result.kind !== "director") throw new Error("Director designation unavailable");
@@ -218,7 +260,7 @@ function AskDirector({ client, connection }: { client: OperatorAskClient; connec
   }, onError: () => queryClient.invalidateQueries({ queryKey }) });
   return <>
     {read.isError ? <p role="alert">{read.error.message}</p> : read.data === undefined ? <p role="status">Loading director</p>
-      : <DirectorRow director={read.data} changingFrom={changingFrom} change={() => {
+      : <DirectorRow director={read.data} fleet={fleet} changingFrom={changingFrom} change={() => {
         const revision = read.data?.designation?.updatedAt ?? null;
         setChangingFrom(value => value === revision ? undefined : revision);
       }}

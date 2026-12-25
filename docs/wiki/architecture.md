@@ -52,7 +52,7 @@ Packages under `apps/` and `packages/` (`pnpm-workspace.yaml`).
 | `packages/core` | Corpus document basics: parsers, wikilinks, BM25, the write lock. |
 | `packages/corpus-core` | The corpus engine: read, search, stage, write guard, inbox, publication. |
 | `packages/mcp` | The corpus MCP server agents use (`src/server.ts`). |
-| `packages/readiness`, `packages/review-store`, `packages/critic-harness` | Review tooling: evidence packets, the PR review history, and the review panel's critic runner. |
+| `packages/readiness`, `packages/review-store`, `packages/critic-harness` | Review tooling: evidence packets, the history of PR reviews and approach checks, and the review panel's critic runner. |
 | `packages/journeys` | Black-box end-to-end tests. |
 
 ## Three protocols
@@ -268,6 +268,7 @@ serves `/healthz`, `/ws`, `/lane-counts`, `/fleet-occupancy` and the web build, 
   the director designation and rulings. See [Operator asks](features.md#operator-asks-and-answers).
 - `director-inbox.ts`: the director's inbox, read with `cairn director`.
 - `director-startup-asks.ts`: the named director's read of the open start-up asks.
+- `director-gateway.ts`: the director's list, rename, on and off of the gateway's endpoints.
 - `operator-review-round.ts`: the review-round checkpoint on an operator ask.
 - `answer`: reads an agent's visible question from its pane.
 - `attach`: pane streaming. See [pane-stream.md](pane-stream.md).

@@ -1,6 +1,6 @@
 import { z as zod } from "zod";
 import { directorInboxReportSchema, directorInboxStatusSchema } from "../director-inbox.ts";
-import type { FleetHealthGetMessage, FleetHealthSnapshotMessage, TerminalOpenMessage, TerminalKeysMessage, TerminalKeysAcceptedMessage, TerminalCloseMessage, TerminalListSubscribeMessage, TerminalOpenedMessage, TerminalClosedMessage, TerminalListMessage, TerminalRecentReadMessage, TerminalRecentMessage, FleetRailGroupsRequestMessage, FleetRailGroupsSnapshotMessage, AgentRolesRequestMessage, AgentRolesSnapshotMessage, DirectorInboxRequestMessage, DirectorInboxResultMessage, OperatorRulingRequestMessage, OperatorRulingResultMessage, OperatorAskRequestMessage, OperatorAskRunMessage, OperatorAskOutputMessage, OperatorAskResultMessage, UsageGetMessage, UsageSnapshotMessage, TrackedWorkPageGetMessage, TrackedWorkPageSnapshotMessage, TrackedWorkSummaryGetMessage, TrackedWorkSummarySnapshotMessage, TrackedWorkSliceGetMessage, TrackedWorkSliceSnapshotMessage, TrackedWorkRegisterMessage, TrackedWorkRegisteredMessage, TrackedWorkRemoveMessage, TrackedWorkRemovedMessage, TrackedWorkOrchestratorSetMessage, TrackedWorkOrchestratorSavedMessage, DirectorStartupAsksRequestMessage, DirectorStartupAsksResultMessage, TrackedWorkDirectorRequestMessage, TrackedWorkDirectorResultMessage, GlossaryDefineMessage, GlossaryDefinitionMessage, FleetJoinAnswerMessage, FleetJoinResultMessage, FleetJoinRequestsMessage, HelloMessage, AgentFeedSubscribeMessage, AgentFeedUnsubscribeMessage, PaneAttachMessage, PaneResizeMessage, PaneDetachMessage, PaneRecentReadMessage, AgentSessionsListMessage, TranscriptReadMessage, TranscriptItemReadMessage, LeaseClaimMessage, LeaseRenewMessage, LeaseReleaseMessage, SessionInputMessage, SessionKeysMessage, OccurrenceKeysMessage, SessionPromptMessage, ReportStatusGetMessage, AgentSpawnMessage, AgentSpawnManagedMessage, AgentSpawnReleaseMessage, AgentSpawnStuckListMessage, AgentSpawnPlacementMessage, DirectoryListMessage, DirectoryResolveMessage, CorpusReadMessage, CorpusCancelMessage, CorpusListMessage, CorpusPrefixesMessage, CorpusStatusMessage, CorpusPublicationMessage, CorpusInboxMessage, CorpusApprovalMessage, ProfileReadMessage, ProfileProposeMessage, ProfileResultMessage, CorpusPromoteMessage, CorpusDiscardMessage, AgentKillMessage, AgentParentSetMessage, AgentTicketSetMessage, FleetMachineNameSavedMessage, FleetMachineNameSetMessage, AgentRenameMessage, AgentRestartMessage, AgentForgetMessage, AgentQuestionAnswerMessage, ErrorMessage, HelloAckMessage, AgentFeedStatusMessage, AgentStateMessage, AgentGoneMessage, PaneAttachedMessage, PaneSnapshotMessage, PaneOutputMessage, PaneResyncRequiredMessage, PaneResizedMessage, PaneDetachedMessage, PaneRecentMessage, AgentSessionsListedMessage, TranscriptPageMessage, TranscriptItemChunkMessage, LeaseGrantedMessage, LeaseRejectedMessage, LeaseReleasedMessage, LeaseTransferredMessage, InputAcceptedMessage, KeysAcceptedMessage, PromptAcceptedMessage, PromptDeliveredMessage, ReportStatusMessage, PromptPendingMessage, QuestionAnswerAcceptedMessage, AgentSpawnedMessage, AgentSpawnDeliveredMessage, AgentSpawnPendingMessage, AgentSpawnReleaseResultMessage, AgentSpawnStuckListedMessage, DirectoryListingMessage, DirectoryResolvedMessage, CorpusDocumentMessage, CorpusListingMessage, CorpusPrefixListingMessage, CorpusStateMessage, CorpusPublicationStateMessage, CorpusApprovalResultMessage, CorpusInboxListingMessage, CorpusPromotedMessage, CorpusDiscardedMessage, AgentKillAckMessage, AgentKillStalledMessage, AgentKillReportMessage, AgentForgetResultMessage, AgentParentSetResultMessage, AgentTicketSetResultMessage, AgentRenameResultMessage, AgentRestartResultMessage, ClientMessage, ClientMessageType, ServerMessage, ServerMessageType, WireMessage, WireMessageType } from "./types.ts";
+import type { FleetHealthGetMessage, FleetHealthSnapshotMessage, TerminalOpenMessage, TerminalKeysMessage, TerminalKeysAcceptedMessage, TerminalCloseMessage, TerminalListSubscribeMessage, TerminalOpenedMessage, TerminalClosedMessage, TerminalListMessage, TerminalRecentReadMessage, TerminalRecentMessage, FleetRailGroupsRequestMessage, FleetRailGroupsSnapshotMessage, AgentRolesRequestMessage, AgentRolesSnapshotMessage, DirectorInboxRequestMessage, DirectorInboxResultMessage, OperatorRulingRequestMessage, OperatorRulingResultMessage, OperatorAskRequestMessage, OperatorAskRunMessage, OperatorAskOutputMessage, OperatorAskResultMessage, UsageGetMessage, UsageSnapshotMessage, TrackedWorkPageGetMessage, TrackedWorkPageSnapshotMessage, TrackedWorkSummaryGetMessage, TrackedWorkSummarySnapshotMessage, TrackedWorkSliceGetMessage, TrackedWorkSliceSnapshotMessage, TrackedWorkMayStartGetMessage, TrackedWorkMayStartResultMessage, TrackedWorkRegisterMessage, TrackedWorkRegisteredMessage, TrackedWorkRemoveMessage, TrackedWorkRemovedMessage, TrackedWorkOrchestratorSetMessage, TrackedWorkOrchestratorSavedMessage, DirectorStartupAsksRequestMessage, DirectorStartupAsksResultMessage, DirectorGatewayRequestMessage, DirectorGatewayResultMessage, TrackedWorkDirectorRequestMessage, TrackedWorkDirectorResultMessage, GlossaryDefineMessage, GlossaryDefinitionMessage, FleetJoinAnswerMessage, FleetJoinResultMessage, FleetJoinRequestsMessage, HelloMessage, AgentFeedSubscribeMessage, AgentFeedUnsubscribeMessage, PaneAttachMessage, PaneResizeMessage, PaneDetachMessage, PaneRecentReadMessage, AgentCommandRequestMessage, AgentRestartsRequestMessage, AgentSessionsListMessage, TranscriptReadMessage, TranscriptItemReadMessage, LeaseClaimMessage, LeaseRenewMessage, LeaseReleaseMessage, SessionInputMessage, SessionKeysMessage, OccurrenceKeysMessage, SessionPromptMessage, ReportStatusGetMessage, AgentSpawnMessage, AgentSpawnManagedMessage, AgentSpawnReleaseMessage, AgentSpawnStuckListMessage, AgentSpawnPlacementMessage, DirectoryListMessage, DirectoryResolveMessage, CorpusReadMessage, CorpusCancelMessage, CorpusListMessage, CorpusPrefixesMessage, CorpusStatusMessage, CorpusPublicationMessage, CorpusInboxMessage, CorpusApprovalMessage, ProfileReadMessage, ProfileProposeMessage, ProfileResultMessage, CorpusPromoteMessage, CorpusDiscardMessage, AgentKillMessage, AgentParentSetMessage, AgentTicketSetMessage, FleetMachineNameSavedMessage, FleetMachineNameSetMessage, AgentRenameMessage, AgentRestartMessage, AgentForgetMessage, AgentQuestionAnswerMessage, ErrorMessage, HelloAckMessage, AgentFeedStatusMessage, AgentStateMessage, AgentGoneMessage, PaneAttachedMessage, PaneSnapshotMessage, PaneOutputMessage, PaneResyncRequiredMessage, PaneResizedMessage, PaneDetachedMessage, PaneRecentMessage, AgentCommandResultMessage, AgentRestartsResultMessage, AgentSessionsListedMessage, TranscriptPageMessage, TranscriptItemChunkMessage, LeaseGrantedMessage, LeaseRejectedMessage, LeaseReleasedMessage, LeaseTransferredMessage, InputAcceptedMessage, KeysAcceptedMessage, PromptAcceptedMessage, PromptDeliveredMessage, ReportStatusMessage, PromptPendingMessage, QuestionAnswerAcceptedMessage, AgentSpawnedMessage, AgentSpawnDeliveredMessage, AgentSpawnPendingMessage, AgentSpawnReleaseResultMessage, AgentSpawnStuckListedMessage, DirectoryListingMessage, DirectoryResolvedMessage, CorpusDocumentMessage, CorpusListingMessage, CorpusPrefixListingMessage, CorpusStateMessage, CorpusPublicationStateMessage, CorpusApprovalResultMessage, CorpusInboxListingMessage, CorpusPromotedMessage, CorpusDiscardedMessage, AgentKillAckMessage, AgentKillStalledMessage, AgentKillReportMessage, AgentForgetResultMessage, AgentParentSetResultMessage, AgentTicketSetResultMessage, AgentRenameResultMessage, AgentRestartResultMessage, ClientMessage, ClientMessageType, ServerMessage, ServerMessageType, WireMessage, WireMessageType } from "./types.ts";
 
 export const fleetHealthGetSchema = zod.object({
   "type": zod.literal("fleet.health.get"),
@@ -17,7 +17,7 @@ export const fleetHealthSnapshotSchema = zod.object({
     "route": zod.string().regex(new RegExp("^[a-z][a-z0-9-]{0,63}$", "u")).optional(),
     "source": zod.string().regex(new RegExp("^[a-z][a-z0-9-]{0,63}$", "u")),
     "state": zod.enum(["live", "unavailable", "unknown", "stale", "unsupported", "disabled"]),
-    "reason": zod.enum(["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline"]).optional(),
+    "reason": zod.enum(["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline", "no-accounts"]).optional(),
     "ageMs": zod.number().int().min(0).max(2147483647),
     "expiresInMs": zod.number().int().min(0).max(2147483647),
   }).strip()).min(1),
@@ -328,6 +328,15 @@ export const operatorRulingRequestSchema = zod.object({
         "session": zod.string().min(1),
         "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
       }).strip().optional(),
+      "earlierScopes": zod.array(zod.object({
+        "scope": zod.array(zod.string().min(1)).min(1).optional(),
+        "confirmed": zod.object({
+          "words": zod.string().min(1),
+          "at": zod.string().min(1),
+          "session": zod.string().min(1),
+          "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+        }).strip(),
+      }).strip()).optional(),
       "retired": zod.object({
         "words": zod.string().min(1),
         "at": zod.string().min(1),
@@ -353,6 +362,12 @@ export const operatorRulingRequestSchema = zod.object({
     "action": zod.literal("scope"),
     "id": zod.string().min(1),
     "scope": zod.array(zod.string().min(1)).min(1),
+    "confirmed": zod.object({
+      "words": zod.string().min(1),
+      "at": zod.string().min(1),
+      "session": zod.string().min(1),
+      "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+    }).strip().optional(),
   }).strict(), zod.object({
     "action": zod.literal("import"),
     "entries": zod.array(zod.object({
@@ -378,6 +393,15 @@ export const operatorRulingRequestSchema = zod.object({
         "session": zod.string().min(1),
         "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
       }).strip().optional(),
+      "earlierScopes": zod.array(zod.object({
+        "scope": zod.array(zod.string().min(1)).min(1).optional(),
+        "confirmed": zod.object({
+          "words": zod.string().min(1),
+          "at": zod.string().min(1),
+          "session": zod.string().min(1),
+          "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+        }).strip(),
+      }).strip()).optional(),
       "retired": zod.object({
         "words": zod.string().min(1),
         "at": zod.string().min(1),
@@ -418,6 +442,15 @@ export const operatorRulingResultSchema = zod.object({
           "session": zod.string().min(1),
           "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
         }).strip().optional(),
+        "earlierScopes": zod.array(zod.object({
+          "scope": zod.array(zod.string().min(1)).min(1).optional(),
+          "confirmed": zod.object({
+            "words": zod.string().min(1),
+            "at": zod.string().min(1),
+            "session": zod.string().min(1),
+            "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+          }).strip(),
+        }).strip()).optional(),
         "retired": zod.object({
           "words": zod.string().min(1),
           "at": zod.string().min(1),
@@ -456,6 +489,15 @@ export const operatorRulingResultSchema = zod.object({
         "session": zod.string().min(1),
         "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
       }).strip().optional(),
+      "earlierScopes": zod.array(zod.object({
+        "scope": zod.array(zod.string().min(1)).min(1).optional(),
+        "confirmed": zod.object({
+          "words": zod.string().min(1),
+          "at": zod.string().min(1),
+          "session": zod.string().min(1),
+          "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+        }).strip(),
+      }).strip()).optional(),
       "retired": zod.object({
         "words": zod.string().min(1),
         "at": zod.string().min(1),
@@ -529,6 +571,10 @@ export const operatorAskRequestSchema = zod.object({
     "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
   }).strict(), zod.object({
     "action": zod.literal("get-director"),
+  }).strict(), zod.object({
+    "action": zod.literal("set-directed"),
+    "crew": zod.string().regex(new RegExp("^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$", "u")),
+    "directed": zod.boolean(),
   }).strict(), zod.object({
     "action": zod.literal("set-director"),
     "ref": zod.object({
@@ -681,6 +727,7 @@ export const operatorAskResultSchema = zod.object({
       "label": zod.string().min(1).nullable(),
       "updatedAt": zod.string().min(1),
     }).strip().nullable(),
+    "directed": zod.array(zod.string().regex(new RegExp("^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$", "u"))),
     "state": zod.enum(["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"]),
     "canSet": zod.boolean(),
     "candidates": zod.array(zod.object({
@@ -754,6 +801,49 @@ export const trackedWorkSliceSnapshotSchema = zod.object({
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "slice": zod.string().min(1),
 }).strip();
+export const trackedWorkMayStartGetSchema = zod.object({
+  "type": zod.literal("tracked-work.may-start.get"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "version": zod.literal("1"),
+  "key": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),
+}).strip();
+export const trackedWorkMayStartResultSchema = zod.object({
+  "type": zod.literal("tracked-work.may-start.result"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "answer": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("ready"),
+    "first": zod.object({
+      "ticket": zod.string().min(1),
+      "title": zod.string().min(1),
+    }).strip().optional(),
+  }).strict(), zod.object({
+    "kind": zod.literal("already-started"),
+  }).strict(), zod.object({
+    "kind": zod.literal("finished"),
+  }).strict(), zod.object({
+    "kind": zod.literal("waits-for-task"),
+    "task": zod.string().min(1),
+    "ticket": zod.string().min(1).nullable(),
+    "title": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("waits-for-event"),
+    "event": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("not-in-plan"),
+    "repository": zod.string().min(1),
+    "ref": zod.string().min(1).nullable(),
+    "file": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("no-project"),
+  }).strict(), zod.object({
+    "kind": zod.literal("project-not-on-board"),
+  }).strict(), zod.object({
+    "kind": zod.literal("project-has-no-plan"),
+  }).strict(), zod.object({
+    "kind": zod.literal("not-read"),
+    "reason": zod.string().min(1),
+  }).strict()]),
+}).strip();
 export const trackedWorkRegisterSchema = zod.object({
   "type": zod.literal("tracked-work.register"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
@@ -811,6 +901,40 @@ export const directorStartupAsksResultSchema = zod.object({
     "code": zod.enum(["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "unavailable"]),
   }).strict()]),
 }).strict();
+export const directorGatewayRequestSchema = zod.object({
+  "type": zod.literal("director.gateway.request"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "operation": zod.discriminatedUnion("op", [zod.object({
+    "op": zod.literal("list"),
+  }).strict(), zod.object({
+    "op": zod.literal("rename"),
+    "paneId": zod.string().min(1),
+    "name": zod.string(),
+    "revision": zod.string(),
+    "newName": zod.string(),
+  }).strict(), zod.object({
+    "op": zod.literal("on"),
+    "paneId": zod.string().min(1),
+    "name": zod.string(),
+    "revision": zod.string(),
+  }).strict(), zod.object({
+    "op": zod.literal("off"),
+    "paneId": zod.string().min(1),
+    "name": zod.string(),
+    "revision": zod.string(),
+  }).strict()]),
+}).strict();
+export const directorGatewayResultSchema = zod.object({
+  "type": zod.literal("director.gateway.result"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "result": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("answered"),
+    "reply": zod.string(),
+  }).strict(), zod.object({
+    "kind": zod.literal("error"),
+    "code": zod.enum(["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-change"]),
+  }).strict()]),
+}).strict();
 export const trackedWorkDirectorRequestSchema = zod.object({
   "type": zod.literal("tracked-work.director.request"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
@@ -822,6 +946,8 @@ export const trackedWorkDirectorRequestSchema = zod.object({
     "action": zod.literal("set-orchestrator"),
     "itemId": zod.string().min(1),
     "name": zod.string().nullable(),
+  }).strict(), zod.object({
+    "action": zod.literal("directed-crews"),
   }).strict()]),
 }).strict();
 export const trackedWorkDirectorResultSchema = zod.object({
@@ -841,6 +967,9 @@ export const trackedWorkDirectorResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("orchestrator-cleared"),
     "itemId": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("directed-crews"),
+    "crews": zod.array(zod.string().regex(new RegExp("^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$", "u"))),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address", "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable"]),
@@ -986,6 +1115,23 @@ export const paneRecentReadSchema = zod.object({
   "nodeId": zod.string().min(1),
   "paneId": zod.string().min(1),
 }).strip();
+export const agentCommandRequestSchema = zod.object({
+  "type": zod.literal("agent.command.request"),
+  "requestId": zod.string().min(1),
+  "nodeId": zod.string().min(1),
+  "occurrenceId": zod.string().min(1),
+  "command": zod.enum(["reconnect-tools"]),
+  "senderRef": zod.object({
+    "kind": zod.enum(["cairn", "session", "pane"]),
+    "value": zod.string().min(1),
+  }).strip(),
+}).strict();
+export const agentRestartsRequestSchema = zod.object({
+  "type": zod.literal("agent.restarts.request"),
+  "requestId": zod.string().min(1),
+  "nodeId": zod.string().min(1).optional(),
+  "dismiss": zod.string().min(1).optional(),
+}).strict();
 export const agentSessionsListSchema = zod.object({
   "type": zod.literal("agent.sessions.list"),
   "requestId": zod.string().min(1),
@@ -1260,6 +1406,7 @@ export const agentSpawnPlacementSchema = zod.object({
   }).strip().optional(),
   "nodeId": zod.string().min(1).optional(),
   "message": zod.string().min(1).optional(),
+  "reason": zod.string().min(1).optional(),
 }).strip();
 export const directoryListSchema = zod.object({
   "type": zod.literal("directory.list"),
@@ -1650,7 +1797,7 @@ export const agentFeedStatusSchema = zod.object({
       "build": zod.string().min(1),
     }).strip(),
   }).strip().optional(),
-  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts"])).optional(),
+  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.restarts", "agent.settings.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints", "balancer.providerKeys"])).optional(),
   "terminals": zod.boolean().optional(),
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),
@@ -2058,6 +2205,7 @@ export const agentStateSchema = zod.object({
   "questionAcceptsText": zod.boolean().optional(),
   "questionNeedsOpen": zod.boolean().optional(),
   "occurrenceId": zod.string().min(1),
+  "reviewPullRequest": zod.number().int().min(1).optional(),
   "changedAt": zod.string().min(1).optional(),
   "sidecarNow": zod.string().min(1).optional(),
   "nativeRows": zod.number().int().min(1).optional(),
@@ -2347,6 +2495,32 @@ export const paneRecentSchema = zod.object({
   "truncated": zod.boolean(),
   "coverage": zod.enum(["complete", "limit-reached", "screen-only", "unconfirmed"]).optional(),
 }).strip();
+export const agentCommandResultSchema = zod.object({
+  "type": zod.literal("agent.command.result"),
+  "requestId": zod.string().min(1),
+  "outcome": zod.enum(["done", "refused", "not-confirmed"]),
+  "reason": zod.string().min(1).optional(),
+}).strip();
+export const agentRestartsResultSchema = zod.object({
+  "type": zod.literal("agent.restarts.result"),
+  "requestId": zod.string().min(1),
+  "machines": zod.array(zod.object({
+    "nodeId": zod.string().min(1),
+    "state": zod.enum(["off", "waiting", "listed", "no-answer"]),
+    "since": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
+    "reason": zod.string().min(1).optional(),
+    "refused": zod.string().min(1).optional(),
+    "entries": zod.array(zod.object({
+      "cairnAgentId": zod.string().min(1),
+      "name": zod.string().min(1).optional(),
+      "kind": zod.string().min(1),
+      "paneId": zod.string().min(1).optional(),
+      "reason": zod.string().min(1),
+      "working": zod.boolean(),
+      "command": zod.string().min(1).optional(),
+    }).strip()).optional(),
+  }).strip()),
+}).strip();
 export const agentSessionsListedSchema = zod.object({
   "type": zod.literal("agent.sessions.listed"),
   "requestId": zod.string().min(1),
@@ -2521,7 +2695,14 @@ export const transcriptPageSchema = zod.object({
     "itemId": zod.string().min(1),
     "revision": zod.number().int().min(0),
     "recordedAt": zod.string().min(1).nullable(),
-    "reason": zod.enum(["compaction", "rewind"]),
+    "reason": zod.enum(["compaction", "rewind", "tools-reconnected"]),
+    "sender": zod.object({
+      "kind": zod.enum(["operator", "director", "orchestrator", "lane", "automation"]),
+      "relation": zod.enum(["your", "other"]).optional(),
+      "name": zod.string().min(1).optional(),
+      "machine": zod.string().min(1).optional(),
+      "via": zod.enum(["web", "ask"]).optional(),
+    }).strip().optional(),
   }).strict()])),
   "cursor": zod.string().min(1),
   "reachedEnd": zod.boolean(),
@@ -2815,6 +2996,8 @@ export const agentSpawnStuckListedSchema = zod.object({
     "createdAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
     "liveAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
     "held": zod.boolean().optional(),
+    "reason": zod.string().min(1).optional(),
+    "settled": zod.boolean().optional(),
   }).strip()),
 }).strip();
 const directoryListingValidator = zod.object({
@@ -3124,7 +3307,7 @@ export const agentRestartResultSchema = zod.object({
   "agentId": zod.string().min(1),
   "occurrenceId": zod.string().min(1),
   "permissionMode": zod.enum(["default", "bypass"]),
-  "outcome": zod.enum(["restarted", "unsent-text", "same-mode", "no-conversation", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "home-folder", "exit-not-entered", "in-progress", "wrap-up-timeout", "stop-timeout", "start-failed", "start-unconfirmed"]),
+  "outcome": zod.enum(["restarted", "unsent-text", "same-mode", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "home-folder", "exit-not-entered", "in-progress", "wrap-up-timeout", "stop-timeout", "start-failed", "start-unconfirmed"]),
   "sessionId": zod.string().min(1).optional(),
   "startCode": zod.string().min(1).optional(),
   "droppedFlags": zod.array(zod.string().regex(new RegExp("^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|other arguments)$", "u"))).optional(),
@@ -3163,6 +3346,8 @@ export const wireMessageSchemas = {
   "tracked-work.summary.snapshot": trackedWorkSummarySnapshotSchema,
   "tracked-work.slice.get": trackedWorkSliceGetSchema,
   "tracked-work.slice.snapshot": trackedWorkSliceSnapshotSchema,
+  "tracked-work.may-start.get": trackedWorkMayStartGetSchema,
+  "tracked-work.may-start.result": trackedWorkMayStartResultSchema,
   "tracked-work.register": trackedWorkRegisterSchema,
   "tracked-work.registered": trackedWorkRegisteredSchema,
   "tracked-work.remove": trackedWorkRemoveSchema,
@@ -3171,6 +3356,8 @@ export const wireMessageSchemas = {
   "tracked-work.orchestrator.saved": trackedWorkOrchestratorSavedSchema,
   "director.startup-asks.request": directorStartupAsksRequestSchema,
   "director.startup-asks.result": directorStartupAsksResultSchema,
+  "director.gateway.request": directorGatewayRequestSchema,
+  "director.gateway.result": directorGatewayResultSchema,
   "tracked-work.director.request": trackedWorkDirectorRequestSchema,
   "tracked-work.director.result": trackedWorkDirectorResultSchema,
   "glossary.define": glossaryDefineSchema,
@@ -3185,6 +3372,8 @@ export const wireMessageSchemas = {
   "pane.resize": paneResizeSchema,
   "pane.detach": paneDetachSchema,
   "pane.recent.read": paneRecentReadSchema,
+  "agent.command.request": agentCommandRequestSchema,
+  "agent.restarts.request": agentRestartsRequestSchema,
   "agent.sessions.list": agentSessionsListSchema,
   "transcript.read": transcriptReadSchema,
   "transcript.item.read": transcriptItemReadSchema,
@@ -3237,6 +3426,8 @@ export const wireMessageSchemas = {
   "pane.resized": paneResizedSchema,
   "pane.detached": paneDetachedSchema,
   "pane.recent": paneRecentSchema,
+  "agent.command.result": agentCommandResultSchema,
+  "agent.restarts.result": agentRestartsResultSchema,
   "agent.sessions.listed": agentSessionsListedSchema,
   "transcript.page": transcriptPageSchema,
   "transcript.item.chunk": transcriptItemChunkSchema,
@@ -3277,9 +3468,9 @@ export const wireMessageSchemas = {
   "agent.restart.result": agentRestartResultSchema,
 } as const;
 
-export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminatedUnion("type", [fleetHealthGetSchema, terminalOpenSchema, terminalKeysSchema, terminalCloseSchema, terminalListSubscribeSchema, terminalRecentReadSchema, fleetRailGroupsRequestSchema, agentRolesRequestSchema, directorInboxRequestSchema, operatorRulingRequestSchema, operatorAskRequestSchema, operatorAskRunSchema, operatorAskOutputSchema, usageGetSchema, trackedWorkPageGetSchema, trackedWorkSummaryGetSchema, trackedWorkSliceGetSchema, trackedWorkRegisterSchema, trackedWorkRemoveSchema, trackedWorkOrchestratorSetSchema, directorStartupAsksRequestSchema, trackedWorkDirectorRequestSchema, glossaryDefineSchema, fleetJoinAnswerSchema, helloSchema, agentFeedSubscribeSchema, agentFeedUnsubscribeSchema, paneAttachValidator, paneResizeValidator, paneDetachValidator, paneRecentReadSchema, agentSessionsListSchema, transcriptReadSchema, transcriptItemReadSchema, leaseClaimValidator, leaseRenewValidator, leaseReleaseValidator, sessionInputSchema, sessionKeysSchema, occurrenceKeysSchema, sessionPromptSchema, reportStatusGetSchema, agentSpawnSchema, agentSpawnManagedSchema, agentSpawnReleaseSchema, agentSpawnStuckListSchema, directoryListSchema, directoryResolveSchema, corpusReadSchema, corpusCancelSchema, corpusListSchema, corpusPrefixesSchema, corpusStatusSchema, corpusPublicationSchema, corpusInboxSchema, corpusApprovalSchema, profileReadSchema, profileProposeSchema, corpusPromoteSchema, corpusDiscardSchema, agentKillSchema, agentParentSetSchema, agentTicketSetSchema, fleetMachineNameSetSchema, agentRenameSchema, agentRestartSchema, agentForgetSchema, agentQuestionAnswerSchema]) as zod.ZodType<ClientMessage>;
-export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminatedUnion("type", [fleetHealthSnapshotSchema, terminalKeysAcceptedSchema, terminalOpenedSchema, terminalClosedSchema, terminalListSchema, terminalRecentSchema, fleetRailGroupsSnapshotSchema, agentRolesSnapshotSchema, directorInboxResultSchema, operatorRulingResultSchema, operatorAskResultSchema, usageSnapshotSchema, trackedWorkPageSnapshotSchema, trackedWorkSummarySnapshotSchema, trackedWorkSliceSnapshotSchema, trackedWorkRegisteredSchema, trackedWorkRemovedSchema, trackedWorkOrchestratorSavedSchema, directorStartupAsksResultSchema, trackedWorkDirectorResultSchema, glossaryDefinitionSchema, fleetJoinResultSchema, fleetJoinRequestsSchema, agentSpawnPlacementSchema, profileResultSchema, fleetMachineNameSavedSchema, errorSchema, helloAckSchema, agentFeedStatusSchema, agentStateSchema, agentGoneSchema, paneAttachedValidator, paneSnapshotValidator, paneOutputValidator, paneResyncRequiredValidator, paneResizedValidator, paneDetachedValidator, paneRecentSchema, agentSessionsListedSchema, transcriptPageSchema, transcriptItemChunkSchema, leaseGrantedValidator, leaseRejectedValidator, leaseReleasedValidator, leaseTransferredValidator, inputAcceptedSchema, keysAcceptedValidator, promptAcceptedValidator, promptDeliveredSchema, reportStatusSchema, promptPendingValidator, questionAnswerAcceptedSchema, agentSpawnedSchema, agentSpawnDeliveredSchema, agentSpawnPendingSchema, agentSpawnReleaseResultSchema, agentSpawnStuckListedSchema, directoryListingValidator, directoryResolvedValidator, corpusDocumentSchema, corpusListingSchema, corpusPrefixListingSchema, corpusStateSchema, corpusPublicationStateSchema, corpusApprovalResultSchema, corpusInboxListingSchema, corpusPromotedSchema, corpusDiscardedSchema, agentKillAckSchema, agentKillStalledSchema, agentKillReportSchema, agentForgetResultSchema, agentParentSetResultSchema, agentTicketSetResultSchema, agentRenameResultSchema, agentRestartResultSchema]) as zod.ZodType<ServerMessage>;
-export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnion("type", [fleetHealthGetSchema, terminalOpenSchema, terminalKeysSchema, terminalCloseSchema, terminalListSubscribeSchema, terminalRecentReadSchema, fleetRailGroupsRequestSchema, agentRolesRequestSchema, directorInboxRequestSchema, operatorRulingRequestSchema, operatorAskRequestSchema, operatorAskRunSchema, operatorAskOutputSchema, usageGetSchema, trackedWorkPageGetSchema, trackedWorkSummaryGetSchema, trackedWorkSliceGetSchema, trackedWorkRegisterSchema, trackedWorkRemoveSchema, trackedWorkOrchestratorSetSchema, directorStartupAsksRequestSchema, trackedWorkDirectorRequestSchema, glossaryDefineSchema, fleetJoinAnswerSchema, helloSchema, agentFeedSubscribeSchema, agentFeedUnsubscribeSchema, paneAttachValidator, paneResizeValidator, paneDetachValidator, paneRecentReadSchema, agentSessionsListSchema, transcriptReadSchema, transcriptItemReadSchema, leaseClaimValidator, leaseRenewValidator, leaseReleaseValidator, sessionInputSchema, sessionKeysSchema, occurrenceKeysSchema, sessionPromptSchema, reportStatusGetSchema, agentSpawnSchema, agentSpawnManagedSchema, agentSpawnReleaseSchema, agentSpawnStuckListSchema, directoryListSchema, directoryResolveSchema, corpusReadSchema, corpusCancelSchema, corpusListSchema, corpusPrefixesSchema, corpusStatusSchema, corpusPublicationSchema, corpusInboxSchema, corpusApprovalSchema, profileReadSchema, profileProposeSchema, corpusPromoteSchema, corpusDiscardSchema, agentKillSchema, agentParentSetSchema, agentTicketSetSchema, fleetMachineNameSetSchema, agentRenameSchema, agentRestartSchema, agentForgetSchema, agentQuestionAnswerSchema, fleetHealthSnapshotSchema, terminalKeysAcceptedSchema, terminalOpenedSchema, terminalClosedSchema, terminalListSchema, terminalRecentSchema, fleetRailGroupsSnapshotSchema, agentRolesSnapshotSchema, directorInboxResultSchema, operatorRulingResultSchema, operatorAskResultSchema, usageSnapshotSchema, trackedWorkPageSnapshotSchema, trackedWorkSummarySnapshotSchema, trackedWorkSliceSnapshotSchema, trackedWorkRegisteredSchema, trackedWorkRemovedSchema, trackedWorkOrchestratorSavedSchema, directorStartupAsksResultSchema, trackedWorkDirectorResultSchema, glossaryDefinitionSchema, fleetJoinResultSchema, fleetJoinRequestsSchema, agentSpawnPlacementSchema, profileResultSchema, fleetMachineNameSavedSchema, errorSchema, helloAckSchema, agentFeedStatusSchema, agentStateSchema, agentGoneSchema, paneAttachedValidator, paneSnapshotValidator, paneOutputValidator, paneResyncRequiredValidator, paneResizedValidator, paneDetachedValidator, paneRecentSchema, agentSessionsListedSchema, transcriptPageSchema, transcriptItemChunkSchema, leaseGrantedValidator, leaseRejectedValidator, leaseReleasedValidator, leaseTransferredValidator, inputAcceptedSchema, keysAcceptedValidator, promptAcceptedValidator, promptDeliveredSchema, reportStatusSchema, promptPendingValidator, questionAnswerAcceptedSchema, agentSpawnedSchema, agentSpawnDeliveredSchema, agentSpawnPendingSchema, agentSpawnReleaseResultSchema, agentSpawnStuckListedSchema, directoryListingValidator, directoryResolvedValidator, corpusDocumentSchema, corpusListingSchema, corpusPrefixListingSchema, corpusStateSchema, corpusPublicationStateSchema, corpusApprovalResultSchema, corpusInboxListingSchema, corpusPromotedSchema, corpusDiscardedSchema, agentKillAckSchema, agentKillStalledSchema, agentKillReportSchema, agentForgetResultSchema, agentParentSetResultSchema, agentTicketSetResultSchema, agentRenameResultSchema, agentRestartResultSchema]) as zod.ZodType<WireMessage>;
+export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminatedUnion("type", [fleetHealthGetSchema, terminalOpenSchema, terminalKeysSchema, terminalCloseSchema, terminalListSubscribeSchema, terminalRecentReadSchema, fleetRailGroupsRequestSchema, agentRolesRequestSchema, directorInboxRequestSchema, operatorRulingRequestSchema, operatorAskRequestSchema, operatorAskRunSchema, operatorAskOutputSchema, usageGetSchema, trackedWorkPageGetSchema, trackedWorkSummaryGetSchema, trackedWorkSliceGetSchema, trackedWorkMayStartGetSchema, trackedWorkRegisterSchema, trackedWorkRemoveSchema, trackedWorkOrchestratorSetSchema, directorStartupAsksRequestSchema, directorGatewayRequestSchema, trackedWorkDirectorRequestSchema, glossaryDefineSchema, fleetJoinAnswerSchema, helloSchema, agentFeedSubscribeSchema, agentFeedUnsubscribeSchema, paneAttachValidator, paneResizeValidator, paneDetachValidator, paneRecentReadSchema, agentCommandRequestSchema, agentRestartsRequestSchema, agentSessionsListSchema, transcriptReadSchema, transcriptItemReadSchema, leaseClaimValidator, leaseRenewValidator, leaseReleaseValidator, sessionInputSchema, sessionKeysSchema, occurrenceKeysSchema, sessionPromptSchema, reportStatusGetSchema, agentSpawnSchema, agentSpawnManagedSchema, agentSpawnReleaseSchema, agentSpawnStuckListSchema, directoryListSchema, directoryResolveSchema, corpusReadSchema, corpusCancelSchema, corpusListSchema, corpusPrefixesSchema, corpusStatusSchema, corpusPublicationSchema, corpusInboxSchema, corpusApprovalSchema, profileReadSchema, profileProposeSchema, corpusPromoteSchema, corpusDiscardSchema, agentKillSchema, agentParentSetSchema, agentTicketSetSchema, fleetMachineNameSetSchema, agentRenameSchema, agentRestartSchema, agentForgetSchema, agentQuestionAnswerSchema]) as zod.ZodType<ClientMessage>;
+export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminatedUnion("type", [fleetHealthSnapshotSchema, terminalKeysAcceptedSchema, terminalOpenedSchema, terminalClosedSchema, terminalListSchema, terminalRecentSchema, fleetRailGroupsSnapshotSchema, agentRolesSnapshotSchema, directorInboxResultSchema, operatorRulingResultSchema, operatorAskResultSchema, usageSnapshotSchema, trackedWorkPageSnapshotSchema, trackedWorkSummarySnapshotSchema, trackedWorkSliceSnapshotSchema, trackedWorkMayStartResultSchema, trackedWorkRegisteredSchema, trackedWorkRemovedSchema, trackedWorkOrchestratorSavedSchema, directorStartupAsksResultSchema, directorGatewayResultSchema, trackedWorkDirectorResultSchema, glossaryDefinitionSchema, fleetJoinResultSchema, fleetJoinRequestsSchema, agentSpawnPlacementSchema, profileResultSchema, fleetMachineNameSavedSchema, errorSchema, helloAckSchema, agentFeedStatusSchema, agentStateSchema, agentGoneSchema, paneAttachedValidator, paneSnapshotValidator, paneOutputValidator, paneResyncRequiredValidator, paneResizedValidator, paneDetachedValidator, paneRecentSchema, agentCommandResultSchema, agentRestartsResultSchema, agentSessionsListedSchema, transcriptPageSchema, transcriptItemChunkSchema, leaseGrantedValidator, leaseRejectedValidator, leaseReleasedValidator, leaseTransferredValidator, inputAcceptedSchema, keysAcceptedValidator, promptAcceptedValidator, promptDeliveredSchema, reportStatusSchema, promptPendingValidator, questionAnswerAcceptedSchema, agentSpawnedSchema, agentSpawnDeliveredSchema, agentSpawnPendingSchema, agentSpawnReleaseResultSchema, agentSpawnStuckListedSchema, directoryListingValidator, directoryResolvedValidator, corpusDocumentSchema, corpusListingSchema, corpusPrefixListingSchema, corpusStateSchema, corpusPublicationStateSchema, corpusApprovalResultSchema, corpusInboxListingSchema, corpusPromotedSchema, corpusDiscardedSchema, agentKillAckSchema, agentKillStalledSchema, agentKillReportSchema, agentForgetResultSchema, agentParentSetResultSchema, agentTicketSetResultSchema, agentRenameResultSchema, agentRestartResultSchema]) as zod.ZodType<ServerMessage>;
+export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnion("type", [fleetHealthGetSchema, terminalOpenSchema, terminalKeysSchema, terminalCloseSchema, terminalListSubscribeSchema, terminalRecentReadSchema, fleetRailGroupsRequestSchema, agentRolesRequestSchema, directorInboxRequestSchema, operatorRulingRequestSchema, operatorAskRequestSchema, operatorAskRunSchema, operatorAskOutputSchema, usageGetSchema, trackedWorkPageGetSchema, trackedWorkSummaryGetSchema, trackedWorkSliceGetSchema, trackedWorkMayStartGetSchema, trackedWorkRegisterSchema, trackedWorkRemoveSchema, trackedWorkOrchestratorSetSchema, directorStartupAsksRequestSchema, directorGatewayRequestSchema, trackedWorkDirectorRequestSchema, glossaryDefineSchema, fleetJoinAnswerSchema, helloSchema, agentFeedSubscribeSchema, agentFeedUnsubscribeSchema, paneAttachValidator, paneResizeValidator, paneDetachValidator, paneRecentReadSchema, agentCommandRequestSchema, agentRestartsRequestSchema, agentSessionsListSchema, transcriptReadSchema, transcriptItemReadSchema, leaseClaimValidator, leaseRenewValidator, leaseReleaseValidator, sessionInputSchema, sessionKeysSchema, occurrenceKeysSchema, sessionPromptSchema, reportStatusGetSchema, agentSpawnSchema, agentSpawnManagedSchema, agentSpawnReleaseSchema, agentSpawnStuckListSchema, directoryListSchema, directoryResolveSchema, corpusReadSchema, corpusCancelSchema, corpusListSchema, corpusPrefixesSchema, corpusStatusSchema, corpusPublicationSchema, corpusInboxSchema, corpusApprovalSchema, profileReadSchema, profileProposeSchema, corpusPromoteSchema, corpusDiscardSchema, agentKillSchema, agentParentSetSchema, agentTicketSetSchema, fleetMachineNameSetSchema, agentRenameSchema, agentRestartSchema, agentForgetSchema, agentQuestionAnswerSchema, fleetHealthSnapshotSchema, terminalKeysAcceptedSchema, terminalOpenedSchema, terminalClosedSchema, terminalListSchema, terminalRecentSchema, fleetRailGroupsSnapshotSchema, agentRolesSnapshotSchema, directorInboxResultSchema, operatorRulingResultSchema, operatorAskResultSchema, usageSnapshotSchema, trackedWorkPageSnapshotSchema, trackedWorkSummarySnapshotSchema, trackedWorkSliceSnapshotSchema, trackedWorkMayStartResultSchema, trackedWorkRegisteredSchema, trackedWorkRemovedSchema, trackedWorkOrchestratorSavedSchema, directorStartupAsksResultSchema, directorGatewayResultSchema, trackedWorkDirectorResultSchema, glossaryDefinitionSchema, fleetJoinResultSchema, fleetJoinRequestsSchema, agentSpawnPlacementSchema, profileResultSchema, fleetMachineNameSavedSchema, errorSchema, helloAckSchema, agentFeedStatusSchema, agentStateSchema, agentGoneSchema, paneAttachedValidator, paneSnapshotValidator, paneOutputValidator, paneResyncRequiredValidator, paneResizedValidator, paneDetachedValidator, paneRecentSchema, agentCommandResultSchema, agentRestartsResultSchema, agentSessionsListedSchema, transcriptPageSchema, transcriptItemChunkSchema, leaseGrantedValidator, leaseRejectedValidator, leaseReleasedValidator, leaseTransferredValidator, inputAcceptedSchema, keysAcceptedValidator, promptAcceptedValidator, promptDeliveredSchema, reportStatusSchema, promptPendingValidator, questionAnswerAcceptedSchema, agentSpawnedSchema, agentSpawnDeliveredSchema, agentSpawnPendingSchema, agentSpawnReleaseResultSchema, agentSpawnStuckListedSchema, directoryListingValidator, directoryResolvedValidator, corpusDocumentSchema, corpusListingSchema, corpusPrefixListingSchema, corpusStateSchema, corpusPublicationStateSchema, corpusApprovalResultSchema, corpusInboxListingSchema, corpusPromotedSchema, corpusDiscardedSchema, agentKillAckSchema, agentKillStalledSchema, agentKillReportSchema, agentForgetResultSchema, agentParentSetResultSchema, agentTicketSetResultSchema, agentRenameResultSchema, agentRestartResultSchema]) as zod.ZodType<WireMessage>;
 
 type AssertMutuallyAssignable<DeclaredType, InferredType> =
   [DeclaredType] extends [InferredType]
@@ -3352,6 +3543,10 @@ type TrackedWorkSliceGetMessageConformance = AssertMutuallyAssignable<TrackedWor
 void (true satisfies TrackedWorkSliceGetMessageConformance);
 type TrackedWorkSliceSnapshotMessageConformance = AssertMutuallyAssignable<TrackedWorkSliceSnapshotMessage, zod.infer<typeof trackedWorkSliceSnapshotSchema>>;
 void (true satisfies TrackedWorkSliceSnapshotMessageConformance);
+type TrackedWorkMayStartGetMessageConformance = AssertMutuallyAssignable<TrackedWorkMayStartGetMessage, zod.infer<typeof trackedWorkMayStartGetSchema>>;
+void (true satisfies TrackedWorkMayStartGetMessageConformance);
+type TrackedWorkMayStartResultMessageConformance = AssertMutuallyAssignable<TrackedWorkMayStartResultMessage, zod.infer<typeof trackedWorkMayStartResultSchema>>;
+void (true satisfies TrackedWorkMayStartResultMessageConformance);
 type TrackedWorkRegisterMessageConformance = AssertMutuallyAssignable<TrackedWorkRegisterMessage, zod.infer<typeof trackedWorkRegisterSchema>>;
 void (true satisfies TrackedWorkRegisterMessageConformance);
 type TrackedWorkRegisteredMessageConformance = AssertMutuallyAssignable<TrackedWorkRegisteredMessage, zod.infer<typeof trackedWorkRegisteredSchema>>;
@@ -3368,6 +3563,10 @@ type DirectorStartupAsksRequestMessageConformance = AssertMutuallyAssignable<Dir
 void (true satisfies DirectorStartupAsksRequestMessageConformance);
 type DirectorStartupAsksResultMessageConformance = AssertMutuallyAssignable<DirectorStartupAsksResultMessage, zod.infer<typeof directorStartupAsksResultSchema>>;
 void (true satisfies DirectorStartupAsksResultMessageConformance);
+type DirectorGatewayRequestMessageConformance = AssertMutuallyAssignable<DirectorGatewayRequestMessage, zod.infer<typeof directorGatewayRequestSchema>>;
+void (true satisfies DirectorGatewayRequestMessageConformance);
+type DirectorGatewayResultMessageConformance = AssertMutuallyAssignable<DirectorGatewayResultMessage, zod.infer<typeof directorGatewayResultSchema>>;
+void (true satisfies DirectorGatewayResultMessageConformance);
 type TrackedWorkDirectorRequestMessageConformance = AssertMutuallyAssignable<TrackedWorkDirectorRequestMessage, zod.infer<typeof trackedWorkDirectorRequestSchema>>;
 void (true satisfies TrackedWorkDirectorRequestMessageConformance);
 type TrackedWorkDirectorResultMessageConformance = AssertMutuallyAssignable<TrackedWorkDirectorResultMessage, zod.infer<typeof trackedWorkDirectorResultSchema>>;
@@ -3396,6 +3595,10 @@ type PaneDetachMessageConformance = AssertMutuallyAssignable<PaneDetachMessage, 
 void (true satisfies PaneDetachMessageConformance);
 type PaneRecentReadMessageConformance = AssertMutuallyAssignable<PaneRecentReadMessage, zod.infer<typeof paneRecentReadSchema>>;
 void (true satisfies PaneRecentReadMessageConformance);
+type AgentCommandRequestMessageConformance = AssertMutuallyAssignable<AgentCommandRequestMessage, zod.infer<typeof agentCommandRequestSchema>>;
+void (true satisfies AgentCommandRequestMessageConformance);
+type AgentRestartsRequestMessageConformance = AssertMutuallyAssignable<AgentRestartsRequestMessage, zod.infer<typeof agentRestartsRequestSchema>>;
+void (true satisfies AgentRestartsRequestMessageConformance);
 type AgentSessionsListMessageConformance = AssertMutuallyAssignable<AgentSessionsListMessage, zod.infer<typeof agentSessionsListSchema>>;
 void (true satisfies AgentSessionsListMessageConformance);
 type TranscriptReadMessageConformance = AssertMutuallyAssignable<TranscriptReadMessage, zod.infer<typeof transcriptReadSchema>>;
@@ -3500,6 +3703,10 @@ type PaneDetachedMessageConformance = AssertMutuallyAssignable<PaneDetachedMessa
 void (true satisfies PaneDetachedMessageConformance);
 type PaneRecentMessageConformance = AssertMutuallyAssignable<PaneRecentMessage, zod.infer<typeof paneRecentSchema>>;
 void (true satisfies PaneRecentMessageConformance);
+type AgentCommandResultMessageConformance = AssertMutuallyAssignable<AgentCommandResultMessage, zod.infer<typeof agentCommandResultSchema>>;
+void (true satisfies AgentCommandResultMessageConformance);
+type AgentRestartsResultMessageConformance = AssertMutuallyAssignable<AgentRestartsResultMessage, zod.infer<typeof agentRestartsResultSchema>>;
+void (true satisfies AgentRestartsResultMessageConformance);
 type AgentSessionsListedMessageConformance = AssertMutuallyAssignable<AgentSessionsListedMessage, zod.infer<typeof agentSessionsListedSchema>>;
 void (true satisfies AgentSessionsListedMessageConformance);
 type TranscriptPageMessageConformance = AssertMutuallyAssignable<TranscriptPageMessage, zod.infer<typeof transcriptPageSchema>>;

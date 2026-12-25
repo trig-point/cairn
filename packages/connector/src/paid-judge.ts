@@ -1,6 +1,6 @@
 import { ReviewAdmission, verifyJudgeCredentialHandoff, type ReviewAdmissionService } from "@cairn/critic-harness";
 import type { JudgeRoundBudget, JudgeTier } from "@cairn/critic-harness/judge-execution";
-import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
+import type { PinnedJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
 import type { LocalReviewJudgeRequest, LocalReviewJudgeTier } from "@cairn/contract/fleet";
 import type { JudgeHistoryCall, ReviewJudgeRoundOptions } from "@cairn/review-store/judge-round";
 import type { JudgeTerminalReceipt } from "@cairn/contract/judge-history";
@@ -60,6 +60,6 @@ function paidJudgeTier(tier: JudgeTier): LocalReviewJudgeTier {
   return { model, effort, pool, route: tier.route };
 }
 
-export const subscriptionJudgeTier: LocalReviewJudgeTier = Object.freeze({
-  model: subscriptionJudgeIdentity.model, effort: subscriptionJudgeIdentity.effort, pool: subscriptionJudgeIdentity.pool, route: "subscription",
-});
+export function subscriptionJudgeTier({ model, effort, pool }: PinnedJudgeIdentity): LocalReviewJudgeTier {
+  return { model, effort, pool, route: "subscription" };
+}

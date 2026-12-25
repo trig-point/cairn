@@ -81,6 +81,15 @@ void test("the MCP list refusal cause table has exactly the fixed entries", () =
   });
 });
 
+void test("a listed restart reply parses unchanged, and an entry without a reason is refused by field", () => {
+  const entry = { cairnAgentId: "agent-1", name: "lane-1", kind: "claude", paneId: "w1:p1", reason: "no pane", working: true };
+  const reply = (entries: readonly object[]) => JSON.stringify({ type: "connector.action.reply", requestId: "not-back", action: "agent.restarts",
+    outcome: "ok", result: { state: "listed", since: "2026-12-23T12:00:00.000Z", entries } });
+  assert.deepEqual(parseConnectorFrame(reply([entry])), JSON.parse(reply([entry])));
+  const without = { ...entry, reason: undefined };
+  assert.throws(() => parseConnectorFrame(reply([without])), (error: unknown) => error instanceof UplinkWireError && error.message.includes("reason"));
+});
+
 void test("a Codex version refusal carries the required version and only a version, none or unreadable as found", () => {
   const frame = (reason: Readonly<Record<string, unknown>>) => JSON.stringify({ type: "connector.action.reply", requestId: "start-1",
     action: "agent.start", outcome: "refused", reason: { code: "codex-version-mismatch", requiredVersion: "0.175.0", ...reason } });
@@ -387,7 +396,7 @@ void test("review history validates direction, wire size and mutation IDs", () =
 
 void test("history keeps the established review identities and leaves research on its existing route", () => {
   const expectedTools = [
-    "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
+    "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
     "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report",
     "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
   ];
@@ -397,6 +406,15 @@ void test("history keeps the established review identities and leaves research o
     assert.equal(reviewHistoryToolRoute(tool), "existing");
     assert.equal(parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation: { name: tool, arguments: {} } })), undefined);
   }
+});
+
+void test("the host's own review read is refused from a connector and from a command, and reaches the data host only from the sidecar", () => {
+  const operation = { name: "host_reviews", arguments: { pullRequests: [{ repository: "owner/repo", number: 7 }] } };
+  const text = JSON.stringify(operation);
+  assert.deepEqual([parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation })), parseReviewRequest(text), parseLocalReviewHistoryOperation(text)],
+    [undefined, undefined, undefined]);
+  const serve = { ...reviewRequest, type: "connector.review-history.serve", callerNodeId: "host", operation };
+  assert.deepEqual(parseReviewHistorySidecarFrame(JSON.stringify(serve)), serve);
 });
 
 const sidecarFrames: readonly SidecarToConnectorFrame[] = [

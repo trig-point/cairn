@@ -49,6 +49,7 @@ import {
   createClientHelloExchange,
   createClientRequestId,
   createOpaquePreHelloGate,
+  createPromptRequestId,
   decodeServerMessageFrame,
   parseDecodedServerMessageFrame,
   isOpaqueTransportFailure,
@@ -66,6 +67,8 @@ import { createGlossaryClient } from "./glossary.ts";
 import { createUsageReader, type UsageReader } from "./usage.ts";
 import { RAIL_GROUPS_CAPABILITY } from "@cairn/contract";
 import { createStuckStartsTransport } from "./stuck-starts.ts";
+import { createAgentRestartsTransport } from "./agent-restarts.ts";
+import type { AgentRestartsClient } from "../../shared/fleet/agent-restarts.ts";
 import { createAgentRolesTransport } from "./agent-roles.ts";
 import type { AgentRolesClient } from "../../shared/fleet/agent-roles.ts";
 import type { StuckStartsClient } from "../../shared/fleet/stuck-starts.ts";
@@ -151,6 +154,7 @@ export interface UseLiveFleetSourceResult {
   operatorAsks: OperatorAskClient;
   terminals: TerminalClient;
   stuckStarts: StuckStartsClient | undefined;
+  agentRestarts: AgentRestartsClient | undefined;
   agentRoles: AgentRolesClient;
   saveMachineName: SaveMachineName;
   fleetHealth: FleetHealthReader;
@@ -263,6 +267,7 @@ export interface LiveFleetSocketBridge {
   operatorAsks: OperatorAskClient;
   saveMachineName: SaveMachineName;
   stuckStarts: Pick<ReturnType<typeof createStuckStartsTransport>, "request" | "subscribe" | "available">;
+  agentRestarts: Pick<ReturnType<typeof createAgentRestartsTransport>, "request" | "subscribe" | "available">;
   agentRoles: AgentRolesClient;
   fleetHealth: FleetHealthReader;
   publishApproval: PublishApprovalControl;
@@ -387,6 +392,7 @@ export function createLiveFleetSocketBridge(
   const { railGroups } = refs;
   const operatorAsks = createOperatorAskTransport((payload) => refs.sendRef.current(payload));
   const stuckStarts = createStuckStartsTransport((payload) => refs.sendRef.current(payload));
+  const agentRestarts = createAgentRestartsTransport((payload) => refs.sendRef.current(payload));
   const terminals = createTerminalTransport((payload) => refs.sendRef.current(payload));
   const agentRoles = createAgentRolesTransport((payload) => refs.sendRef.current(payload));
   let helloExchange: ReturnType<typeof createClientHelloExchange> | null = null;
@@ -481,6 +487,7 @@ export function createLiveFleetSocketBridge(
     railGroups?.disconnect();
     operatorAsks.disconnect();
     stuckStarts.disconnect();
+    agentRestarts.disconnect();
     terminals.disconnect();
     agentRoles.disconnect();
     fleetHealth.disconnect();
@@ -532,6 +539,7 @@ export function createLiveFleetSocketBridge(
       railGroups?.disconnect();
       operatorAsks.disconnect();
       stuckStarts.disconnect();
+      agentRestarts.disconnect();
       terminals.disconnect();
       agentRoles.disconnect();
       fleetHealth.disconnect();
@@ -597,6 +605,7 @@ export function createLiveFleetSocketBridge(
           if (acknowledgement.capabilities.includes(RAIL_GROUPS_CAPABILITY)) railGroups?.connect(payload => refs.sendRef.current(payload));
           operatorAsks.connect();
           stuckStarts.connect();
+          agentRestarts.connect();
           terminals.connect();
           agentRoles.connect();
           fleetHealth.connect(acknowledgement.nodeId);
@@ -688,7 +697,7 @@ export function createLiveFleetSocketBridge(
     }
   };
 
-  const receiveRequestReply = (message: ServerMessage): boolean => stuckStarts.receive(message) || operatorAsks.receive(message)
+  const receiveRequestReply = (message: ServerMessage): boolean => stuckStarts.receive(message) || agentRestarts.receive(message) || operatorAsks.receive(message)
     || terminals.receive(message)
     || agentRoles.receive(message)
     || (authenticatedSocket && railGroups?.receive(message) === true)
@@ -758,6 +767,7 @@ export function createLiveFleetSocketBridge(
       if (corpusMessageReceived || inboxStore.receive(message)) {
         return;
       }
+      if (message.type === "transcript.page") sendStore.receivePage(message);
       if (receiveRequestReply(message)) {
         return;
       }
@@ -814,6 +824,7 @@ export function createLiveFleetSocketBridge(
     railGroups?.disconnect();
     operatorAsks.disconnect();
     stuckStarts.disconnect();
+    agentRestarts.disconnect();
     terminals.disconnect();
     agentRoles.disconnect();
     fleetHealth.disconnect();
@@ -957,7 +968,7 @@ export function createLiveFleetSocketBridge(
       return false;
     }
 
-    const requestId = createClientRequestId(kind);
+    const requestId = kind === "prompt" ? createPromptRequestId() : createClientRequestId(kind);
     const target = targetOccurrenceField(key.targetOccurrenceId);
     if (!sendStore.begin({
       requestId,
@@ -1696,6 +1707,7 @@ export function createLiveFleetSocketBridge(
     operatorAsks: operatorAsks.client,
     terminals: terminals.client,
     stuckStarts,
+    agentRestarts,
     agentRoles: agentRoles.client,
     saveMachineName(nodeId, name, settled) {
       const requestId = createClientRequestId("machine-name");
@@ -1848,6 +1860,7 @@ export function useLiveFleetSource(
     suppressConnectionLossRef.current = false;
   }, sendStore, spawnStore, killStore, answerStore, directoryStore, keyboardStore, corpusStore, setNodeId, directoryResolveStore, forgetStore, inboxStore, paneRecentStore, chatTranscriptStore, renameStore, pastConversationsStore, restartStore, parentStore), [parentStore, answerStore, chatTranscriptStore, corpusStore, directoryResolveStore, directoryStore, forgetStore, inboxStore, keyboardStore, killStore, leaseStore, paneRecentStore, pastConversationsStore, railGroups, renameStore, restartStore, sendStore, setNodeId, signInExpiry, source, spawnStore]);
   const stuckStartsAvailable = useSyncExternalStore(bridge.stuckStarts.subscribe, bridge.stuckStarts.available);
+  const agentRestartsAvailable = useSyncExternalStore(bridge.agentRestarts.subscribe, bridge.agentRestarts.available);
   const socketProtocols = useMemo(
     () => createSidecarSocketProtocols(auth.token),
     [auth.token],
@@ -1909,6 +1922,7 @@ export function useLiveFleetSource(
     terminals: bridge.terminals,
     saveMachineName: bridge.saveMachineName,
     stuckStarts: stuckStartsAvailable ? bridge.stuckStarts.request : undefined,
+    agentRestarts: agentRestartsAvailable ? bridge.agentRestarts.request : undefined,
     agentRoles: bridge.agentRoles,
     fleetHealth: bridge.fleetHealth,
     publishApproval: bridge.publishApproval,

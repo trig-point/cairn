@@ -1,10 +1,16 @@
 /** Limits every tracked-work source reader shares, so no reader keeps its own copy. */
 export const REQUEST_TIMEOUT_MS = 30_000;
+/** Tickets in one light Linear request. The refresher begins its stored link reads in the same groups. */
+export const LIGHT_BATCH = 25;
 export const OPEN_LINKS_INTERVAL_MS = 300_000;
 /** Ready tickets far outnumber started ones, and at the started tickets' interval they would use up the hour's link reads. */
 export const READY_LINKS_INTERVAL_MS = 6 * OPEN_LINKS_INTERVAL_MS;
+/** From the end of one review store read to the next. */
+export const REVIEWS_INTERVAL_MS = 300_000;
 export const PR_STATUS_INTERVAL_MS = 120_000;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
+/** How often the fleet rows' "in review" answer is re-read from the store. */
+export const REVIEW_STAMP_INTERVAL_MS = 30_000;
 export const PR_STATUS_MAX_BACKOFF_MS = 1_200_000;
 export const PR_STATUS_MAX_FAILURES = 4;
 export const STATUS_POINTS_SHARE = 0.2;

@@ -13,6 +13,7 @@ import {
   claudeTranscriptReaderFromConfig,
   resolveClaudeHome,
 } from "../src/transcript/claude/mapping.ts";
+import { itemIdFor } from "../src/transcript/indexed-paging.ts";
 import type { ClaudeFileSystem } from "../src/transcript/claude/file-reader.ts";
 import { TranscriptReadRefusal, TranscriptReaderRegistry } from "../src/transcript/registry.ts";
 
@@ -946,5 +947,22 @@ void test("each sender ID problem is counted once per prompt record with its ver
     await readAll(session.reader);
     await readAll(session.reader);
     assert.deepEqual(lines(), [first, first.replace("no-readable-id (claude 2.1.300)=1", "no-readable-id (claude 2.1.300)=2")]);
+  });
+});
+
+void test("a reconnect that worked is one divider keyed by the command's entry, and a failed one is none", async () => {
+  await withSession({}, async ({ write, reader }) => {
+    const entry = (uuid: string, parentUuid: string, content: string) =>
+      ({ type: "user", uuid, parentUuid, timestamp: "2026-12-24T12:00:00.000Z", message: { role: "user", content } });
+    const command = "<command-name>/mcp</command-name>\n            <command-message>mcp</command-message>\n            <command-args>reconnect cairn-corpus</command-args>";
+    await write([
+      entry("worked", "start", command),
+      entry("worked-output", "worked", "<local-command-stdout>Reconnected to cairn-corpus</local-command-stdout>"),
+      entry("failed", "worked-output", command),
+      entry("failed-output", "failed", "<local-command-stdout>Failed to reconnect to cairn-corpus</local-command-stdout>"),
+    ]);
+    const page = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 50, signal: new AbortController().signal });
+    assert.deepEqual(page.entries.map(({ item }) => [item.itemId, item.kind, item.kind === "divider" ? item.reason : undefined]),
+      [[itemIdFor("tools-reconnected:worked"), "divider", "tools-reconnected"]]);
   });
 });

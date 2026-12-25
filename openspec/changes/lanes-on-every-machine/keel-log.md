@@ -8,3 +8,50 @@
 - 2026-12-24 | 12.48 | added | split | 12.39 was too large for one review, so the connector part became its own pull request.
 - 2026-12-24 | 12.39 | dependency | split | It needs the connector part, which is now 12.48.
 - 2026-12-24 | 12.49 | added | bug | Each new agent on the host took over 1 GB for a search index that it mostly never uses.
+- 2026-12-24 | 12.50 | added | bug | On Windows the program behind `cairn lane parent` starts too slowly for the lane hooks that ask it.
+- 2026-12-24 | 12.9 | stalled | operator | Stopped by the operator on Dec 12. The board called it ready; the reason is now in waitsFor.
+- 2026-12-24 | 12.14 | stalled | other | The change is merged; what is left is a count after two real lanes on the Windows host.
+- 2026-12-24 | 12.22 | stalled | other | It starts only if the design check of 12.21 picks the macOS way.
+- 2026-12-24 | 12.11, 12.12 | stalled | operator | Checked on the M1 today: both need something only the operator can give, so they are not ready.
+- 2026-12-24 | 12.51 | added | split | 12.39 was too large for one review seat, so its wire contract became its own pull request.
+- 2026-12-24 | 12.39 | dependency | split | It needs the wire contract, which is now 12.51.
+- 2026-12-24 | 12.52 | added | split | 12.6 came to about 1,300 lines in its design, so the connector's part became its own pull request.
+- 2026-12-24 | 12.32 | dependency | other | It comes before 12.6, so the upgrade needs no separate list of Codex and Gemini agents.
+- 2026-12-24 | 12.6 | dependency | split | It waits for 12.52 and 12.32 and switches everything on in one pull request.
+- 2026-12-24 | 12.53 | added | bug | A setup check failed at a Codex start on a Mac although the agent had started.
+- 2026-12-24 | 12.54 | added | bug | The test hung at exit in 10 of 40 runs of main on a Mac.
+- 2026-12-24 | 12.55 | added | bug | No attached agent came back after the Herdr restart on the host Mac.
+- 2026-12-24 | 12.6 | dependency | bug | It resumes agents the same way, so it waits for 12.55.
+- 2026-12-24 | 12.56 | added | operator | Four crews needed one reconnect line, and typed by an agent it looks like the operator's.
+- 2026-12-24 | 12.57 | added | bug | A permission switch closed an agent on jetragon and did not start it again.
+- 2026-12-24 | 12.58 | added | split | The connector's part of 12.56, which came to about 700 lines.
+- 2026-12-24 | 12.56 | dependency | split | It builds on 12.58.
+- 2026-12-24 | 12.59 | added | split | The MCP tool and the visible sender of 12.56.
+- 2026-12-24 | 12.60 | added | split | The second rule of CAI-6911.
+- 2026-12-24 | 12.61 | added | split | The fourth rule of CAI-6911.
+- 2026-12-24 | 12.62 | added | split | The third rule of CAI-6911.
+- 2026-12-24 | 12.63 | added | split | What 12.57 leaves open, for the day it is seen.
+- 2026-12-24 | 12.64 | added | split | The older ways to send a slash command, once 12.56 is in use.
+- 2026-12-24 | 12.65 | added | operator | A machine had to be emptied by hand before its update.
+- 2026-12-24 | 12.66 | added | split | The Gemini half of 12.32, which can't be tried before a sign-in.
+- 2026-12-24 | 12.6 | dependency | split | It also waits for 12.66, the Gemini half of 12.32.
+- 2026-12-24 | 12.67 | added | split | The setting edit and the read of 12.6, which came to well over 800 lines.
+- 2026-12-24 | 12.68 | added | operator | A lane kept open for its review looks idle, as if someone forgot it.
+- 2026-12-24 | 12.6 | dependency | split | It waits for 12.67, and no longer for Gemini agents on a machine's own sign-in.
+- 2026-12-24 | 12.33 | dependency | other | The list it shows is built, so it can be made beside 12.6.
+- 2026-12-24 | 12.69 | added | operator | Gemini agents go through the gateway on every machine, and no start asked for it.
+- 2026-12-24 | 2.2, 12.66 | dependency | operator | Both need lanes that start through the gateway.
+- 2026-12-24 | 12.21 | dependency | operator | Only one-shot lanes are closed by Cairn, so it starts from the close that exists.
+- 2026-12-24 | 12.70 | added | split | The whole of 12.6 was too large for a reviewer to read in one piece.
+- 2026-12-24 | 12.6 | dependency | split | It waits for its first part.
+- 2026-12-24 | 12.71, 12.72 | added | split | The approach gate of 12.69 asks for the record and the refusals before the switch.
+- 2026-12-24 | 12.69 | dependency | split | The switch comes after its two parts, which wait for CAI-5996 themselves.
+- 2026-12-24 | 2.2 | dependency | other | The saved mode in Providers decides new starts, so it waits for that step (CAI-6985).
+- 2026-12-24 | 12.66 | dependency | split | It needs the record of a gateway lane, not the switch.
+- 2026-12-24 | 12.73 | added | bug | On Dec 24 a permission switch did not find the conversation of an agent in a worktree.
+- 2026-12-25 | 12.74 | added | split | 12.6 had grown past what a reviewer can read in one piece.
+- 2026-12-25 | 12.6 | dependency | split | It waits for its second part.
+- 2026-12-25 | 12.75 | added | split | The command and the web of a one-shot lane are too much for one pull request.
+- 2026-12-25 | 12.76 | added | missed | A real run on jetragon showed agy waiting at its folder trust question.
+- 2026-12-25 | 12.77 | added | split | Deciding the route and showing it are too much for one pull request.
+- 2026-12-25 | 2.2 | dependency | missed | The proof on real machines needs both.

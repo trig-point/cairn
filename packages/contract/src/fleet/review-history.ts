@@ -1,6 +1,6 @@
 import { z as zod } from "zod";
 import { judgePreflightInput, judgeTerminalReceipt, reviewJudgeRoundResult, subscriptionTerminalReceipt } from "../judge-history.ts";
-import { backfillMode, isJudgeCredentialReference, judgeRoundInput } from "../review-tool-input.ts";
+import { backfillMode, isJudgeCredentialReference, judgeRoundInput, type ReviewsInput } from "../review-tool-input.ts";
 import { isGatewayKeyNodeId } from "./gateway-keys.ts";
 
 export const REVIEW_HISTORY_PROTOCOL_VERSION = 40;
@@ -21,7 +21,7 @@ const readTools = [
   "review_scorecard_verify",
   "review_report",
 ] as const;
-const writeTools = ["review_record", "review_disposition_record"] as const;
+const writeTools = ["review_record", "review_disposition_record", "approach_record"] as const;
 const judgeReads = ["judge.runs", "judge.routing-counts"] as const;
 const judgeTransitions = ["judge.fail", "judge.skip", "judge.complete"] as const;
 
@@ -44,7 +44,7 @@ const localJudgeRequest = zod.union([
 const recordedJudgeFields = { model: zod.string().min(1).max(256), effort: zod.string().min(1).max(64) };
 /** The judge that scored a round. A replay names only model and effort; otherwise the paying pool and route come together. */
 const localJudgeTier = zod.union([
-  zod.strictObject({ ...recordedJudgeFields, pool: zod.enum(["dollars", "gateway-budget", "claude-cap"]),
+  zod.strictObject({ ...recordedJudgeFields, pool: zod.enum(["dollars", "gateway-budget", "claude-cap", "codex-cap"]),
     route: zod.enum(["direct", "openrouter", "gateway", "subscription"]) }),
   zod.strictObject(recordedJudgeFields),
 ]);
@@ -84,6 +84,10 @@ const operationSchema = zod.discriminatedUnion("name", [
   zod.strictObject({ name: zod.enum(judgeTransitions), arguments: zod.strictObject({ judgeRunId: idSchema, details: jsonObject }), operationId: idSchema }),
 ]);
 
+/** The host's own read. Only the frame the sidecar sends to the data host allows it, so no connector or command can ask for it. */
+const HOST_REVIEWS = "host_reviews";
+const serveOperationSchema = zod.union([operationSchema, zod.strictObject({ name: zod.literal(HOST_REVIEWS), arguments: jsonObject })]);
+
 const reviewRequestSchema = zod.union([
   operationSchema,
   zod.strictObject({ name: zod.literal("review_judge_round"), arguments: jsonObject, operationId: optionalOperationId }),
@@ -111,22 +115,36 @@ type ReviewHistoryRouteRefusal = Extract<ReviewHistoryResult, { outcome: "denied
 
 const requestFields = { requestId: idSchema, dataHostNodeId: nodeIdSchema, operation: operationSchema };
 const replyFields = { requestId: idSchema, name: operationNameSchema, operationId: optionalOperationId, result: resultSchema };
-const requestSchema = zod.strictObject({ type: zod.literal("connector.review-history.request"), ...requestFields });
-const serveSchema = zod.strictObject({ type: zod.literal("connector.review-history.serve"), ...requestFields, callerNodeId: nodeIdSchema,
+const REQUEST_TYPE = "connector.review-history.request";
+const requestSchema = zod.strictObject({ type: zod.literal(REQUEST_TYPE), ...requestFields });
+
+/** What the host reads from the review store for itself. */
+export type HostReviewOperation =
+  | Readonly<{ name: "review_report"; arguments: { date: string } }>
+  | Readonly<{ name: typeof HOST_REVIEWS; arguments: ReviewsInput }>;
+
+/** The host's own read-only request, in the shape a connector sends. */
+export function hostReviewRequest(requestId: string, dataHostNodeId: string, operation: HostReviewOperation) {
+  return { type: REQUEST_TYPE, requestId, dataHostNodeId, operation } as const;
+}
+const serveSchema = zod.strictObject({ type: zod.literal("connector.review-history.serve"), ...requestFields, operation: serveOperationSchema, callerNodeId: nodeIdSchema,
   judgeWriter: zod.literal(true).optional(),
   largeReply: zod.literal(true).optional() });
 const replySchema = zod.strictObject({ type: zod.literal("connector.review-history.reply"), ...replyFields });
-const dataReplySchema = zod.strictObject({ type: zod.literal("connector.review-history.serve.reply"), ...replyFields });
+const dataReplySchema = zod.strictObject({ type: zod.literal("connector.review-history.serve.reply"), ...replyFields,
+  name: zod.union([operationNameSchema, zod.literal(HOST_REVIEWS)]) });
 const fromConnectorSchema = zod.discriminatedUnion("type", [requestSchema, dataReplySchema]);
 const fromSidecarSchema = zod.discriminatedUnion("type", [serveSchema, replySchema]);
 
 export type ReviewHistoryRequest = zod.infer<typeof requestSchema>;
 export type ReviewHistoryOperation = ReviewHistoryRequest["operation"];
-export function reviewHistoryOperationId(operation: ReviewHistoryOperation): string | undefined {
+/** What a data host is asked to serve: a connector's operation or the host's own read. */
+export type ReviewHistoryServeOperation = zod.infer<typeof serveOperationSchema>;
+export function reviewHistoryOperationId(operation: ReviewHistoryServeOperation): string | undefined {
   return "operationId" in operation ? operation.operationId : undefined;
 }
 
-export function requiresJudgeWriter(operation: ReviewHistoryOperation): boolean {
+export function requiresJudgeWriter(operation: ReviewHistoryServeOperation): boolean {
   return operation.name === "judge.preflight" ||
     operation.name === "judge.claim" ||
     judgeTransitions.some(name => name === operation.name);
@@ -256,7 +274,7 @@ export type ReviewHistoryRelay = Readonly<{
 }>;
 
 export function prepareReviewHistoryRelay(
-  request: ReviewHistoryRequest,
+  request: Omit<ReviewHistoryRequest, "operation"> & { operation: ReviewHistoryServeOperation },
   forwardedRequestId: string,
   configuredDataHost: string | undefined,
   requester: ReviewHistoryLeg | undefined,

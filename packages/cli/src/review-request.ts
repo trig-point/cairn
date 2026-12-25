@@ -1,14 +1,19 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { requestLocalReviewHistory, type LocalReviewHistoryResult, type LocalReviewJudgeRoundResult } from "@cairn/connector";
 import { ConfigResolutionError, loadConfig, type ConfigFailure } from "@cairn/contract/config";
 import {
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, parseReviewRequest, reviewHistoryOperationId, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
 } from "@cairn/contract/fleet";
 import { judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type JudgeReportedCost, type ReviewJudgeRoundResult } from "@cairn/contract/judge-history";
-import { isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
+import {
+  easternDay, shiftDay, reportMarkdownFor,
+} from "@cairn/contract/review-report";
+import { approachRecorded, isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
+import { waitForHistory } from "./review-busy.ts";
 
 type ConfigError = { readonly kind: "config-error"; readonly reason: Exclude<ConfigFailure, "missing"> };
 type RequestReply = LocalReviewHistoryResult | ConfigError;
@@ -55,14 +60,14 @@ const unavailableAdvice: Record<UnavailableReason, string> = {
   busy: "Judge is busy with another round. Retry with the same operation ID.",
   deadline: "Judge ran out of time before writing. Retry with the same operation ID.",
   "in-doubt": "Judge outcome is unknown. Retry with the same operation ID to read it. "
-    + "A member without reviewHistory.subscriptionJudge also reports this.",
+    + "A member without a review judge also reports this.",
   "control-unavailable": "Connector has no link to the history writer. Check the connector.",
   stopped: "Connector is stopping. Start it again, then retry.",
   "runner-failed": "Judge runner failed. Check the connector log.",
   "reply-too-large": "Judge reply is too large for the local connection.",
   "replay-capacity": "Connector cannot hold another judge replay. Retry later.",
   "round-too-large": "Round has too many findings for one judge run. Split the round.",
-  "not-enrolled": "Connector has no subscription judge. Run the round with a paid judge handoff.",
+  "not-enrolled": "Connector has no subscription judge. Run the round on a member with a review judge.",
   "credential-unavailable": "Connector could not verify the judge credential handoff. Check the connector log.",
 };
 
@@ -199,9 +204,10 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
   const { request, skip, subscription, unsent } = prepared;
   const roundKey = input.data.roundKey.trim();
   try {
-    if (subscription && await io.judgeUnenrolled()) {
+    // An operation ID may name an earlier claim, which the connector can report without a judge.
+    if (subscription && !callerOperationId && await io.judgeUnenrolled()) {
       return writeJudgeFailure(io, "JUDGE_CREDENTIAL_UNAVAILABLE",
-        `No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. ${handoffAdvice}`, unsent);
+        `No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge, reviewHistory.codexJudge or reviewHistory.claudeJudge. ${handoffAdvice}`, unsent);
     }
     const reply = await io.judge(request);
     if (reply.kind === "not-configured") {
@@ -225,6 +231,19 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
   return unconfirmed();
 }
 
+/** Only the store's own word that this run is stored, now or before, counts. */
+function confirmsApproach({ isError, content }: Readonly<{ isError?: boolean | undefined; content: readonly Record<string, unknown>[] }>, runId: unknown): boolean {
+  const body = content[0]?.text;
+  if (isError === true || typeof body !== "string") return false;
+  try {
+    const answer = approachRecorded.safeParse(JSON.parse(body));
+    return answer.success && answer.data.runId === runId;
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
+
 export async function runReviewRequest(args: readonly string[], io: RequestIO): Promise<number> {
   if (args.length !== 0) return refusal(io, { kind: "invalid-request" }, 2);
   const operation = await readOperation(io.input);
@@ -244,6 +263,9 @@ export async function runReviewRequest(args: readonly string[], io: RequestIO): 
       ...(tooLarge && { message: "The answer is too large. Ask for a shorter period or a lower `limit`." }) }, 1);
   }
 
+  if (operation.name === "approach_record" && !confirmsApproach(reply.result.result, operation.arguments.runId)) {
+    return refusal(io, { ...reply.result.result, operationId: operation.operationId }, 1);
+  }
   if (reply.result.result._meta?.moreRoundsMatch === true) io.warn("More rounds match than `limit` returned.");
   io.write(JSON.stringify(reply.result.result));
   return 0;
@@ -253,8 +275,11 @@ type InstalledRoute = ConfigError | { readonly kind: "not-configured" }
   | { readonly stateRoot: string; readonly credentialPath: string; readonly unenrolledMember: boolean };
 
 // The data host never takes subscriptionJudge (the schema forbids it), so only a member can lack enrollment.
-export function isUnenrolledMember(reviewHistory: { dataHostNodeId: string; subscriptionJudge?: object | undefined }, nodeId: string): boolean {
-  return reviewHistory.dataHostNodeId !== nodeId && reviewHistory.subscriptionJudge === undefined;
+export function isUnenrolledMember(
+  reviewHistory: { dataHostNodeId: string; subscriptionJudge?: object | undefined; codexJudge?: object | undefined;
+    claudeJudge?: object | undefined }, nodeId: string): boolean {
+  const { dataHostNodeId, subscriptionJudge, codexJudge, claudeJudge } = reviewHistory;
+  return dataHostNodeId !== nodeId && subscriptionJudge === undefined && codexJudge === undefined && claudeJudge === undefined;
 }
 
 async function loadInstalledReviewRoute(): Promise<InstalledRoute> {
@@ -272,35 +297,80 @@ async function loadInstalledReviewRoute(): Promise<InstalledRoute> {
   return { stateRoot: paths.stateRoot, credentialPath: uplink.credentialPath, unenrolledMember };
 }
 
+function installedRequestIO(input: RequestIO["input"], write: RequestIO["write"]): RequestIO {
+  const progress = bindInstallProgress();
+  let route: ReturnType<typeof loadInstalledReviewRoute> | undefined;
+  const paths = () => route ??= loadInstalledReviewRoute();
+  const wait = { progress, elapsed: true };
+  return {
+    input, write,
+    warn: line => progress.write(`${line}\n`),
+    dispatch: async operation => {
+      const local = await paths();
+      if ("kind" in local) {
+        return local.kind === "config-error" ? local : { kind: "fleet", result: { outcome: "unavailable", reason: local.kind } };
+      }
+      return waitForHistory(operation.name, () => requestLocalReviewHistory(local, operation), progress);
+    },
+    judge: async request => {
+      const local = await paths();
+      if ("kind" in local) return local;
+      return installWait(wait, "Waiting for judge round", admissionClock, () => requestLocalReviewHistory(local, request));
+    },
+    judgeCredentialRef: process.env[JUDGE_HANDOFF_ENV],
+    judgeUnenrolled: async () => {
+      const local = await paths();
+      return !("kind" in local) && local.unenrolledMember;
+    },
+  };
+}
+
+/** Sends one approach check to the review store; returns undefined once it is confirmed, otherwise why it is not. */
+export async function storeApproachCheck(operation: ReviewHistoryOperation): Promise<string | undefined> {
+  let refused = "";
+  const io = installedRequestIO(Readable.from([JSON.stringify(operation)]), () => undefined);
+  const exitCode = await runReviewRequest([], { ...io, warn: line => { refused = line; } });
+  return exitCode === 0 ? undefined : refused || "no reply";
+}
+
 export async function runInstalledReviewRequest(args: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
   try {
-    const progress = bindInstallProgress();
-    let route: ReturnType<typeof loadInstalledReviewRoute> | undefined;
-    const paths = () => route ??= loadInstalledReviewRoute();
-    const wait = { progress, elapsed: true };
-    exitCode = await runReviewRequest(args, {
-      input: process.stdin, write: body => { process.stdout.write(body); },
-      warn: line => progress.write(`${line}\n`),
-      dispatch: async operation => {
-        const local = await paths();
-        if ("kind" in local) {
-          return local.kind === "config-error" ? local : { kind: "fleet", result: { outcome: "unavailable", reason: local.kind } };
-        }
-        return installWait(wait, "Waiting for review history", admissionClock, () => requestLocalReviewHistory(local, operation));
-      },
-      judge: async request => {
-        const local = await paths();
-        if ("kind" in local) return local;
-        return installWait(wait, "Waiting for judge round", admissionClock, () => requestLocalReviewHistory(local, request));
-      },
-      judgeCredentialRef: process.env[JUDGE_HANDOFF_ENV],
-      judgeUnenrolled: async () => {
-        const local = await paths();
-        return !("kind" in local) && local.unenrolledMember;
-      },
-    });
+    exitCode = await runReviewRequest(args, installedRequestIO(process.stdin, body => { process.stdout.write(body); }));
     return exitCode;
   } finally { await emitCommandRun("review-request", started, exitCode, process.env); }
+}
+
+/** `cairn review-report [date]`: one day's report as Markdown, yesterday's by default. */
+export async function runReviewReport(args: readonly string[], options: Readonly<{
+  io?: (input: RequestIO["input"], write: RequestIO["write"]) => RequestIO;
+  print?: (text: string) => void;
+  fail?: (text: string) => void;
+  now?: number;
+}> = {}): Promise<number> {
+  const print = options.print ?? (text => { process.stdout.write(text); });
+  const fail = options.fail ?? (text => { process.stderr.write(`${text}\n`); });
+  const date = args[0] ?? shiftDay(easternDay(options.now ?? Date.now()), -1);
+  if (args.length > 1 || !/^\d{4}-\d{2}-\d{2}$/u.test(date)) {
+    fail("Usage: cairn review-report [YYYY-MM-DD]");
+    return 2;
+  }
+  const started = process.hrtime.bigint();
+  let body = "", refused = "", outcome = 1;
+  const request = JSON.stringify({ name: "review_report", arguments: { date } });
+  try {
+    const io = (options.io ?? installedRequestIO)(Readable.from([request]), text => { body += text; });
+    // The refusal is kept for the one line below instead of being printed on its own.
+    const exitCode = await runReviewRequest([], { ...io, warn: line => { refused = line; } });
+    const markdown = exitCode === 0 ? reportMarkdownFor(date, body) : undefined;
+    if (markdown !== undefined) {
+      print(markdown);
+      outcome = 0;
+    } else {
+      fail(`No review report for ${date}: ${body || refused || "no reply"}`);
+      outcome = exitCode === 0 ? 1 : exitCode;
+    }
+    return outcome;
+  } finally { await emitCommandRun("review-report", started, outcome, process.env); }
 }

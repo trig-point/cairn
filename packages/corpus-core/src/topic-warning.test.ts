@@ -224,6 +224,35 @@ describe("topicless write warnings", () => {
 		expect(result.topicWarning).toContain(result.stagedRelativePath);
 	});
 
+	it("lists the topics when the suggestions are not ready in time", async () => {
+		await seedSuggestionCorpus();
+		let expire: () => void = () => undefined;
+		getVecIndex.mockImplementationOnce(() => {
+			expire();
+			return new Promise<VecIndex | null>(() => undefined);
+		});
+		withTimeout.mockImplementation((promise: Promise<unknown>, timeoutMs: number, label: string) =>
+			label === "topic warning"
+				? Promise.race([promise, new Promise((_resolve, reject) => {
+					expire = () => reject(new Error(`topic warning timed out after ${timeoutMs}ms`));
+				})])
+				: promise,
+		);
+
+		const result = await aidbWrite({
+			relativePath: "p/slow-suggestions.md",
+			content: "# Slow suggestions",
+			source: "mcp:test",
+			aidbRoot: root,
+			now: NOW,
+		});
+
+		expect(result.topicWarning).toContain("Topic suggestions were not ready in time");
+		expect(result.topicWarning).toContain("Full assignable topic roster:");
+		expect(result.topicWarning).toContain("`home` | Home | 2 docs");
+		expect(result.topicWarning).toContain('relative_path: "_inbox/p/slow-suggestions.md"');
+	});
+
 	it("marks the parsed roster partial when corpus coverage is incomplete", async () => {
 		await seedSuggestionCorpus();
 		await writeFile(join(root, "_topics", "broken.md"), "# not a topic manifest", "utf8");

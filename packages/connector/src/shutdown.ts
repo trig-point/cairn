@@ -9,7 +9,7 @@ const shutdownClock: RelayClock = {
   setTimeout: (callback, milliseconds) => setTimeout(callback, milliseconds),
   clearTimeout: (timer) => clearTimeout(timer as NodeJS.Timeout),
 };
-export type ShutdownStep = "relay close" | "connector stop" | "operation store close" | "gateway stop" | "codex stop" | "corpus reader" | "agent profile" | "harness stop" | "reset" | "key drain" | "lock release" | "review gateway stop" | "review listener close" | "review judge drain";
+export type ShutdownStep = "relay close" | "connector stop" | "operation store close" | "gateway stop" | "codex stop" | "corpus reader" | "agent profile" | "harness stop" | "reset" | "key drain" | "lock release" | "yo adapter stop" | "review listener close" | "review judge drain";
 
 export class ShutdownBudget {
   public readonly pending: Set<ShutdownStep>;

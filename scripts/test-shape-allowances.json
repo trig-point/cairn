@@ -233,6 +233,10 @@
         "count": 3,
         "reason": "test \"a caller can await publisher teardown before removing its cache\": childProcess.spawn (unanalyzable reference); test \"a caller can await publisher teardown before removing its cache\": childProcess (unanalyzable reference); test \"a caller can await publisher teardown before removing its cache\": spawn(...) (unanalyzable reference)."
       },
+      "packages/connector/test/fixtures/yo-adapter/adapter-peer.mts": {
+        "count": 1,
+        "reason": "module setup: spawn(...) (child launch); the credential fixture leaves a holder that escapes its process group."
+      },
       "packages/connector/test/gateway-docker-exec.test.mts": {
         "count": 1,
         "reason": "test \"Windows connector selects native Docker before refusing WSL and keeps secrets on stdin\": childProcess (unanalyzable reference)"
@@ -312,6 +316,10 @@
       "packages/connector/test/windows-lane-native.test.mts": {
         "count": 1,
         "reason": "run: execute(...) (child launch)."
+      },
+      "packages/connector/test/yo-adapter-service.test.mts": {
+        "count": 1,
+        "reason": "test template `service regression: ${mode}`: fork(...) (child launch); the service exits its own process."
       },
       "packages/contract/test/config.test.mts": {
         "count": 1,

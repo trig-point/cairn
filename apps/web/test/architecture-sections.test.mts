@@ -9,6 +9,7 @@ import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import { capture, fitMarks, layoutSelect, NO_COPY, openPrograms, PROGRAMS_LEVEL, serveHost, WINDOW } from "./support/architecture-page.mts";
 import { layoutLevel } from "../src/features/architecture/levels.ts";
+import type { MapInput } from "../src/shared/keel-map/keelMap.ts";
 
 let browser: Browser;
 
@@ -22,9 +23,9 @@ after(async () => {
 
 const CONNECTOR_LEVEL = "/architecture?level=connector";
 
-// Cairn's programs level draws its five groups as 12, 12, 9, 11 and 9 boxes, stand-ins included.
-const PROGRAMS_SECTION_BOXES = [12, 12, 9, 11, 9];
-const PROGRAMS_BOXES = 53;
+// Cairn's programs level draws its five groups as 12, 12, 12, 12 and 10 boxes, stand-ins included.
+const PROGRAMS_SECTION_BOXES = [12, 12, 12, 12, 10];
+const PROGRAMS_BOXES = 58;
 
 async function groupsOf(levelId: string): Promise<{ readonly name: string; readonly boxes: readonly string[] }[]> {
   const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { levels: { level: string | null; groups: { name: string; boxes: string[] }[] }[] };
@@ -194,10 +195,10 @@ void test("an outside box stands in in each section that connects to it and in n
     await openPrograms(page);
     const groups = await groupsOf("cairn");
     const sections = page.locator("section[data-section]");
-    // The operator reaches fleet control, agent sessions and the commands; the corpus and optional services never connect to it.
+    // The operator reaches fleet control, the session move and the commands; agent sessions and optional services never connect to it.
     const operatorIn = await sections.evaluateAll((all) => all.map((section) => section.querySelectorAll('.react-flow__node[data-id="operator"]').length));
     assert.deepEqual(Object.fromEntries(groups.map((group, position) => [group.name, operatorIn[position]])), {
-      "Fleet control": 1, "Agent sessions": 1, Corpus: 0, Commands: 1, "Optional services": 0,
+      "Fleet control": 1, "Agent sessions": 0, "Corpus and session moves": 1, Commands: 1, "Optional services": 0,
     });
     const dimmedLine = page.getByText("Dimmed boxes belong to other groups.", { exact: true });
     assert.equal(await dimmedLine.count(), 1);
@@ -267,7 +268,7 @@ void test("a section index button scrolls the canvas to its section and marks it
       const frame = document.querySelector('[role="region"][aria-label="Architecture map"]')?.getBoundingClientRect().top ?? 0;
       return [...document.querySelectorAll("[data-section-head]")].map((heading) => Math.round(heading.getBoundingClientRect().top - frame));
     });
-    const labels = [/^1\. Fleet control/u, /^2\. Agent sessions/u, /^3\. Corpus/u, /^4\. Commands/u, /^5\. Optional services/u];
+    const labels = [/^1\. Fleet control/u, /^2\. Agent sessions/u, /^3\. Corpus and session moves/u, /^4\. Commands/u, /^5\. Optional services/u];
     for (const [position, label] of labels.entries()) {
       await index.getByRole("button", { name: label }).click();
       await index.locator('button[aria-current="location"]').filter({ hasText: label }).waitFor();
@@ -514,10 +515,10 @@ void test("every line starts and ends on its own cards' borders and stays inside
  * Four sections across five waves, whose last tasks also wait on the first section's first task. ELK routes some of those
  * long lines below the lowest card, and the map is taller than a wide, short window allows at full zoom.
  */
-const skippingMap = {
+const skippingMap: MapInput = {
   criticalPath: [],
   tasks: [0, 1, 2, 3].flatMap((row) => [1, 2, 3, 4, 5].map((wave) => ({
-    task: `r${String(row)}c${String(wave)}`, ticket: null, wave, state: "waiting", section: { id: `s${String(row)}`, label: `S${String(row)}` },
+    task: `r${String(row)}c${String(wave)}`, name: "Step", ticket: null, wave, state: "waiting", section: { id: `s${String(row)}`, label: `S${String(row)}` },
     dependsOn: [
       ...(wave > 1 ? [`r${String(row)}c${String(wave - 1)}`] : []),
       ...(wave > 2 ? [`r${String(row)}c1`] : []),
@@ -526,17 +527,46 @@ const skippingMap = {
   }))),
 };
 
+async function openMap(page: Page, map: MapInput, zoomPercent = 100): Promise<void> {
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/tracked-work`, { waitUntil: "load" });
+  await page.evaluate(async ([origin, input, zoom]) => {
+    localStorage.setItem("cairn.ui.zoom", zoom ?? "");
+    const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
+    harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as Parameters<typeof harness.mountMap>[1]);
+  }, [sharedWebTestServerUrl(), JSON.stringify(map), String(zoomPercent)]);
+}
+
+void test("a folded Tracked Work box shows both its not read and its not found count in full, two digits each, at 150 percent zoom", async () => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 700 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    type Task = MapInput["tasks"][number];
+    const states: Task["state"][] = Array.from({ length: 275 }, (_, index) => (index < 99 ? "done" : index < 187 ? "not-read" : "not-found"));
+    const section = { id: "1", label: "1. Board" };
+    const first = states.map((state, index): Task => ({ task: `1.${index + 1}`, name: "Step", ticket: null, dependsOn: [], wave: 1, state, section }));
+    const map: MapInput = { criticalPath: [], tasks: [...first, { task: "2.1", name: "Step", ticket: null, dependsOn: first.map(({ task }) => task), wave: 2, state: "waiting", section }] };
+    await openMap(page, map, 150);
+    const box = page.locator('.react-flow__node[data-id="fold:1:1"] .diagram-card');
+    await box.waitFor();
+    const chips = await box.locator(".diagram-chip").evaluateAll((all) => all.map((chip) => {
+      const [bounds, card] = [chip.getBoundingClientRect(), chip.closest(".diagram-card")!.getBoundingClientRect()];
+      return { text: chip.textContent, whole: chip.scrollWidth <= chip.clientWidth && bounds.right <= card.right && bounds.bottom <= card.bottom };
+    }));
+    await capture(page, "tracked-work-map-unread-counts-150");
+    assert.deepEqual(chips, ["99 of 275 done", "88 not read", "88 not found"].map((text) => ({ text, whole: true })));
+  } finally {
+    await context.close();
+  }
+});
+
 void test("a Tracked Work map line routed beyond the outermost card stays inside a wide, short canvas", async () => {
   const context = await browser.newContext({ viewport: { width: 2400, height: 600 } });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
-    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    await page.goto(`${sharedWebTestServerUrl()}/tracked-work`, { waitUntil: "load" });
-    await page.evaluate(async ([origin, input]) => {
-      const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
-      harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as Parameters<typeof harness.mountMap>[1]);
-    }, [sharedWebTestServerUrl(), JSON.stringify(skippingMap)]);
+    await openMap(page, skippingMap);
     await page.locator(".react-flow__edge").first().waitFor({ state: "attached" });
     await page.waitForFunction(() => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test(document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform ?? "translate(0px, 0px) scale(1)"));
     const lines = await drawnLines(page);
@@ -549,6 +579,74 @@ void test("a Tracked Work map line routed beyond the outermost card stays inside
     });
     assert.ok(beyondCards, "a line runs above the highest card or below the lowest");
     assert.deepEqual(lines.filter((line) => !line.insideCanvas).map(named), []);
+  } finally {
+    await context.close();
+  }
+});
+
+/** Two finished steps, then one open step on a long ticket title. */
+const foldingMap = (last: "waiting" | "done"): MapInput => {
+  const section = { id: "1", label: "1. Board" };
+  const step = (task: string, wave: number, state: "waiting" | "done", dependsOn: string[]): MapInput["tasks"][number] =>
+    ({ task, name: "Keep the scrollback after a reconnect", ticket: null, dependsOn, wave, state, section });
+  // The last step also depends on the first, so one line skips the open box between them.
+  return { criticalPath: last === "done" ? [] : ["1.3", "1.4"], tasks: [step("1.1", 1, "done", []), step("1.2", 2, "done", ["1.1"]), step("1.3", 3, last, ["1.2"]), step("1.4", 4, last, ["1.3", "1.1"])] };
+};
+
+const finishedCard = '.react-flow__node[data-id="fold:finished"]';
+
+/** Open work several columns long, marked at its far end, so the map opens with the finished box far out of view. */
+const longMap = (last: "waiting" | "done"): MapInput => {
+  const { tasks } = foldingMap(last);
+  const more = [5, 6, 7, 8].map((wave) => ({ ...tasks[3]!, task: `1.${String(wave)}`, wave, dependsOn: [`1.${String(wave - 1)}`] }));
+  return { criticalPath: last === "done" ? [] : ["1.8"], tasks: [...tasks, ...more] };
+};
+
+void test("the finished box opens on a click and folds again, the keyboard following, and a refresh that finishes the work keeps the box in view", async () => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 700 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openMap(page, longMap("waiting"));
+    // Out of the view, where a pointer cannot reach it.
+    await page.locator(finishedCard).dispatchEvent("click");
+    const fold = page.getByRole("button", { name: "Fold 2 done" });
+    await page.locator('.react-flow__node[data-id="fold:1:1"]').waitFor();
+    assert.equal(await fold.evaluate((button) => button === document.activeElement), true);
+    await fold.click();
+    await page.locator(finishedCard).waitFor();
+    assert.equal(await page.locator("select").evaluate((select) => select === document.activeElement), true);
+    assert.match(await page.locator('[data-id="fold:1:3"] .diagram-card').getAttribute("title") ?? "", /^Wave 3 · 1\. Board\n0 of 1 done\n1\.3 Keep/u);
+    await page.evaluate(async ([origin, input]) => {
+      const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
+      harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as MapInput);
+    }, [sharedWebTestServerUrl(), JSON.stringify(longMap("done"))]);
+    await page.getByText("All 8 tasks done").waitFor();
+    await page.waitForFunction((selector) => {
+      const box = document.querySelector(selector)?.getBoundingClientRect();
+      const canvas = document.querySelector(".tracked-map__canvas")?.getBoundingClientRect();
+      return box !== undefined && canvas !== undefined && box.left >= canvas.left && box.right <= canvas.right && box.top >= canvas.top && box.bottom <= canvas.bottom;
+    }, finishedCard);
+  } finally {
+    await context.close();
+  }
+});
+
+void test("on a phone at 150 percent zoom the boxes run downwards and each fits inside the map", async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openMap(page, foldingMap("waiting"), 150);
+    await page.waitForFunction(() => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test(document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform ?? "translate(0px, 0px) scale(1)"));
+    const canvas = await page.locator(".tracked-map__canvas").boundingBox() ?? assert.fail("no canvas");
+    const finished = await page.locator(finishedCard).boundingBox() ?? assert.fail("no finished box");
+    const open = await page.locator('[data-id="fold:1:3"]').boundingBox() ?? assert.fail("no open box");
+    const last = await page.locator('[data-id="fold:1:4"]').boundingBox() ?? assert.fail("no last box");
+    assert.ok(last.y >= open.y + open.height && last.x >= canvas.x && last.x + last.width <= canvas.x + canvas.width, `last box at ${String(last.x)}`);
+    await capture(page, "tracked-work-map-phone-150");
+    assert.ok(open.y >= finished.y + finished.height, "the open box is below the finished one");
+    assert.ok(open.x >= canvas.x && open.x + open.width <= canvas.x + canvas.width, `box ${String(open.width)} in ${String(canvas.width)}`);
   } finally {
     await context.close();
   }

@@ -72,7 +72,7 @@ export async function planMemberConfig(request: MemberInstallRequest, context: R
     : context.platform === "linux" ? withSystemdSupervisor(built, `${context.servicePrefix}connector`) : built;
   if (external !== undefined && saved.existing !== undefined) {
     if (request.session !== undefined && request.session !== saved.existing.daemon.session
-      || request.herdr !== undefined && await resolveDarwinExecutable(request.herdr) !== external.programPath) problems.push("External Herdr settings cannot change.");
+      || request.takeOverHerdr !== true && request.herdr !== undefined && await resolveDarwinExecutable(request.herdr) !== external.programPath) problems.push("External Herdr settings cannot change.");
     desired.daemon = { ...desired.daemon, ...saved.existing.daemon };
     desired.connector!.daemon.clientSocketUrl = saved.existing.connector!.daemon.clientSocketUrl;
   }
@@ -105,7 +105,9 @@ function setReviewDataHost(config: CairnConfigInput, nodeId: string, declared: s
   if (saved?.dataHostNodeId === declared) return;
   if (declared === nodeId) { problems.push("--review-data-host must name another machine; a member install does not create the review database"); return; }
   if (saved !== undefined && !overwrite) { problems.push("reviewHistory.dataHostNodeId requires --overwrite"); return; }
-  const kept = saved?.subscriptionJudge === undefined ? {} : { subscriptionJudge: saved.subscriptionJudge };
+  const kept = { ...(saved?.subscriptionJudge !== undefined && { subscriptionJudge: saved.subscriptionJudge }),
+    ...(saved?.codexJudge !== undefined && { codexJudge: saved.codexJudge }),
+    ...(saved?.claudeJudge !== undefined && { claudeJudge: saved.claudeJudge }) };
   config.reviewHistory = { dataHostNodeId: declared, ...kept };
 }
 

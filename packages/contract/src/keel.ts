@@ -7,7 +7,7 @@ import {
 } from "./tracked-work.ts";
 
 export type { KeelMember } from "./keel-plan.ts";
-export { splitWaves } from "./keel-plan.ts";
+export { earlierTasks, orderReadyTasks, splitWaves } from "./keel-plan.ts";
 
 /** Plans tasks stored by an earlier read against the members known now, as `readKeel` plans a fresh read. */
 export function planKeelTasks(...args: Parameters<typeof planKeel>): KeelPlan {
@@ -27,6 +27,7 @@ const oneLine = (max: number) => zod.string().regex(/^[^\r\n]*$/u).trim().min(1)
 const taskId = zod.string().regex(TASK_ID);
 const keelBlockSchema = zod.strictObject({
   version: zod.literal(1),
+  next: zod.array(taskId).nullish().transform((next) => next ?? []),
   tasks: zod.array(zod.strictObject({
     task: taskId,
     ticket: zod.string().regex(KEEL_TICKET_KEY).nullable(),
@@ -51,10 +52,11 @@ type KeelRejection =
   | "mistagged-block" | "duplicate-section" | "duplicate-block" | "missing-block" | "unclosed-block" | "misplaced-block"
   | "malformed-row" | "row-outside-list" | "invalid-json" | "duplicate-key" | "invalid-block"
   | "duplicate-task" | "duplicate-ticket" | "task-without-row" | "row-without-task"
-  | "repeated-dependency" | "self-dependency" | "unknown-dependency" | "dependency-cycle";
+  | "repeated-dependency" | "self-dependency" | "unknown-dependency" | "dependency-cycle"
+  | "repeated-next" | "unknown-next";
 
 export type KeelRead =
-  | Readonly<{ status: "read"; tasks: readonly KeelTask[]; sections: readonly KeelSection[]; plan: KeelPlan }>
+  | Readonly<{ status: "read"; tasks: readonly KeelTask[]; sections: readonly KeelSection[]; plan: KeelPlan; next: readonly string[] }>
   | Readonly<{ status: "unavailable"; reason: "no-keel-block" }>
   | Readonly<{ status: "rejected"; reason: KeelRejection; line: number | null; task: string | null; detail: string }>;
 
@@ -86,9 +88,10 @@ export function readKeel(document: string, members: readonly KeelMember[] | null
     if (fence === null) return { status: "unavailable", reason: "no-keel-block" };
     const rows = readRows(lines, listItemLines(root));
     const block = parseBlock(fence);
-    const tasks = joinRows(rows, block);
-    checkGraph(block);
-    return { status: "read", tasks, sections: sectionsOf(tasks, root), plan: planKeel(tasks, members) };
+    const tasks = joinRows(rows, block.tasks);
+    checkGraph(block.tasks);
+    checkNext(block);
+    return { status: "read", tasks, sections: sectionsOf(tasks, root), plan: planKeel(tasks, members), next: block.next };
   } catch (error) {
     if (error instanceof KeelRejected) return error.rejection;
     throw error;
@@ -179,7 +182,7 @@ function readRows(lines: readonly string[], listItems: ReadonlySet<number>): Row
   });
 }
 
-function parseBlock(fence: MarkdownNode): readonly KeelBlockTask[] {
+function parseBlock(fence: MarkdownNode): zod.output<typeof keelBlockSchema> {
   // The YAML parser does not break lines on a bare CR, so both parsers read LF-only text.
   const text = (fence.value ?? "").replace(/\r\n?/gu, "\n");
   const lineAt = (offset: number): number => fence.position!.start.line + text.slice(0, offset).split("\n").length;
@@ -205,7 +208,7 @@ function parseBlock(fence: MarkdownNode): readonly KeelBlockTask[] {
     const line = lineAt(deepestRange(document, path)?.[0] ?? 0);
     throw new KeelRejected("invalid-block", `${issue.path.join(".")}: ${issue.message}`, { line, ...(typeof task === "string" ? { task } : {}) });
   }
-  return parsed.data.tasks;
+  return parsed.data;
 }
 
 /**
@@ -299,6 +302,16 @@ function checkGraph(block: readonly KeelBlockTask[]): void {
   }
   const cycle = walkDependenciesFirst(block.map((entry) => entry.task), edges, () => undefined);
   if (cycle !== null) throw new KeelRejected("dependency-cycle", cycle.join(" -> "), { task: cycle[0]! });
+}
+
+function checkNext({ tasks, next }: zod.output<typeof keelBlockSchema>): void {
+  const known = new Set(tasks.map((entry) => entry.task));
+  const named = new Set<string>();
+  for (const task of next) {
+    if (named.has(task)) throw new KeelRejected("repeated-next", `${task} is in next twice`, { task });
+    if (!known.has(task)) throw new KeelRejected("unknown-next", `${task} in next is not a task`, { task });
+    named.add(task);
+  }
 }
 
 function listItemLines(root: MarkdownNode): Set<number> {

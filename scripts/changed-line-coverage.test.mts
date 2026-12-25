@@ -103,14 +103,35 @@ void test("coverage downloads each shard's newest checked artifact for the curre
     context: { repo: {}, runId: 10, payload: { pull_request: { head: { sha: "head" } } } }, require: (name: string) => name === "node:fs" ? { mkdtempSync } : { join },
     core: { setOutput: (name: string, value: string) => outputs.set(name, value) },
   }) as Promise<void>), outputs.get("ids"));
-  const rerun = [fake(1, "cli-1"), fake(2, "sidecar-1"), fake(3, "sidecar-2-unchecked"), fake(4, "rest-1-unchecked"), fake(5, "rest-2"),
-    fake(6, "rest-3", "older"), fake(7, "rest-3", "head", true), fake(8, "rest-3", "head", false, 9)];
-  assert.equal(await select(rerun), "1,2,5");
-  await assert.rejects(select([...rerun, fake(9, "rest-2")]), /Duplicate checked LCOV artifact: coverage-build-test-rest-2/u);
+  const rerun = [fake(1, "cli-1"), fake(2, "sidecar-1"), fake(3, "sidecar-2-unchecked"), fake(4, "rest-shard1-1-unchecked"), fake(5, "rest-shard1-2"),
+    fake(6, "rest-shard1-3", "older"), fake(7, "rest-shard1-3", "head", true), fake(8, "rest-shard1-3", "head", false, 9), fake(10, "rest-shard2-1")];
+  assert.equal(await select(rerun), "1,2,5,10");
+  await assert.rejects(select([...rerun, fake(9, "rest-shard1-2")]), /Duplicate checked LCOV artifact: coverage-build-test-rest-shard1-2/u);
   for (const folder of [1, 2].map((attempt) => join(directory, `coverage-build-test-rest-${attempt}/packages/notify`))) { mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "lcov.lcov"), ""); }
   const failures: string[] = [];
   for (const [job, path] of [["cli", "packages/cli"], ["rest", "packages/notify"]] as const) readCoverage(directory, job, path, new Map(), failures);
   assert.deepEqual(failures, ["packages/cli: missing checked LCOV artifact", "packages/notify: ambiguous checked LCOV artifacts"]);
+  // Each shard holds its own report of a package; one shard's artifact missing is a partial measurement.
+  const sharded = join(directory, "sharded");
+  const shardReport = (shard: number) => {
+    const folder = join(sharded, `coverage-build-test-rest-shard${String(shard)}-1/packages/notify`);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "node-test.lcov"), "SF:packages/notify/src/index.ts\nDA:1,1\nend_of_record\n");
+  };
+  const read = () => { const found: string[] = []; readCoverage(sharded, "rest", "packages/notify", new Map(), found); return found; };
+  shardReport(1);
+  mkdirSync(join(sharded, "coverage-build-test-rest-shard2-1"));
+  assert.deepEqual(read(), []);
+  shardReport(2);
+  assert.deepEqual(read(), []);
+  rmSync(join(sharded, "coverage-build-test-rest-shard2-1"), { recursive: true });
+  assert.deepEqual(read(), ["packages/notify: a test shard has no checked LCOV artifact"]);
+  const empty = (shard: number) => writeFileSync(join(sharded, `coverage-build-test-rest-shard${String(shard)}-1/packages/notify/node-test.lcov`), "TN:\n");
+  shardReport(2);
+  empty(2);
+  assert.deepEqual(read(), []);
+  empty(1);
+  assert.deepEqual(read(), ["packages/notify: no shard's LCOV report holds any line"]);
 });
 
 void test("a browser package's component lines count as web lines, its modules are measured and its stories are left out", () => {

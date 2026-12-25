@@ -1,12 +1,12 @@
 import { REVIEW_CODEX_FLOOR, harnessVersionIn, type ReviewCredentials } from "@cairn/contract/fleet";
-import type { ReviewPool } from "@cairn/contract/review-panel";
 import { spawnSync } from "node:child_process";
 import { runReviewPreparation, runSeatCli, type CliSeatCapture, type SeatProcessGate } from "./seat-cli-process.ts";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CliSeatCommand } from "./seat-cli-process.ts";
+import { cliCheckLimitMs } from "./review-time-limits.ts";
 import { readRegularFile, within } from "./seat-repo-tools.ts";
 import type { ToolSchema } from "./core/tool-schema.ts";
 import { externalToolPath, repositoryTools, seatToolList, type SeatToolDiscovery } from "./seat-tools.ts";
@@ -17,13 +17,15 @@ export const committedServerName = "committed_view";
 export const committedToolPrefix = `mcp__${committedServerName}__`;
 const toolNames = (tools: readonly ToolSchema[]) => tools.map(tool => tool.function.name);
 const committedToolNames = (tools: readonly ToolSchema[]) => toolNames(tools).map(tool => `${committedToolPrefix}${tool}`);
+const offeredSeatTools = (discovery: SeatToolDiscovery | undefined) => discovery ? seatToolList(discovery, false) : repositoryTools;
+export const committedToolSurface = (discovery: SeatToolDiscovery | undefined) => committedToolNames(offeredSeatTools(discovery));
 export const viewProgram = fileURLToPath(import.meta.url.endsWith(".ts")
   ? new URL("./seat-tools-server.ts", import.meta.url) : new URL("./seat-tools-server.js", import.meta.url));
 
 type Binary = "codex" | "claude" | "muse";
 type Json = Record<string, unknown>;
 
-export type CodexGatewayRoute = Readonly<{ flags: readonly string[]; pool: ReviewPool; metered: boolean }>;
+export type CodexGatewayRoute = Readonly<{ flags: readonly string[] }>;
 
 /** What a Claude seat adds to its environment to reach the model through the account pool. */
 export type ClaudeGatewayRoute = Readonly<{ env: Readonly<Record<string, string>> }>;
@@ -63,7 +65,7 @@ export function reviewCliQualification(binary: Exclude<Binary, "muse">, version:
 }
 
 // The pool's placeholder token and the machine's own login report different methods; neither passes for the other.
-function qualifyingLogin(binary: Binary, output: string, pooled = false): Qualification["login"] {
+export function qualifyingLogin(binary: Binary, output: string, pooled = false): Qualification["login"] {
   if (binary === "codex") return output.split(/\r?\n/u).includes("Logged in using ChatGPT") ? "signed-in" : "unqualified";
   if (binary !== "claude") return "unknown";
   try {
@@ -87,7 +89,7 @@ interface CliProfile {
   gateway?: CodexGatewayRoute;
   codexStore?: ReviewCodexStore;
   claudeRoute?: ClaudeGatewayRoute;
-  review(model: string, effort: string, prompt: string, useTools?: boolean): CliSeatCommand;
+  review(model: string, effort: string, prompt: string): CliSeatCommand;
 }
 
 export const codexFeaturesOff = [
@@ -103,6 +105,12 @@ export const claudeSettings = JSON.stringify({ disableAllHooks: true, enableAllP
   "cc-plugin-flag-gate@builtin": false,
   "cc-plugin-flag@builtin": false,
 } });
+
+const accountGuardPlugin = "cc-plugin-sec-default@builtin";
+export const isAccountGuard = (plugin: unknown): boolean => (plugin as { source?: unknown } | null)?.source === accountGuardPlugin;
+// Team and Enterprise accounts always load Claude Code's own policy guard, and no setting switches it off.
+export const permittedClaudePlugins = (plugins: unknown): boolean =>
+  Array.isArray(plugins) && plugins.length <= 1 && plugins.every(isAccountGuard);
 
 function absent(path: string): boolean {
   try { return lstatSync(path, { throwIfNoEntry: false }) === undefined; }
@@ -350,10 +358,10 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
     Object.assign(env, { SystemRoot: SystemRoot ?? SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR,
       USERPROFILE: home, TEMP: scratch, TMP: scratch, NoDefaultCurrentDirectoryInExePath: "1" });
   }
-  const offered = discovery ? seatToolList(discovery, false) : repositoryTools;
+  const offered = offeredSeatTools(discovery);
   const viewArgs = view === undefined ? [] : [viewProgram, view, ...(discovery ? [JSON.stringify({ discovery, scratch })] : [])];
   const mcpConfig = view === undefined ? {} : { [committedServerName]: { command: process.execPath, args: viewArgs } };
-  const base = { binary, command, cwd, env, scratch, toolSurface: view === undefined ? [] : committedToolNames(offered) };
+  const base = { binary, command, cwd, env, scratch, toolSurface: view === undefined ? [] : committedToolSurface(discovery) };
   if (binary === "codex") {
     const privateHome = join(scratch, "home");
     const config = join(scratch, "codex");
@@ -366,12 +374,12 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
     writeFileSync(schema, JSON.stringify({
       type: "object", properties: { review: { type: "string", minLength: 1 } }, required: ["review"], additionalProperties: false,
     }), { mode: 0o600 });
-    return { ...base, ...(codexStore && { codexStore }), ...(gateway && { gateway }), review: (model, effort, input, useTools = true) => ({ command, cwd, env, input, args: [
+    return { ...base, ...(codexStore && { codexStore }), ...(gateway && { gateway }), review: (model, effort, input) => ({ command, cwd, env, input, args: [
       "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check",
       ...codexFeaturesOff.flatMap((feature) => ["--disable", feature]),
       // A model catalog entry can turn helper agents back on despite the multi_agent features; this key cannot be overridden by it.
       "-c", "agents.enabled=false",
-      "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", view === undefined || !useTools ? "mcp_servers={}" :
+      "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", view === undefined ? "mcp_servers={}" :
         `mcp_servers={${committedServerName}={command=${JSON.stringify(process.execPath)},args=${JSON.stringify(viewArgs)},required=true,enabled_tools=${JSON.stringify(toolNames(offered))},default_tools_approval_mode="approve"}}`,
       "-c", "project_doc_max_bytes=0", "-c", "check_for_update_on_startup=false", "-c", 'history.persistence="none"',
       ...(gateway?.flags ?? ["-c", 'cli_auth_credentials_store="file"']), "-c", "tools.update_plan.enabled=false",
@@ -437,7 +445,7 @@ export function museVersionText(command: string, platform: NodeJS.Platform = pro
 }
 
 async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortSignal, gate?: SeatProcessGate,
-  unverifiedDrain?: () => void, checkLaunch?: () => void): Promise<void> {
+  unverifiedDrain?: (words: string) => void, checkLaunch?: () => void): Promise<void> {
   const expected = museVersionText(profile.command);
   let probed = "version";
   const preparation: SeatProcessGate | undefined = gate && (start => gate(start, "preparation").catch(error => {
@@ -445,11 +453,11 @@ async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortS
     throw new SeatQualificationError(`Muse ${probed} probe could not be admitted`);
   }));
   async function inspect(args: string[], capture: CliSeatCapture): Promise<boolean> {
-    const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
-    const probe = await runSeatCli({ ...profile, args,
+    const timeout = Math.max(1, Math.min(cliCheckLimitMs, deadline - Date.now()));
+    const probe = await runSeatCli({ ...profile, args, unverifiedDrain,
       ...(process.platform === "win32" && { windowsDeadline: Math.min(deadline, Date.now() + timeout) }) },
     AbortSignal.any([signal, AbortSignal.timeout(timeout)]), capture, preparation, checkLaunch);
-    if (!probe.canRemoveScratch) unverifiedDrain?.();
+    if (!probe.canRemoveScratch) unverifiedDrain?.("");
     if (probe.outcome.status === "harness_error") throw new SeatQualificationError(probe.outcome.reason);
     return probe.outcome.status === "reviewed";
   }
@@ -482,8 +490,16 @@ async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortS
   throw new SeatUnavailable("Muse machine configuration could not be verified");
 }
 
+/** The one requested model's catalog entry with every tool it could turn on removed; nothing when it is not listed. */
+export function strippedCodexCatalog(output: string, model: string): string | undefined {
+  const selected = (JSON.parse(output) as { models: Json[] }).models.find(({ slug }) => slug === model);
+  return selected && JSON.stringify({ models: [{
+    ...selected, apply_patch_tool_type: null, experimental_supported_tools: [], supports_search_tool: false, tool_mode: null,
+  }] });
+}
+
 export async function qualifyCli(profile: CliProfile, model: string, deadline: number, signal: AbortSignal,
-  gate?: SeatProcessGate, unverifiedDrain?: () => void, checkLaunch?: () => void,
+  gate?: SeatProcessGate, unverifiedDrain?: (words: string) => void, checkLaunch?: () => void,
   observe?: (reading: Qualification) => void): Promise<void> {
   if (profile.binary === "muse") return qualifyMuse(profile, deadline, signal, gate, unverifiedDrain, checkLaunch);
   let drainUnverified = false;
@@ -492,15 +508,15 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
   if (pooled && !gate) throw new SeatUnavailable("Claude pool qualification requires review admission");
   async function inspect(args: string[], loginStatus = false): Promise<string> {
     signal.throwIfAborted();
-    const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
+    const timeout = Math.max(1, Math.min(cliCheckLimitMs, deadline - Date.now()));
     if (gate) {
       let loginExit: number | null = 0;
       const output = (await runReviewPreparation({ command: profile.command, args, cwd: profile.cwd, env: profile.env,
         ...(gate.windowsPreparation && { windowsDeadline: Math.min(deadline, Date.now() + timeout), checkLaunch,
           ...(loginStatus && { seatExit: (code: number | null) => { loginExit = code; } }) }),
-        limit: 2 * 1024 * 1024, stderrFallback: true, unverifiedDrain: unverifiedDrain && (() => {
+        limit: 2 * 1024 * 1024, stderrFallback: true, unverifiedDrain: unverifiedDrain && ((words: string) => {
           drainUnverified = true;
-          unverifiedDrain();
+          unverifiedDrain(words);
         }) }, AbortSignal.any([signal, AbortSignal.timeout(timeout)]), gate)).toString("utf8").trim();
       if (loginExit === 0 || loginExit === 1 && qualifyingLogin(profile.binary, output, pooled) === "unqualified") return output;
       throw new Error("CLI preflight failed");
@@ -531,16 +547,13 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
         if (login !== "signed-in") throw new Error();
       }
       check = "bundled model catalog";
-      const catalog = JSON.parse(await inspect(["debug", "models", "--bundled"])) as { models: Json[] };
-      const selected = catalog.models.find(({ slug }) => slug === model);
-      if (!selected) {
+      const stripped = strippedCodexCatalog(await inspect(["debug", "models", "--bundled"]), model);
+      if (stripped === undefined) {
         check = `bundled model catalog for ${model}`;
         throw new Error();
       }
       check = "model catalog setup";
-      writeFileSync(join(profile.scratch, "models.json"), JSON.stringify({ models: [{
-        ...selected, apply_patch_tool_type: null, experimental_supported_tools: [], supports_search_tool: false, tool_mode: null,
-      }] }), { mode: 0o600, flag: "wx" });
+      writeFileSync(join(profile.scratch, "models.json"), stripped, { mode: 0o600, flag: "wx" });
       return;
     }
     const login = qualifyingLogin("claude", await inspect(["auth", "status", "--json"], true), pooled);
@@ -552,23 +565,4 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
     if (check === "version" && !drainUnverified && !signal.aborted) throw new SeatVersionUnavailable(message);
     throw new SeatUnavailable(message);
   }
-}
-
-export async function qualifyCodexGateway(profile: CliProfile, model: string, effort: string, signal: AbortSignal,
-  gate: SeatProcessGate, unverifiedDrain: () => void): Promise<void> {
-  const marker = "Cairn gateway ready";
-  const launch = profile.review(model, effort, `Write exactly "${marker}" in the review field.`, false);
-  const capturePath = join(profile.scratch, "review.json");
-  let safeToRemove = true;
-  try {
-    const result = await runReviewPreparation({ ...launch, limit: 1_048_576, unverifiedDrain: () => {
-      safeToRemove = false;
-      unverifiedDrain();
-    } }, signal, gate);
-    if ((JSON.parse(readRegularFile(capturePath).body) as Json).review !== marker ||
-        !result.toString("utf8").split("\n").some(line => line && (JSON.parse(line) as Json).type === "turn.completed")) {
-      throw new Error("Gateway did not complete qualification");
-    }
-  } catch { throw new SeatUnavailable("Codex gateway qualification failed"); }
-  finally { if (safeToRemove) rmSync(capturePath, { force: true }); }
 }

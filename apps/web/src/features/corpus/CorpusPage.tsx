@@ -4,6 +4,7 @@ import { useUnreachableCorpusHost } from "../../shared/fleet/source.ts";
 import { BackToAgents } from "../../app/layout/agentsView.tsx";
 
 import { AidbView } from "./aidb-view.tsx";
+import { useCanonicalInbox } from "./canonical-inbox.ts";
 import { claimLoaderAsk } from "./listing-wait.ts";
 import { NoCorpusConfigured } from "./no-corpus-configured.tsx";
 import { useRememberCorpusSearch, type CorpusRouteSearch } from "./adapters/corpus-session.tsx";
@@ -122,6 +123,7 @@ function CorpusBrowser({ nodeId, relativePath }: CorpusRouteSearch): React.JSX.E
   const navigate = useNavigate();
   const { openReader, readerDocPath } = useShell();
   const previousReaderPath = useRef<string | null>(null);
+  const inbox = useCanonicalInbox();
   useEffect(() => {
     if (relativePath === undefined || relativePath === previousReaderPath.current) {
       return;
@@ -143,7 +145,7 @@ function CorpusBrowser({ nodeId, relativePath }: CorpusRouteSearch): React.JSX.E
       replace: true,
     });
   }, [navigate, nodeId, readerDocPath, relativePath]);
-  return <AidbView />;
+  return <AidbView inbox={inbox} />;
 }
 
 export function CorpusPage(): React.JSX.Element {
@@ -184,18 +186,15 @@ export function CorpusPage(): React.JSX.Element {
     transport.requestListing?.(nodeId);
   }, [listingAbsent, resolvedSearch.nodeId, transport]);
   const corpusHost = useUnreachableCorpusHost(resolvedSearch.nodeId);
-  if (corpusHost !== undefined) {
-    return (
-      <CorpusDesktop className="flex h-screen flex-col">
-        <CorpusProvenance {...resolvedSearch} readerAvailable={false} />
-        <p role="status" className="p-4 text-caution">host-unreachable · {corpusHost}</p>
-      </CorpusDesktop>
-    );
-  }
+  // Stands above what is shown, never in its place: the host still reads its live folder itself.
+  const unreachable = corpusHost === undefined
+    ? null
+    : <p role="status" className="p-4 text-caution">host-unreachable · {corpusHost}</p>;
   if (listing?.kind === "no-corpus") {
     return (
       <CorpusDesktop className="flex h-screen flex-col">
         <CorpusProvenance {...resolvedSearch} readerAvailable={false} />
+        {unreachable}
         <NoCorpusConfigured />
       </CorpusDesktop>
     );
@@ -205,6 +204,7 @@ export function CorpusPage(): React.JSX.Element {
     // to resolve against; without it, the shell is content-tall.
     <CorpusDesktop className="flex h-screen flex-col">
       <CorpusProvenance {...resolvedSearch} />
+      {unreachable}
       <TabStrip />
       <div className="min-h-0 flex-1">
         <CorpusBrowser

@@ -1,6 +1,6 @@
 import { Deadline } from "@cairn/herdr-client";
 import { sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
-import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
+import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
  * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
@@ -47,6 +47,7 @@ import type {
 import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
+import { isNoAccountRefusal } from "../gateway-accounts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -134,6 +135,8 @@ export type StartAgentOptions = Readonly<{
 export type SpawnRequester = Readonly<{
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
   startOnly?: Readonly<{ remainingMs?: (() => number) | undefined; diagnose(paneId: string, budget?: number): Promise<SpawnStartupReason> }>;
+  /** True when this start's pane shows an expired Codex sign-in above a returned shell prompt. */
+  codexSignInExpired?: (nodeId: string, paneId: string) => Promise<boolean>;
   admissionOwner?: string;
   admissionPayload?: unknown;
   kickoffBytes?: (parent: ReadyParent) => number;
@@ -155,7 +158,7 @@ export type SpawnRequester = Readonly<{
   codexResumeSessionId?: string;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
   ticket?: string;
-  keepOpen?: boolean;
+  oneShot?: boolean;
   readApprovedProfile?: () => Promise<AgentProfileIdentity | null | "unavailable">;
   onPaneCreated?: (pane: CreatedPane) => void;
   onFencedLaunchClosed?: () => void;
@@ -188,10 +191,10 @@ export class SpawnCapabilityAbsent extends Error {
 
 const GATEWAY_UNREACHABLE_LINE = "Model gateway unreachable";
 
-function replayFacts({ nodeId, reply, refusal, dispatch }: {
-  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string;
+function replayFacts({ nodeId, reply, refusal, dispatch, reason }: {
+  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; reason?: string;
 }) {
-  if (reply === undefined) return { nodeId, ...(refusal === undefined ? {} : {
+  if (reply === undefined) return { nodeId, ...(reason === undefined ? {} : { reason }), ...(refusal === undefined ? {} : {
     message: dispatch === undefined ? refusal : relaySpawnFailureText(refusal, dispatch),
   }) };
   const { type, requestId, ...result } = reply;
@@ -461,6 +464,7 @@ export type SpawnHandlerOptions = Readonly<{
   supportsQualifiedGrouping?: (nodeId: string) => boolean;
   /** The launch route that machine last reported for a CLI; undefined when it reported none. */
   launchRouteFor?: (nodeId: string, kind: string) => LaunchRoute | undefined;
+  accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
@@ -655,6 +659,7 @@ export class SpawnHandler {
   readonly #parentRoster: (() => readonly SpawnParentRecord[]) | undefined;
   readonly #supportsQualifiedGrouping: ((nodeId: string) => boolean) | undefined;
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
+  readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
@@ -701,6 +706,7 @@ export class SpawnHandler {
     this.#parentRoster = options.parentRoster;
     this.#supportsQualifiedGrouping = options.supportsQualifiedGrouping;
     this.#launchRouteFor = options.launchRouteFor;
+    this.#accountRefusalFor = options.accountRefusalFor;
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
@@ -730,11 +736,13 @@ export class SpawnHandler {
       result = await this.spawn(message, { ...requester, requestId: message.requestId }, progress, claim?.reserve);
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
-      result = this.preSendError(message, "spawn-failed", error.message);
+      result = error instanceof StartDispatched ? spawnError(message.requestId, "spawn-failed", error.message, DISPATCH_UNCONFIRMED)
+        : this.preSendError(message, "spawn-failed", error.message);
     } finally {
       if (claim !== undefined && "finish" in claim) {
         try {
-          if (claim.finish(result?.type === "agent.spawned" ? result : undefined) === "released") {
+          if (claim.finish(result?.type === "agent.spawned" ? result : undefined,
+            result?.type === "error" ? result.message : undefined) === "released") {
             result = spawnError(message.requestId, "spawn-failed", START_RELEASED_REASON, DISPATCH_UNCONFIRMED);
           }
         }
@@ -835,10 +843,12 @@ export class SpawnHandler {
       if (browserOutcome) {
         if (facts.failure !== undefined) return spawnError(requestId, "spawn-failed", facts.failure.reason, facts.failure.dispatch ?? DISPATCH_UNCONFIRMED);
         if (facts.released === true) return response("reusable", { nodeId: facts.nodeId, message: "Previous start released" });
-        if (facts.reply === undefined && facts.refusal === START_RELEASED_REASON) {
+        // An ended start takes the released shape: the web form then offers a new start ID.
+        if (facts.reply === undefined && facts.refusal !== undefined && (facts.ended === true || facts.refusal === START_RELEASED_REASON)) {
           return spawnError(requestId, "spawn-failed", facts.refusal, DISPATCH_UNCONFIRMED);
         }
-        return response("replay", replayFacts({ nodeId: facts.nodeId, ...(facts.reply === undefined ? {} : { reply: facts.reply }) }));
+        return response("replay", replayFacts({ nodeId: facts.nodeId, ...(facts.reply === undefined ? {} : { reply: facts.reply }),
+          ...(facts.reason === undefined ? {} : { reason: facts.reason }) }));
       }
       return response("replay", replayFacts(facts));
     };
@@ -1006,7 +1016,8 @@ export class SpawnHandler {
     const ready = checked.filter(candidate => typeof candidate !== "string" && "candidate" in candidate);
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
     const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0
-      ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate && candidate.fieldPath === "parentAgentId")
+      ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate
+        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message)))
       : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
     if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
@@ -1181,6 +1192,11 @@ export class SpawnHandler {
         error,
       );
     }
+    // Read before the cleanup below, which can close the pane and its screen with it.
+    if ((startOutcome.kind === "failed" || startOutcome.kind === "timed-out")
+      && await spawnRequester.codexSignInExpired?.(message.nodeId, createdPane.paneId) === true) {
+      return await this.expiredSignInAnswer(message, createdPane, spawnRequester, parentResolution, startOutcome);
+    }
     const pending = this.pendingStart(message, createdPane, delivery, startOutcome);
     if (pending !== undefined) {
       return pending;
@@ -1192,6 +1208,20 @@ export class SpawnHandler {
       parentResolution,
       startOutcome,
     );
+  }
+
+  // The usual failure handling still decides what happens to the pane. Only the code and the words change.
+  private async expiredSignInAnswer(message: AgentSpawnMessage, createdPane: CreatedPane, requester: SpawnRequester,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    startOutcome: Extract<StartOutcome, { kind: "failed" | "timed-out" }>): Promise<ServerMessage> {
+    let closed = false;
+    const usual = await this.handleStartOutcome(message, createdPane, { ...requester,
+      onPaneClosed: pane => { closed = true; requester.onPaneClosed?.(pane); } }, parentResolution, startOutcome);
+    if (usual.type !== "error") return usual;
+    requester.onStartRefused?.("codex-sign-in-expired");
+    const left = closed ? "" : ` Pane ${createdPane.paneId} was left open.`;
+    return this.errorMessage(message, "spawn-failed",
+      `Codex sign-in expired. Sign in to Codex on that machine, then start again.${left}`, startOutcome.dispatch);
   }
 
   private deliveryFor(
@@ -1488,15 +1518,9 @@ export class SpawnHandler {
       (!isGeminiGatewayRoute(requester.expectedRoute?.route) || route.label !== requester.expectedRoute?.route.label)) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
     }
-    if (route?.route === "unusable") {
-      return {
-        kind: "error",
-        response: this.preSendError(
-          message,
-          "validation-failed",
-          `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`,
-        ),
-      };
+    const routeRefusal = this.routeRefusal(message, route);
+    if (routeRefusal !== undefined) {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", routeRefusal) };
     }
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {
@@ -1528,6 +1552,12 @@ export class SpawnHandler {
             "workingDirectory",
           ),
         };
+  }
+
+  private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
+    return route?.route === "unusable"
+      ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`
+      : this.#accountRefusalFor(message.nodeId, message.kind);
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */

@@ -90,12 +90,12 @@ export class RelayDialLog {
     socket.once("unexpected-response", () => { refused = true; });
     socket.once("open", () => {
       opened = true;
-      if (this.failing.delete(label)) this.report?.(this.review ? `review gateway: ${label} connected` : `model gateway: ${label} open to ${this.hostname}`);
+      if (this.failing.delete(label)) this.report?.(this.review ? `yo adapter: ${label} connected` : `model gateway: ${label} open to ${this.hostname}`);
     });
     socket.once("close", () => {
       if (opened || refused || this.failing.get(label) === detail) return;
       this.failing.set(label, detail);
-      this.report?.(this.review ? `review gateway: ${label} connection failed` : `model gateway: ${label} dial to ${this.hostname} failed: ${detail}`);
+      this.report?.(this.review ? `yo adapter: ${label} connection failed` : `model gateway: ${label} dial to ${this.hostname} failed: ${detail}`);
     });
   }
 }
@@ -135,6 +135,12 @@ export type BridgeState = Readonly<{
   relayPaused(): boolean;
 }>;
 
+/** Resets, except while end() waits on the system: there Node fails the reset with EINVAL and never exits. */
+export function resetConnection(connection: Socket): void {
+  if (connection.writableEnded && connection.writableLength === 0 && !connection.writableFinished) connection.destroy();
+  else connection.resetAndDestroy();
+}
+
 /**
  * Carries bytes both ways between a TCP connection and a paired relay leg. A FIN maps to `end` and
  * `end` to a FIN; any other close on either side aborts the other. Toward the relay, reading the
@@ -146,7 +152,7 @@ export function bridgeRelayLeg(socket: WebSocket, connection: Socket): BridgeSta
   let relayEnded = false;
   // A reset, not a FIN: a clean end would let the agent read a cut-off reply as complete.
   const abortConnection = (): void => {
-    if (!connection.destroyed) connection.resetAndDestroy();
+    if (!connection.destroyed) resetConnection(connection);
   };
   const resumeConnectionWhenFlushed = (): void => {
     if (connection.isPaused() && socket.bufferedAmount <= LOW_WATER_BYTES) connection.resume();

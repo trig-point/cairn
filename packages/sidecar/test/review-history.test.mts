@@ -17,6 +17,7 @@ import { openReviewHistory, provisionReviewReceipts } from "@cairn/review-store"
 import type { ReviewRoundInput } from "@cairn/review-store/round";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { CorpusReadRouter } from "../src/corpus-read/index.ts";
+import { readReviews } from "../src/host-review-reads.ts";
 import { openUplinkSocket, scriptedFeedSource, startUplink, uplinkUrlFor, type ResourceRegistrar } from "./connector-uplink-harness.mts";
 import { UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
@@ -120,9 +121,47 @@ async function historyWorld(register: ResourceRegistrar, canonicalNodeId = corpu
     }
   };
   const unavailableHost = createReviewHistoryHost({ ...config, reviewHistory: { dataHostNodeId: host.nodeId } }, configPath, configPath);
-  return { directory, connect, openHost, configuredHost, openMember, selectedHost, adapterHost, unavailableHost, port, register, rounds, databasePath, config,
+  return { server, directory, connect, openHost, configuredHost, openMember, selectedHost, adapterHost, unavailableHost, port, register, rounds, databasePath, config,
     drop: (callback: () => void) => { dropReply = () => { dropReply = undefined; callback(); }; } };
 }
+
+const report = { name: "review_report", arguments: { date: "2026-12-23" } } as const;
+
+void test("the host reads a report and last rounds and approach checks from the data host, and names a data host that is not connected", async () => {
+  await withBoundedUplinkFixture(historyWorld, async (world) => {
+    assert.deepEqual(await world.server.readReviewHistory(member.nodeId, report),
+      { outcome: "unavailable", reason: "data-host-unavailable" });
+    await world.openHost(world.adapterHost);
+    const reply = await world.server.readReviewHistory(member.nodeId, report);
+    assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true);
+    const [content] = reply.result.content;
+    assert.ok(typeof content?.text === "string");
+    const body = JSON.parse(content.text) as { date: string; day: { rounds: number } };
+    assert.deepEqual([body.date, body.day.rounds], ["2026-12-23", 0]);
+    const pullRequests = [{ repository: "owner/repo", number: 7 }];
+    const connector = await world.openMember();
+    const check: ReviewHistoryOperation = { name: "approach_record", operationId: "approach", arguments: { tickets: ["CAI-1"], runId: "approach-run", round: "R2", complete: true,
+      endedAt: "2026-12-24T11:00:00.000Z", seats: [{ seatId: "codex", word: "APPROVE" }] } };
+    const stored = await connector.callReviewHistory(check);
+    assert.ok(stored.outcome === "tool-result" && stored.result.isError !== true);
+    const reviews = await readReviews((operation) => world.server.readReviewHistory(member.nodeId, operation), { pullRequests, tickets: ["CAI-1", "CAI-2"] }, () => new Date(timestamp));
+    assert.deepEqual(reviews, { outcome: "read", snapshot: { pullRequests: [{ ...pullRequests[0], round: null }],
+      tickets: [{ ticket: "CAI-1", check: { runId: "approach-run", result: "approved", approved: 1, asked: 1, at: "2026-12-24T11:00:00.000Z" } }, { ticket: "CAI-2", check: null }] }, readAt: new Date(timestamp).toISOString(), sourceChangedAt: null });
+  });
+});
+
+void test("a data host that leaves during the host's own read is reported as a failure", async () => {
+  await withBoundedUplinkFixture(historyWorld, async (world) => {
+    let stopped: Promise<void> | undefined;
+    const dataHost = await world.openHost({ ...world.adapterHost, async serve(frame, isCurrent) {
+      const reply = await world.adapterHost.serve!(frame, isCurrent);
+      await (stopped = dataHost.stop());
+      return reply;
+    } });
+    assert.deepEqual(await world.server.readReviewHistory(member.nodeId, report), { outcome: "delivery-unconfirmed" });
+    await stopped;
+  });
+});
 
 void test("records and reads by key over two control legs and retries a lost commit reply after restart", async () => {
   await withBoundedUplinkFixture(historyWorld, async (world) => {

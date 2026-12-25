@@ -20,7 +20,7 @@ export type LaneRecentOptions = LaneHistoryOptions & Readonly<{
   readLiveAgents?: (config: CairnConfig) => Promise<LiveHerdrAgents>;
 }>;
 
-type ReopenInvocation = Readonly<{ briefPath?: string | undefined; bypass?: boolean; keepOpen?: boolean }>;
+type ReopenInvocation = Readonly<{ briefPath?: string | undefined; bypass?: boolean; oneShot?: boolean }>;
 type SavedParent = Pick<AttemptRow, "parentName" | "parentNode">;
 
 type EndedLane = SavedParent & Readonly<{
@@ -38,34 +38,43 @@ const recordedText = (value: unknown): string | undefined => {
   return text === undefined || text === UNRECORDED_LAUNCH_VALUE ? undefined : text;
 };
 
+/** Claude and Codex resume at what their session last ran with, so only Gemini is given the launch values. */
+export function reopenSettings(lane: Pick<EndedLane, "kind" | "model" | "effort">):
+  Readonly<{ model?: string; effort?: string; flags: readonly string[] }> {
+  if (supportedAgentKindFor(lane.kind) !== "gemini") return { flags: [] };
+  const { model, effort } = lane;
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
+    flags: [...(model === undefined ? [] : ["--model", model]), ...(effort === undefined ? [] : ["--effort", effort])] };
+}
+
 export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" | "sessionId" | "workingDirectory" | "model" | "effort"> & SavedParent,
   invocation: ReopenInvocation = {}): string {
   const kind = supportedAgentKindFor(lane.kind);
   if (kind !== "claude" && kind !== "codex" && kind !== "gemini") return "-";
   if (!isValidAgentName(lane.name) || !isResumeSessionId(lane.sessionId)) return "-";
-  if ([lane.machine, lane.model, lane.parentName, lane.parentNode, lane.workingDirectory, invocation.briefPath].some(value => value !== undefined && /[\r\n]/u.test(value))) return "-";
-  if (lane.effort !== undefined && !agentKindAcceptsEffort(kind, lane.effort)) return "-";
+  const { model, effort, flags } = reopenSettings(lane);
+  if ([lane.machine, model, lane.parentName, lane.parentNode, lane.workingDirectory, invocation.briefPath].some(value => value !== undefined && /[\r\n]/u.test(value))) return "-";
+  if (effort !== undefined && !agentKindAcceptsEffort(kind, effort)) return "-";
   const folder = lane.workingDirectory ?? "<folder>";
   try {
     parseSpawnRelayRequest(JSON.stringify({
       relay: 1, name: lane.name, nodeId: lane.machine, kind, workingDirectory: folder,
       firstPrompt: "validate", resumeSessionId: lane.sessionId,
       ...(kind === "gemini" ? { profile: null } : {}),
-      ...(lane.model === undefined ? {} : { model: lane.model }),
-      ...(lane.effort === undefined ? {} : { effort: lane.effort }),
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
       ...(lane.parentName === undefined ? {} : { parentName: lane.parentName }),
       ...(lane.parentNode === undefined ? {} : { parentNode: lane.parentNode }),
       ...(invocation.bypass === true ? { permissionMode: "bypass" } : {}),
-      keepOpen: invocation.keepOpen === true,
+      oneShot: invocation.oneShot === true,
     }));
   } catch { return "-"; }
   const parts = ["cairn", "lane", "start", lane.name, "--machine", lane.machine, "--kind", kind, "--cwd", folder, "--resume", lane.sessionId, "--brief", invocation.briefPath ?? "<brief-file>"];
-  if (lane.model !== undefined) parts.push("--model", lane.model);
-  if (lane.effort !== undefined) parts.push("--effort", lane.effort);
+  parts.push(...flags);
   if (lane.parentName !== undefined) parts.push("--parent", lane.parentName);
   if (lane.parentNode !== undefined) parts.push("--parent-machine", lane.parentNode);
   if (invocation.bypass === true) parts.push("--bypass");
-  if (invocation.keepOpen === true) parts.push("--keep-open");
+  if (invocation.oneShot === true) parts.push("--one-shot");
   return shellCommandLine(process.platform, parts);
 }
 

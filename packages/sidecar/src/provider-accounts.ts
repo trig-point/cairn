@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema,
+  PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerSignInEnded,
   type ProviderAccountsRequest, type ProviderAccountsResult, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
 import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
@@ -10,24 +10,26 @@ import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import { readSettingsJson, replySettings, verifySettingsOperator } from "./settings-http.ts";
 
-/** Inside the connector's 60 s budget cap, and past its own 10 s codex-lb deadline. */
-const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 20_000;
+/** Inside the connector's 60 s budget cap, and past a change's read, send and read, at 10 s each. */
+const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 45_000;
 
 export type ProviderAccountsDispatch = (request: ProviderAccountsRequest, live: () => boolean) => Promise<ProviderAccountsResult | undefined>;
 
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
 
 /** Sends a request to the gateway machine's connector; undefined when the operator's session ended before the send. */
-export function createProviderAccountsDispatch({ relay, usage, authority, uplink }: Readonly<{
+export function createProviderAccountsDispatch({ relay, usage, authority, uplink, onAccountsAdded }: Readonly<{
   relay: CairnConfig["modelRelay"];
   usage: NonNullable<CairnConfig["sidecar"]["providerUsage"]>["codex"];
   authority: () => MachineAuthorityRegistry;
   uplink: () => Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[] }> | undefined;
+  onAccountsAdded: (balancer: ProviderAccountsRequest["balancer"]) => void;
 }>): ProviderAccountsDispatch {
   return async (request, live) => {
-    if (relay === undefined || !relay.balancers.includes("codex")) return unavailable("not-configured");
+    if (relay === undefined || !relay.balancers.includes(request.balancer)) return unavailable("not-configured");
     const { gatewayNodeId } = relay;
-    if (usage?.mode === "explicit" && usage.nodeId !== gatewayNodeId) return unavailable("wrong-machine");
+    // Only codex-lb's login is read beside its usage, so only its usage machine is held to the gateway.
+    if (request.balancer === "codex" && usage?.mode === "explicit" && usage.nodeId !== gatewayNodeId) return unavailable("wrong-machine");
     const capabilities = uplink()?.actionCapabilitiesFor(gatewayNodeId) ?? [];
     // A machine that is away advertises nothing at all.
     if (!capabilities.includes("balancer.accounts")) return unavailable(capabilities.length === 0 ? "unreachable" : "unsupported");
@@ -41,16 +43,33 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
     const { settlement } = await outcome.settled;
-    return settlement.outcome === "ok" ? settlement.result : unavailable("read-failed");
+    // A change that left this host may have been made, whatever became of its reply.
+    // A lost poll changed nothing either, so the page asks again.
+    const result: ProviderAccountsResult = settlement.outcome === "ok" ? settlement.result
+      : request.op === "list" || request.op === "sign-in-status" ? unavailable("read-failed") : { status: "unconfirmed" };
+    // An unconfirmed add or sign-in may have happened too.
+    if ((result.status === "done" || result.status === "unconfirmed") && request.op !== "rename" && request.op !== "remove") {
+      onAccountsAdded(request.balancer);
+    }
+    return result;
   };
 }
 
 /** Takes only a Cloudflare Access operator: a bearer token, or a host with no verifier, is refused. */
-export function createProviderAccountsHandler(
-  config: CairnConfig["sidecar"], dispatch: ProviderAccountsDispatch, verifier: AccessAssertionVerifier | undefined,
-  onDiagnostic: (message: string) => void = () => undefined,
+export function createOperatorPostHandler<
+  Request extends Readonly<{ balancer: string; op: string }>, Result extends Readonly<{ status: string; reason?: string }>,
+>(
+  config: CairnConfig["sidecar"], { path, schema, label, dispatch, poll }: Readonly<{
+    path: string;
+    schema: Readonly<{ safeParse(value: unknown): { success: true; data: Request } | { success: false } }>;
+    label: string;
+    dispatch: (request: Request, live: () => boolean) => Promise<Result | undefined>;
+    /** An operation the page repeats every few seconds, so of its requests only an end is logged. */
+    poll?: Readonly<{ op: Request["op"]; ended: (result: Result) => boolean }>;
+  }>, verifier: AccessAssertionVerifier | undefined, onDiagnostic: (message: string) => void,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
-  const refused = { error: "Provider accounts request refused" };
+  const refused = { error: `${label} request refused` };
+  const diagnosticName = label.toLowerCase();
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (verifier === undefined) return replySettings(response, 403, { error: "Operator sign-in required" });
@@ -60,29 +79,43 @@ export function createProviderAccountsHandler(
     const sameOrigin = origin?.startsWith("https://") === true
       && config.allowedOrigins.some((allowed) => canonicalBrowserOrigin(allowed) === origin);
     if (request.method !== "POST" || !sameOrigin) return replySettings(response, 403, refused);
-    const parsed = providerAccountsRequestSchema.safeParse(await readSettingsJson(request));
+    const parsed = schema.safeParse(await readSettingsJson(request));
     if (!parsed.success) return replySettings(response, 400, refused);
     const { balancer, op } = parsed.data;
-    onDiagnostic(`provider accounts: ${balancer} ${op} requested`);
+    const polled = op === poll?.op;
+    if (!polled) onDiagnostic(`${diagnosticName}: ${balancer} ${op} requested`);
     let outcome = "failed";
+    let ended = false;
     try {
       const result = await dispatch(parsed.data, live);
       if (result === undefined || !live()) {
         outcome = "operator session ended";
-        return replySettings(response, 403, { error: "Operator sign-in required" });
+        // 400 and 403 say nothing was sent. After a result it may have been, so the answer is 401.
+        return replySettings(response, result === undefined ? 403 : 401, { error: "Operator sign-in required" });
       }
-      outcome = result.status === "available" ? "ok" : result.reason;
+      ended = polled && poll.ended(result);
+      outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason ?? result.status : result.status;
       replySettings(response, 200, result);
     } finally {
-      onDiagnostic(`provider accounts: ${balancer} ${op} answered: ${outcome}`);
+      if (!polled || ended || outcome === "failed") onDiagnostic(`${diagnosticName}: ${balancer} ${op} answered: ${outcome}`);
     }
   }
 
   return (request, response) => {
-    if (request.url !== PROVIDER_ACCOUNTS_PATH) return false;
+    if (request.url !== path) return false;
     void serve(request, response).catch(() => {
-      if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Provider accounts unavailable" });
+      if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: `${label} unavailable` });
     });
     return true;
   };
+}
+
+export function createProviderAccountsHandler(
+  config: CairnConfig["sidecar"], dispatch: ProviderAccountsDispatch, verifier: AccessAssertionVerifier | undefined,
+  onDiagnostic: (message: string) => void = () => undefined,
+) {
+  return createOperatorPostHandler(config, {
+    path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema, label: "Provider accounts", dispatch,
+    poll: { op: "sign-in-status", ended: providerSignInEnded },
+  }, verifier, onDiagnostic);
 }

@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage } from "@cairn/contract";
-import { isGatewayKeyNodeId } from "@cairn/contract/fleet";
+import { isGatewayKeyNodeId, isLaneTicketKey, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
@@ -32,7 +32,7 @@ type OccupancyNodes = ReturnType<typeof readFleetOccupancy>["nodes"];
 type Room = Readonly<{ kind: "spare"; lanes: number }> | Readonly<{ kind: "load" }> | Readonly<{ kind: "unavailable"; refusal: string }>;
 
 type Request = Readonly<{ requestId: string; nodeId: string; name: string; kind: string }>;
-type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; keepOpen?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
+type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; oneShot?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
 type StartIdentity = Readonly<{ cairnAgentId?: string; resumeSessionId?: string }>;
 type StartEvidence = StartIdentity & Readonly<{ predecessor?: string; receipt?: StartResultReceipt; acknowledged?: true }>;
 export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode">;
@@ -50,11 +50,13 @@ type Observation = Readonly<{
 export type OnboardingClaim = Readonly<{ repository: string; newestPullRequest: number | null }>;
 type Row = {
   request: Request;
+  /** The lane's ticket, null when the start named none; absent on a row saved before tickets were. */
+  ticket?: string | null;
   onboarding?: OnboardingClaim;
   /** The onboarding lane got its brief; absent means that nothing proved it. */
   briefed?: true;
   placement?: { startId: string; route: ManagedRoute };
-  // Count attempts recorded for tickets or keepOpen if a capacity policy is later enabled.
+  // Count attempts recorded for tickets or one-shot lanes if a capacity policy is later enabled.
   ticketOnly?: true;
   managementLaunch?: true;
   principal: string;
@@ -67,23 +69,35 @@ type Row = {
   live?: LiveEvidence;
   launchOccurrence?: string | null;
   workingDirectory?: string;
-  keepOpen?: unknown;
+  /** Close the lane once its DONE report reaches its parent. */
+  oneShot?: true;
   endedAt?: string;
   reply?: AgentSpawnedMessage;
   replyFields?: SpawnReplyFields;
   refusal?: string;
   failure?: StartFailure;
+  /** What the start handler said went wrong while the row was not done. */
+  cause?: string;
+  /** The bound pane was proved gone before the start was confirmed. */
+  paneGone?: { at: string };
   fenced?: true;
   operatorRelease?: { by: string; at: string; legacyCleanup?: true };
   createdAt?: string;
   liveAt?: string;
 };
 
+/** A start that is neither confirmed nor ended. An unconfirmed one has no reason yet while its answer may still come. */
+type OpenTicketStart = Readonly<{ name: string; since: string | undefined }>
+  & (Readonly<{ state: "sending"; machine: string | undefined }> | Readonly<{ state: "unconfirmed"; machine: string; reason: string | undefined }>);
+/** `ticketNotRecorded` counts open starts saved without a ticket field: any of them could be this ticket's. */
+export type OpenTicketStarts = Readonly<{ starts: readonly OpenTicketStart[]; ticketNotRecorded: number }>;
+
 export type RecoveredAttempt = Readonly<{
   outcome: StartAttemptActionResult;
   isCurrent?: () => boolean;
   launch?: LaunchKey;
   startRevokedAndPaneEmpty?: true;
+  paneGone?: true;
 }>;
 
 export class ReservationRefused extends Error {}
@@ -91,6 +105,8 @@ export class StartIdUsed extends ReservationRefused {}
 export class StartAlreadyPending extends ReservationRefused {
   public constructor() { super("Start already pending"); }
 }
+/** A repeat of a start that may have been dispatched: the repeat was not sent, the first one is unconfirmed. */
+export class StartDispatched extends ReservationRefused {}
 export class OnboardingAlreadyStarted extends ReservationRefused {
   public constructor() { super("Onboarding already started"); }
 }
@@ -102,14 +118,18 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
     && (newestPullRequest === null || typeof newestPullRequest === "number" && Number.isSafeInteger(newestPullRequest) && newestPullRequest > 0);
 }
 
-type StartFailure = { kind: "no-write" | "exited"; reason: string; dispatch?: string };
+type StartFailure = { kind: "no-write" | "exited" | "pane-gone"; reason: string; dispatch?: string };
+export const PANE_GONE_REASON = "Terminal closed before the start was confirmed";
+export const UNCONFIRMED_REASON = `Start unconfirmed after ${SPAWN_RELAY_TIMEOUT_MS / 60_000} minutes`;
+/** How long the list keeps a start that a gone pane settled, so a restart does not hide it. */
+const SETTLED_LISTED_MS = 24 * 60 * 60 * 1000;
 export const START_RELEASED_REASON = "Reservation released by operator";
 
 function knownFailure(row: Pick<Row, "failure">): StartFailure | undefined {
   return row.failure?.kind === "no-write" || row.failure?.kind === "exited" ? row.failure : undefined;
 }
 
-type ReplayRecord = Pick<Row, "phase" | "start" | "live" | "launchOccurrence" | "reply" | "failure" | "refusal" | "operatorRelease" | "fenced">;
+type ReplayRecord = Pick<Row, "phase" | "start" | "live" | "launchOccurrence" | "reply" | "failure" | "refusal" | "operatorRelease" | "fenced" | "paneGone">;
 export type LiveFleetInventory = Pick<Observation, "agents" | "panes"> | "stale" | undefined;
 type ReplayFleet = { kind: "unavailable" | "stale" | "absent" | "departed" | "pane-present" }
   | { kind: "present"; occurrence?: AgentStateMessage };
@@ -136,7 +156,7 @@ function decideUnsettled(row: ReplayRecord, fleet: ReplayFleet, proof: ReplayPro
   active: boolean, allowRelease: boolean): ReplayDecision {
   const failure = proof?.kind === "terminal" ? proof.failure : undefined;
   if (failure?.kind === "no-write") return { kind: "replay", failure };
-  if (failure?.kind === "exited") {
+  if (failure?.kind === "exited" || failure?.kind === "pane-gone") {
     return exitContradicted(row, fleet, proof?.kind === "terminal" ? proof.receipt : undefined) ? { kind: "unknown" } : { kind: "replay", failure };
   }
   if (active) return { kind: "unknown" };
@@ -174,7 +194,7 @@ function replaySaved(row: ReplayRecord, reply: AgentSpawnedMessage, fleet: Repla
 
 function legacySettled(row: ReplayRecord): boolean {
   return row.phase === "done" && row.reply === undefined && row.operatorRelease === undefined
-    && row.refusal === undefined && row.fenced !== true && knownFailure(row) === undefined;
+    && row.refusal === undefined && row.fenced !== true && row.paneGone === undefined && knownFailure(row) === undefined;
 }
 
 function pinnedOccurrence(row: ReplayRecord): string | undefined {
@@ -195,7 +215,7 @@ function matchesReplayOccurrence(row: ReplayRecord, occurrence: AgentStateMessag
 export type LaneReservation = Readonly<{
   id: string;
   dispatched(): boolean;
-  beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, keepOpen?: boolean,
+  beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, oneShot?: boolean,
     launch?: { target: LaunchTarget; record: AgentLaunchRecord }): void;
   createNotSent(): void;
   bind(pane: WorkspaceCreateActionResult): void;
@@ -214,7 +234,7 @@ type ReleaseCheck = Readonly<{
   paneId: string | undefined; generation: number | undefined; operatorConfirmed: boolean; pane: "live" | "unknown" | "missing";
 }>;
 type Replay = { replay: (read?: ReadStartAttempt, browser?: BrowserReplay) => Promise<{
-  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; failure?: StartFailure; released?: true;
+  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; failure?: StartFailure; released?: true; reason?: string; ended?: true;
 }> };
 function rowKey(requestId: string, managed: boolean): string { return `${managed ? "managed" : "legacy"}:${requestId}`; }
 
@@ -225,7 +245,7 @@ export class LaneReservations {
   public readonly launches: Launches;
   #launchGeneration: ((nodeId: string) => number | undefined) | undefined;
   readonly #rows = new Map<string, Row>();
-  readonly #active = new Map<string, Pick<Row, "principal" | "digest">>();
+  readonly #active = new Map<string, Pick<Row, "principal" | "digest" | "ticket"> & { name: string; machine: string | undefined; since: string }>();
   #liveFleet: ((nodeId: string) => LiveFleetInventory) | undefined;
   readonly #charged = new Map<string, Set<string>>();
   readonly #endedBySession = new Map<string, Set<string>>();
@@ -264,7 +284,8 @@ export class LaneReservations {
         || typeof row.id !== "string" || typeof row.digest !== "string" || typeof row.principal !== "string"
         || (row.ticketOnly !== undefined && (row.ticketOnly !== true || row.placement !== undefined))
         || (row.placement !== undefined && (!isResumeSessionId(row.placement?.startId) || row.request.requestId !== row.id))
-        || (row.onboarding !== undefined && !isOnboardingClaim(row.onboarding))) {
+        || (row.onboarding !== undefined && !isOnboardingClaim(row.onboarding))
+        || (row.ticket !== undefined && row.ticket !== null && !isLaneTicketKey(row.ticket))) {
         throw new Error("Invalid lane attempt record");
       }
       if (row.reply !== undefined) agentSpawnedSchema.parse(row.reply);
@@ -391,19 +412,20 @@ export class LaneReservations {
     if (!managed || existing === undefined) this.requireStorage();
     if (!managed && this.policy === undefined && existing === undefined) {
       this.checkUnmanagedStartWithoutPolicy(request.nodeId);
-      if (requester.ticket === undefined && requester.keepOpen !== true) return undefined;
+      if (requester.ticket === undefined && requester.oneShot !== true) return undefined;
     }
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);
       if (managed && existing.phase !== "held") return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
       if (existing.reply !== undefined) return { reply: existing.reply };
-      throw new ReservationRefused(existing.phase === "done" ? "Start already completed" : "Start already pending");
+      throw this.repeatRefusal(existing);
     }
     if (requester.admissionOwner === undefined) throw new ReservationRefused("Start identity unavailable");
     if (this.#active.has(key)) throw new ReservationRefused("Start already pending");
     const principal = hash(requester.admissionOwner);
     const digest = admissionDigest(requester, request);
-    this.#active.set(key, { principal, digest });
+    const ticket = requester.ticket ?? null;
+    this.#active.set(key, { principal, digest, ticket, name, machine: request.nodeId, since: new Date().toISOString() });
     let failure: StartFailure | undefined;
     let finished = false;
     let row: Row | undefined;
@@ -427,10 +449,17 @@ export class LaneReservations {
       const observation = this.#observations.get(nodeId);
       if (observation !== undefined) this.observe(nodeId, observation);
     };
+    const recordRefusal = (phase: Row["phase"] | undefined, refusal: string, dispatch: string | undefined): void => {
+      if (phase === "create" || phase === "start") transition({ cause: refusal });
+      else if (phase === "done") {
+        transition({ refusal, ...(managed && failure !== undefined
+          ? { failure: { ...failure, reason: refusal, ...(dispatch === undefined ? {} : { dispatch }) } } : {}) });
+      }
+    };
     const reservation: LaneReservation = {
       id: randomUUID(),
       dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
-      beforeCreate: (replyFields, workingDirectory, keepOpen, launch) => {
+      beforeCreate: (replyFields, workingDirectory, oneShot, launch) => {
         launchRequired = launch?.target.management === true;
         if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Create already attempted");
         this.checkCapacity(selectedNode(), 0);
@@ -439,7 +468,7 @@ export class LaneReservations {
           ...(launchRequired ? { managementLaunch: true } : {}),
           ...(replyFields === undefined ? {} : { replyFields }),
           ...(workingDirectory === undefined || workingDirectory.trim().length === 0 ? {} : { workingDirectory }),
-          ...(keepOpen === true ? { keepOpen } : {}),
+          ...(oneShot === true ? { oneShot } : {}),
         }, launch === undefined ? undefined : () => { this.launches.insert(reservation.id, launch.target, launch.record); });
       },
       createNotSent: () => transition({ phase: "held" }, updateLaunch(launch => { this.launches.end(launch, null); })),
@@ -498,9 +527,8 @@ export class LaneReservations {
           } else if (reply !== undefined && current?.reply === undefined) {
             transition({ reply });
             observeLatest();
-          } else if (refusal !== undefined && current?.phase === "done" && current.reply === undefined) {
-            transition({ refusal, ...(managed && failure !== undefined
-              ? { failure: { ...failure, reason: refusal, ...(dispatch === undefined ? {} : { dispatch }) } } : {}) });
+          } else if (refusal !== undefined && current?.reply === undefined) {
+            recordRefusal(current?.phase, refusal, dispatch);
           }
         } finally {
           this.#active.delete(key);
@@ -528,7 +556,7 @@ export class LaneReservations {
         if (this.database.prepare("SELECT 1 FROM lane_attempts WHERE request_id = ?").get(storageId) !== undefined) {
           throw new StartIdUsed("Start ID already used");
         }
-        row = { request: { requestId: storageId, nodeId, name, kind }, principal, digest, id: reservation.id,
+        row = { request: { requestId: storageId, nodeId, name, kind }, ticket, principal, digest, id: reservation.id,
           phase: "held", createdAt: new Date().toISOString(),
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
           ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
@@ -538,6 +566,14 @@ export class LaneReservations {
       },
       finish: reservation.finish,
     };
+  }
+
+  private repeatRefusal(existing: Row): ReservationRefused {
+    const gone = paneGoneText(existing);
+    if (gone !== undefined) return new StartDispatched(gone);
+    const reason = this.unconfirmedReason(existing);
+    if (reason !== undefined) return new StartDispatched(reason);
+    return new ReservationRefused(existing.phase === "done" ? "Start already completed" : "Start already pending");
   }
 
   // A claim ends when its attempt is done or the operator frees it; a newer pull request number is another claim.
@@ -594,7 +630,19 @@ export class LaneReservations {
     } catch (error) {
       if (browser === undefined || !(error instanceof ReservationRefused)) throw error;
     }
-    return replayFacts(this.#rows.get(key) ?? row, browser !== undefined, recovered, verified);
+    const latest = this.#rows.get(key) ?? row;
+    return replayFacts(latest, browser !== undefined, recovered, verified,
+      browser !== undefined && recovered !== undefined ? undefined : this.unconfirmedReason(latest));
+  }
+
+  // Why an unseen start reads as failed. Nothing is stored for time, so a late reply or live evidence wins.
+  private unconfirmedReason(row: Row): string | undefined {
+    if (!awaitsConfirmation(row)) return undefined;
+    const known = row.cause ?? row.refusal;
+    const key = rowKey(row.placement?.startId ?? row.request.requestId, row.placement !== undefined);
+    if (this.#active.has(key) || this.credits(row.request.nodeId).has(row.id)) return undefined;
+    if (known !== undefined) return known;
+    return row.createdAt === undefined || Date.now() >= Date.parse(row.createdAt) + SPAWN_RELAY_TIMEOUT_MS ? UNCONFIRMED_REASON : undefined;
   }
 
   private runningProofStillApplies(key: string, previous: Row, proof: RecoveredAttempt | undefined): ReplayProof | undefined {
@@ -742,6 +790,9 @@ export class LaneReservations {
     }
   }
 
+  // A slot is every phase but done, and time frees none. An unseen start (create, start) needs evidence about it: no write, exit, revoke with an empty pane, its pane proved gone, a matching fence, Release or Forget; the roster lists only agents.
+  // A live lane ends on a newer roster with its pane empty of agents (shell open or not) or holding only other known sessions (never for an onboarding claim), unless deferred or restarting.
+  // Slots are also taken or freed by load, reserve, finish, closed, reconcileSettlement, settleAutoClose, reopenResumedRows, Release, Forget and the launches table.
   private index(row: Row): void {
     const { nodeId } = row.request;
     const requestId = rowKey(row.placement?.startId ?? row.request.requestId, row.placement !== undefined);
@@ -809,17 +860,14 @@ export class LaneReservations {
       const matches = observation.agents.filter((agent) => (phase === "live" && matchesLive(agent, row, observation.position))
         || (phase === "start" && start !== undefined && launchMatches(agent, row, observation)));
       const live = matches.length === 1 ? matches[0] : undefined;
-      if (live !== undefined) {
+      const relisted = live === undefined ? this.relistedSessionless(row, observation) : undefined;
+      if (relisted !== undefined) {
+        this.store(relisted);
+      } else if (live !== undefined) {
         this.recordLive(row, row, live, observation.position,
           launchMatches(live, row, observation) && this.decideOccurrence(row, row, live, "observation")?.save === true,
           undefined, row.launchOccurrence === null || row.placement !== undefined && this.#active.has(requestId));
-      } else if (phase === "live" && !this.#restarting.has(row.id)
-        && observation.deferred?.has(binding.terminalId) !== true
-        // A claim outlives a new session in its pane: with no earlier session to compare, only an absent pane ends it.
-        && provesManagedDeparture(observation.agents, binding.paneId,
-          row.onboarding === undefined ? row.live?.sessionId ?? row.start?.resumeSessionId : undefined,
-          observation.panes.has(binding.paneId))
-        && row.position !== undefined && newerThan(observation.position, row.position)) {
+      } else if (this.departed(row, observation)) {
         this.store({ ...row, phase: "done" });
       }
     }
@@ -828,6 +876,32 @@ export class LaneReservations {
       if (this.#recovering) this.#recoveryRequested = true;
       else this.#refreshRecovery?.();
     }
+  }
+
+  private departed(row: Row, { agents, panes, deferred, position }: Observation): boolean {
+    const { binding } = row;
+    return row.phase === "live" && binding !== undefined && !this.#restarting.has(row.id)
+      && deferred?.has(binding.terminalId) !== true
+      // A claim outlives a new session in its pane: with no earlier session to compare, only an absent pane ends it.
+      && provesManagedDeparture(agents, binding.paneId,
+        row.onboarding === undefined ? row.live?.sessionId ?? row.start?.resumeSessionId : undefined,
+        panes.has(binding.paneId))
+      && row.position !== undefined && newerThan(position, row.position);
+  }
+
+  // A replaced control connection relists a sessionless lane under a new occurrence; counting follows it, the replay pin does not.
+  private relistedSessionless(row: Row, { agents, position, deferred }: Observation): Row | undefined {
+    const { binding, live, request } = row;
+    if (row.phase !== "live" || binding === undefined || live === undefined || live.sessionId !== null || this.#restarting.has(row.id)
+      || deferred?.has(binding.terminalId) === true || row.position === undefined || row.position.sessionId !== position.sessionId
+      || !newerThan(position, row.position) || agents.some(agent => agent.occurrenceId === live.occurrenceId)) return undefined;
+    const successors = agents.filter(agent => agent.paneId === binding.paneId && agent.agentId === binding.terminalId
+      && agent.agentKind === request.kind && agent.agentName === request.name && agent.sessionId === null
+      && agent.cairnAgentIdStatus !== "bound" && !this.occurrenceClaimed(row, agent));
+    const [successor, another] = successors;
+    if (successor === undefined || another !== undefined) return undefined;
+    return { ...row, position, launchOccurrence: row.launchOccurrence === undefined ? live.occurrenceId : row.launchOccurrence,
+      live: { ...live, occurrenceId: successor.occurrenceId } };
   }
 
   private reopenResumedRows(nodeId: string, observation: Observation): void {
@@ -866,6 +940,7 @@ export class LaneReservations {
       ...(live.cairnAgentId === undefined ? {} : { cairnAgentId: live.cairnAgentId }),
     } };
     delete next.endedAt;
+    delete next.paneGone;
     const launch = this.readLaunch(row.id);
     const identity = live.cairnAgentIdStatus === "bound" ? live.cairnAgentId : reply?.cairnAgentId;
     this.store(next, launch?.generation !== this.#launchGeneration?.(row.request.nodeId) || launch === undefined
@@ -904,18 +979,22 @@ export class LaneReservations {
   public endInventory(nodeId: string): void { this.#observations.delete(nodeId); }
 
   public autoCloseAttempt(nodeId: string, lane: AgentStateMessage) {
-    if (this.#closed || this.#writeFailed || lane.sessionId === null) return { kind: "missing-saved-row" } as const;
-    const matches = [...this.#charged.get(nodeId) ?? []].map(id => this.#rows.get(id)!).filter(row =>
+    const charged = [...this.#charged.get(nodeId) ?? []].map(id => this.#rows.get(id)!);
+    const session = lane.sessionId?.toLowerCase();
+    const occurrenceOf = (row: Row) => row.live?.occurrenceId ?? row.reply?.occurrenceId;
+    const samePane = (row: Row) => row.binding?.paneId === lane.paneId && row.binding.terminalId === lane.agentId
+      || row.reply?.paneId === lane.paneId && row.reply.agentId === lane.agentId;
+    // A lane is told apart by what its start was bound to: a name can be reused or changed.
+    if (!charged.some(row => row.oneShot === true && (occurrenceOf(row) === lane.occurrenceId || samePane(row)
+      || session !== undefined && rowSessionOf(row) === session))) return { kind: "not-one-shot" } as const;
+    if (this.#closed || this.#writeFailed || session === undefined) return { kind: "missing-saved-row" } as const;
+    const matches = charged.filter(row =>
       row.phase === "live" && row.endedAt === undefined && !this.#restarting.has(row.id)
-      && row.request.name === (lane.agentName ?? lane.name) && row.request.kind === lane.agentKind
-      && rowSessionOf(row) === lane.sessionId?.toLowerCase()
-      && (row.live?.occurrenceId ?? row.reply?.occurrenceId) === lane.occurrenceId
-      && (row.binding?.paneId === lane.paneId && row.binding.terminalId === lane.agentId
-        || row.reply?.paneId === lane.paneId && row.reply.agentId === lane.agentId));
+      && row.request.kind === lane.agentKind && rowSessionOf(row) === session
+      && occurrenceOf(row) === lane.occurrenceId && samePane(row));
     const row = matches.length === 1 ? matches[0] : undefined;
     if (row === undefined) return { kind: "missing-saved-row" } as const;
-    if (row.keepOpen === true) return { kind: "keep-open" } as const;
-    if (row.keepOpen !== undefined) return { kind: "invalid-saved-row" } as const;
+    if (row.oneShot !== true) return { kind: "not-one-shot" } as const;
     if (!resumableLaneKind(row.request.kind)) return { kind: "unsupported-kind" } as const;
     const command = savedReopenCommand(row);
     if (command === undefined) return { kind: "not-reopenable" } as const;
@@ -1011,10 +1090,13 @@ export class LaneReservations {
     const reservations = [...this.#charged.get(nodeId) ?? []].flatMap((key) => {
       const row = this.#rows.get(key)!;
       if (visible.has(row.id) || !this.canReleaseRow(key, row)) return [];
-      return [{ startAttemptId: row.id, name: row.request.name,
-        ...(row.binding === undefined ? {} : { paneId: row.binding.paneId }),
-        ...(row.createdAt === undefined ? {} : { createdAt: row.createdAt }), ...(row.liveAt === undefined ? {} : { liveAt: row.liveAt }) }];
+      return [this.listedStart(row)];
     });
+    for (const row of this.#rows.values()) {
+      if (row.request.nodeId === nodeId && row.paneGone !== undefined && Date.now() - Date.parse(row.paneGone.at) < SETTLED_LISTED_MS) {
+        reservations.push({ ...this.listedStart(row), settled: true });
+      }
+    }
     const listed = new Set(reservations.map(row => row.startAttemptId));
     return [...reservations, ...(this.withLaunchStore(false, launches => launches.held(nodeId)) ?? []).flatMap(launch => {
       const releasable = this.releasableLaunch(launch);
@@ -1023,6 +1105,37 @@ export class LaneReservations {
       return [{ startAttemptId: launch.id, name: launch.name,
         ...(launch.paneId === null ? {} : { paneId: launch.paneId }), ...(releasable ? {} : { held: true }) }];
     })];
+  }
+
+  /** The starts for this ticket that may still become a lane, on every machine. */
+  public openStartsForTicket(ticket: string): OpenTicketStarts {
+    this.requireStorage();
+    const starts: OpenTicketStart[] = [];
+    let ticketNotRecorded = 0;
+    // A claimed start has no row until its machine is chosen and checked.
+    for (const [key, claimed] of this.#active) {
+      if (claimed.ticket === ticket && !this.#rows.has(key)) {
+        starts.push({ name: claimed.name, machine: claimed.machine, since: claimed.since, state: "sending" });
+      }
+    }
+    for (const key of [...this.#charged.values()].flatMap(keys => [...keys])) {
+      const row = this.#rows.get(key)!;
+      if (row.phase !== "held" && !awaitsConfirmation(row)) continue;
+      if (row.ticket === undefined) ticketNotRecorded += 1;
+      if (row.ticket !== ticket) continue;
+      const start = { name: row.request.name, machine: row.request.nodeId, since: row.createdAt };
+      starts.push(this.#active.has(key) ? { ...start, state: "sending" }
+        : { ...start, state: "unconfirmed", reason: this.unconfirmedReason(row) });
+    }
+    return { starts, ticketNotRecorded };
+  }
+
+  private listedStart(row: Row): AgentSpawnStuckListedMessage["starts"][number] {
+    const reason = paneGoneText(row) ?? this.unconfirmedReason(row);
+    return { startAttemptId: row.id, name: row.request.name,
+      ...(row.binding === undefined ? {} : { paneId: row.binding.paneId }),
+      ...(row.createdAt === undefined ? {} : { createdAt: row.createdAt }), ...(row.liveAt === undefined ? {} : { liveAt: row.liveAt }),
+      ...(reason === undefined ? {} : { reason }) };
   }
 
   private canReleaseRow(key: string, row: Row): row is Row & { phase: "create" | "start" | "live" } {
@@ -1046,6 +1159,11 @@ export class LaneReservations {
       }
     }
     return undefined;
+  }
+
+  /** A settled start holds nothing, so there is nothing to release. */
+  public startEnded(nodeId: string, attemptId: string): boolean {
+    return [...this.#rows.values()].some(row => row.id === attemptId && row.request.nodeId === nodeId && paneGoneText(row) !== undefined);
   }
 
   public previewStartRelease(nodeId: string, attemptId: string): AgentSpawnReleaseResultMessage["reservation"] {
@@ -1192,6 +1310,10 @@ export class LaneReservations {
       return { kind: "terminal", failure: { kind: "no-write", reason: refusal ?? "Start stopped before launch" } };
     }
     if (settlement?.kind === "fenced" && outcome.start === "consumed") return { kind: "fence" };
+    if (proof.paneGone === true && row.phase === "start" && outcome.start === "consumed" && outcome.settlement === undefined
+      && sameBinding(row.binding, outcome.pane)) {
+      return { kind: "terminal", failure: { kind: "pane-gone", reason: PANE_GONE_REASON } };
+    }
     return positiveStartProof(row, outcome);
   }
 
@@ -1241,7 +1363,8 @@ export class LaneReservations {
       ...(decision.kind === "released" && decision.cause === "fence" ? { fenced: true } : {}),
       ...(outcome.kind === "bound" ? { binding: row.binding ?? outcome.pane } : {}),
       ...(refusal === undefined ? {} : { refusal }),
-      ...(row.placement === undefined || failure === undefined ? {} : { failure }) }, endLaunch);
+      ...(failure?.kind === "pane-gone" ? { paneGone: { at: new Date().toISOString() } }
+        : row.placement === undefined || failure === undefined ? {} : { failure }) }, endLaunch);
   }
 
   private reconcileOccurrence(row: Row, updated: Row, binding: WorkspaceCreateActionResult,
@@ -1306,15 +1429,27 @@ export function rowMatchesReadySettlement(
   return nameRequired ? proof.name === request.name : raw.name === null || raw.name === request.name;
 }
 
-function replayFacts(row: Row, browser: boolean, recovered?: AgentSpawnedMessage, verified?: StartFailure) {
+function awaitsConfirmation(row: Pick<Row, "reply" | "phase">): boolean {
+  return row.reply === undefined && (row.phase === "create" || row.phase === "start");
+}
+
+// A settled start can never succeed, so its repeat reads as any other settled one.
+function paneGoneText(row: Pick<Row, "reply" | "paneGone" | "cause" | "refusal">): string | undefined {
+  return row.reply === undefined && row.paneGone !== undefined ? row.cause ?? row.refusal ?? PANE_GONE_REASON : undefined;
+}
+
+function replayFacts(row: Row, browser: boolean, recovered?: AgentSpawnedMessage, verified?: StartFailure, reason?: string) {
   const { nodeId } = row.request;
   const reply = row.reply ?? (browser ? recovered : undefined);
   const failure = browser && reply === undefined ? knownFailure(row) ?? verified : undefined;
-  const refusal = row.refusal ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
+  // The CLI reads a refusal as settled and offers a new lane name, so an unconfirmed start carries only its reason.
+  const refusal = reason !== undefined ? undefined
+    : paneGoneText(row) ?? row.refusal ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
   const dispatch = row.failure?.reason === refusal ? row.failure?.dispatch : undefined;
   return { nodeId, ...(reply === undefined ? {} : { reply }),
     ...(refusal === undefined ? {} : { refusal }), ...(dispatch === undefined ? {} : { dispatch }),
-    ...(failure === undefined ? {} : { failure }) };
+    ...(failure === undefined ? {} : { failure }), ...(reason === undefined ? {} : { reason }),
+    ...(paneGoneText(row) === undefined ? {} : { ended: true as const }) };
 }
 
 function positiveStartProof(row: Row, outcome: Extract<StartAttemptActionResult, { kind: "bound" }>): ReplayProof | undefined {

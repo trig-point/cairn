@@ -10,7 +10,7 @@ import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
-import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, POLL_RESERVE_REQUESTS, RESERVED_SEND_POINTS, type Spend } from "../src/tracked-work-linear-quota.ts";
+import { leavesContentUnquestioned, HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, POLL_RESERVE_REQUESTS, RESERVED_SEND_POINTS, type Spend } from "../src/tracked-work-linear-quota.ts";
 import type { MembershipBaseline, MembershipRead } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, captured, classCaptured, classLabel, fakeLinear, issue, move, notFound, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
@@ -37,6 +37,7 @@ function linear(source: Source, options: Options = {}) {
   });
   return {
     calls: fake.calls,
+    openRound: () => driver.openRound(),
     read: (baseline?: MembershipBaseline, signal = new AbortController().signal) => driver.readMembership("project-1", signal, baseline),
     links: (ids: readonly string[]) => driver.readLinks(ids, new AbortController().signal),
     initiative: () => driver.readInitiative("a1b2c3d4e5f6", new AbortController().signal),
@@ -140,6 +141,8 @@ void test("a read with a baseline stores what a full read stores, reading in det
     ...changes,
   });
   const [a, b, c] = source().issues;
+  const moved = (elsewhere: readonly string[]) => source({ teamStates: { [team]: states, "team-old": elsewhere },
+    details: { a: { relations: [blocker("started")] }, c: { history: [move("t1", earlier, "triage", "started"), ...completedHistory] } } });
   const rows: readonly { name: string; before: Source; after: Source; hydrated: readonly string[]; placed?: readonly string[]; blockersRead?: readonly string[];
     due?: readonly string[]; staleBlocker?: string }[] = [
     { name: "nothing changed", before: source(), after: source(), hydrated: [] },
@@ -163,6 +166,8 @@ void test("a read with a baseline stores what a full read stores, reading in det
     { name: "a completed member that gains a lane is read again that poll", hydrated: [], due: ["c"], blockersRead: ["a", "b", "c"],
       before: source(), after: source({ details: { a: { relations: [blocker("started")] }, c: { history: completedHistory, relations: [blocker("started")] } } }) },
     { name: "a state the history moved out of is gone", before: source(), after: source({ teamStates: { [team]: ["state-backlog", "state-completed"] } }), hydrated: ["c"] },
+    { name: "a history that went through another team's state", hydrated: [], before: moved(["state-triage"]), after: moved(["state-triage"]) },
+    { name: "another team's state that the history went through is gone", hydrated: ["c"], before: moved(["state-triage"]), after: moved([]) },
   ];
   for (const row of rows) {
     await context.test(row.name, async () => {
@@ -200,6 +205,34 @@ void test("a stored member left off the list leaves when it is gone, trashed or 
   }
 });
 
+void test("a read whose list holds no stored ticket asks for no workspace states", async () => {
+  const { read, calls } = linear({ issues: [] });
+  assert.equal(failure(await read({ members: [], reusable: true })), "read");
+  assert.equal(calls.some((call) => call.name === "WorkspaceStates"), false);
+});
+
+void test("only budget, rate limit and no answer words leave the stored tickets unquestioned", () => {
+  const rows = { "request-budget": true, "hourly-request-budget": true, "hourly-points-budget": true, "points-budget-123": true, "rate-limited": true,
+    unreachable: true, "source-error": false, "http-500": false, "malformed-response": false };
+  for (const [word, expected] of Object.entries(rows)) assert.equal(leavesContentUnquestioned(word), expected, word);
+});
+
+void test("a reply body cut off by the time limit is no answer, and one that arrived unreadable is malformed", async (context) => {
+  const rows = [{ name: "cut off", late: true, outcome: "unreachable" }, { name: "unreadable", late: false, outcome: "malformed-response" }];
+  for (const row of rows) {
+    await context.test(row.name, async (inner) => {
+      const limit = new AbortController();
+      inner.mock.method(AbortSignal, "timeout", () => limit.signal);
+      const respond = () => {
+        if (!row.late) return new Response("<html>");
+        limit.abort();
+        return new Response(new ReadableStream({ start: (stream) => stream.error(limit.signal.reason) }));
+      };
+      assert.equal(failure(await linear({ issues: [issue("a")], respond }).read()), row.outcome);
+    });
+  }
+});
+
 void test("review states are checked across every page of their team, and an empty mapping asks nothing", async () => {
   const teamStates = { "team-a": ["s1", "s2", "s3", "s4-review"], "team-b": ["b-review"] };
   const cases = [
@@ -211,7 +244,7 @@ void test("review states are checked across every page of their team, and an emp
   for (const { reviewStates, outcome, asked } of cases) {
     const { read, calls } = linear({ issues: [issue("a")], teamStates }, { reviewStates });
     assert.equal(failure(await read()), outcome, JSON.stringify(reviewStates));
-    assert.equal(calls.some((call) => call.name === "TeamStates"), asked);
+    assert.equal(calls.some((call) => call.name === "WorkspaceStates"), asked);
   }
 });
 
@@ -826,14 +859,14 @@ void test("a webhook read tells off or archived from on, leaves one Linear lacks
 });
 
 const ticketReply = (extra: Record<string, unknown> = {}) => () => ({ data: { issue: {
-  identifier: "OPS-7", title: "Moved", updatedAt: "2026-12-05T11:00:00.000Z", trashed: null, state: { name: "Duplicate", type: "duplicate" }, project: null, ...extra,
+  identifier: "OPS-7", previousIdentifiers: ["CAI-1"], title: "Moved", updatedAt: "2026-12-05T11:00:00.000Z", trashed: null, state: { name: "Duplicate", type: "duplicate" }, project: null, ...extra,
 } } });
 
 void test("a ticket read asks for no description or comment and carries the key and category Linear gives", async () => {
   const { calls, ticket } = linear({ issues: [], respond: ticketReply() });
   assert.deepEqual(await ticket("CAI-1"), { kind: "read", ticket: {
     key: "OPS-7", title: "Moved", status: { name: "Duplicate", category: "canceled" }, project: null, updatedAt: "2026-12-05T11:00:00.000Z",
-  } });
+  }, earlierKeys: ["CAI-1"], project: null });
   assert.deepEqual([calls.length, calls[0]!.variables, /description|comment/u.test(calls[0]!.query)], [1, { id: "CAI-1" }, false]);
 });
 
@@ -858,13 +891,13 @@ const planTickets = (rows: Readonly<Record<string, object>>) => (call: Call) => 
 };
 const planTicket = (key: string, type = "completed", extra: object = {}) => ({ id: `uuid-${key}`, identifier: key, url: `https://localhost/issue/${key}`, trashed: null, state: { name: type, type }, ...extra });
 
-void test("plan tickets are asked ten to a request, archived ones answer, and a missing, trashed or unreadable one leaves the other nine", async () => {
-  const keys = Array.from({ length: 12 }, (_, index) => `PER-${index + 1}`);
+void test("plan tickets are asked twenty-five to a request, archived ones answer, and a missing, trashed or unreadable one leaves the others", async () => {
+  const keys = Array.from({ length: 27 }, (_, index) => `PER-${index + 1}`);
   const all = Object.fromEntries(keys.map((key) => [key, planTicket(key, "completed", { archivedAt: "2026-11-01T00:00:00.000Z" })]));
   const whole = linear({ issues: [], respond: planTickets(all) });
   const complete = await whole.tickets(keys);
-  assert.deepEqual([whole.calls.length, complete.cost.requests, complete.reads.size], [2, 2, 12]);
-  assert.deepEqual(complete.reads.get("PER-12"), { kind: "answered", ticket: { issueId: "uuid-PER-12", key: "PER-12", url: "https://localhost/issue/PER-12", statusName: "completed", category: "completed" } });
+  assert.deepEqual([whole.calls.length, complete.cost.requests, complete.reads.size], [2, 2, 27]);
+  assert.deepEqual(complete.reads.get("PER-27"), { kind: "answered", ticket: { issueId: "uuid-PER-27", key: "PER-27", url: "https://localhost/issue/PER-27", statusName: "completed", category: "completed" } });
   const { "PER-1": missing, ...rest } = all;
   void missing;
   const mixed = linear({ issues: [], respond: planTickets({ ...rest, "PER-2": planTicket("PER-2", "started", { trashed: true }), "PER-3": planTicket("PER-3", "unheard-of"), "PER-4": planTicket("OPS-4", "started") }) });
@@ -935,4 +968,67 @@ void test("with one follow-up read left in the hour a ticket read sends nothing,
   const { calls, ticket, links } = linear({ issues: [], respond: (call) => call.name === "TicketByKey" ? ticketReply()() : undefined }, { quota });
   assert.deepEqual([await ticket("CAI-1"), calls.length], [{ kind: "quota", reason: "hourly-request-budget" }, 0]);
   assert.equal((await links(["one"])).get("one")?.outcome, "read");
+});
+
+void test("one missing ticket among twenty-five leaves the other twenty-four read, for ten extra requests", async () => {
+  const ids = Array.from({ length: 25 }, (_, index) => `issue-${index}`);
+  const { links, calls } = linear({ issues: [], details: { "issue-13": "missing" } });
+  const results = await links(ids);
+  assert.deepEqual(ids.map((id) => results.get(id)?.outcome), ids.map((id) => id === "issue-13" ? "absent" : "read"));
+  assert.deepEqual(calls.map((call) => Object.keys(call.variables).filter((name) => /^id\d+$/u.test(name)).length), [25, 5, 5, 5, 1, 1, 1, 1, 1, 5, 5]);
+});
+
+void test("a state or class label created between two reads of one round gives the stored ticket a full read gives", async () => {
+  const team = String((issue("x").team as { id: string }).id);
+  const history = [move("h1", "2026-12-04T00:00:00.000Z", "backlog", "started")];
+  const rows = [
+    { name: "a new state", before: { teamStates: { [team]: ["state-backlog"] } }, after: { teamStates: { [team]: ["state-backlog", "state-started"] } }, ticket: issue("a", "started"), details: { a: { history } }, reread: 1 },
+    { name: "a new class label", before: { labels: [] }, after: {}, ticket: issue("a", "backlog", { labelIds: [classLabel("judgment")] }), details: {}, reread: 0 },
+  ];
+  for (const { name, before, after, ticket, details, reread } of rows) {
+    const full = await linear({ issues: [ticket], details, ...after }).read();
+    let later = false;
+    const source: Source = { issues: [ticket], details, respond: (call) => call.name === "ClassLabels" && !later && "labels" in before ? { data: { issueLabels: { nodes: [], pageInfo: { hasNextPage: false } } } }
+      : call.name === "WorkspaceStates" && !later && "teamStates" in before ? { data: { workflowStates: { nodes: [{ id: "state-backlog", team: { id: team } }], pageInfo: { hasNextPage: false } } } } : undefined };
+    const driver = linear({ teamStates: "teamStates" in after ? after.teamStates : {}, ...source });
+    const close = driver.openRound();
+    await driver.read(baselineOf(full));
+    later = true;
+    const sent = driver.calls.length;
+    const second = await driver.read(baselineOf(full));
+    close();
+    assert.deepEqual(members(second), members(full), name);
+    // A state the held list lacks costs a detail read, never a ticket read as before.
+    assert.equal(askedIds(driver.calls.slice(sent), "IssueDetails").length, reread, name);
+  }
+});
+
+void test("a failed class label read fails only its own project, and the next project of the round asks again", async () => {
+  let failing = false;
+  const { read, openRound, calls } = linear({ issues: [issue("a")], respond: (call) => failing && call.name === "ClassLabels" ? { errors: [{ message: "boom" }], data: null } : undefined });
+  const baseline = baselineOf(await read());
+  const close = openRound();
+  failing = true;
+  assert.equal(failure(await read(baseline)), "source-error");
+  failing = false;
+  assert.equal(failure(await read(baseline)), "read");
+  close();
+  assert.equal(calls.filter((call) => call.name === "ClassLabels").length, 3);
+});
+
+void test("a review state added after a round first read the states is read again before the read is refused", async () => {
+  const teamStates: Record<string, string[]> = { "team-a": ["s1"] };
+  const { read, openRound, calls } = linear({ issues: [issue("a")], teamStates }, { reviewStates: { "team-a": ["s1", "s2"] } });
+  teamStates["team-a"] = ["s1", "s2"];
+  const close = openRound();
+  assert.equal(failure(await read()), "read");
+  teamStates["team-a"] = ["s1"];
+  assert.equal(failure(await read()), "read");
+  close();
+  const close2 = openRound();
+  assert.equal(failure(await read()), "review-state-not-in-team");
+  teamStates["team-a"] = ["s1", "s2"];
+  assert.equal(failure(await read()), "read");
+  close2();
+  assert.equal(calls.filter((call) => call.name === "WorkspaceStates").length, 3);
 });

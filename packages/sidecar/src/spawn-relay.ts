@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { ReservationRefused } from "./spawn/reservations.ts";
-import type { AgentSpawnManagedMessage, AgentSpawnPlacementMessage, AgentSpawnedMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
+import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
+import { isSlashPrompt, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -12,9 +12,16 @@ import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/age
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
   type SpawnHandler, type SpawnRequester } from "./spawn/index.ts";
-import type { PaneObserver, SessionInputHandler } from "./input/index.ts";
+import { MAX_SESSION_KEYS_BYTES, type PaneObserver, type SessionInputHandler } from "./input/index.ts";
 import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
 
+/** Names the agent that ran a start; its relation to the lane is known only from the start's result. */
+type StartedBy = (spawned: AgentSpawnedMessage) => PromptSender;
+type BriefSenders = Readonly<{
+  deliveryIdLength: number;
+  agentInPane(nodeId: string, paneId: string, roster: ReturnType<FeedConsumer["getRoster"]>): StartedBy | string;
+  bindStart(nodeId: string, occurrenceId: string, sessionId: string): void;
+}>;
 type Options = Readonly<{
   spawn: Pick<SpawnHandler, "handleClientMessage"> & Partial<Pick<SpawnHandler, "claimReservation" | "handleManagedMessage" | "handleStartOnly">>;
   canarySpawnRoot?: string | undefined;
@@ -27,7 +34,9 @@ type Options = Readonly<{
   schedule?: (callback: () => void, milliseconds: number) => () => void;
   onDiagnostic?: (error: Error) => void;
   onBriefLost?: (nodeId: string, occurrenceId: string, brief: LostBrief | undefined) => void;
-  parentAllowed?: (nodeId: string, paneId: string) => boolean;
+  /** False for a plain terminal's pane, and then it logs that itself. */
+  parentAllowed?: (nodeId: string, paneId: string, use?: string) => boolean;
+  senders?: BriefSenders | undefined;
 }>;
 const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
@@ -133,6 +142,10 @@ function isStartupShellPrompt(text: string): boolean {
   const lastLine = text.trimEnd().split("\n").at(-1);
   return lastLine !== undefined && /^(?:[\w.-]+@[\w.-]+(?:[ \t:]+[^\r\n]*)?[$%#]|[\w.-]+:[^\r\n]+\s[\w.-]+\$|PS [^\r\n]+>)\s*$/u.test(lastLine);
 }
+// The prompt below the words shows Codex has exited.
+function isExpiredCodexSignIn(text: string): boolean {
+  return isStartupShellPrompt(text) && /please log out and sign in again/iu.test(text.replace(/\s+/gu, " "));
+}
 /** How far back a start-up screen is read. */
 export const STARTUP_SCREEN_LINES = 80;
 export const startupClassifiers: readonly Readonly<{ code: StartupReason; matches: (text: string) => boolean }>[] = [
@@ -157,9 +170,14 @@ function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, so
 /** How a relayed start's brief ended when it may not have arrived. */
 export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 
-// Refused before any launch write, so the relay reports a refusal even when the pane's cleanup failed.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found"]);
+// Reported as a refusal even when the pane stays: no launch was written, or the agent has since exited.
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found", "codex-sign-in-expired"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
+
+// An earlier start may have been dispatched, so its repeat must not say that nothing was.
+function claimRefusal(error: ReservationRefused): SpawnRelayReply {
+  return relayRefusal("spawn-failed", error.message, error instanceof StartDispatched ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
+}
 
 function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
   return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch) };
@@ -228,8 +246,11 @@ export class SpawnRelay {
   public async relayForHost(source: string, request: ManagedRelayFrame, host: HostStart, signal: AbortSignal): Promise<SpawnRelayReply> {
     return await this.startAndBrief(source, request, signal, host);
   }
-  private async startAndBrief(source: string, request: PromptRelayFrame, sourceSignal: AbortSignal, host?: HostStart): Promise<SpawnRelayReply> {
+  private async startAndBrief(source: string, named: PromptRelayFrame, sourceSignal: AbortSignal, host?: HostStart): Promise<SpawnRelayReply> {
+    // Taken out first: a retry from another pane is still the same start, and no managed machine is told the pane.
+    const { senderPane, ...request } = named;
     if (sourceSignal.aborted) return relayRefusal("source-revoked", "", NOT_DISPATCHED);
+    const startedBy = host === undefined ? this.startedBy(source, senderPane) : undefined;
     const leaseLost = new AbortController();
     const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
@@ -239,6 +260,7 @@ export class SpawnRelay {
       : await this.startForRelay(source, request, ownerId, signal);
     if (!("type" in spawned)) return spawned;
     const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: `${request.firstPrompt}\n${kickoffLine(request, spawned)}` };
+    const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
     const facts = spawnFacts(spawned);
     let epoch: number | undefined;
     let sessionId: string | undefined;
@@ -277,7 +299,10 @@ export class SpawnRelay {
       epoch = claim.epoch;
       if (claim.expiresInMilliseconds === undefined) throw new Error("lease-missing-lifetime");
       stopRenewing = this.renewLease(() => ({ nodeId: frame.nodeId, sessionId: sessionId!, epoch: epoch! }), ownerId, claim.expiresInMilliseconds, leaseLost);
-      const answer = await this.deliverFirstPrompt(frame, spawned, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => { sent = true; });
+      const answer = await this.deliverFirstPrompt(frame, spawned, sender, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => {
+        sent = true;
+        if (sender !== undefined) this.bindToFirstSession(source, frame, spawned);
+      });
       return this.tellBrief(frame.nodeId, spawned.occurrenceId, this.deliveryReply(facts, answer, sent, leaseLost.signal, signal));
     } catch (cause: unknown) {
       const diagnosis = await this.startupFailure(gateReason,
@@ -287,6 +312,39 @@ export class SpawnRelay {
       return this.tellBrief(frame.nodeId, spawned.occurrenceId,
         { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered", ...(reasonCode === undefined ? {} : { reasonCode }) });
     } finally { stopGateWatch(); release(); stopLeaseTracking(); signal.removeEventListener("abort", release); }
+  }
+
+  private startedBy(source: string, paneId: string | undefined): StartedBy | string | undefined {
+    const { senders, parentAllowed } = this.#options;
+    if (senders === undefined) return undefined;
+    if (paneId === undefined) return "the start named no pane";
+    if (parentAllowed?.(source, paneId, "a brief's sender") === false) return undefined;
+    return senders.agentInPane(source, paneId, this.#options.feed.getRoster({ completedOnly: true }));
+  }
+
+  /** The brief's sender, unless its line cannot be added; the start itself never depends on it. */
+  private briefSender(source: string, { nodeId, firstPrompt }: TargetedRelayFrame, startedBy: StartedBy | string, spawned: AgentSpawnedMessage): PromptSender | undefined {
+    let reason = typeof startedBy === "string" ? startedBy : "the brief is a slash command";
+    if (typeof startedBy !== "string" && !isSlashPrompt(firstPrompt)) {
+      const sender = startedBy(spawned);
+      const typed = `${prependPromptSenderLine(firstPrompt, sender, "0".repeat(this.#options.senders?.deliveryIdLength ?? 0))}\r`;
+      if (Buffer.byteLength(typed) <= MAX_SESSION_KEYS_BYTES) return sender;
+      reason = "the brief has no room for the line";
+    }
+    this.logNoSender(source, nodeId, reason);
+    return undefined;
+  }
+
+  private logNoSender(source: string, target: string, reason: string): void {
+    this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "brief-without-sender", source, target, reason })));
+  }
+
+  /** A first session proves the launch by its kind and, where the start recorded one, its Cairn ID. */
+  private bindToFirstSession(source: string, { nodeId, kind }: TargetedRelayFrame, { occurrenceId, cairnAgentId, cairnAgentIdStatus }: AgentSpawnedMessage): void {
+    void this.wait(nodeId, occurrenceId, new AbortController().signal, message => message.sessionId !== null && message.agentKind === kind
+      && (cairnAgentIdStatus !== "recorded" || (message.cairnAgentIdStatus === "bound" && message.cairnAgentId === cairnAgentId)))
+      .then(({ sessionId }) => { if (sessionId !== null) this.#options.senders?.bindStart(nodeId, occurrenceId, sessionId); },
+        (error: unknown) => { this.logNoSender(source, nodeId, `the start ended without a session: ${String(error)}`); });
   }
 
   private tellBrief(nodeId: string, occurrenceId: string, reply: SpawnRelayReply): SpawnRelayReply {
@@ -322,11 +380,11 @@ export class SpawnRelay {
   }
   private async startManaged(source: string, frame: ManagedRelayFrame,
     ownerId: string, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
-    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, keepOpen, ...intent } = frame;
+    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, ...intent } = frame;
     void type;
     const { resumeSessionId } = intent;
     const { confirmation } = placement;
-    const admissionPayload = [intent, parentName, profile, keepOpen, createHash("sha256").update(firstPrompt).digest("hex"),
+    const admissionPayload = [intent, parentName, profile, oneShot, createHash("sha256").update(firstPrompt).digest("hex"),
       ...(parentNode === undefined ? [] : [parentNode])] as const;
     if (resumeSessionId !== undefined && confirmation !== undefined) {
       const expected = this.resumeOfferProof(ownerId, admissionPayload, confirmation);
@@ -342,7 +400,8 @@ export class SpawnRelay {
     let refusalCode: string | undefined;
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
-      keepOpen,
+      oneShot,
+      ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
       onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
       ...host,
@@ -395,7 +454,7 @@ export class SpawnRelay {
     ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
     const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
-      keepOpen: frame.keepOpen };
+      oneShot: frame.oneShot, ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;
@@ -430,7 +489,7 @@ export class SpawnRelay {
       });
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
-      return relayRefusal("spawn-failed", error.message, NOT_DISPATCHED);
+      return claimRefusal(error);
     } finally {
       if (!handedToHandler && claim !== undefined && "finish" in claim) claim.finish();
     }
@@ -480,14 +539,25 @@ export class SpawnRelay {
     if (promptInComposer === undefined) return { ...facts, outcome: "delivery-unconfirmed" };
     return { ...facts, outcome: "delivery-unconfirmed", reasonCode: promptInComposer ? "brief-in-composer" : "start-not-observed" };
   }
+  // Skip resumes: only a fresh start's pane is known to hold nothing but its own output.
+  private codexSignInCheck(frame: Pick<PromptRelayFrame, "kind" | "resumeSessionId">): Pick<SpawnRequester, "codexSignInExpired"> {
+    if (frame.kind !== "codex" || frame.resumeSessionId !== undefined) return {};
+    return { codexSignInExpired: async (nodeId, paneId) => isExpiredCodexSignIn(await this.readStartupScreen(nodeId, paneId) ?? "") };
+  }
   private async startupReason(nodeId: string, paneId: string, budget = STARTUP_READ_BUDGET_MS): Promise<StartupDiagnosis> {
+    const text = await this.readStartupScreen(nodeId, paneId, budget);
+    if (text === undefined) return { reasonCode: "pane-read-unavailable" };
+    const reasonCode = startupClassifiers.find(classifier => classifier.matches(text))?.code ?? "startup-unrecognized";
+    return reasonCode === "startup-unrecognized" ? { reasonCode, startupShape: unmatchedStartupShape(text) } : { reasonCode };
+  }
+  private async readStartupScreen(nodeId: string, paneId: string, budget = STARTUP_READ_BUDGET_MS): Promise<string | undefined> {
     const observer = this.#options.observer;
-    if (observer === undefined || budget <= 0) return { reasonCode: "pane-read-unavailable" };
+    if (observer === undefined || budget <= 0) return undefined;
     const deadline = (this.#options.timeoutSignal ?? AbortSignal.timeout)(Math.min(STARTUP_READ_BUDGET_MS, Math.floor(budget)));
     let expired = (): void => undefined;
     try {
       // Fixed public fields keep pane contents and read errors out of diagnostics.
-      const text = await Promise.race([
+      return await Promise.race([
         observer.readRecent(nodeId, paneId, STARTUP_SCREEN_LINES),
         new Promise<never>((_resolve, reject) => {
           expired = () => { reject(new Error("pane-read-unavailable")); };
@@ -495,15 +565,14 @@ export class SpawnRelay {
           if (deadline.aborted) expired();
         }),
       ]);
-      const reasonCode = startupClassifiers.find(classifier => classifier.matches(text))?.code ?? "startup-unrecognized";
-      return reasonCode === "startup-unrecognized" ? { reasonCode, startupShape: unmatchedStartupShape(text) } : { reasonCode };
     } catch {
-      return { reasonCode: "pane-read-unavailable" };
+      return undefined;
     } finally { deadline.removeEventListener("abort", expired); }
   }
   private async deliverFirstPrompt(
     frame: TargetedRelayFrame,
     spawned: AgentSpawnedMessage,
+    sender: PromptSender | undefined,
     ownerId: string,
     initial: AgentStateMessage,
     currentLease: () => { sessionId: string; epoch: number },
@@ -520,10 +589,10 @@ export class SpawnRelay {
       const onWrite = (): void => { writeIssued = true; onPromptWriteIssued(); };
       const lease = currentLease();
       const answer = ready.sessionId === null
-        ? await this.#options.input.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: frame.requestId, nodeId: frame.nodeId, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, data: `${frame.firstPrompt}\r` }, ownerId, () => undefined, signal, undefined, "automation", undefined, onWrite)
+        ? await this.#options.input.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: frame.requestId, nodeId: frame.nodeId, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, data: `${frame.firstPrompt}\r` }, ownerId, () => undefined, signal, undefined, "automation", undefined, onWrite, undefined, { kickoff: true, sender })
         : await this.#options.input.handleClientMessage({ type: "session.prompt", requestId: frame.requestId, nodeId: frame.nodeId, sessionId: lease.sessionId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, prompt: frame.firstPrompt },
             ownerId, undefined, undefined, signal, frame.kind === "claude" ? { firstClaudeTerminalId: spawned.agentId } : "automation",
-            undefined, onWrite, undefined, { kickoff: true });
+            undefined, onWrite, undefined, { kickoff: true, sender });
       // Retained readiness would retry a failed read without a new signal from the agent.
       if (attempts >= 3 || writeIssued || answer.type !== "error" || !["operator-session-required", "delivery-unconfirmed", "internal"].includes(answer.code ?? "")) return answer;
       ready = await this.wait(frame.nodeId, spawned.occurrenceId, signal, message => message.state === "waiting" || message.sessionId === null && message.inputReady === true, false);

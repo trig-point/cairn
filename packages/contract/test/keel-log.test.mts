@@ -9,7 +9,13 @@ const keel = (...rows: readonly Row[]): string =>
     version: 1,
     tasks: rows.map(row => ({ task: row.id, ticket: row.ticket ?? null, noPr: null, dependsOn: row.deps ?? [], complexity: null, gate: null })),
   })}\n\`\`\`\n`;
-const line = (tasks: string, what: string): string => `- 2026-12-23 | ${tasks} | ${what} | operator | The owner asked.`;
+const line = (tasks: string, what: string, reason = "operator"): string => `- 2026-12-23 | ${tasks} | ${what} | ${reason} | The owner asked.`;
+const withNext = (next: readonly string[], ...rows: readonly Row[]): string => keel(...rows).replace('"version":1,', `"version":1,"next":${JSON.stringify(next)},`);
+const orderMissing = (before: string, after: string, log: string | null = null) => {
+  const result = checkKeelLog({ before, after, oldLog: null, newLog: log });
+  assert.notEqual(result.status, "refused");
+  return result.status === "missing" ? result.missing.map(({ task, what }) => `${task} ${what}`) : [];
+};
 const missing = (before: readonly Row[], after: readonly Row[], log: string | null = null, oldLog: string | null = null) => {
   const result = checkKeelLog({ before: keel(...before), after: keel(...after), oldLog, newLog: log });
   assert.notEqual(result.status, "refused");
@@ -57,6 +63,35 @@ void test("one line naming two tasks covers both, and a line the base had covers
   assert.deepEqual(missing([first], added, line("1.2, 1.3", "added"), line("1.2, 1.3", "added")), ["1.2 added", "1.3 added"]);
 });
 
+void test("CAI-6964: a changed order of the next list asks for an order line naming the first task that differs", () => {
+  const rows = [first, second, { id: "1.3" }];
+  const cases: readonly (readonly [string, readonly string[], readonly string[], string])[] = [
+    ["a swap", ["1.1", "1.2"], ["1.2", "1.1"], "1.2"],
+    ["a list added to a plan that had none", [], ["1.3", "1.1"], "1.3"],
+    ["a shorter list", ["1.1", "1.2", "1.3"], ["1.1"], "1.2"],
+    ["an emptied list", ["1.3"], [], "1.3"],
+  ];
+  for (const [name, before, after, task] of cases) {
+    assert.deepEqual(orderMissing(withNext(before, ...rows), withNext(after, ...rows)), [`${task} order`], name);
+    assert.deepEqual(orderMissing(withNext(before, ...rows), withNext(after, ...rows), line(task, "order")), [], name);
+  }
+});
+
+void test("CAI-6964: ticking, removing or renumbering a listed task asks for no order line", () => {
+  const one = { id: "1.1", ticket: "EX-1" };
+  const before = withNext(["1.1", "1.2"], one, second);
+  assert.deepEqual(orderMissing(before, withNext(["1.1", "1.2"], { ...one, done: true }, second)), []);
+  assert.deepEqual(orderMissing(before, withNext(["1.2"], { ...one, done: true }, second)), []);
+  assert.deepEqual(orderMissing(before, withNext(["1.2"], second)), ["1.1 removed"]);
+  assert.deepEqual(orderMissing(before, withNext(["1.3", "1.2"], { ...one, id: "1.3" }, second)), ["1.3 renumbered"]);
+});
+
+void test("CAI-6964: urgent and shared-files are accepted reasons", () => {
+  for (const reason of ["urgent", "shared-files"]) {
+    assert.deepEqual(orderMissing(withNext([], first), withNext(["1.1"], first), line("1.1", "order", reason)), [], reason);
+  }
+});
+
 void test("a keel the base lacks passes, and a removed block removes every task", () => {
   for (const before of [null, "# Tasks\n\n- [ ] 1.1 A\n"]) {
     assert.equal(checkKeelLog({ before, after: keel(first), oldLog: null, newLog: null }).status, "passed");
@@ -95,7 +130,8 @@ void test("a refusal prints each line to paste and the reasons once", () => {
     "added: a task new to the plan",
     "removed: a task taken out of the plan",
     "Reasons:", "split: one task became several", "operator: the owner asked for it", "bug: a bug called for it", "review: a review found it",
-    "missed: planning overlooked it", "moved: it came from another project's plan", "other: anything else",
+    "missed: planning overlooked it", "moved: it came from another project's plan", "urgent: it cannot wait for its turn",
+    "shared-files: it touches the same files as running work", "other: anything else",
   ]);
   const every = (["out-of-order", "dependency", "renumbered"] as const).map(what => ({ task: "1.1", what }));
   assert.deepEqual(keelLogRefusal({ status: "missing", missing: every }, "2026-12-23").slice(4, 7),

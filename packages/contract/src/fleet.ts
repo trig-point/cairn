@@ -13,6 +13,7 @@ export {
   type ReviewCapacityWireSample,
 } from "./fleet/review-capacity.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./fleet/roster.ts";
 export * from "./fleet/provider-usage-wire.ts";
 export { REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "./fleet/review-credentials.ts";
 export { LANE_LOGIN_TTL_MS, type LaneCredential, type LaneCredentials } from "./fleet/lane-credentials.ts";
@@ -49,6 +50,7 @@ export type {
   RawPaneLifecycleEvent,
 } from "./fleet/feed-types.ts";
 export type { LaunchEnvironment, LaunchRoutes } from "./fleet/launch-route.ts";
+export { GATEWAY_ROUTE_LABEL } from "./fleet/launch-route.ts";
 export {
   ACTIVE_RUN_LABEL_MAX,
   CLAUDE_SESSION_STATUSES,
@@ -141,7 +143,14 @@ export {
   UPLINK_ACTION_NAMES,
   UPLINK_REFUSAL_CODES,
   SIGN_IN_START_REFUSALS,
+  type AgentNotBack,
+  type AgentRestartsResult,
+  type AgentSettingsReadActionPayload,
+  type AgentSettingsReadResult,
+  type AgentCommandProof,
   type AgentSessionsListActionResult,
+  CONVERSATION_CHECKS,
+  type ConversationCheck,
   CAIRN_AGENT_ID_PATTERN,
   type AgentIdentityRecordOutcome,
   type AgentIdentityUnrecordedReason,
@@ -196,6 +205,7 @@ export {
   type ConnectorCorpusServeFrame,
   type ConnectorCorpusServeReplyFrame,
   type CorpusReadResult,
+  parseAgentRestartsResult,
   parseCorpusApprovalResult,
   type CorpusApprovalReadPayload,
   type CorpusApprovalSavePayload,
@@ -344,10 +354,10 @@ export {
   parseLocalReviewHistoryOperation, parseLocalReviewHistoryResult, localReviewHistoryResultLimit, parseReviewRequest,
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_LOCAL_JUDGE_REPLY_BYTES, parseLocalReviewJudgeRequest, parseLocalReviewJudgeReply,
   type LocalReviewJudgeRequest, type LocalReviewJudgeReply, type LocalReviewJudgeTier,
-  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, authorizeReviewHistoryServe,
+  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, hostReviewRequest, authorizeReviewHistoryServe,
   acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryRequest, type ReviewHistoryServe, type ReviewHistoryReply, type ReviewHistoryServeReply,
-  type ReviewHistoryLeg, type ReviewHistoryOperation, type ReviewHistoryResult, type ReviewHistoryRelay,
+  type HostReviewOperation, type ReviewHistoryLeg, type ReviewHistoryOperation, type ReviewHistoryServeOperation, type ReviewHistoryResult, type ReviewHistoryRelay,
 } from "./fleet/review-history.ts";
 export {
   isReviewHistoryPart, isReviewHistoryControl, parseReviewHistoryControl, ReviewHistorySender, ReviewHistoryTransfer,

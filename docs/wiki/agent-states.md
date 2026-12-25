@@ -16,6 +16,7 @@ group rows, and [Pane stream](pane-stream.md) covers the terminal on the agent p
 | `working` | The agent is in the middle of a turn. | Nothing. |
 | `background` | A Claude Code agent finished its turn, but a shell it started in the background is still running. | Nothing, unless that shell should have stopped. |
 | `idle` | The agent is at its prompt and asking for nothing. Cairn saw an empty prompt on its screen, or the agent has no session yet but herdr says it's ready for a prompt, which a fresh Codex agent does until its first turn. | Give it something to do, or leave it. |
+| `In review #N` | A lane is at rest and its ticket has an open pull request, drafts included. Only tickets that Tracked work reads pull requests for: started or ready ones. | Nothing until the review ends. |
 | `waiting on run` | The agent is idle while a run it started in the background is still going. The wide rail shows `waiting on run · <label>, <age>`, where the label names the run and the age counts from its start. | Nothing, unless the run should have finished. |
 | `question` | Cairn read a question off the agent's screen. | Open the agent and answer it. |
 | `blocked` | herdr says the agent is blocked, and Cairn hasn't read its screen yet. | Open the agent and look. |

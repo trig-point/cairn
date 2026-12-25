@@ -1,4 +1,5 @@
 import { realpath } from "node:fs/promises";
+import { withoutSenderLine } from "@cairn/contract";
 import { CodexAppServerError, type CodexAppServerClient } from "../transcript/codex/app-server.ts";
 import { matchesAnyAlias, samePath } from "./aliases.ts";
 import {
@@ -47,7 +48,7 @@ function entryOf(thread: unknown): SessionListEntry | undefined {
     return undefined;
   }
   const named = typeof record?.name === "string" ? sessionTitle(record.name) : undefined;
-  const preview = typeof record?.preview === "string" ? sessionTitle(record.preview) : undefined;
+  const preview = typeof record?.preview === "string" ? sessionTitle(withoutSenderLine(record.preview)) : undefined;
   return {
     sessionId: id,
     title: named ?? preview ?? CODEX_FALLBACK_TITLE,
@@ -71,6 +72,8 @@ export async function listCodexSessions(options: ListCodexSessionsOptions): Prom
           sortDirection: "desc",
           limit,
           useStateDbOnly: true,
+          // Without this, Codex lists only the current provider's conversations.
+          modelProviders: [],
           ...(cursor === undefined ? {} : { cursor }),
         },
         remainingMs: options.remainingMs,

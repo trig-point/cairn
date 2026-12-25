@@ -56,7 +56,7 @@ export interface ShellApi {
 }
 const ShellContext = createContext<ShellApi | null>(null);
 
-export function ShellProvider({ children }: { children: ReactNode }): React.JSX.Element {
+export function ShellProvider({ children, initialPath }: { children: ReactNode; initialPath?: string }): React.JSX.Element {
 	const [view, setView] = useState<ViewId>("aidb");
 	const [session, setSession] = useState<LauncherSession | null>(null);
 	const [launchInFlight, setLaunchInFlight] = useState(false);
@@ -67,7 +67,8 @@ export function ShellProvider({ children }: { children: ReactNode }): React.JSX.
 	const [ticketSheetKey, setTicketSheetKey] = useState<string | null>(null);
 	const [focusTopicSlug, setFocusTopicSlug] = useState<string | null>(null);
 	const [graphCenterRequest, setGraphCenterRequest] = useState<string | null>(null);
-	const [tabs, setTabs] = useState<ReaderTab[]>([]);
+	const [tabs, setTabs] = useState<ReaderTab[]>(() =>
+		initialPath === undefined ? [] : tabsWithReaderOpened([], 0, initialPath, undefined, "aidb"));
 	const [activeTabIndex, setActiveTabIndex] = useState(0);
 	const openTab = useCallback(
 		(content: TabKind, options?: { newTab?: boolean; origin?: ViewId }) => {

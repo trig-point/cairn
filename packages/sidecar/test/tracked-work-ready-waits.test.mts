@@ -6,10 +6,11 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope, WorkflowCategory } from "@cairn/contract/tracked-work";
-import type { NotReportingReason } from "@cairn/contract/tracked-work-page";
+import { decodeTrackedWorkPage, decodeTrackedWorkSummary, type NotReportingReason } from "@cairn/contract/tracked-work-page";
 import type { AttributedAgentStateMessage } from "../src/feed/types.ts";
 import { TrackerDriverRegistry, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
+import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
@@ -361,4 +362,219 @@ void test("lists of lanes that arrive together or repeat are one pass, a short l
   await refresher.stop();
   await listed(fleetOf([LANE]));
   assert.equal(judged, 2);
+});
+
+const routesOf = (run: ReturnType<typeof host>) => createTrackedWorkDispositions({
+  store: () => run.store, connections: [{ connectionId: "linear" }], refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readyWaits: run.waits,
+  policyFor: () => ({ derive: { refreshIntervalMs: { project: MINUTE, membership: MINUTE }, reviewStates: new Map() }, staleAfterMs: STALE_MS }),
+}, { now: () => run.state.now, fleet: () => { if (run.state.fleet instanceof Error) throw run.state.fleet; return run.state.fleet; } });
+
+function pageDetail(run: ReturnType<typeof host>, project: string) {
+  const route = routesOf(run)["tracked-work.page.get"];
+  assert.ok(route.kind === "handler");
+  const replies: string[] = [];
+  void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project }) } as never, { operatorAuthenticated: true, send: (reply: { page: string }) => replies.push(reply.page) } as never);
+  const decoded = decodeTrackedWorkPage(replies[0] ?? "");
+  assert.ok(decoded.ok && decoded.value.selection.kind === "project");
+  return decoded.value.selection.detail;
+}
+
+/** What the page and the summary say about the one project's ready tickets, after checking that both say the same. */
+function shown(run: ReturnType<typeof host>) {
+  const routes = routesOf(run);
+  const [page, summary] = (["tracked-work.page.get", "tracked-work.summary.get"] as const).map((type) => {
+    const route = routes[type];
+    assert.ok(route.kind === "handler");
+    let fields: object | undefined;
+    const send = (reply: { type: string; page?: string; summary?: string }) => {
+      const decoded = reply.page === undefined ? decodeTrackedWorkSummary(reply.summary ?? "") : decodeTrackedWorkPage(reply.page);
+      assert.ok(decoded.ok && decoded.value.selection.kind === "project", reply.type);
+      const { readyTickets } = decoded.value.selection.detail;
+      fields = { rail: decoded.value.rail[0]?.readyWaits, tickets: readyTickets?.map((ticket) => [ticket.identifier, ticket.task, "since" in ticket ? ticket.since : ticket.reason]) };
+    };
+    void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) } as never, { operatorAuthenticated: true, send } as never);
+    return fields;
+  });
+  assert.deepEqual(page, summary);
+  return page;
+}
+
+void test("the page and the summary carry the same waits: a count with the oldest time, the tickets that cannot be judged apart, and no started ticket", (context) => {
+  const run = host(context);
+  run.register("board");
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-3": "unstarted", "CAI-4": "started" });
+  run.keel("board", ["CAI-1", "CAI-2", "CAI-3", "CAI-4"].map((ticket) => ({ ticket })));
+  run.links("CAI-2");
+  run.pass();
+  run.later(5);
+  run.links("CAI-1");
+  run.commit(issue("CAI-3"), { role: "open-links" }, failed);
+  run.state.fleet = fleetOf([], { "node-off": "offline" });
+  run.pass();
+  assert.deepEqual(shown(run), {
+    rail: { waiting: 2, longestSince: at(NOW), cannotTell: 1, notConnected: ["node-off machine"], judged: "yes" },
+    tickets: [["CAI-2", "1.2", at(NOW)], ["CAI-1", "1.1", at(NOW + 5 * MINUTE)], ["CAI-3", "1.3", "pull-requests-failed"]],
+  });
+});
+
+void test("a project without lanes shows no wait fields, and one with nothing to report names no machine", (context) => {
+  const run = waiting(context);
+  run.state.fleet = fleetOf([], { [DEFAULT_NODE]: "host-not-set-up" });
+  assert.deepEqual(shown(run), { rail: undefined, tickets: undefined });
+  run.state.fleet = new Error("feed closed");
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [], judged: "yes" }, tickets: [["CAI-1", "1.1", "lanes-not-read"]] });
+  run.state.fleet = fleetOf([], { "node-off": "offline" });
+  run.membership("board", { "CAI-1": "started" });
+  run.pass();
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, notConnected: [], judged: "yes" }, tickets: [] });
+});
+
+void test("a project with nothing counted says whether it was judged, so an old, failed or missing read never looks like no waiting ticket", async (context) => {
+  const doubt = "readiness-not-confirmed";
+  const other = (run: ReturnType<typeof host>) => {
+    run.register("other", false);
+    run.membership("other", { "CAI-2": "unstarted" });
+    run.commit(run.project("other"), { role: "membership" }, failed);
+  };
+  const rows: readonly (readonly [string, string, (run: ReturnType<typeof host>) => void, boolean?])[] = [
+    ["current reads", "yes", () => {}],
+    ["the plan was read before and failed now", doubt, (run) => run.commit(run.project("board"), { role: "keel", ...KEEL_SOURCE }, failed)],
+    ["the tickets were read before and failed now", doubt, (run) => run.commit(run.project("board"), { role: "membership" }, failed)],
+    ["the reads are old", doubt, (run) => run.later(120)],
+    ["another project holds a ready task and its read failed", doubt, (run) => { other(run); run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2" }]); }],
+    ["a task's ticket was never read", doubt, (run) => run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-404" }])],
+    ["a task without a current read waits for an event", "yes", (run) => { other(run); run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2", waitsFor: "A release." }]); }],
+    ["no plan", "no-plan", () => {}, false],
+    ["no plan known, and the project's read failed", doubt, (run) => run.commit(run.project("board"), { role: "project" }, failed), false],
+  ];
+  for (const [name, judged, change, keeled = true] of rows) await context.test(name, (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board", keeled);
+    run.membership("board", { "CAI-1": "started" });
+    if (keeled) run.keel("board", [{ ticket: "CAI-1" }]);
+    change(run);
+    run.pass();
+    const { waits, cannotTell, judged: answered } = run.waits.answer(run.store.item(itemId)!, STALE_MS);
+    assert.deepEqual([waits, cannotTell, answered], [[], [], judged]);
+  });
+  await context.test("a plan never read reaches the page and the summary", (inner) => {
+    const run = host(inner);
+    run.register("board");
+    run.membership("board", { "CAI-1": "unstarted" });
+    run.pass();
+    assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, notConnected: [], judged: doubt }, tickets: [] });
+  });
+  await context.test("a ready ticket whose wait is not stored yet, new or after its lane left", (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board");
+    run.membership("board", { "CAI-1": "unstarted" });
+    run.keel("board", [{ ticket: "CAI-1" }]);
+    run.links("CAI-1");
+    const judged = () => run.waits.answer(run.store.item(itemId)!, STALE_MS).judged;
+    const seen = [judged()];
+    run.state.fleet = fleetOf([LANE]);
+    run.pass();
+    seen.push(judged());
+    run.state.fleet = fleetOf();
+    seen.push(judged());
+    run.pass();
+    assert.deepEqual([...seen, judged()], [doubt, "yes", doubt, "yes"]);
+  });
+});
+
+void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
+  const run = host(context);
+  // Each keeps its own index, so neither can lend the other a fresh one.
+  const fromStore = new ReadyWaits({ store: run.store, now: () => run.state.now, fleet: () => run.state.fleet as FleetReading });
+  const itemId = run.register("board");
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" });
+  run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2" }]);
+  run.links("CAI-1");
+  run.state.fleet = fleetOf([agent({ id: "lane-a", ticket: "WEB-4" })], { "node-off": "offline" });
+  run.later(10);
+  run.pass();
+  const both = () => {
+    const loaded = new Map(run.store.listItems().map((item) => [item.itemId, loadItemEvidence(run.store, item)]));
+    const answer = run.waits.answer(run.store.item(itemId)!, STALE_MS, (item) => loaded.get(item.itemId)!);
+    assert.deepEqual(answer, fromStore.answer(run.store.item(itemId)!, STALE_MS));
+    return { waits: answer.waits.map(({ issueRef }) => issueRef.externalId), cannotTell: answer.cannotTell.map(({ issueRef }) => issueRef.externalId), switchedOff: answer.switchedOff };
+  };
+  assert.deepEqual(both(), { waits: ["id-CAI-1"], cannotTell: ["id-CAI-2"], switchedOff: ["node-off machine"] });
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" }, { "CAI-1": "WEB-4" });
+  assert.deepEqual(both(), { waits: [], cannotTell: ["id-CAI-2"], switchedOff: ["node-off machine"] }, "the new key in Linear joins the lane to its ticket");
+});
+
+void test("a counted ticket that left the tracked projects keeps its task and the key the plan names it by", (context) => {
+  const run = waiting(context);
+  run.membership("board", { "CAI-2": "unstarted" });
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [], judged: "readiness-not-confirmed" }, tickets: [["CAI-1", "1.1", "readiness-not-confirmed"]] });
+  run.keel("board", [{ ticket: "CAI-2" }]);
+  run.commit(run.project("board"), { role: "membership" }, failed);
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [], judged: "readiness-not-confirmed" }, tickets: [["CAI-1", null, "readiness-not-confirmed"]] });
+});
+
+void test("handed-in reads also decide whether the project that holds a plan's ticket is up to date", (context) => {
+  const run = host(context);
+  const itemId = run.register("board");
+  run.register("other", false);
+  run.membership("board", {});
+  run.membership("other", { "CAI-1": "unstarted" });
+  run.keel("board", [{ ticket: "CAI-1" }]);
+  run.links("CAI-1");
+  run.pass();
+  const item = run.store.item(itemId)!;
+  const loaded = new Map(run.store.listItems().map((listed) => [listed.itemId, loadItemEvidence(run.store, listed)]));
+  run.commit(run.project("other"), { role: "membership" }, failed);
+  assert.equal(run.waits.answer(item, STALE_MS, (listed) => loaded.get(listed.itemId)!).waits.length, 1);
+  assert.equal(run.waits.answer(item, STALE_MS).cannotTell.length, 1);
+});
+
+void test("a ready ticket that no tracked project holds can be the next step, and a lane on it is seen", async (context) => {
+  const OUT: ExternalRef = { connectionId: "linear", externalId: "uuid-1" };
+  const answered = (run: ReturnType<typeof host>, key = "PER-1", failure: { at: string; reason: string } | null = null) => run.store.saveOutsideTickets("linear", new Map([["PER-1",
+    { failure, answer: { readAt: at(run.state.now), ticket: { issueId: OUT.externalId, key, url: `${LINEAR}/cai/issue/${key}`, statusName: "Todo", category: "unstarted" } } }]]));
+  const outsideLinks = (run: ReturnType<typeof host>) => run.commit(OUT, { role: "open-links" }, { outcome: "read", snapshot: { links: [] } });
+  /** The plan names PER-1 first, then a member that would be next if PER-1 were not. */
+  const planned = (inner: TestContext, tasks: readonly Task[] = [{ ticket: "PER-1" }, { ticket: "CAI-2" }]) => {
+    const run = host(inner);
+    const itemId = run.register("board");
+    run.membership("board", { "CAI-2": "unstarted" });
+    run.keel("board", tasks);
+    run.links("CAI-2");
+    return Object.assign(run, { itemId });
+  };
+  const seen = (run: ReturnType<typeof planned>) => {
+    run.pass();
+    const { nextStep, noNextStep } = pageDetail(run, run.itemId);
+    return nextStep === null ? noNextStep : nextStep?.identifier;
+  };
+  const lane = (key: string) => fleetOf([agent({ id: "lane-a", ticket: key })]);
+  const notRead = { state: "not-read" };
+  const rows: readonly (readonly [string, (run: ReturnType<typeof planned>) => void, unknown, (readonly Task[])?])[] = [
+    ["nobody on it", (run) => { answered(run); outsideLinks(run); }, "PER-1"],
+    ["a lane holds it", (run) => { answered(run); outsideLinks(run); run.state.fleet = lane("PER-1"); }, "CAI-2"],
+    ["the lanes are not read", (run) => { answered(run); outsideLinks(run); run.state.fleet = new Error("feed closed"); }, notRead],
+    ["the ticket was not read again", (run) => { answered(run, "PER-1", { at: at(NOW), reason: "unreachable" }); outsideLinks(run); }, notRead],
+    ["its links are not read", (run) => answered(run), notRead],
+    ["moved, nobody on it", (run) => { answered(run, "WEB-7"); outsideLinks(run); }, "WEB-7"],
+    ["moved, a lane under its older key", (run) => { answered(run, "WEB-7"); outsideLinks(run); run.state.fleet = lane("PER-1"); }, "CAI-2"],
+    ["moved, a lane under its new key", (run) => { answered(run, "WEB-7"); outsideLinks(run); run.state.fleet = lane("WEB-7"); }, "CAI-2"],
+    ["the waits-for line passes over a lane's ticket", (run) => { answered(run, "WEB-7"); outsideLinks(run); run.state.fleet = lane("PER-1"); },
+      { state: "nothing-ready", task: "1.2", after: [], event: "A release." }, [{ ticket: "PER-1", dependsOn: ["1.2"] }, { ticket: "CAI-2", waitsFor: "A release." }]],
+  ];
+  for (const [name, change, expected, tasks] of rows) await context.test(name, (inner) => {
+    const run = planned(inner, tasks);
+    change(run);
+    assert.deepEqual(seen(run), expected);
+  });
+  await context.test("two plans name it, and each lists and counts it", (inner) => {
+    const run = planned(inner);
+    const second = run.register("second");
+    run.membership("second", {});
+    run.keel("second", [{ ticket: "PER-1" }]);
+    answered(run);
+    outsideLinks(run);
+    run.pass();
+    for (const itemId of [run.itemId, second]) assert.deepEqual(run.answer(itemId).waits.filter(([id]) => id === OUT.externalId), [[OUT.externalId, at(NOW)]]);
+  });
 });

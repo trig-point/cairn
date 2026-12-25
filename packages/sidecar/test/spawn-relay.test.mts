@@ -15,7 +15,7 @@ import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, 
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { TEST_HANG_CEILING_MILLISECONDS, waitForTestCondition } from "./helpers.mts";
-const frame = { type: "connector.agent.spawn" as const, requestId: "request", nodeId: "target", name: "lane", kind: "codex" as const, workingDirectory: "/work", keepOpen: false, firstPrompt: "PRIVATE-CANARY" };
+const frame = { type: "connector.agent.spawn" as const, requestId: "request", nodeId: "target", name: "lane", kind: "codex" as const, workingDirectory: "/work", oneShot: false, firstPrompt: "PRIVATE-CANARY" };
 const spawnFacts = { nodeId: "target", name: "lane", agentId: "agent", sessionId: "session", paneId: "pane", occurrenceId: "new", parentAgentId: null };
 const spawned = { type: "agent.spawned" as const, requestId: "request", ...spawnFacts };
 type Options = ConstructorParameters<typeof SpawnRelay>[0];
@@ -82,7 +82,7 @@ void test("sidecar admits a Gemini gateway offer and requires its current revisi
   world.dispatcher.queue("workspace.create", { outcome: "refused", reason: { code: "profile-unverified" } });
   const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
   context.after(() => reservations.close());
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
     startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
     launchRouteFor: () => ({ route: "configured", label: route.label }),
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) },
@@ -136,7 +136,7 @@ for (const kind of ["claude", "codex"] as const) {
 function publishedWorld(readSpawnProfile: ReadSpawnProfile, overrides: Partial<Options> = {}, reservations?: LaneReservations) {
   const world = spawnHarness("target", { readSpawnProfile, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
   world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, ...(reservations === undefined ? {} : { reservations }),
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, ...(reservations === undefined ? {} : { reservations }),
     directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) }, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
   const relay = new SpawnRelay({ ...harness().options, readSpawnProfile, spawn, ...overrides });
   const create = (): Record<string, unknown> => {
@@ -147,6 +147,44 @@ function publishedWorld(readSpawnProfile: ReadSpawnProfile, overrides: Partial<O
   return { world, relay, create };
 }
 const published: ReadSpawnProfile = () => Promise.resolve(approvedProfile);
+
+const EXPIRED_SCREEN = "Error: account/read failed during TUI bootstrap: PRIVATE-ACCOUNT refresh token was revoked. Please log out and sign\nin again. (code -32603)\ndev@synthetic-mac workspace % ";
+async function failedStart(kind: "claude" | "codex", screen: string | undefined) {
+  const diagnostics: Error[] = [];
+  const reads: unknown[] = [];
+  const { relay, world } = publishedWorld(published, {
+    onDiagnostic: error => { diagnostics.push(error); },
+    observer: { readRecent: (...args) => {
+      reads.push(args);
+      return screen === undefined ? Promise.reject(new Error("PRIVATE-READ-ERROR")) : Promise.resolve(screen);
+    } },
+  });
+  const reply = await relay.relay("source", { ...frame, kind }, new AbortController().signal);
+  return { reply, reads, actions: world.dispatcher.actions, logged: inspect(diagnostics, { depth: null }) };
+}
+
+void test("a fresh Codex start that exited on a revoked sign-in names it and leaves its pane open", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { reply, reads, actions, logged } = await failedStart("codex", EXPIRED_SCREEN);
+  assert.ok(reply.outcome === "refused");
+  assert.equal(reply.code, "codex-sign-in-expired");
+  assert.match(reply.message ?? "", /^Codex sign-in expired\. Sign in to Codex on that machine, then start again\. Pane pane-1 was left open\./u);
+  assert.equal(reads.length, 1);
+  assert.ok(actions.includes("agent.start") && !actions.includes("pane.close"));
+  assert.doesNotMatch(JSON.stringify(reply) + logged, /PRIVATE-ACCOUNT|refresh token/u);
+});
+
+void test("a failed start keeps today's answer unless its pane shows the expired Codex sign-in", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const [name, kind, screen] of [
+    ["Codex still running", "codex", "Please log out and sign in again.\nworking"],
+    ["another failure", "codex", "Error: something else\ndev@synthetic-mac workspace % "],
+    ["unreadable pane", "codex", undefined],
+    ["Claude start", "claude", EXPIRED_SCREEN],
+  ] as const) {
+    const { reply } = await failedStart(kind, screen);
+    assert.notEqual("code" in reply ? reply.code : undefined, "codex-sign-in-expired", name);
+    assert.doesNotMatch(JSON.stringify(reply), /Codex sign-in expired/u, name);
+  }
+});
 
 void test("an unmanaged Claude or Codex relay start reaches workspace.create with a null profile and no exception on the wire", async () => {
   for (const kind of ["claude", "codex"] as const) {
@@ -192,7 +230,7 @@ void test("a confirmed managed start with no profile refuses profile-unverified 
     world.capabilities.add("agent.start.attempt");
     const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
     context.after(() => reservations.close());
-    const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
       directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) }, placement: { nodes: () => [nodeId],
         read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
       startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
@@ -290,7 +328,7 @@ void test("the relay prefers the source parent, falls back to the target and nam
   context.after(() => reservations.close());
   const { nodeId, ...launch } = frame;
   const route = { label: "Own login", revision: "a".repeat(64) };
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: spawnHarness().port, reservations,
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: spawnHarness().port, reservations,
     parentRoster: () => [{ nodeId, agentId: "target-parent", name: "parent", role: "orchestrator", parentAgentId: null }],
     startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
     directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
@@ -379,7 +417,7 @@ void test("a named parent search ends with a retry line at a searched machine wh
   context.after(() => reservations.close());
   const { nodeId, ...launch } = frame;
   const route = { label: "Own login", revision: "a".repeat(64) };
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: spawnHarness().port, reservations,
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: spawnHarness().port, reservations,
     parentRoster: () => [{ nodeId, agentId: "target-parent", name: "parent", role: "orchestrator", parentAgentId: null }],
     startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
     directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
@@ -421,7 +459,7 @@ void test("the real spawn handler keeps its preflights and fences create after s
     ["revoke", 32_756, "machine-not-connected"], ["oversize", 32_756, "validation-failed"],
     ["revoke", 32_738, "machine-not-connected", parent.name], ["oversize", 32_738, "validation-failed", parent.name]] as const) {
     const source = new AbortController();
-    const spawn = new SpawnHandler({ machines: { isConnected: () => mode !== "offline" }, port: world.port,
+    const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => mode !== "offline" }, port: world.port,
       parentRoster: () => [parent], supportsQualifiedGrouping: () => true, bypassFor: () => "not-allowed", startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
       directoryResolver: { resolve: (_node, path) => { source.abort(); return Promise.resolve({ absolutePath: path }); } } });
     const result = await new SpawnRelay({ ...options, spawn }).relay("source", { ...frame, parentName, firstPrompt: pairs === 0 ? frame.firstPrompt : "é".repeat(pairs) + (mode === "oversize" ? "x" : ""), ...(mode === "bypass" ? { permissionMode: "bypass" as const } : {}) }, source.signal);
@@ -440,7 +478,7 @@ void test("a relay reservation refusal survives the wire with its pre-send dispa
   const claim = reservations.claim(frame, { ownerId: "node:source", admissionOwner: "node:source" });
   assert.ok(claim !== undefined && "finish" in claim);
   context.after(() => claim.finish());
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
     startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
   const reply = await new SpawnRelay({ ...options, spawn }).relay("source", frame, new AbortController().signal);
   assert.partialDeepStrictEqual(parseSpawnRelayReply(JSON.stringify(reply)),
@@ -458,7 +496,7 @@ void test("managed relay replay keeps the stored profile refusal request ID", as
   world.dispatcher.queue("workspace.create", { outcome: "refused", reason: { code: "profile-unverified" } });
   const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
   context.after(() => reservations.close());
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) }, placement: { nodes: () => [nodeId],
       read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
     startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
@@ -474,6 +512,36 @@ void test("managed relay replay keeps the stored profile refusal request ID", as
   const replay = await relay.relay("source", { ...launch, requestId: "replay" }, signal);
   assert.deepEqual(parseSpawnRelayReply(JSON.stringify(replay)), { relay: 1, outcome: "placement", status: "replay", nodeId, message });
   assert.deepEqual(world.dispatcher.actions, ["workspace.create"]);
+});
+
+void test("a managed Codex start that exited on an expired sign-in is refused by name", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { nodeId, ...request } = { ...frame, kind: "codex" as const };
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
+  const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");
+  world.dispatcher.queue("workspace.create", { outcome: "ok", result: {
+    paneId: "pane-1", terminalId: "terminal-1", workspaceId: "workspace-1", profileReceipt: identity.epoch,
+  } });
+  world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+  world.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "bound", start: "revoked",
+    pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" } } });
+  const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  context.after(() => reservations.close());
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
+    readStartAttempt: (node, id, revoke) => world.port.recoverAttempt(node, id, revoke),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) }, placement: { nodes: () => [nodeId],
+      read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
+  const relay = new SpawnRelay({ ...harness().options, spawn, readSpawnProfile: () => Promise.resolve(identity),
+    observer: { readRecent: () => Promise.resolve(EXPIRED_SCREEN) } });
+  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  const confirmation = { nodeId, startId, kind: request.kind, route };
+  const reply = await relay.relay("source", { ...request, workingDirectory: ".", profile: { identity },
+    placement: { version: "1", mode: "explicit", nodeId, startId, confirmation } }, new AbortController().signal);
+  assert.ok(reply.outcome === "refused", JSON.stringify(reply));
+  assert.equal(reply.code, "codex-sign-in-expired");
+  assert.match(reply.message ?? "", /Pane pane-1 was left open\./u);
 });
 
 void test("managed relay returns an unreadable MCP list, another Codex version or a recorded folder as a refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
@@ -501,7 +569,7 @@ void test("managed relay returns an unreadable MCP list, another Codex version o
       pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" } } });
     const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
     context.after(() => reservations.close());
-    const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
       readStartAttempt: (node, id, revoke) => world.port.recoverAttempt(node, id, revoke),
       directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) }, placement: { nodes: () => [nodeId],
         read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
@@ -536,7 +604,7 @@ void test("a pending remote start timeout reports the pane that remains open", {
   world.dispatcher.pause("agent.start");
   const entered = Promise.withResolvers<void>();
   world.dispatcher.onDispatch = action => { if (action === "agent.start") entered.resolve(); };
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) }, startTimeoutMs: 60_000, readinessTimeoutMs: 30_000, daemonCallTimeoutMs: 10_000, clock, timer });
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) }, startTimeoutMs: 60_000, readinessTimeoutMs: 30_000, daemonCallTimeoutMs: 10_000, clock, timer });
   const { options } = harness();
   const diagnostics: string[] = [];
   const result = new SpawnRelay({ ...options, spawn, onDiagnostic: error => diagnostics.push(error.message) }).relay("source", frame, new AbortController().signal);
@@ -566,7 +634,7 @@ void test("a fenced launch closes its empty pane and reports a safe retry", { ti
       world.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "bound", start: "consumed", pane,
         settlement: { kind: "fenced", attemptId } } });
     };
-    const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
       directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
       startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
     const { options } = harness();
@@ -589,7 +657,7 @@ async function refusedStart(closeFails: boolean | readonly QueuedOutcome[], reas
   world.dispatcher.queue("agent.start", { outcome: "refused", reason });
   if (closeFails === true) world.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "daemon-unavailable" } });
   if (typeof closeFails !== "boolean") for (const [action, outcome] of closeFails) world.dispatcher.queue(action, outcome);
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) }, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, conditionalCloseFor: () => conditionalClose });
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) }, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, conditionalCloseFor: () => conditionalClose });
   const relay = new SpawnRelay({ ...harness().options, readSpawnProfile, spawn: expectedRoute === undefined ? spawn : {
     handleClientMessage: (message, requester = { ownerId: "fixture" }) => spawn.handleClientMessage(message, { ...requester, expectedRoute }),
   } });
@@ -607,7 +675,7 @@ void test("ordinary ticketed starts reserve an attempt without a capacity policy
   const world = spawnHarness("target", { protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
   const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
   context.after(() => reservations.close());
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
     directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
     startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
   const relay = new SpawnRelay({ ...harness().options, spawn });
@@ -644,12 +712,40 @@ void test("ordinary ticketed starts reserve an attempt without a capacity policy
   const beforeReplay = world.dispatcher.actions.length;
   const replay = await relay.relay("source", ticketed, signal);
   assert.partialDeepStrictEqual(replay, { outcome: "refused", code: "spawn-failed" });
-  assert.match("message" in replay ? replay.message ?? "" : "", /Start already (completed|pending)/u);
+  assert.match("message" in replay ? replay.message ?? "" : "", /agent\.start refused.*\(dispatch unconfirmed\)$/su);
   assert.deepEqual(await relay.relay("source", frame, signal), replay);
   assert.partialDeepStrictEqual(await relay.relay("source", { ...frame, firstPrompt: "different brief" }, signal), {
     outcome: "refused", message: "Start ID already used (not dispatched)",
   });
   assert.equal(world.dispatcher.actions.length, beforeReplay);
+});
+
+void test("a retry from another pane is the same start, and no machine is told the pane", async context => {
+  const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(() => reservations.close());
+  const { relay, world } = publishedWorld(published, {}, reservations);
+  world.capabilities.add("agent.start.attempt");
+  world.offered.add("agent.start.attempt");
+  const signal = new AbortController().signal;
+  const ticketed = { ...frame, ticket: "CAI-5979" };
+  // The unnamed first start is one that was reserved before starts named their pane.
+  await relay.relay("source", ticketed, signal);
+  const dispatched = world.dispatcher.actions.length;
+  for (const senderPane of ["w1:p1", "w1:p2"]) {
+    const retry = await relay.relay("source", { ...ticketed, senderPane }, signal);
+    assert.match("message" in retry ? retry.message ?? "" : "", /dispatch unconfirmed/u);
+  }
+  assert.equal(world.dispatcher.actions.length, dispatched);
+  const { options } = harness();
+  const seen: string[] = [];
+  options.spawn.handleManagedMessage = (message, requester) => {
+    seen.push(JSON.stringify([message, requester.admissionPayload]));
+    return Promise.resolve({ ...spawned, requestId: message.requestId });
+  };
+  const { nodeId, ...launch } = frame;
+  const managed = { ...launch, placement: { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } } as const;
+  for (const named of [managed, { ...managed, senderPane: "w1:p1" }]) await new SpawnRelay(options).relay("source", named, signal);
+  assert.equal(seen[1], seen[0]);
 });
 
 void test("a Muse relay start carrying an expected route refuses before creating a workspace", async () => {
@@ -978,29 +1074,29 @@ void test("the automatic relay briefs the selected node once and skips replay in
   }
 });
 
-void test("the relay hands keepOpen to the spawn handler beside the spawn message and puts it in the managed digest", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+void test("the relay hands oneShot to the spawn handler beside the spawn message and puts it in the managed digest", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const signal = new AbortController().signal;
   const admissions: unknown[] = [];
-  for (const keepOpen of [true, false]) {
+  for (const oneShot of [true, false]) {
     const { relay, options } = harness();
-    const seen: Array<{ keepOpen: unknown; messageHasKeepOpen: boolean }> = [];
+    const seen: Array<{ oneShot: unknown; messageHasOneShot: boolean }> = [];
     options.spawn.handleClientMessage = (message, requester) => {
-      seen.push({ keepOpen: requester?.keepOpen, messageHasKeepOpen: "keepOpen" in message });
+      seen.push({ oneShot: requester?.oneShot, messageHasOneShot: "oneShot" in message });
       return Promise.resolve(spawned);
     };
     options.spawn.handleManagedMessage = (message, requester) => {
-      seen.push({ keepOpen: requester.keepOpen, messageHasKeepOpen: "keepOpen" in message });
+      seen.push({ oneShot: requester.oneShot, messageHasOneShot: "oneShot" in message });
       admissions.push(requester.admissionPayload);
       return Promise.resolve({ ...spawned, requestId: message.requestId });
     };
     const { nodeId, ...payload } = frame;
     void nodeId;
     const managed = { ...payload, workingDirectory: ".", placement: { mode: "automatic", version: "1", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } } as const;
-    assert.equal((await relay.relay("source", { ...frame, keepOpen }, signal)).outcome, "started");
-    assert.equal((await relay.relay("source", { ...managed, keepOpen }, signal)).outcome, "started");
-    assert.deepEqual(seen, [{ keepOpen, messageHasKeepOpen: false }, { keepOpen, messageHasKeepOpen: false }]);
+    assert.equal((await relay.relay("source", { ...frame, oneShot }, signal)).outcome, "started");
+    assert.equal((await relay.relay("source", { ...managed, oneShot }, signal)).outcome, "started");
+    assert.deepEqual(seen, [{ oneShot, messageHasOneShot: false }, { oneShot, messageHasOneShot: false }]);
   }
-  // A managed replay compares this digest, so a replay that flips keepOpen must not match.
+  // A managed replay compares this digest, so a replay that flips oneShot must not match.
   const [opened, closed] = admissions as [readonly unknown[], readonly unknown[]];
   assert.deepEqual([opened.length, opened[3], closed[3]], [5, true, false]);
   assert.deepEqual([...opened.slice(0, 3), ...opened.slice(4)], [...closed.slice(0, 3), ...closed.slice(4)]);
@@ -1017,7 +1113,7 @@ function managedGeminiStart(context: { after(callback: () => void): void }, worl
   for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");
   const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
   context.after(() => reservations.close());
-  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
     startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
     ...(worldOptions.clock === undefined ? {} : { clock: worldOptions.clock }),
     ...(worldOptions.timer === undefined ? {} : { timer: worldOptions.timer }),
@@ -1138,6 +1234,18 @@ void test("after a managed stale-fence refusal the refused start ID cannot launc
     [1, 1], "one pane created and that pane closed");
 });
 
+void test("a lane's typed brief is delivered as a kickoff", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options } = harness(undefined, null);
+  let kickoff: boolean | undefined;
+  options.input.deliverOccurrenceKeys = (_message, _owner, _late, _signal, _delivered, _origin, _takeover, onWrite, _current, dispatch) => {
+    onWrite?.();
+    kickoff = dispatch?.kickoff;
+    return Promise.resolve({ type: "prompt.pending", requestId: "request", occurrenceId: "new", epoch: 1, waitedMs: 5_000 });
+  };
+  await new SpawnRelay(options).relay("source", frame, new AbortController().signal);
+  assert.equal(kickoff, true);
+});
+
 void test("a typed brief with no seen start names whether it sat in the composer", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   for (const [promptInComposer, reasonCode] of [[true, "brief-in-composer"], [false, "start-not-observed"]] as const) {
     const { options } = harness(undefined, null);
@@ -1192,7 +1300,7 @@ void test("start-only success, refusal and blocked startup close their panes wit
   void firstPrompt;
   const root = await mkdtemp(join(await realpath(tmpdir()), "c6280-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const start = { ...request, startOnly: true as const, keepOpen: false as const, name: "cairn-lane-canary", workingDirectory: join(root, ".cairn-lane-canary") };
+  const start = { ...request, startOnly: true as const, oneShot: false as const, name: "cairn-lane-canary", workingDirectory: join(root, ".cairn-lane-canary") };
   for (const policy of [undefined, { ceilings: { target: 0 }, loadAllowsStart: () => assert.fail("Admitted to capacity policy") }]) {
     for (const outcome of ["ready", "ready-gate", "ready-read-rejected", "ready-read-expired", "refused", "blocked", "close-unconfirmed",
       ...CREATE_REFUSALS, ...CONFIRMED_CREATE_REFUSALS]) {
@@ -1202,7 +1310,7 @@ void test("start-only success, refusal and blocked startup close their panes wit
       const world = spawnHarness("target");
       const forgotten: string[] = [];
       const { options, calls, leases } = harness();
-      const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+      const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
         directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
         startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
         beginManagedLaunch: () => assert.fail("Held managed occupancy"), recordLaunch: () => assert.fail("Recorded a launch"),
@@ -1252,7 +1360,7 @@ void test("an expired canary deadline refuses before creating a workspace", asyn
     handleStartOnly: () => Promise.resolve({ relay: 1, outcome: "start-only", ok: false, closed: true,
       stage: "workspace.create", code: "fixture reached spawn", dispatch: "not dispatched" }),
   } });
-  const start = { ...request, startOnly: true as const, keepOpen: false as const, name: "cairn-lane-canary",
+  const start = { ...request, startOnly: true as const, oneShot: false as const, name: "cairn-lane-canary",
     workingDirectory: join(root, ".cairn-lane-canary"), deadlineAt: 1 };
   assert.partialDeepStrictEqual(await relay.relay("target", start, context.signal), { code: "canary-timeout", dispatch: "not dispatched" });
 });
@@ -1269,7 +1377,7 @@ void test("the reserved canary directory refuses Git ancestry and directory link
     handleClientMessage: () => assert.fail("Ordinary spawn called"),
     handleStartOnly: () => { starts += 1; return assert.fail("Unsafe canary folder accepted"); },
   } });
-  const start = { ...request, name: "cairn-lane-canary", startOnly: true as const, keepOpen: false as const, workingDirectory: folder };
+  const start = { ...request, name: "cairn-lane-canary", startOnly: true as const, oneShot: false as const, workingDirectory: folder };
   await mkdir(git);
   assert.partialDeepStrictEqual(await relay.relay("target", start, context.signal), { outcome: "start-only", code: "invalid-canary-folder" });
   await rm(git, { recursive: true });

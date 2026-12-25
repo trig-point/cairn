@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
+import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { externalRefSchema, keelSourceSchema, registrationSchema, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
@@ -21,9 +21,12 @@ import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
 import type { DirectorCheck, NamedDirector } from "./named-director.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TicketAsk } from "./operator-asks.ts";
+import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
-import { loadStartedPrReads } from "./tracked-work-pr-status.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, type SliceDraft } from "./tracked-work-page.ts";
+import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
+import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
+import { HOST_START_MS } from "./tracked-work-status.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
@@ -43,6 +46,13 @@ export type TrackedWorkAccess = Readonly<{
   mergeReader?: boolean;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
+  /** False when the connection is gone, or its team list is read and lacks this team key. */
+  readsTeam?: (connectionId: string, teamKey: string) => boolean;
+  /** The ready tickets whose pull requests are read. Absent where nothing refreshes. */
+  readyTickets?: () => ReadonlySet<string>;
+  /** Absent on a host that never watches lanes. */
+  readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence) => ReadyWaitsAnswer }> | undefined;
+  mayStart?: MayStart;
 }>;
 
 /**
@@ -142,6 +152,9 @@ function fitSummaryPrRows(page: TrackedWorkPage | TrackedWorkSummary, encode: (v
 const refuse = (requestId: string, code: ErrorMessage["code"], message: string, fieldPath?: string): Reply =>
   ({ type: "error", requestId, code, message, ...(fieldPath === undefined ? {} : { fieldPath }) });
 
+const tooSoon = (requestId: string): Reply => refuse(requestId, "too-soon", "Too many tracked work reads. Try again shortly.");
+const denied = (requestId: string): Reply => refuse(requestId, "unauthorized", "Tracked work access denied");
+
 const idle = (access: TrackedWorkAccess, store: TrackedWorkStore) => access.connections.length === 0 && store.listItems().length === 0;
 
 /**
@@ -229,13 +242,36 @@ const mayRead = (context: RouterHandlerContext) => isLiveOperator(context) || is
 export const LANE_READ_BUDGET_MS = 2_500;
 export const LANE_READ_WINDOW_MS = 10_000;
 
-/** Refused director writes logged in any window; one more line says that the rest are left out. */
+/** Refused director requests logged in any window; one more line says that the rest are left out. */
 export const REFUSAL_LOG_LIMIT = 20;
 export const REFUSAL_LOG_WINDOW_MS = 60_000;
 
 const OPERATOR: TrackedActor = { kind: "operator" };
 type DirectorOperation = TrackedWorkDirectorRequestMessage["operation"];
 type DirectorResult = TrackedWorkDirectorResultMessage["result"];
+type ReadyAnswer = Extract<MayStartAnswer, { kind: "ready" }>;
+const EVERY_PROJECT: TrackedWorkPageRequest = { directors: { scope: "all" }, project: null };
+
+/**
+ * The next step of the first project whose waiting tickets hold `key`, when it is another ticket. Undefined also when
+ * the page's sources cannot tell.
+ */
+function firstBefore(key: string, input: PageInput): ReadyAnswer["first"] {
+  const asked = ticketIndex(input.items)(key);
+  // An earlier key is no member's identifier now, but the plan can still name the waiting ticket by it.
+  const isAsked = ({ issueRef, planKey }: ReadyWaitsAnswer["waits"][number]) => (asked === undefined ? planKey.toUpperCase() === key.toUpperCase() : refKey(issueRef) === refKey(asked));
+  for (const { item } of input.items) {
+    const wait = input.readyWaits?.get(item.itemId)?.waits.find(isAsked);
+    if (wait === undefined) continue;
+    const { selection } = buildTrackedWorkSummary({ ...input, request: { ...EVERY_PROJECT, project: item.itemId } });
+    const next = selection.kind === "project" ? selection.detail.nextStep : null;
+    if (next === null || next === undefined || refKey(next.issueRef) === refKey(wait.issueRef)) return undefined;
+    const title = input.items.flatMap(({ evidence }) => confirmedMembers(evidence) ?? []).find(({ issueRef }) => refKey(issueRef) === refKey(next.issueRef))?.title;
+    return title ? { ticket: next.identifier, title } : undefined;
+  }
+  return undefined;
+}
+
 type DirectorErrorCode = Extract<DirectorResult, { kind: "error" }>["code"];
 const refuseDirector = (code: DirectorErrorCode): DirectorResult => ({ kind: "error", code });
 
@@ -248,10 +284,11 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck }> = {},
-): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[] }> = {},
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
+  const hostStartedAt = monotonicNow();
   const laneSpends: { finishedAt: number; cost: number }[] = [];
   const diagnostics = options.diagnostics ?? (() => {});
   let refusalLog = { startedAt: Number.NEGATIVE_INFINITY, lines: 0 };
@@ -265,6 +302,9 @@ export function createTrackedWorkDispositions(
     } },
     "tracked-work.slice.get": { kind: "handler", handle({ requestId, request }, context) {
       context.send(readSlice(requestId, request, context));
+    } },
+    "tracked-work.may-start.get": { kind: "handler", async handle({ requestId, key }, context) {
+      context.send(await readMayStart(requestId, key, context));
     } },
     "tracked-work.register": { kind: "handler", handle({ requestId, registration }, context) {
       context.send(register(requestId, registration, context));
@@ -284,24 +324,59 @@ export function createTrackedWorkDispositions(
 
   /** The checks every read shares, then one synchronous pass over the store: no refresh can commit between two reads. */
   function read<Request>(requestId: string, decoded: PageCodecResult<Request>, context: RouterHandlerContext, answer: (store: TrackedWorkStore, request: Request) => Reply): Reply {
-    if (!mayRead(context)) return refuse(requestId, "unauthorized", "Tracked work access denied");
-    const lane = context.laneNodeId !== undefined;
-    if (lane && laneTimeSpent() >= LANE_READ_BUDGET_MS) return refuse(requestId, "too-soon", "Too many tracked work reads. Try again shortly.");
+    if (!mayRead(context)) return denied(requestId);
+    if (overLaneBudget(context)) return tooSoon(requestId);
     if (!decoded.ok) return refuse(requestId, "validation-failed", "Invalid tracked work request", "request");
     const store = access?.store();
     if (access === undefined || store === undefined || idle(access, store)) return unavailable(requestId, access);
-    const started = monotonicNow();
     try {
-      return answer(store, decoded.value);
+      return meterFor(context)(() => answer(store, decoded.value));
     } catch (error) {
       diagnostics(`Tracked work read failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuse(requestId, "internal", "Tracked work read failed");
-    } finally {
-      if (lane) {
+    }
+  }
+
+  /** The caller is checked again at the end, because its credential can end while the reads run. */
+  async function readMayStart(requestId: string, key: string, context: RouterHandlerContext): Promise<Reply> {
+    if (!mayRead(context)) return denied(requestId);
+    if (overLaneBudget(context)) return tooSoon(requestId);
+    if (access?.mayStart === undefined) return unavailable(requestId, access);
+    const meter = meterFor(context);
+    const answer = await access.mayStart(key, meter);
+    if (!mayRead(context)) return denied(requestId);
+    if (answer === "busy") return tooSoon(requestId);
+    return { type: "tracked-work.may-start.result", requestId, answer: answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer };
+  }
+
+  /** A `ready` answer, with the ticket the page's next step names when that is not the asked one. */
+  function withFirst(key: string, ready: ReadyAnswer, meter: Meter, context: RouterHandlerContext): ReadyAnswer {
+    try {
+      const store = access?.store();
+      const first = store === undefined ? undefined : meter(() => firstBefore(key, pageInput(store, EVERY_PROJECT, context)));
+      return first === undefined ? ready : { ...ready, first };
+    } catch (error) {
+      diagnostics(`Tracked work next step before ${key} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      return ready;
+    }
+  }
+
+  /** Charges a lane for the time `work` holds the host; an operator is not charged. */
+  function meterFor(context: RouterHandlerContext): Meter {
+    if (context.laneNodeId === undefined) return (work) => work();
+    return (work) => {
+      const started = monotonicNow();
+      try {
+        return work();
+      } finally {
         const finishedAt = monotonicNow();
         laneSpends.push({ finishedAt, cost: finishedAt - started });
       }
-    }
+    };
+  }
+
+  function overLaneBudget(context: RouterHandlerContext): boolean {
+    return context.laneNodeId !== undefined && laneTimeSpent() >= LANE_READ_BUDGET_MS;
   }
 
   /** Lane read time that finished inside the window ending now; older spends are dropped. */
@@ -348,23 +423,35 @@ export function createTrackedWorkDispositions(
     }
   }
 
+  /** What the page builds from, read in one synchronous pass over the store. */
+  function pageInput(store: TrackedWorkStore, request: TrackedWorkPageRequest, context: RouterHandlerContext): PageInput {
+    const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
+    const loaded = new Map(items.map(({ item, evidence }) => [item.itemId, evidence]));
+    const evidenceOf = (item: TrackedItem): ItemEvidence => loaded.get(item.itemId) ?? loadItemEvidence(store, item);
+    const reading = readFleet();
+    const fleet = reading ?? NO_FLEET;
+    const issueOf = ticketIndex(items);
+    const asks = readAsks(context, issueOf);
+    return {
+      request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
+      claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
+      linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
+      lostAttempts: store.lostAttempts(),
+      outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
+      ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
+      readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
+        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
+      pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
+      hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
+      startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
+      ...asks === undefined ? {} : { asks },
+    };
+  }
+
   /** The full page, or the summary without completed history. A selected project whose body is over the limit is sent without it. */
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
     return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => {
-      const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
-      const reading = readFleet();
-      const fleet = reading ?? NO_FLEET;
-      const issueOf = ticketIndex(items);
-      const asks = readAsks(context, issueOf);
-      const input = {
-        request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
-        claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
-        linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
-        lostAttempts: store.lostAttempts(),
-        outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
-        startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
-        ...asks === undefined ? {} : { asks },
-      };
+      const input = pageInput(store, request, context);
       const page = summary ? buildTrackedWorkSummary(input) : buildTrackedWorkPage(input);
       const encode = (value: unknown): PageCodecResult<Reply> => {
         const encoded = summary ? encodeTrackedWorkSummary(value) : encodeTrackedWorkPage(value);
@@ -452,15 +539,19 @@ export function createTrackedWorkDispositions(
     if (at - refusalLog.startedAt >= REFUSAL_LOG_WINDOW_MS) refusalLog = { startedAt: at, lines: 0 };
     refusalLog.lines += 1;
     if (refusalLog.lines <= REFUSAL_LOG_LIMIT) diagnostics(line);
-    else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director writes are left out of the log for up to a minute");
+    else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director requests are left out of the log for up to a minute");
   }
 
-  /** The named director's two writes. Check and write are one synchronous pass, so the director cannot change between them. */
+  /** The named director's two writes and one read. Check and use are one synchronous pass, so the director cannot change between them. */
   function directorWrite(operation: DirectorOperation, paneId: string, context: RouterHandlerContext): DirectorResult {
     try {
       const director = options.checkDirector?.(context, paneId);
       if (director === undefined) return refuseDirector("unavailable");
       if ("refused" in director) return refuseDirector(director.refused);
+      if (operation.action === "directed-crews") {
+        const crews = options.directedCrews?.();
+        return crews === undefined ? refuseDirector("unavailable") : { kind: "directed-crews", crews };
+      }
       const store = access?.store();
       if (access === undefined || store === undefined) return refuseDirector("unavailable");
       return operation.action === "add" ? directorAdd(store, access, operation.url, director) : directorSetOrchestrator(store, operation, director);

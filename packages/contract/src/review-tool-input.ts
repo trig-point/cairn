@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { APPROACH_WORDS, normalizeTicketKey } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses } from "./review-panel.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
@@ -139,6 +140,47 @@ export const reportReadInput = reportInput.extend({ data: z.boolean().optional()
 export const reportReplyText = z.object({ content: z.tuple([z.object({ text: z.string() })]), isError: z.boolean().optional() });
 export const reportStoreError = z.object({ code: z.string(), message: z.string() });
 export const storedReport = z.looseObject({ markdown: z.string().min(1) });
+
+const NO_TICKET_KEY = "Expected a ticket key such as ABC-12";
+/** The tickets one approach check names, each once and in one order, so the same list typed two ways is one request. */
+export const approachTickets = z.array(z.string().transform((raw, context) => {
+  const key = normalizeTicketKey(raw);
+  if (key === undefined) context.addIssue({ code: "custom", message: NO_TICKET_KEY });
+  return key ?? z.NEVER;
+})).min(1, NO_TICKET_KEY).max(20).transform((keys) => [...new Set(keys)].sort());
+
+const seatId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/u);
+/** A seat's word alone, or a fixed reason for none, so no text of a review can be stored. */
+const approachSeat = z.union([
+  z.strictObject({ seatId, word: z.enum(APPROACH_WORDS) }),
+  z.strictObject({ seatId, noWord: z.enum(["unavailable", "no-verdict", "time-limit", "not-run"]) }),
+]);
+export const approachRecordInput = z.strictObject({
+  tickets: approachTickets,
+  runId: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u),
+  round: z.enum(["R1", "R2", "R3"]).refine((round) => round === "R2",
+    { message: "Only the second round (R2) is stored: in R1 no seat has read the others' findings yet, and R3 chooses between options and approves nothing" }),
+  seats: z.array(approachSeat).min(1).max(20)
+    .refine((seats) => new Set(seats.map((seat) => seat.seatId)).size === seats.length, { message: "Name each asked seat once" }),
+  /** False for a run that was stopped, such as at its time limit; it is never an approval. */
+  complete: z.boolean(),
+  endedAt: dateTime.transform((value) => new Date(value).toISOString()),
+});
+export type ApproachRecord = z.output<typeof approachRecordInput>;
+/** What the store answers once a check is stored, or was before. */
+export const approachRecorded = z.strictObject({
+  ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text, tickets: z.array(text).min(1),
+});
+export type ApproachRecorded = z.output<typeof approachRecorded>;
+
+export const MAX_REVIEWS_PULL_REQUESTS = 1_000;
+export const MAX_REVIEWS_TICKETS = 1_000;
+/** The host's own read. Its size is checked where it is answered, so a list that is too long gets a named reason. */
+export const reviewsInput = z.strictObject({
+  pullRequests: z.array(z.strictObject({ repository: trimmedText, number: z.number().int().positive() })),
+  tickets: z.array(trimmedText),
+});
+export type ReviewsInput = z.infer<typeof reviewsInput>;
 
 export function reviewDateError(filters: Pick<RecurrenceFilters, "from" | "to">): string | undefined {
   const { from, to } = filters;

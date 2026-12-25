@@ -136,6 +136,9 @@ const rulingWordsFields: FieldTable = {
   session: nonEmptyStringField,
 };
 const rulingScopeField = { kind: "array", items: nonEmptyStringField, minItems: 1 } as const;
+const rulingConfirmedField = { kind: "object", optional: true, fields: {
+  ...rulingWordsFields, card: { kind: "string", pattern: "^[0-9a-f]{16}$" },
+} } as const;
 const rulingEntryField = {
   kind: "object",
   fields: {
@@ -151,9 +154,11 @@ const rulingEntryField = {
     scope: { ...rulingScopeField, optional: true },
     clearedAt: { ...nonEmptyStringField, optional: true },
     clearedReason: { ...nonEmptyStringField, optional: true },
-    confirmed: { kind: "object", optional: true, fields: {
-      ...rulingWordsFields, card: { kind: "string", pattern: "^[0-9a-f]{16}$" },
-    } },
+    confirmed: rulingConfirmedField,
+    earlierScopes: { kind: "array", optional: true, items: { kind: "object", fields: {
+      scope: { ...rulingScopeField, optional: true },
+      confirmed: { ...rulingConfirmedField, optional: false },
+    } } },
     retired: { kind: "object", optional: true, fields: rulingWordsFields },
     legacy: { kind: "literal", value: true, optional: true },
   },
@@ -597,10 +602,15 @@ const actionCapabilitiesField = {
       "agent.parent.set",
       "agent.ticket.set",
       "agent.sessions.list",
+      "agent.restarts",
+      "agent.settings.read",
+      "agent.command.proof",
       "gateway.key.issue",
       "gateway.key.store",
       "gateway.keys.reconcile",
       "balancer.accounts",
+      "balancer.gatewayEndpoints",
+      "balancer.providerKeys",
     ],
   },
   optional: true,
@@ -866,7 +876,9 @@ const transcriptItemField = {
     },
     divider: {
       ...transcriptItemBaseFields,
-      reason: { kind: "enum", values: ["compaction", "rewind"] },
+      reason: { kind: "enum", values: ["compaction", "rewind", "tools-reconnected"] },
+      // Set by the host on "tools-reconnected" when an agent's command made the entry.
+      sender: transcriptSenderField,
     },
   },
 } as const;
@@ -945,7 +957,7 @@ const fleetHealthReading = {
     route: { kind: "string", pattern: "^[a-z][a-z0-9-]{0,63}$", optional: true },
     source: { kind: "string", pattern: "^[a-z][a-z0-9-]{0,63}$" },
     state: { kind: "enum", values: ["live", "unavailable", "unknown", "stale", "unsupported", "disabled"] },
-    reason: { kind: "enum", values: ["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline"], optional: true },
+    reason: { kind: "enum", values: ["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline", "no-accounts"], optional: true },
     ageMs: { kind: "integer", min: 0, max: 2_147_483_647 },
     expiresInMs: { kind: "integer", min: 0, max: 2_147_483_647 },
   },
@@ -1236,7 +1248,7 @@ export const wireMessageTable = {
           clearedReason: { ...nonEmptyStringField, optional: true },
         },
         retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields } },
-        scope: { id: nonEmptyStringField, scope: rulingScopeField },
+        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField },
         import: { entries: { kind: "array", items: rulingEntryField } },
       } },
     },
@@ -1288,6 +1300,7 @@ export const wireMessageTable = {
         answer: { id: askIdField, answer: askTextField, updatedAt: nonEmptyStringField, option: { ...askLabelField, optional: true } },
         retry: { id: askIdField },
         "get-director": {},
+        "set-directed": { crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, directed: { kind: "boolean" } },
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
         "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
           pane: { ...askLabelField, optional: true } },
@@ -1350,6 +1363,7 @@ export const wireMessageTable = {
         },
         director: {
           designation: directorDesignationField,
+          directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
           candidates: { kind: "array", items: { kind: "object", fields: {
@@ -1433,6 +1447,43 @@ export const wireMessageTable = {
       requestId: usageRequestIdField,
       /** A `TrackedWorkSlice` as `encodeTrackedWorkSlice` writes it. */
       slice: nonEmptyStringField,
+    },
+  },
+  "tracked-work.may-start.get": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.may-start.get" },
+      requestId: usageRequestIdField,
+      version: { kind: "literal", value: "1" },
+      key: { kind: "string", pattern: LANE_TICKET_PATTERN },
+    },
+  },
+  /** Whether a lane may start on the ticket, from its plan and Linear as they were when asked. */
+  "tracked-work.may-start.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.may-start.result" },
+      requestId: usageRequestIdField,
+      answer: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          /** `first` is the ticket the page's next step names, when that is not the asked one. */
+          ready: { first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } } },
+          "already-started": {},
+          finished: {},
+          /** The first open earlier task in plan order; `ticket` is null when the task has none. */
+          "waits-for-task": { task: nonEmptyStringField, ticket: { ...nonEmptyStringField, nullable: true }, title: nonEmptyStringField },
+          "waits-for-event": { event: nonEmptyStringField },
+          /** The file to change; a null `ref` is the default branch. */
+          "not-in-plan": { repository: nonEmptyStringField, ref: { ...nonEmptyStringField, nullable: true }, file: nonEmptyStringField },
+          "no-project": {},
+          "project-not-on-board": {},
+          "project-has-no-plan": {},
+          /** Says nothing about the ticket, so it never stops a start. */
+          "not-read": { reason: nonEmptyStringField },
+        },
+      },
     },
   },
   "tracked-work.register": {
@@ -1522,6 +1573,44 @@ export const wireMessageTable = {
       },
     },
   },
+  "director.gateway.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.gateway.request" },
+      requestId: usageRequestIdField,
+      // Only a change names its pane, and there is no remove here. The host holds the values to the endpoint path's own schema.
+      operation: {
+        kind: "union",
+        discriminator: "op",
+        variants: {
+          list: {},
+          rename: { paneId: requiredIdentifier, name: { kind: "string" }, revision: { kind: "string" }, newName: { kind: "string" } },
+          on: { paneId: requiredIdentifier, name: { kind: "string" }, revision: { kind: "string" } },
+          off: { paneId: requiredIdentifier, name: { kind: "string" }, revision: { kind: "string" } },
+        },
+      },
+    },
+  },
+  "director.gateway.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.gateway.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          // The endpoint path's answer as JSON, so its shape has one schema.
+          answered: { reply: { kind: "string" } },
+          error: {
+            code: { kind: "enum", values: ["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-change"] },
+          },
+        },
+      },
+    },
+  },
   "tracked-work.director.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -1536,6 +1625,7 @@ export const wireMessageTable = {
           // The address and the name carry no bound here, so a bad one gets its named refusal, after the sender check.
           add: { url: { kind: "string" } },
           "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
+          "directed-crews": {},
         },
       },
     },
@@ -1554,6 +1644,7 @@ export const wireMessageTable = {
           "already-tracked": { itemId: nonEmptyStringField },
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
+          "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
           error: {
             code: { kind: "enum", values: [
               "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
@@ -1747,6 +1838,31 @@ export const wireMessageTable = {
       requestId: requestIdField,
       nodeId: nodeIdField,
       paneId: requiredIdentifier,
+    },
+  },
+  // One approved slash command for another agent. The host finds the session and writes the text itself.
+  "agent.command.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.command.request" },
+      // A repeat of the same ID answers what the first one did and types nothing.
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      occurrenceId: requiredIdentifier,
+      command: { kind: "enum", values: ["reconnect-tools"] },
+      senderRef: { ...promptSenderRefField, optional: false },
+    },
+  },
+  "agent.restarts.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.restarts.request" },
+      requestId: requestIdField,
+      nodeId: { ...nodeIdField, optional: true },
+      // Needs nodeId; the host refuses one without it.
+      dismiss: { ...nonEmptyStringField, optional: true },
     },
   },
   // One page of the provider session the feed lists for a pane on that machine, keyed on the
@@ -1975,6 +2091,7 @@ export const wireMessageTable = {
       offer: { ...managedOfferField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },
+      reason: { ...nonEmptyStringField, optional: true },
     },
   },
   "directory.list": {
@@ -2576,6 +2693,8 @@ export const wireMessageTable = {
       questionAcceptsText: { kind: "boolean", optional: true },
       questionNeedsOpen: { kind: "boolean", optional: true },
       occurrenceId: occurrenceIdField,
+      // The open pull request of the lane's ticket, from the host's tracked-work reads. Absent when none is known.
+      reviewPullRequest: { kind: "integer", min: 1, optional: true },
       changedAt: { ...nonEmptyStringField, optional: true },
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },
@@ -2837,6 +2956,53 @@ export const wireMessageTable = {
       text: { kind: "string" },
       truncated: { kind: "boolean" },
       coverage: { kind: "enum", values: PANE_READ_COVERAGES, optional: true },
+    },
+  },
+  "agent.command.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.command.result" },
+      requestId: requestIdField,
+      // "refused" means nothing was typed.
+      outcome: { kind: "enum", values: ["done", "refused", "not-confirmed"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "agent.restarts.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.restarts.result" },
+      requestId: requestIdField,
+      machines: {
+        kind: "array",
+        items: {
+          kind: "object",
+          fields: {
+            nodeId: nodeIdField,
+            state: { kind: "enum", values: ["off", "waiting", "listed", "no-answer"] },
+            since: { ...utcMillisecondTimestampField, optional: true },
+            reason: { ...nonEmptyStringField, optional: true },
+            /** Why a dismissal took nothing away. */
+            refused: { ...nonEmptyStringField, optional: true },
+            entries: {
+              kind: "array",
+              optional: true,
+              items: {
+                kind: "object",
+                fields: {
+                  cairnAgentId: nonEmptyStringField,
+                  name: { ...nonEmptyStringField, optional: true },
+                  kind: nonEmptyStringField,
+                  paneId: { ...requiredIdentifier, optional: true },
+                  reason: nonEmptyStringField,
+                  working: { kind: "boolean" },
+                  command: { ...nonEmptyStringField, optional: true },
+                },
+              },
+            },
+          },
+        },
+      },
     },
   },
   // Newest first, at most 20. olderCount counts conversations found beyond entries; complete is
@@ -3134,6 +3300,8 @@ export const wireMessageTable = {
             createdAt: { ...utcMillisecondTimestampField, optional: true },
             liveAt: { ...utcMillisecondTimestampField, optional: true },
             held: { kind: "boolean", optional: true },
+            reason: { ...nonEmptyStringField, optional: true },
+            settled: { kind: "boolean", optional: true },
           },
         },
       },

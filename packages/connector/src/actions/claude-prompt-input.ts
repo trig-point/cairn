@@ -1,4 +1,4 @@
-import { ATTACHMENT_LINE_PREFIX } from "@cairn/contract";
+import { ATTACHMENT_LINE_PREFIX, dimSuggestionGlyph, styledCharacters } from "@cairn/contract";
 
 /** The image prompt the connector typed: the operator's text and the paths it appended. */
 export type ClaudeImagePrompt = Readonly<{
@@ -34,6 +34,8 @@ const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to s
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 const PLACEHOLDERS = [/^Try ".*"$/u, /^Press up to edit queued messages$/u];
+/** Claude counts pastes up in one session, so only the first one can be the first brief. */
+const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
 const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 
@@ -73,6 +75,35 @@ export function readComposer(screen: string): ComposerReading {
     return "menu";
   }
   return listBlock.some((line) => LIST_ITEM_ABOVE_COMPOSER.test(line)) ? "menu" : "ready";
+}
+
+const QUEUED_MESSAGES = /^Press up to edit queued messages$/u;
+/** A running turn shows its spinner above the composer or "esc to interrupt" below it. */
+const TURN_SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/u;
+const TURN_FOOTER = /esc to interrupt/u;
+const MAX_SPINNER_LINES_ABOVE_COMPOSER = 15;
+
+export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
+
+/** ready only over a composer that holds nothing but Claude's dim suggestion, with no turn on screen. Needs ANSI. */
+export function readIdleEmptyComposer(screen: string): IdleEmptyReading {
+  const raw = screenLines(screen);
+  const styled = raw.map((line) => styledCharacters(line));
+  if (styled.includes(undefined)) return "unconfirmed";
+  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+  const reading = readComposer(lines.join("\n"));
+  const composer = composerOf(lines);
+  if (reading !== "ready" || composer === undefined) return reading === "ready" ? "unconfirmed" : reading;
+  const above = lines.slice(Math.max(0, composer.topRuleIndex - MAX_SPINNER_LINES_ABOVE_COMPOSER), composer.topRuleIndex);
+  const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
+  if (above.some((line) => TURN_SPINNER.test(line)) || below.some((line) => TURN_FOOTER.test(line))) return "busy";
+  const content = composer.contentLines.join("\n").trim();
+  // Queued messages are painted dim like a suggestion, so they are refused by their words first.
+  if (QUEUED_MESSAGES.test(content)) return "queued";
+  // A draft of nothing but line breaks trims to empty, so the box must also be one line high.
+  const empty = composer.contentLines.length === 1
+    && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
+  return empty ? "ready" : "draft";
 }
 
 /** The contiguous non-blank lines directly above the composer, where Claude Code draws its pickers. */
@@ -162,15 +193,18 @@ function endsWithPromptWords(actual: string, expected: string): boolean {
   return actual === expected || actual.endsWith(` ${expected}`);
 }
 
-/** The file's final line ending can disappear in the composer. All other whitespace must match. */
+/** A long brief stands as a placeholder that proves only its count of new lines. */
 export function holdsFirstBrief(screen: string, brief: string): PromptScreenReading {
   const lines = screenLines(screen);
   const composer = composerOf(lines);
   if (composer === undefined || menuOpen(lines, composer)) return "unclear";
   if (lines.slice(0, composer.topRuleIndex).some(line => USER_TURN_LINE.test(line))) return "unclear";
-  const content = composer.contentLines.join("\n");
-  const expected = brief.replaceAll("\r\n", "\n");
-  return content === expected || content === expected.replace(/\n$/u, "") ? "held" : "unclear";
+  const content = composer.contentLines.join("\n").trim();
+  const placeholder = PASTED_TEXT_PLACEHOLDER.exec(content);
+  // Claude counts every new line, a final one included.
+  if (placeholder !== null) return Number(placeholder[1]) === brief.split("\n").length - 1 ? "held" : "unclear";
+  // Wrapping adds line breaks, also inside words, that the screen cannot tell from the brief's own.
+  return content !== "" && withoutWhitespace(content) === withoutWhitespace(brief) ? "held" : "unclear";
 }
 
 /** A badge can bound the transcript only after the composer is confirmed. */

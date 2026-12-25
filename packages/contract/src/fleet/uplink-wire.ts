@@ -1,4 +1,7 @@
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
+import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
+import { providerKeysRequestSchema, providerKeysResultSchema, type ProviderKeysRequest, type ProviderKeysResult } from "../provider-keys.ts";
+import { utcMillisecondTimestampField } from "../wire-fields.ts";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "../model-balancer-ids.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./agent-id.ts";
 import { TERMINAL_ID_PATTERN } from "./terminal-id.ts";
@@ -10,6 +13,7 @@ import {
   githubTokenReplyFrameSchema, githubTokenRequestFrameSchema, type GitHubTokenReplyFrame, type GitHubTokenRequestFrame,
 } from "../github-access.ts";
 import { machineNameSchema } from "./join.ts";
+import { AGENT_COMMANDS, type AgentCommandName } from "../agent-command.ts";
 import { KNOWLEDGE_READ_UPGRADE_REQUIRED } from "../knowledge-record.ts";
 import { agentReportFits, agentReportFrameSchema, agentReportVersionEligible, type AgentReportFrame } from "./agent-report-wire.ts";
 import { parseSignInPairReply, parseSignInPairRequest, type SignInPairReply, type SignInPairRequest } from "./sign-in-pair.ts";
@@ -260,10 +264,15 @@ export const UPLINK_ACTION_NAMES = [
   "agent.parent.set",
   "agent.ticket.set",
   "agent.sessions.list",
+  "agent.restarts",
+  "agent.settings.read",
+  "agent.command.proof",
   "gateway.key.issue",
   "gateway.key.store",
   "gateway.keys.reconcile",
   "balancer.accounts",
+  "balancer.gatewayEndpoints",
+  "balancer.providerKeys",
   "terminal.open",
   "terminal.list",
   "terminal.close",
@@ -454,7 +463,7 @@ export const UPLINK_REFUSAL_CODES = [
   "codex-version-mismatch",
   // A resume of a conversation already running in a pane, refused before any daemon call.
   "session-live",
-  // A resume of a conversation this machine does not hold for that folder.
+  // A resume of a conversation this machine does not hold; only Claude's may be filed under another folder.
   "session-not-found",
   // A Codex resume into a new pane with no model given or saved, refused before Codex launches.
   "resume-model-unknown",
@@ -535,6 +544,7 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Gateway route missing.",
   "Gateway route does not match fleet mode.",
   "Conversation runs on the gateway.",
+  "Conversation runs on its own sign-in.",
   "Gateway conversation was not recorded.",
   "Conversation records cannot be read.",
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
@@ -624,6 +634,12 @@ export type AgentStartActionPayload = Readonly<{
   /** Absent means the harness default: the connector adds no flag rather than guessing one. */
   model?: string;
   effort?: AgentEffortLevel;
+  /** A permission switch's model and effort are not typed: the session's change and the saved values come first. */
+  settingsAreFallback?: boolean;
+  /** Model and effort were read from the session already; the connector launches them as sent. */
+  settingsFinal?: true;
+  /** With settingsFinal, the chosen effort is "auto", which is no launch flag. */
+  effortAuto?: true;
   /** The sidecar-minted Cairn agent ID the connector records before it launches (CAI-2034). */
   cairnAgentId?: string;
   /** Absent means default: the connector adds no permission flag. */
@@ -1069,6 +1085,8 @@ export type PromptInputActionPayload = Readonly<{
   attachments?: readonly EncodedPromptAttachment[];
   /** Type into a Claude pane only over a ready composer with no menu on screen; absent types as before. */
   composerGuard?: true;
+  /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
+  requireIdleEmpty?: Readonly<{ claudeSessionId: string }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
   verifySubmission?: true;
   firstClaudeBrief?: Readonly<{ sessionId: string; terminalId: string }>;
@@ -1119,9 +1137,43 @@ export type DirectoryResolveActionPayload = Readonly<{
 const SESSION_LIST_KINDS = SUPPORTED_AGENT_KINDS;
 type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 
+/** `dismiss` names one Cairn agent whose entry is dropped before the list is answered. */
+type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
+/** The values a resume would be sent with, which the session's own later changes may replace. */
+export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
+export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
+
+/** One agent that was running and is not back; `command` resumes it by hand on its own machine. */
+export type AgentNotBack = Readonly<{
+  cairnAgentId: string;
+  name?: string;
+  kind: string;
+  paneId?: string;
+  reason: string;
+  working: boolean;
+  command?: string;
+}>;
+
+/**
+ * "off": this machine restarts nothing. "waiting": no list worked out from this Herdr yet.
+ * `refused` says why a dismissal took nothing away.
+ */
+export type AgentRestartsResult = Readonly<{ refused?: string }> & (
+  | Readonly<{ state: "off" | "waiting" }>
+  | Readonly<{ state: "listed"; since: string; entries: readonly AgentNotBack[] }>);
+
+/** Reads what one command wrote into a Claude transcript after byte `from`. */
+type AgentCommandProofActionPayload = Readonly<{ claudeSessionId: string; command: AgentCommandName; from: number }>;
+
+/** `reason` is the command's own first line, or why no single answer could be read. */
+export type AgentCommandProof = Readonly<{ state: "done"; entryId: string }>
+  | Readonly<{ state: "not-confirmed"; entryId?: string; reason?: string }>;
+
 type AgentSessionsListActionPayload = Readonly<{
   kind: SessionListKind;
   workingDirectory: string;
+  /** Claude only: ask whether this one conversation can be resumed, instead of for the list. */
+  sessionId?: string;
 }>;
 
 export type CancelActionPayload = Readonly<{
@@ -1181,7 +1233,7 @@ type TranscriptItemReadActionPayload = Readonly<{
 
 const TRANSCRIPT_ITEM_KINDS = ["you", "agent", "tool", "divider"] as const;
 
-const TRANSCRIPT_DIVIDER_REASONS = ["compaction", "rewind"] as const;
+const TRANSCRIPT_DIVIDER_REASONS = ["compaction", "rewind", "tools-reconnected"] as const;
 
 type TranscriptDividerReason = (typeof TRANSCRIPT_DIVIDER_REASONS)[number];
 
@@ -1272,6 +1324,8 @@ type UplinkActionRequest =
   | Readonly<{ action: "gateway.key.store"; payload: GatewayKeyStoreActionPayload }>
   | Readonly<{ action: "gateway.keys.reconcile"; payload: GatewayKeysReconcileActionPayload }>
   | Readonly<{ action: "balancer.accounts"; payload: ProviderAccountsRequest }>
+  | Readonly<{ action: "balancer.gatewayEndpoints"; payload: ProviderEndpointsRequest }>
+  | Readonly<{ action: "balancer.providerKeys"; payload: ProviderKeysRequest }>
   | Readonly<{ action: "terminal.open"; payload: TerminalOpenActionPayload }>
   | Readonly<{ action: "terminal.list"; payload: TerminalListActionPayload }>
   | Readonly<{ action: "terminal.close"; payload: TerminalCloseActionPayload }>
@@ -1292,7 +1346,10 @@ type UplinkActionRequest =
   | Readonly<{ action: "process.status"; payload: ProcessStatusActionPayload }>
   | Readonly<{ action: "transcript.read"; payload: TranscriptReadActionPayload }>
   | Readonly<{ action: "transcript.item.read"; payload: TranscriptItemReadActionPayload }>
-  | Readonly<{ action: "agent.sessions.list"; payload: AgentSessionsListActionPayload }>;
+  | Readonly<{ action: "agent.sessions.list"; payload: AgentSessionsListActionPayload }>
+  | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>
+  | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
+  | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>;
 
 type UplinkActionRequestBase = Readonly<{
   type: "connector.action.request";
@@ -1385,6 +1442,8 @@ export type PromptActionResult = AcceptedActionResult & Readonly<{
   attachmentPaths?: readonly string[];
   /** Submission evidence for a Claude Code image prompt or a requested text check. */
   submission?: PromptSubmission;
+  /** Where the transcript ended before a `requireIdleEmpty` prompt was typed. */
+  transcriptMark?: number;
 }>;
 
 export type DirectoryListActionResult = Readonly<{
@@ -1405,11 +1464,17 @@ type SessionListEntry = Readonly<{
  * Newest first. olderCount counts conversations found beyond entries; complete is false when a
  * bound stopped the scan, so olderCount is then a lower bound. No path ever leaves the machine.
  */
+export const CONVERSATION_CHECKS = ["held", "not-held", "unreadable", "saved-twice", "profile-unverified"] as const;
+
+export type ConversationCheck = (typeof CONVERSATION_CHECKS)[number];
+
 export type AgentSessionsListActionResult = Readonly<{
   entries: readonly SessionListEntry[];
   olderCount: number;
   complete: boolean;
   unreadable: number;
+  /** The answer to a payload's sessionId; the entries are then empty. */
+  conversation?: ConversationCheck;
 }>;
 
 export type DirectoryResolveActionResult = Readonly<{
@@ -1574,6 +1639,8 @@ type UplinkSuccessfulActionReply =
       result: GatewayKeysReconcileActionResult;
     }>)
   | (UplinkActionReplyBase & Readonly<{ action: "balancer.accounts"; outcome: "ok"; result: ProviderAccountsResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "balancer.gatewayEndpoints"; outcome: "ok"; result: ProviderEndpointsResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "balancer.providerKeys"; outcome: "ok"; result: ProviderKeysResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.open"; outcome: "ok"; result: TerminalOpenActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.list"; outcome: "ok"; result: TerminalListActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.close"; outcome: "ok"; result: TerminalCloseActionResult }>)
@@ -1707,6 +1774,21 @@ type UplinkSuccessfulActionReply =
       action: "agent.sessions.list";
       outcome: "ok";
       result: AgentSessionsListActionResult;
+    }>)
+  | (UplinkActionReplyBase & Readonly<{
+      action: "agent.restarts";
+      outcome: "ok";
+      result: AgentRestartsResult;
+    }>)
+  | (UplinkActionReplyBase & Readonly<{
+      action: "agent.settings.read";
+      outcome: "ok";
+      result: AgentSettingsReadResult;
+    }>)
+  | (UplinkActionReplyBase & Readonly<{
+      action: "agent.command.proof";
+      outcome: "ok";
+      result: AgentCommandProof;
     }>);
 
 type UplinkRefusedActionReply = UplinkActionReplyBase & Readonly<{
@@ -1795,6 +1877,12 @@ export type ConnectorHelloFrame = Readonly<{
   startLaunchProof?: true;
   agentParentSet?: true;
   agentTicketSet?: true;
+  /** Present when agent.restarts is served; kept out of capabilities like agentRename. */
+  agentRestarts?: true;
+  /** Present when agent.settings.read is served; kept out of capabilities like agentRename. */
+  agentSettingsRead?: true;
+  /** Present when agent.command.proof and agent.prompt's requireIdleEmpty are served. */
+  agentCommandProof?: true;
   /** Whether this machine's config allows a bypass start. Absent means it cannot start one. */
   bypass?: HelloBypass;
   /** Present when agent.start can resume a past conversation; absent means it cannot. */
@@ -2219,6 +2307,10 @@ function asRecord(value: unknown, context: string): Record<string, unknown> {
     throw new UplinkWireError(`${context} must be a JSON object`);
   }
   return value as Record<string, unknown>;
+}
+
+function offeredFlag<TKey extends string>(record: Record<string, unknown>, key: TKey): Partial<Record<TKey, true>> {
+  return (record[key] === true ? { [key]: true } : {}) as Partial<Record<TKey, true>>;
 }
 
 function requiredString(record: Record<string, unknown>, key: string): string {
@@ -2811,6 +2903,16 @@ function requiredRepositoryKey(payload: Record<string, unknown>): string {
   return key;
 }
 
+function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartActionPayload, "model" | "effort" | "settingsAreFallback" | "settingsFinal" | "effortAuto"> {
+  return {
+    ...(payload.model === undefined ? {} : { model: requiredString(payload, "model") }),
+    ...(payload.effort === undefined ? {} : { effort: requiredAgentEffort(payload, "effort") }),
+    ...(payload.settingsAreFallback === true ? { settingsAreFallback: true } : {}),
+    ...(payload.settingsFinal === true ? { settingsFinal: true as const } : {}),
+    ...(payload.effortAuto === true ? { effortAuto: true as const } : {}),
+  };
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
@@ -2837,8 +2939,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.parentNode === undefined
       ? {}
       : { parentNode: requiredString(payload, "parentNode") }),
-    ...(payload.model === undefined ? {} : { model: requiredString(payload, "model") }),
-    ...(payload.effort === undefined ? {} : { effort: requiredAgentEffort(payload, "effort") }),
+    ...parseStartSettings(payload),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
@@ -2988,6 +3089,9 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     paneId: requiredString(payload, "paneId"),
     text: requiredText(payload, "text"),
     ...(payload.composerGuard === true ? { composerGuard: true as const } : {}),
+    ...(payload.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: {
+      claudeSessionId: requiredString(asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty"), "claudeSessionId"),
+    } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
@@ -3033,10 +3137,76 @@ function parseDirectoryResolvePayload(value: unknown): DirectoryResolveActionPay
 
 function parseAgentSessionsListPayload(value: unknown): AgentSessionsListActionPayload {
   const payload = asRecord(value, "Uplink agent.sessions.list payload");
+  const kind = oneOf(payload, "kind", SESSION_LIST_KINDS, "Uplink agent.sessions.list payload");
+  if (payload.sessionId !== undefined && kind !== "claude") throw new UplinkWireError("Uplink agent.sessions.list payload takes a sessionId only for claude");
   return {
-    kind: oneOf(payload, "kind", SESSION_LIST_KINDS, "Uplink agent.sessions.list payload"),
+    kind,
     workingDirectory: requiredString(payload, "workingDirectory"),
+    ...(payload.sessionId === undefined ? {} : { sessionId: requiredString(payload, "sessionId") }),
   };
+}
+
+function parseAgentCommandProofPayload(value: unknown): AgentCommandProofActionPayload {
+  const context = "Uplink agent.command.proof payload";
+  const payload = asRecord(value, context);
+  return {
+    claudeSessionId: requiredString(payload, "claudeSessionId"),
+    command: oneOf(payload, "command", Object.keys(AGENT_COMMANDS) as AgentCommandName[], context),
+    from: requiredNonNegativeInteger(payload, "from"),
+  };
+}
+
+function parseAgentCommandProofResult(value: unknown): AgentCommandProof {
+  const context = "Uplink agent.command.proof result";
+  const result = asRecord(value, context);
+  if (oneOf(result, "state", ["done", "not-confirmed"] as const, context) === "done") {
+    return { state: "done", entryId: requiredString(result, "entryId") };
+  }
+  return { state: "not-confirmed",
+    ...(result.entryId === undefined ? {} : { entryId: requiredString(result, "entryId") }),
+    ...(result.reason === undefined ? {} : { reason: requiredString(result, "reason") }) };
+}
+
+function parseAgentRestartsPayload(value: unknown): AgentRestartsActionPayload {
+  const payload = asRecord(value, "Uplink agent.restarts payload");
+  return payload.dismiss === undefined ? {} : { dismiss: requiredString(payload, "dismiss") };
+}
+
+function parseAgentSettingsReadPayload(value: unknown): AgentSettingsReadActionPayload {
+  const context = "Uplink agent.settings.read payload";
+  const payload = asRecord(value, context);
+  return {
+    kind: oneOf(payload, "kind", ["claude", "codex"] as const, context),
+    sessionId: requiredString(payload, "sessionId"),
+    ...parseStartSettings(payload),
+  };
+}
+
+function parseAgentSettingsReadResult(value: unknown): AgentSettingsReadResult {
+  const { model, effort, effortAuto } = parseStartSettings(asRecord(value, "Uplink agent.settings.read result"));
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
+    ...(effortAuto === undefined ? {} : { effortAuto }) };
+}
+
+export function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
+  const context = "Uplink agent.restarts result";
+  const result = asRecord(value, context);
+  const state = oneOf(result, "state", ["off", "waiting", "listed"] as const, context);
+  const words = result.refused === undefined ? {} : { refused: requiredString(result, "refused") };
+  if (state !== "listed") return { state, ...words };
+  if (!Array.isArray(result.entries)) throw new UplinkWireError(`${context} field entries must be an array`);
+  const entries = result.entries.map((entryValue) => {
+    const entry = asRecord(entryValue, `${context} entry`);
+    const optional = (field: "name" | "paneId" | "command") =>
+      entry[field] === undefined ? {} : { [field]: requiredString(entry, field) };
+    return { cairnAgentId: requiredString(entry, "cairnAgentId"), ...optional("name"), kind: requiredString(entry, "kind"),
+      ...optional("paneId"), reason: requiredString(entry, "reason"), working: requiredBoolean(entry, "working"), ...optional("command") };
+  });
+  const since = requiredString(result, "since");
+  if (!new RegExp(utcMillisecondTimestampField.pattern, "u").test(since)) {
+    throw new UplinkWireError(`${context} field since must be a UTC time with milliseconds`);
+  }
+  return { state, since, entries, ...words };
 }
 
 function parseCancelPayload(value: unknown): CancelActionPayload {
@@ -3293,6 +3463,7 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
     olderCount: requiredNonNegativeInteger(result, "olderCount"),
     complete: requiredBoolean(result, "complete"),
     unreadable: requiredNonNegativeInteger(result, "unreadable"),
+    ...(result.conversation === undefined ? {} : { conversation: oneOf(result, "conversation", CONVERSATION_CHECKS, context) }),
   };
 }
 
@@ -3507,6 +3678,12 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseTranscriptItemReadPayload(record.payload) };
     case "agent.sessions.list":
       return { ...base, action, payload: parseAgentSessionsListPayload(record.payload) };
+    case "agent.restarts":
+      return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
+    case "agent.settings.read":
+      return { ...base, action, payload: parseAgentSettingsReadPayload(record.payload) };
+    case "agent.command.proof":
+      return { ...base, action, payload: parseAgentCommandProofPayload(record.payload) };
     case "gateway.key.issue": {
       const payload = asRecord(record.payload, "Uplink gateway.key.issue payload");
       if (payload.inUseFingerprint !== undefined && !isGatewayKeyFingerprint(payload.inUseFingerprint)) throw new UplinkWireError("Uplink gateway.key.issue in-use fingerprint is invalid");
@@ -3523,6 +3700,10 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseGatewayReconcilePayload(record.payload) };
     case "balancer.accounts":
       return { ...base, action, payload: providerAccountsRequestSchema.parse(record.payload) };
+    case "balancer.gatewayEndpoints":
+      return { ...base, action, payload: providerEndpointsRequestSchema.parse(record.payload) };
+    case "balancer.providerKeys":
+      return { ...base, action, payload: providerKeysRequestSchema.parse(record.payload) };
   }
 }
 
@@ -3977,8 +4158,9 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
     ? { attachmentPaths: paths }
     : {};
   const submission = result.submission;
+  const mark = typeof result.transcriptMark === "number" ? { transcriptMark: result.transcriptMark } : {};
   if (submission === undefined) {
-    return { accepted, ...attachmentPaths };
+    return { accepted, ...attachmentPaths, ...mark };
   }
   // An outcome this build does not know proves nothing, so it reads as unconfirmed.
   const known = PROMPT_SUBMISSIONS.find((candidate) => candidate === submission) ?? "unconfirmed";
@@ -5060,6 +5242,33 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: parseAgentSessionsListResult(record.result),
         ...replyTiming,
       };
+    case "agent.restarts":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: parseAgentRestartsResult(record.result),
+        ...replyTiming,
+      };
+    case "agent.settings.read":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: parseAgentSettingsReadResult(record.result),
+        ...replyTiming,
+      };
+    case "agent.command.proof":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: parseAgentCommandProofResult(record.result),
+        ...replyTiming,
+      };
     case "gateway.key.issue":
       return {
         type: "connector.action.reply",
@@ -5089,6 +5298,11 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
       };
     case "balancer.accounts":
       return { type: "connector.action.reply", requestId, action, outcome, result: providerAccountsResultSchema.parse(record.result), ...replyTiming };
+    case "balancer.gatewayEndpoints":
+      return { type: "connector.action.reply", requestId, action, outcome,
+        result: providerEndpointsResultSchema.parse(record.result), ...replyTiming };
+    case "balancer.providerKeys":
+      return { type: "connector.action.reply", requestId, action, outcome, result: providerKeysResultSchema.parse(record.result), ...replyTiming };
   }
 }
 
@@ -5278,6 +5492,9 @@ function parseHelloFrame(
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),
     ...(record.agentParentSet === undefined ? {} : { agentParentSet: parentSetHelloFlag(record.agentParentSet) }),
     ...(record.agentTicketSet === true ? { agentTicketSet: true as const } : {}),
+    ...offeredFlag(record, "agentRestarts"),
+    ...offeredFlag(record, "agentSettingsRead"),
+    ...offeredFlag(record, "agentCommandProof"),
     ...(bypass === undefined ? {} : { bypass }),
     ...(resume === undefined ? {} : { resume }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),

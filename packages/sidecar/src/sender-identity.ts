@@ -3,17 +3,20 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  fleetParentRefFromWire, fleetParentRefKey,
+  AGENT_COMMAND_NOT_LISTED, fleetParentRefFromWire, fleetParentRefKey,
   isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
-  type AgentParentLink, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
+  type AgentParentLink, type AgentSpawnedMessage, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
   type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
-  type SentId, type SentImage, type TranscriptPageMessage, type TranscriptReadMessage,
+  type SentId, type SentImage, sentImageId, type ToolsReconnectNotice, type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
+import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
+import { toolsReconnectedItemId } from "@cairn/connector";
 import { isLiveOperator } from "./access/index.ts";
+import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { sentImageId, type KeptDelivery, type SentImageRow } from "./sent-images.ts";
+import type { DeliveryClaim, DeliveryRecord, KeptDelivery, SentImageRow } from "./sent-images.ts";
 import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 import type { UncheckedTranscriptItem } from "./transcript/index.ts";
 
@@ -27,6 +30,7 @@ export type SenderIdentityStoreOptions = Readonly<{
   path: string; readDesignatedDirector?: (() => DirectorDesignation | null) | undefined;
   nowMs?: (() => number) | undefined; mintDeliveryId?: (() => string) | undefined;
   onDiagnostic?: ((message: string, error?: unknown) => void) | undefined;
+  clock?: Pick<RetryClock, "wait"> | undefined;
 }>;
 export type ResolvePromptSenderInput = Readonly<{
   isOperator: boolean; via?: PromptSenderVia | undefined; laneNodeId?: string | undefined;
@@ -36,9 +40,15 @@ export type ResolvePromptSenderInput = Readonly<{
 
 const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const DELIVERY_ID_BYTES = 8;
+/** An agent that hears of a reconnect later than this has long since seen its effect. */
+const NOTICE_AGE_MS = 60 * 60 * 1_000;
+/** How long a chat page waits for a running command to save which entry it made. */
+const COMMAND_SENDER_WAIT_MS = 2_000;
+/** The agent that ran a start, and the fleet around it, as they were when the start was admitted. */
+type StartedBy = Readonly<{ agent: FleetGroupableAgent; name: string; role: AgentRole; roster: readonly FleetGroupableAgent[] }>;
 const refKeyOf = (ref: AgentRoleRef): string => fleetParentRefKey(fleetParentRefFromWire(ref));
 
-function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
+export function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
   return {
     nodeId, agentId: message.agentId, name: message.name, agentKind: message.agentKind,
     sessionId: message.sessionId, cairnAgentId: message.cairnAgentId, cairnAgentIdStatus: message.cairnAgentIdStatus,
@@ -58,6 +68,10 @@ export function resolveSenderOnNode(roster: readonly AttributedAgentStateMessage
   return matched === undefined ? undefined : pairs.find(item => item.groupable === matched);
 }
 
+function displayNameOf({ agentName, name, paneId }: AttributedAgentStateMessage["message"]): string {
+  return realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId }) ?? name;
+}
+
 function openDatabase(path: string): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   closeSync(openSync(path, "a", 0o600));
@@ -68,6 +82,8 @@ function openDatabase(path: string): DatabaseSync {
       + "CREATE TABLE IF NOT EXISTS agent_roles (ref_key TEXT PRIMARY KEY, ref_json TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('director', 'orchestrator', 'lane')), updated_at TEXT NOT NULL);"
       + "CREATE TABLE IF NOT EXISTS prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL);"
       + "CREATE INDEX IF NOT EXISTS prompt_deliveries_recorded_at ON prompt_deliveries (recorded_at);"
+      + "CREATE TABLE IF NOT EXISTS agent_commands (request_id TEXT PRIMARY KEY, sender_json TEXT NOT NULL, command TEXT NOT NULL, node_id TEXT NOT NULL, occurrence_id TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, entry_id TEXT, recorded_at INTEGER NOT NULL);"
+      + "CREATE TABLE IF NOT EXISTS agent_command_notices (request_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, delivery_id TEXT);"
       + "CREATE TABLE IF NOT EXISTS sent_images (delivery_id TEXT NOT NULL, number INTEGER NOT NULL, type TEXT NOT NULL, size_bytes INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('kept', 'gone', 'not-kept')), PRIMARY KEY (delivery_id, number));",
     );
     return db;
@@ -128,13 +144,25 @@ function namingSends(pieces: readonly YouItem[], verified: readonly VerifiedHead
   });
 }
 
+export type AgentCommandOutcome = Readonly<{ outcome: "done" | "refused" | "not-confirmed"; reason?: string }>;
+/** `caller` is the machine and pane the host resolved, never a name from the message text. */
+export type AgentCommandRecord = Readonly<{
+  requestId: string; caller: Readonly<{ nodeId: string; paneId: string; sender: PromptSender }>;
+  command: string; nodeId: string; occurrenceId: string;
+}>;
+
 /** Sidecar SQLite store for operator-set `agent_roles` and delivery-time `prompt_deliveries`. */
 export class SenderIdentityStore {
+  /** Length of an ID made here, as a sender line shows it. */
+  public readonly deliveryIdLength = DELIVERY_ID_BYTES * 2;
   readonly #path: string;
   readonly #readDesignatedDirector: (() => DirectorDesignation | null) | undefined;
   readonly #nowMs: () => number;
   readonly #mintId: () => string;
   readonly #onDiagnostic: ((message: string, error?: unknown) => void) | undefined;
+  readonly #clock: Pick<RetryClock, "wait">;
+  /** The commands running now, by the session they type into. */
+  readonly #running = new Map<string, Set<Promise<void>>>();
   #db: DatabaseSync | undefined;
   #closed = false;
   #loggedFailure = false;
@@ -145,6 +173,7 @@ export class SenderIdentityStore {
     this.#nowMs = options.nowMs ?? (() => Date.now());
     this.#mintId = options.mintDeliveryId ?? (() => randomBytes(DELIVERY_ID_BYTES).toString("hex"));
     this.#onDiagnostic = options.onDiagnostic;
+    this.#clock = options.clock ?? systemRetryClock;
   }
 
   #logStoreFailure(operation: string, error: unknown): void {
@@ -238,8 +267,6 @@ export class SenderIdentityStore {
     const resolved = resolveSenderOnNode(roster, input.laneNodeId, input.senderRef);
     if (resolved === undefined) return undefined;
     try {
-      const { agentName, name, paneId } = resolved.entry.message;
-      const displayName = realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId }) ?? name;
       const targets = roster.filter(entry => entry.nodeId === input.targetNodeId
         && (input.targetOccurrenceId !== undefined ? entry.message.occurrenceId === input.targetOccurrenceId : entry.message.sessionId === input.targetSessionId));
       const sender = resolveRelativeAgentSender({
@@ -249,7 +276,7 @@ export class SenderIdentityStore {
         roster: roster.map(toGroupable),
         roleOf: agent => this.effectiveRoleForAgent(agent),
         primaryDirectorKey: this.primaryDirectorKey(),
-        senderDisplayName: displayName,
+        senderDisplayName: displayNameOf(resolved.entry.message),
       });
       this.#loggedFailure = false;
       return sender;
@@ -259,16 +286,165 @@ export class SenderIdentityStore {
     }
   }
 
-  public recordDelivery(record: Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender; images?: readonly SentImageRow[] | undefined }>): boolean {
-    if (this.#closed) return false;
+  /** Names the single agent now in a pane, for the brief of a lane it starts, or says why it cannot. */
+  public agentInPane(nodeId: string, paneId: string, roster: readonly AttributedAgentStateMessage[]): ((spawned: AgentSpawnedMessage) => PromptSender) | string {
+    const found = resolveSenderOnNode(roster, nodeId, { kind: "pane", value: paneId });
+    if (found === undefined) return "the pane does not hold exactly one agent";
+    const agent = found.groupable;
+    try {
+      // A role can be stored under the session from before the agent had its Cairn ID.
+      const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
+      const role = refs.reduce<AgentRole | undefined>((known, ref) => known ?? (ref && this.roleForRef(ref)), undefined) ?? "lane";
+      const startedBy = { agent, name: displayNameOf(found.entry.message), role, roster: roster.map(toGroupable) };
+      return spawned => this.#briefSender(startedBy, spawned);
+    } catch (error: unknown) {
+      return `the role store failed: ${error instanceof Error ? error.message : "store error"}`;
+    }
+  }
+
+  /** The sender of a started lane's brief; its relation is kept only when the start says who the lane's parent is. */
+  #briefSender({ agent, name, role, roster }: StartedBy, spawned: AgentSpawnedMessage): PromptSender {
+    const parentRef = spawned.parentRef === undefined ? undefined : fleetParentRefFromWire(spawned.parentRef);
+    const parentKnown = parentRef === undefined ? spawned.groupingStatus !== "ungrouped"
+      : spawned.groupingStatus === "grouped" && resolveFleetParentRef(roster, parentRef) !== undefined;
+    const alone = { kind: role, name, machine: agent.nodeId };
+    if (!parentKnown) return alone;
+    try {
+      return resolveRelativeAgentSender({
+        sender: agent, senderRole: role, senderDisplayName: name, roster,
+        target: { nodeId: spawned.nodeId, agentId: spawned.agentId, name: spawned.name, ...(parentRef === undefined ? {} : { parentRef }) },
+        roleOf: candidate => this.effectiveRoleForAgent(candidate), primaryDirectorKey: this.primaryDirectorKey(),
+      });
+    } catch (error: unknown) {
+      this.#logStoreFailure("read the relation of a brief's sender", error);
+      return alone;
+    }
+  }
+
+  /** Moves what was typed into a start to the start's first session; nothing is left to move a second time. */
+  public bindStart(nodeId: string, occurrenceId: string, sessionId: string): void {
+    if (this.#closed) return;
+    try {
+      this.#store().prepare("UPDATE prompt_deliveries SET session_id = ? WHERE node_id = ? AND session_id = ?")
+        .run(sessionId, nodeId, occurrenceLeaseKey(nodeId, occurrenceId).sessionId);
+    } catch (error: unknown) {
+      this.#logStoreFailure("bind a brief to its session", error);
+    }
+  }
+
+  /**
+   * The answer a send ID already has, matched only on what a repeating caller names: its own request, command,
+   * machine and pane, not the sender's name. Another occurrence of the target never reads as done or refused.
+   */
+  public readAgentCommand({ requestId, command, nodeId, occurrenceId, caller }: AgentCommandRecord):
+  AgentCommandOutcome | "taken" | undefined {
+    const row = this.#store().prepare("SELECT sender_json, command, node_id, occurrence_id, outcome, reason FROM agent_commands WHERE request_id = ?").get(requestId);
+    if (row === undefined) return undefined;
+    const first = JSON.parse(String(row.sender_json)) as AgentCommandRecord["caller"];
+    if (first.nodeId !== caller.nodeId || row.command !== command || row.node_id !== nodeId) return "taken";
+    if (first.paneId !== caller.paneId) return { outcome: "not-confirmed", reason: "this send ID was sent from another pane" };
+    if (occurrenceId !== AGENT_COMMAND_NOT_LISTED && row.occurrence_id !== occurrenceId) {
+      return { outcome: "not-confirmed", reason: "this send ID was sent to another agent, or before this one restarted" };
+    }
+    const outcome = row.outcome as AgentCommandOutcome["outcome"];
+    if (typeof row.reason === "string") return { outcome, reason: row.reason };
+    return outcome === "not-confirmed" ? { outcome, reason: "no answer was recorded for this send" } : { outcome };
+  }
+
+  /**
+   * Saves a command before anything is typed, as not confirmed. An ID already saved answers as
+   * `readAgentCommand` does. Throws when it cannot write.
+   */
+  public beginAgentCommand(record: AgentCommandRecord): "new" | "taken" | AgentCommandOutcome {
+    const db = this.#store();
+    const recordedAt = this.#nowMs();
+    db.prepare("DELETE FROM agent_commands WHERE recorded_at < ?").run(recordedAt - DELIVERY_RETENTION_MS);
+    db.exec("DELETE FROM agent_command_notices WHERE request_id NOT IN (SELECT request_id FROM agent_commands)");
+    const { requestId, caller, command, nodeId, occurrenceId } = record;
+    const inserted = db.prepare("INSERT INTO agent_commands (request_id, sender_json, command, node_id, occurrence_id, outcome, recorded_at) "
+      + "VALUES (?, ?, ?, ?, ?, 'not-confirmed', ?) ON CONFLICT (request_id) DO NOTHING")
+      .run(requestId, JSON.stringify(caller), command, nodeId, occurrenceId, recordedAt);
+    return Number(inserted.changes) > 0 ? "new" : this.readAgentCommand(record) ?? "taken";
+  }
+
+  /** A command that may have run is also noted for the next sender line into `told`. */
+  public finishAgentCommand(requestId: string, { outcome, reason }: AgentCommandOutcome, entryId?: string,
+    told?: Readonly<{ nodeId: string; sessionId: string }>): void {
+    const db = this.#store();
+    inTransaction(db, () => {
+      db.prepare("UPDATE agent_commands SET outcome = ?, reason = ?, entry_id = ? WHERE request_id = ?")
+        .run(outcome, reason ?? null, entryId ?? null, requestId);
+      if (told === undefined || outcome === "refused") return;
+      db.prepare("INSERT INTO agent_command_notices (request_id, node_id, session_id) VALUES (?, ?, ?) ON CONFLICT (request_id) DO NOTHING")
+        .run(requestId, told.nodeId, told.sessionId);
+    });
+  }
+
+  /** Marks a command as running in a session until the returned function is called. */
+  public trackAgentCommand(nodeId: string, sessionId: string): () => void {
+    const key = `${nodeId}\u0000${sessionId}`;
+    const running = this.#running.get(key) ?? new Set<Promise<void>>();
+    this.#running.set(key, running);
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => { settle = resolve; });
+    running.add(settled);
+    return () => {
+      running.delete(settled);
+      if (running.size === 0) this.#running.delete(key);
+      settle();
+    };
+  }
+
+  /** undefined unless the page holds a reconnect that a command still running here may turn out to have made. */
+  public awaitCommandSenders(nodeId: string, sessionId: string, items: readonly UncheckedTranscriptItem[]): Promise<void> | undefined {
+    const running = this.#running.get(`${nodeId}\u0000${sessionId}`);
+    if (running === undefined) return undefined;
+    const named = this.#commandSenders(nodeId);
+    if (!items.some(item => item.kind === "divider" && item.reason === "tools-reconnected" && !named.has(item.itemId))) return undefined;
+    const timer = new AbortController();
+    return Promise.race([Promise.all(running), this.#clock.wait(COMMAND_SENDER_WAIT_MS, timer.signal)])
+      .then(() => undefined).finally(() => { timer.abort(); });
+  }
+
+  /** Who sent each recorded command on a machine, by the item its entry is shown as. */
+  #commandSenders(nodeId: string): Map<string, PromptSender> {
+    try {
+      return new Map(this.#store().prepare("SELECT sender_json, entry_id FROM agent_commands WHERE node_id = ? AND entry_id IS NOT NULL").all(nodeId)
+        .map(row => [toolsReconnectedItemId(String(row.entry_id)), (JSON.parse(String(row.sender_json)) as AgentCommandRecord["caller"]).sender]));
+    } catch (error: unknown) {
+      this.#logStoreFailure("read who sent a command", error);
+      return new Map();
+    }
+  }
+
+  public toolsNotice(deliveryId: string): ToolsReconnectNotice | undefined {
+    try {
+      const row = this.#store().prepare("SELECT sender_json, outcome FROM agent_command_notices JOIN agent_commands USING (request_id) "
+        + "WHERE delivery_id = ? AND recorded_at >= ? ORDER BY agent_commands.rowid DESC LIMIT 1").get(deliveryId, this.#nowMs() - NOTICE_AGE_MS);
+      if (row === undefined) return undefined;
+      const { sender } = JSON.parse(String(row.sender_json)) as AgentCommandRecord["caller"];
+      return { by: sender.name ?? sender.kind, confirmed: row.outcome === "done" };
+    } catch (error: unknown) {
+      this.#logStoreFailure("read a command notice", error);
+      return undefined;
+    }
+  }
+
+  /** Claims the ID before anything is saved or typed under it; one already taken stays with its first delivery. */
+  public recordDelivery(record: DeliveryRecord): DeliveryClaim {
+    if (this.#closed) return "failed";
     try {
       const db = this.#store();
       const recordedAt = this.#nowMs();
+      let claimed = false;
       inTransaction(db, () => {
-        db.prepare("INSERT OR REPLACE INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES (?, ?, ?, ?, ?)")
-          .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt);
-        const addImage = db.prepare("INSERT INTO sent_images (delivery_id, number, type, size_bytes, state) VALUES (?, ?, ?, ?, ?)");
-        for (const image of record.images ?? []) addImage.run(record.deliveryId, image.number, image.type, image.sizeBytes, image.state);
+        claimed = Number(db.prepare("INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (delivery_id) DO NOTHING")
+          .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt).changes) > 0;
+        // Claimed with the delivery, so it is told once: a crash before typing loses it and never repeats it.
+        if (claimed) {
+          db.prepare("UPDATE agent_command_notices SET delivery_id = ? WHERE delivery_id IS NULL AND node_id = ? AND session_id = ?")
+            .run(record.deliveryId, record.nodeId, record.sessionId);
+        }
         // A record outlives the limit while its images are kept, or removed to make room, which the page must still report.
         const expired = recordedAt - DELIVERY_RETENTION_MS;
         db.prepare("DELETE FROM sent_images WHERE state = 'not-kept' AND delivery_id IN (SELECT delivery_id FROM prompt_deliveries WHERE recorded_at < ?)").run(expired);
@@ -277,9 +453,24 @@ export class SenderIdentityStore {
           + "DELETE FROM prompt_deliveries WHERE recorded_at < ? AND rowid > COALESCE((SELECT last FROM newest WHERE newest.node_id = prompt_deliveries.node_id AND newest.session_id = prompt_deliveries.session_id), 0)").run(expired);
       });
       this.#loggedFailure = false;
-      return true;
+      return claimed ? "recorded" : "taken";
     } catch (error: unknown) {
       this.#logStoreFailure("record prompt delivery", error);
+      return "failed";
+    }
+  }
+
+  public recordImages(deliveryId: string, images: readonly SentImageRow[]): boolean {
+    if (this.#closed) return false;
+    try {
+      const db = this.#store();
+      inTransaction(db, () => {
+        const addImage = db.prepare("INSERT INTO sent_images (delivery_id, number, type, size_bytes, state) VALUES (?, ?, ?, ?, ?)");
+        for (const image of images) addImage.run(deliveryId, image.number, image.type, image.sizeBytes, image.state);
+      });
+      return true;
+    } catch (error: unknown) {
+      this.#logStoreFailure("record sent images", error);
       return false;
     }
   }
@@ -291,6 +482,7 @@ export class SenderIdentityStore {
       inTransaction(db, () => {
         db.prepare("DELETE FROM sent_images WHERE delivery_id = ?").run(deliveryId);
         db.prepare("DELETE FROM prompt_deliveries WHERE delivery_id = ?").run(deliveryId);
+        db.prepare("UPDATE agent_command_notices SET delivery_id = NULL WHERE delivery_id = ?").run(deliveryId);
       });
     } catch (error: unknown) {
       this.#logStoreFailure("delete prompt delivery", error);
@@ -321,7 +513,13 @@ export class SenderIdentityStore {
     try {
       // rowid is insertion order, which clocks cannot reorder; strictly later also refuses a repeated ID.
       const lookup = this.#store().prepare("SELECT sender_json, rowid AS inserted FROM prompt_deliveries WHERE delivery_id = ? AND node_id = ? AND session_id = ?");
+      const commandSenders = items.some(item => item.kind === "divider" && item.reason === "tools-reconnected")
+        ? this.#commandSenders(nodeId) : undefined;
       const annotated = items.flatMap<TranscriptPageItem>((item) => {
+        if (item.kind === "divider") {
+          const sender = commandSenders?.get(item.itemId);
+          return [sender === undefined ? item : { ...item, sender }];
+        }
         if (item.kind !== "you") return [item];
         const sends = (operator ? item.sentIds ?? [] : []).filter(({ id }) => {
           const senderJson = lookup.get(id, nodeId, sessionId)?.sender_json;

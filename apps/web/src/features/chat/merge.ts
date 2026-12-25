@@ -48,11 +48,13 @@ function neighbourKey(earlierId: string, laterId: string): string {
   return `${earlierId}\u0000${laterId}`;
 }
 
-function senderRank(item: TranscriptItem): number {
-  return item.kind === "you" && item.sender !== undefined ? 1 : 0;
+/** What the host proved about a prompt: the sends it holds count more than its sender. */
+function verifiedRank(item: TranscriptItem): number {
+  if (item.kind !== "you") return 0;
+  return (item.sends === undefined ? 0 : 2) + (item.sender === undefined ? 0 : 1);
 }
 
-// Revisions tie only when the connector repeats the same item; prefer a verified sender over an
+// Revisions tie only when the connector repeats the same item; prefer what the host verified over an
 // unverified copy before breaking any remaining tie deterministically by serialized form.
 function newerItem(current: TranscriptItem | undefined, incoming: TranscriptItem): TranscriptItem {
   if (current === undefined || incoming.revision > current.revision) {
@@ -61,7 +63,7 @@ function newerItem(current: TranscriptItem | undefined, incoming: TranscriptItem
   if (incoming.revision < current.revision) {
     return current;
   }
-  const rankDelta = senderRank(incoming) - senderRank(current);
+  const rankDelta = verifiedRank(incoming) - verifiedRank(current);
   if (rankDelta !== 0) {
     return rankDelta > 0 ? incoming : current;
   }

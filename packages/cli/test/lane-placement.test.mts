@@ -75,7 +75,7 @@ void test("an offer or reusable refusal on replay leaves the start read-only", (
 }));
 
 void test("a start refused for a missing sign-in or first start keeps no journal entry", () => {
-  for (const code of ["claude-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out"]) {
+  for (const code of ["claude-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out", "codex-sign-in-expired"]) {
     assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code }), true, code);
   }
 });
@@ -196,7 +196,7 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
 void test("automatic placement refuses a mismatched offer or launch node", async () => {
   const { brief, facts } = fixture();
   const placement = lanePlacement(undefined);
-  const request = { relay: 1, name: "placed", kind: "codex", workingDirectory: ".", keepOpen: false, firstPrompt: brief, placement } as const;
+  const request = { relay: 1, name: "placed", kind: "codex", workingDirectory: ".", oneShot: false, firstPrompt: brief, placement } as const;
   const offer = { startId: placement.startId, kind: "codex", nodeId: facts.nodeId, route: { label: "Own login", revision: "f".repeat(64) } };
   await assert.rejects(requestLanePlacement(request, () => Promise.resolve({ relay: 1, outcome: "placement", status: "confirm",
     offer: { ...offer, startId: lanePlacement(undefined).startId } }), () => assert.fail()), /lane-placement-invalid-offer/u);

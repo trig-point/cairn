@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * The M5 side of a Windows host deploy (CAI-5656): gates, arms the watchdog, hands the go file to
- * scripts/host-deploy-runner.mts, polls for its receipt and unwinds. The runner or the watchdog rolls back, never this script.
- * Usage: host-deploy-go.mts --target <sha> --mode dry|run --node-id <id> --ssh-host <alias> --kit <dir> --watchdog-state <file> --track cairn|herdr [--target-stage <name>]
- * Retry release publication: host-deploy-go.mts --publish-only <go-digest> --ssh-host <alias> --watchdog-state <file>
- * Adopt a held release: host-deploy-go.mts --adopt-held <go-digest> --ssh-host <alias> --watchdog-state <file>
+ * The M5 side of a Windows host deploy (CAI-5656): gates, records the update in the watchdog's state file, hands the go file to
+ * scripts/host-deploy-runner.mts, polls for its receipt and unwinds. Only the runner rolls back; the watchdog only alerts.
+ * Usage: host-deploy-go.mts --target <sha> --mode dry|run --node-id <id> --ssh-host <alias> --watchdog <machine file> --track cairn|herdr [--target-stage <name>]
+ * Retry release publication: host-deploy-go.mts --publish-only <go-digest> --ssh-host <alias> --watchdog <machine file>
+ * Adopt a held release: host-deploy-go.mts --adopt-held <go-digest> --ssh-host <alias> --watchdog <machine file>
+ * The machine file is the one deploy-watchdog.mts runs with; it names the state file, and an update needs that watchdog alive.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -19,7 +20,8 @@ import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/hos
 import { REPOSITORY, archiveName } from "./archive-names.mts";
 import { KEEP_HOURS, KEEP_NEWEST } from "./build-archive.mts";
 import { isWorkflowBuild } from "./build-release-rules.mts";
-import { dispatchReleasePages, publishDeployRelease, releasePublication } from "./deploy-release.mts";
+import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
+import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
 import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -30,8 +32,6 @@ const STAGE_ROOT_SFTP = STAGE_ROOT_POSIX.startsWith("/") ? STAGE_ROOT_POSIX : `/
 const REQUIRED_CHECK = "ci-result";
 const NIGHTLY_ACTIONS = `repos/${REPOSITORY}/actions`;
 const WINDOWS_PIPE_PATH = /^[\\/]{2}[.?][\\/]pipe[\\/]/iu;
-/** The files the watchdog's rollback hashes from the kit folder before it runs them on the host. */
-const KIT_FILES = ["launch-host-rollback.ps1", "go-read-task.ps1"];
 const CONHOST = "C:\\Windows\\System32\\conhost.exe";
 const RUNNER_ACTION = /^--headless "([A-Za-z]:\\[^"]+\\node\.exe)" "[A-Za-z]:\\[^"]+\\\.local\\cairn-deploy-runner\\host-deploy-runner\.mts"$/u;
 const MAX_SKEW_MS = 30_000;
@@ -72,7 +72,7 @@ export function pickAsset(release: ReleaseReading, sha: string): Asset {
   return { id: asset.id, digest, size: asset.size };
 }
 
-type WatchdogDeploy = { release: string; previous: string; stage: string; previousStage: string; receiptDir: string; mode: string; startedAt?: string; goDigest?: string };
+type WatchdogDeploy = { release: string; previous: string; stage: string; previousStage: string; mode: string; startedAt?: string; goDigest?: string };
 export type WatchdogState = { expected: string; deploy: WatchdogDeploy | null };
 
 export type GateFacts = {
@@ -151,7 +151,7 @@ function allowFrom(agents: Agent[]): Go["allow"] {
 
 type GoInput = {
   mode: Go["mode"]; track: Track; nodeId: string; now: number; target: string; targetStage: string; digest: string; watchdog: WatchdogState;
-  rollbackArchiveSha256: string; kit: Go["rollback"]["kit"]; agents: Agent[]; tasks: Record<string, string>; runnerSha256: string;
+  rollbackArchiveSha256: string; agents: Agent[]; tasks: Record<string, string>; runnerSha256: string;
 };
 
 /** The runner gates agents only on the herdr track, so the cairn track allows none. */
@@ -161,7 +161,7 @@ export function buildGo(input: GoInput): Go {
   return {
     mode: input.mode, nodeId: input.nodeId, issuedAt: new Date(input.now).toISOString(), notAfter: new Date(input.now + GO_VALID_MS).toISOString(),
     target: { sha: input.target, stage: input.targetStage, archiveSha256: input.digest },
-    rollback: { sha: live.release, stage: basename(live.stage), archiveSha256: input.rollbackArchiveSha256, kit: input.kit },
+    rollback: { sha: live.release, stage: basename(live.stage), archiveSha256: input.rollbackArchiveSha256 },
     allow: input.track === "herdr" ? allowFrom(input.agents) : [], expectedTasks: Object.keys(input.tasks).filter((name) => input.tasks[name] === "Running").sort(), runnerSha256: input.runnerSha256, track: input.track,
   };
 }
@@ -237,7 +237,7 @@ export function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string 
 
 /**
  * The watchdog result and exit code for every step reached and reading; the PR body holds the same table. Only a
- * host-confirmed reading restores the watchdog, a dry go never touches it, and a dry go with M5 problems cannot pass.
+ * host-confirmed reading restores the watchdog's state file, a dry go never touches it, and a dry go with M5 problems cannot pass.
  */
 export function decide(mode: Go["mode"], step: Step, reading: Reading, outcome: string | undefined, m5Problems: number): Plan {
   const keep: Plan = { watchdog: "keep", exitCode: 1 };
@@ -300,8 +300,6 @@ type WindowsReading =
   | ({ kind: "missing"; error: string } & (NightlyAttempt | { runStatus?: undefined; runUrl?: undefined }));
 
 const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
 function nightlyRun(value: unknown): NightlyRun {
   const run = record(value);
@@ -405,8 +403,7 @@ ${SERVED_BUILD}
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
-$kit=@{}; foreach($leaf in @(${KIT_FILES.map(literal).join(",")})){ $kit[$leaf]=Hash (Join-Path ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\desktop-receipts`)} $leaf) }
-Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback;kit=$kit})`;
+Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
 }
 
 /** One file for the host: `remote` is its sftp path and `final` the PowerShell expression for the same path. */
@@ -527,23 +524,23 @@ function replaceFile(path: string, body: string | Buffer): void {
   renameSync(temporary, path);
 }
 
-type HeldDeploy = { outcome: HeldOutcome; target: string; digest: string; beforePath: string; receiptDir: string; restartRequired?: true };
-type WatchdogPlanFiles = { statePath: string; originalState: Buffer; outcome: string | undefined; target: string; digest: string; folder: string; receiptDir: string; receipt?: unknown };
+type HeldDeploy = { outcome: HeldOutcome; target: string; digest: string; beforePath: string; restartRequired?: true };
+type WatchdogPlanFiles = { statePath: string; originalState: Buffer; outcome: string | undefined; target: string; digest: string; folder: string; receipt?: unknown };
 export const heldPath = (statePath: string): string => `${statePath}.held.json`;
 
 export function applyWatchdogPlan(plan: Plan, files: WatchdogPlanFiles, liveRecord: () => string): string | undefined {
-  const { statePath, originalState, outcome, target, digest, folder, receiptDir } = files;
+  const { statePath, originalState, outcome, target, digest, folder } = files;
   if (plan.watchdog === "restore") replaceFile(statePath, originalState);
   if (plan.watchdog === "alert-only") {
     if (!isHeldOutcome(outcome)) throw new Error("Missing held deploy outcome");
     const receipt = record(files.receipt);
     const restartRequired = outcome === "ROLLBACK-UNSAFE" && receipt?.outcome === outcome
       && record(receipt.rollbackFailure)?.step === "rollback-restore" && receipt.rollbackRestart === undefined;
-    const hold: HeldDeploy = { outcome, target, digest, beforePath: join(folder, "watchdog-before.json"), receiptDir,
+    const hold: HeldDeploy = { outcome, target, digest, beforePath: join(folder, "watchdog-before.json"),
       ...(restartRequired ? { restartRequired: true } : {}) };
     try { replaceFile(heldPath(statePath), `${JSON.stringify(hold, null, 2)}\n`); }
     finally {
-      // A metadata write failure must still disarm the watchdog rollback.
+      // Also after a failed hold write: the target is served, so the watchdog must expect it.
       replaceFile(statePath, `${JSON.stringify({ expected: target, deploy: null }, null, 2)}\n`);
     }
   }
@@ -560,9 +557,8 @@ function readHeldDeploy(statePath: string, expected: string): HeldDeploy | undef
   const fields = record(hold);
   if (!fields || !isHeldOutcome(fields.outcome) || fields.target !== expected
     || typeof fields.digest !== "string" || !/^[a-f0-9]{64}$/u.test(fields.digest)
-    || typeof fields.beforePath !== "string" || !isAbsolute(fields.beforePath) || basename(fields.beforePath) !== "watchdog-before.json"
-    || typeof fields.receiptDir !== "string" || basename(fields.receiptDir) !== fields.receiptDir || !fields.receiptDir) return undefined;
-  return { outcome: fields.outcome, target: expected, digest: fields.digest, beforePath: fields.beforePath, receiptDir: fields.receiptDir,
+    || typeof fields.beforePath !== "string" || !isAbsolute(fields.beforePath) || basename(fields.beforePath) !== "watchdog-before.json") return undefined;
+  return { outcome: fields.outcome, target: expected, digest: fields.digest, beforePath: fields.beforePath,
     ...(fields.restartRequired === true ? { restartRequired: true } : {}) };
 }
 
@@ -575,16 +571,11 @@ function requireLiveDeploy(statePath: string, watchdog: WatchdogState): Watchdog
   throw new Error(`Held deploy ${hold.digest} (${hold.outcome}). Watchdog backup: ${hold.beforePath}${recovery}`);
 }
 
-type StageFile = { name: string; sha256: string; host: unknown };
-
-/**
- * The stage files a run still sends: the archive and each kit file are checked on their own, so a retry after a
- * dropped transfer sends only what is missing. A file the host holds with another hash is refused, never replaced.
- */
-export function stagePlan(files: StageFile[], mode: Go["mode"]): { problems: string[]; send: string[] } {
-  const problems = files.filter((file) => file.host !== null && file.host !== file.sha256).map((file) => `the host holds a different ${file.name} under the target stage`);
-  const send = files.filter((file) => file.host === null).map((file) => file.name);
-  if (mode === "dry" && send.length > 0) problems.push("target is not staged; a dry go stages nothing");
+/** Whether a run still sends the archive. One the host holds with another hash is refused, never replaced. */
+export function stagePlan(archive: { name: string; sha256: string; host: unknown }, mode: Go["mode"]): { problems: string[]; send: boolean } {
+  const send = archive.host === null;
+  const problems = send || archive.host === archive.sha256 ? [] : [`the host holds a different ${archive.name} under the target stage`];
+  if (mode === "dry" && send) problems.push("target is not staged; a dry go stages nothing");
   return { problems, send };
 }
 
@@ -594,32 +585,26 @@ export function copyToStage(alias: string, uploads: Upload[], folders: string[],
   command("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch(uploads, folders), BUILD_TRANSFER_TIMEOUT_MS);
 }
 
-/** Sends the stage files the plan names, under temp names, then places them; the archive is downloaded and checked first. */
-function stage(alias: string, asset: Asset, target: string, targetStage: string, kitDir: string, kit: { leaf: string; sha256: string }[], send: string[]): void {
+/** Downloads and checks the archive, sends it under a temp name, then places it. */
+function stage(alias: string, asset: Asset, target: string, targetStage: string): void {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-host-deploy-"));
   try {
-    const uploads: Upload[] = [];
-    if (send.includes(archiveName(target))) {
-      const local = join(scratch, archiveName(target));
-      const handle = openSync(local, "wx", 0o600);
-      try {
-        const download = spawnSync("gh", ["api", "-H", "Accept: application/octet-stream", `repos/${REPOSITORY}/releases/assets/${String(asset.id)}`], { stdio: ["ignore", handle, "pipe"], env: cleanEnv, timeout: BUILD_TRANSFER_TIMEOUT_MS, windowsHide: true });
-        if (download.status !== 0) throw new Error("asset download failed");
-      } finally { closeSync(handle); }
-      if (sha256(readFileSync(local)) !== asset.digest) throw new Error("downloaded asset does not match the release digest");
-      uploads.push({ local, remote: `${STAGE_ROOT_SFTP}/${targetStage}/${archiveName(target)}`, final: literal(`${STAGE_ROOT_WIN}\\${targetStage}\\${archiveName(target)}`), sha256: asset.digest });
-    }
-    for (const { leaf, sha256: digest } of kit.filter((file) => send.includes(file.leaf))) {
-      uploads.push({ local: join(kitDir, leaf), remote: `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts/${leaf}`, final: literal(`${STAGE_ROOT_WIN}\\${targetStage}\\desktop-receipts\\${leaf}`), sha256: digest });
-    }
-    copyToStage(alias, uploads, [`${STAGE_ROOT_SFTP}/${targetStage}`, `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts`]);
+    const local = join(scratch, archiveName(target));
+    const handle = openSync(local, "wx", 0o600);
+    try {
+      const download = spawnSync("gh", ["api", "-H", "Accept: application/octet-stream", `repos/${REPOSITORY}/releases/assets/${String(asset.id)}`], { stdio: ["ignore", handle, "pipe"], env: cleanEnv, timeout: BUILD_TRANSFER_TIMEOUT_MS, windowsHide: true });
+      if (download.status !== 0) throw new Error("asset download failed");
+    } finally { closeSync(handle); }
+    if (sha256(readFileSync(local)) !== asset.digest) throw new Error("downloaded asset does not match the release digest");
+    const uploads: Upload[] = [{ local, remote: `${STAGE_ROOT_SFTP}/${targetStage}/${archiveName(target)}`, final: literal(`${STAGE_ROOT_WIN}\\${targetStage}\\${archiveName(target)}`), sha256: asset.digest }];
+    copyToStage(alias, uploads, [`${STAGE_ROOT_SFTP}/${targetStage}`]);
     hostJson(alias, "host-deploy-stage", `${placeScript(uploads)}\nEmit ([pscustomobject]@{staged=$true})`);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
 /** The installing record names the go digest so the watchdog can find this attempt's claim and receipt. */
-export function watchdogRecord(mode: "installing" | "live", target: string, targetStage: string, live: WatchdogDeploy, receiptDir: string, at: number, goDigest: string): string {
-  const deploy = { release: target, previous: live.release, stage: `${STAGE_ROOT_POSIX}/${targetStage}`, previousStage: live.stage, receiptDir, mode, goDigest,
+export function watchdogRecord(mode: "installing" | "live", target: string, targetStage: string, live: WatchdogDeploy, at: number, goDigest: string): string {
+  const deploy = { release: target, previous: live.release, stage: `${STAGE_ROOT_POSIX}/${targetStage}`, previousStage: live.stage, mode, goDigest,
     ...(mode === "installing" ? { startedAt: new Date(at).toISOString() } : {}) };
   return `${JSON.stringify({ expected: mode === "installing" ? live.release : target, deploy }, null, 2)}\n`;
 }
@@ -639,22 +624,22 @@ async function pollUntilDone(alias: string, digest: string, armedAt: number, rea
 }
 
 export function readArgs(args: string[]) {
-  const { values } = parseArgs({ args, options: { track: { type: "string" }, target: { type: "string" }, mode: { type: "string" }, "node-id": { type: "string" }, "ssh-host": { type: "string" }, kit: { type: "string" }, "watchdog-state": { type: "string" }, "target-stage": { type: "string" } } });
-  const { target, mode, track, kit, "node-id": nodeId, "ssh-host": alias, "watchdog-state": statePath } = values;
-  if (target === undefined || !/^[0-9a-f]{40}$/u.test(target) || (mode !== "dry" && mode !== "run") || (track !== "cairn" && track !== "herdr") || nodeId === undefined || alias === undefined || kit === undefined || statePath === undefined) {
-    throw new Error("usage: host-deploy-go.mts --target <sha> --mode dry|run --node-id <id> --ssh-host <alias> --kit <dir> --watchdog-state <file> --track cairn|herdr [--target-stage <name>]");
+  const { values } = parseArgs({ args, options: { track: { type: "string" }, target: { type: "string" }, mode: { type: "string" }, "node-id": { type: "string" }, "ssh-host": { type: "string" }, watchdog: { type: "string" }, "target-stage": { type: "string" } } });
+  const { target, mode, track, watchdog: machinePath, "node-id": nodeId, "ssh-host": alias } = values;
+  if (target === undefined || !/^[0-9a-f]{40}$/u.test(target) || (mode !== "dry" && mode !== "run") || (track !== "cairn" && track !== "herdr") || nodeId === undefined || alias === undefined || machinePath === undefined) {
+    throw new Error("usage: host-deploy-go.mts --target <sha> --mode dry|run --node-id <id> --ssh-host <alias> --watchdog <machine file> --track cairn|herdr [--target-stage <name>]");
   }
   const goMode: Go["mode"] = mode;
   const goTrack: Track = track;
-  return { target, mode: goMode, track: goTrack, kit, nodeId, alias, statePath, targetStage: values["target-stage"] };
+  return { target, mode: goMode, track: goTrack, nodeId, alias, machinePath, targetStage: values["target-stage"] };
 }
 
 function readDigestArgs(args: string[], command: "publish-only" | "adopt-held") {
-  const { values } = parseArgs({ args, options: { [command]: { type: "string" }, "ssh-host": { type: "string" }, "watchdog-state": { type: "string" } } });
-  const { [command]: digest, "ssh-host": alias, "watchdog-state": statePath } = values;
+  const { values } = parseArgs({ args, options: { [command]: { type: "string" }, "ssh-host": { type: "string" }, watchdog: { type: "string" } } });
+  const { [command]: digest, "ssh-host": alias, watchdog: machinePath } = values;
   if (typeof digest !== "string" || !/^[a-f0-9]{64}$/u.test(digest) || typeof alias !== "string" || !alias || alias.startsWith("-")
-    || typeof statePath !== "string" || !statePath) throw new Error(`usage: host-deploy-go.mts --${command} <go-digest> --ssh-host <alias> --watchdog-state <file>`);
-  return { digest, alias, statePath };
+    || typeof machinePath !== "string" || !machinePath) throw new Error(`usage: host-deploy-go.mts --${command} <go-digest> --ssh-host <alias> --watchdog <machine file>`);
+  return { digest, alias, machinePath };
 }
 
 export const readPublishOnlyArgs = (args: string[]) => readDigestArgs(args, "publish-only");
@@ -680,7 +665,7 @@ export function adoptHeld(statePath: string, originalState: Buffer, digest: stri
     || receipt.target?.sha !== hold.target || receipt.target.stage !== go.target.stage
     || receipt.rollback?.sha !== go.rollback.sha || receipt.rollback.stage !== go.rollback.stage) throw new Error("Adoption requires a matching held receipt and served build");
   if (!readFileSync(statePath).equals(originalState) || readHeldDeploy(statePath, hold.target)?.digest !== digest) throw new Error("Watchdog hold changed during adoption");
-  replaceFile(statePath, watchdogRecord("live", hold.target, go.target.stage, previous, hold.receiptDir, Date.now(), digest));
+  replaceFile(statePath, watchdogRecord("live", hold.target, go.target.stage, previous, Date.now(), digest));
   rmSync(heldPath(statePath), { force: true });
 }
 
@@ -737,15 +722,15 @@ function publishReleaseAndPages(target: string, rollback: string, record: (step:
   const workflowRun = dispatchReleasePages(tag, command);
   record("release-pages", { tag, workflowRun });
   console.error("Waiting for release notes in workflow " + workflowRun);
-  const watched = spawnSync("gh", ["run", "watch", workflowRun, "--repo", REPOSITORY, "--exit-status"], { stdio: ["ignore", 2, 2], env: cleanEnv, timeout: 20 * 60_000, windowsHide: true });
+  const watched = spawnSync("gh", ["run", "watch", workflowRun, "--repo", REPOSITORY], { stdio: ["ignore", 2, 2], env: cleanEnv, timeout: 20 * 60_000, windowsHide: true });
   if (watched.error) throw watched.error;
-  if (watched.status !== 0 || run("gh", ["run", "view", workflowRun, "--repo", REPOSITORY, "--json", "jobs", "--jq", '.jobs[] | select(.name == "page") | .conclusion']).trim() !== "success") {
-    throw new Error("Pages publication did not pass in workflow " + workflowRun);
-  }
+  // The watch only waits; a skipped run is judged from its conclusion and jobs.
+  const outcome = releasePagesOutcome(workflowRun, run("gh", ["run", "view", workflowRun, "--repo", REPOSITORY, "--json", "conclusion,jobs"]));
+  if (outcome === "off") console.error("Public downloads are off; no downloads page was published.");
   return tag;
 }
 
-function publishOnly({ digest, statePath }: ReturnType<typeof readPublishOnlyArgs>, watchdog: WatchdogState,
+function publishOnly(digest: string, statePath: string, watchdog: WatchdogState,
   originalState: Buffer, reading: Record<string, unknown>): number {
   if (!readFileSync(statePath).equals(originalState)) throw new Error("Watchdog state changed during publication readback");
   const tag = retryDeployPublication(watchdog, digest, reading, (target, rollback) =>
@@ -769,9 +754,10 @@ function deployArgs(args: string[]) {
 
 export function readDeployRequest(args: string[]) {
   const request = args[0] === "--publish-only" ? readPublishOnlyArgs(args) : deployArgs(args);
-  const watchdogBytes = readFileSync(request.statePath);
+  const statePath = readMachine(request.machinePath).stateFile;
+  const watchdogBytes = readFileSync(statePath);
   const watchdog = JSON.parse(watchdogBytes.toString("utf8")) as WatchdogState;
-  return { request, watchdogBytes, watchdog, live: requireLiveDeploy(request.statePath, watchdog) };
+  return { request, statePath, watchdogBytes, watchdog, live: requireLiveDeploy(statePath, watchdog) };
 }
 
 export function readDeployFacts(
@@ -797,15 +783,16 @@ export function readDeployFacts(
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   if (args[0] === "--adopt-held") {
-    const { digest, alias, statePath } = readDigestArgs(args, "adopt-held");
+    const { digest, alias, machinePath } = readDigestArgs(args, "adopt-held");
+    const statePath = readMachine(machinePath).stateFile;
     adoptHeld(statePath, readFileSync(statePath), digest, () =>
       hostJson(alias, "host-deploy-adopt-readback", `${RUNNER_ROOT}\n${SERVED_BUILD}\n${hostReading(digest, true)}`, PUBLICATION_READ_TIMEOUT_MS));
     console.log(JSON.stringify({ adopted: digest }));
     return 0;
   }
-  const { request, watchdogBytes, watchdog, live } = readDeployRequest(args);
-  if ("digest" in request) return publishOnly(request, watchdog, watchdogBytes, readPublicationFacts(request.alias, watchdog, request.digest));
-  const { target, mode, track, kit, nodeId, alias, statePath, targetStage } = request;
+  const { request, statePath, watchdogBytes, watchdog, live } = readDeployRequest(args);
+  if ("digest" in request) return publishOnly(request.digest, statePath, watchdog, watchdogBytes, readPublicationFacts(request.alias, watchdog, request.digest));
+  const { target, mode, track, nodeId, alias, machinePath, targetStage } = request;
   const folder = join(homedir(), ".local", "state", "cairn", "host-deploy", `${new Date().toISOString().replaceAll(":", "")}-${target.slice(0, 8)}-${String(process.pid)}`);
   const writeGates = (fields: Record<string, unknown>): void => {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -836,34 +823,31 @@ async function main(): Promise<number> {
     runnerSha256: String(facts.runnerSha256), repoRunnerSha256: sha256(runnerSource), runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
     windows, spawnEvidence, archiveSha256: asset.digest,
   };
-  const problems = gateProblems(gateFacts);
-  const kitFiles = KIT_FILES.map((leaf) => ({ leaf, sha256: sha256(readFileSync(join(kit, leaf))) }));
-  const kitPins = kitFiles.map((file) => ({ path: `${targetStage}/desktop-receipts/${file.leaf}`, sha256: file.sha256 }));
+  const problems = [...gateProblems(gateFacts), ...watchdogProblems(machinePath, statePath, Date.now())];
   if (typeof facts.rollback !== "string") throw new Error("the rollback archive is missing on the host");
   const rollbackArchiveSha256 = facts.rollback;
-  const hostKit = (facts.kit ?? {}) as Record<string, unknown>;
-  const toStage = stagePlan([{ name: archiveName(target), sha256: asset.digest, host: facts.staged }, ...kitFiles.map((file) => ({ name: file.leaf, sha256: file.sha256, host: hostKit[file.leaf] }))], mode);
+  const toStage = stagePlan({ name: archiveName(target), sha256: asset.digest, host: facts.staged }, mode);
   problems.push(...toStage.problems);
-  const makeGo = (now: number): Go => buildGo({ mode, track, nodeId, now, target, targetStage, digest: asset.digest, watchdog, rollbackArchiveSha256, kit: kitPins, agents, tasks: facts.tasks as Record<string, string>, runnerSha256: sha256(runnerSource) });
+  const makeGo = (now: number): Go => buildGo({ mode, track, nodeId, now, target, targetStage, digest: asset.digest, watchdog, rollbackArchiveSha256, agents, tasks: facts.tasks as Record<string, string>, runnerSha256: sha256(runnerSource) });
   const checkedAt = Date.now();
   const checked = preflight(mode, problems, makeGo(checkedAt), checkedAt);
-  writeGates({ ...readings, problems: checked.problems, served: facts.served, staged: facts.staged, kit: facts.kit });
+  writeGates({ ...readings, problems: checked.problems, served: facts.served, staged: facts.staged });
   if (checked.refuse) return refuse(checked.problems);
-  if (mode === "run" && toStage.send.length > 0) {
-    journal(folder, { step: "stage", targetStage, send: toStage.send });
-    stage(alias, asset, target, targetStage, kit, kitFiles, toStage.send);
-    const late = processProblems(run("/bin/ps", ["-axo", "command="]).split("\n"));
+  if (mode === "run" && toStage.send) {
+    journal(folder, { step: "stage", targetStage });
+    stage(alias, asset, target, targetStage);
+    const late = [...processProblems(run("/bin/ps", ["-axo", "command="]).split("\n")), ...watchdogProblems(machinePath, statePath, Date.now())];
     if (late.length > 0) return refuse(late);
   }
   // Built after staging, so its 10-minute window is not spent on the download; preflight already parsed one.
   const goBytes = Buffer.from(`${JSON.stringify(makeGo(Date.now()), null, 2)}\n`);
   const digest = sha256(goBytes);
   writeFileSync(join(folder, "go.json"), goBytes, { flag: "wx", mode: 0o600 });
-  const record = (deployMode: "installing" | "live", at: number): string => watchdogRecord(deployMode, target, targetStage, live, basename(kit), at, digest);
+  const record = (deployMode: "installing" | "live", at: number): string => watchdogRecord(deployMode, target, targetStage, live, at, digest);
   const finish = async (step: Step, reading: Reading, outcome: string | undefined, receipt: unknown, retired: Retired): Promise<number> => {
     const plan = decide(mode, step, reading, outcome, checked.problems.length);
     journal(folder, { step: "unwind", reached: step, reading, outcome, plan, receipt, retired });
-    const liveRecord = applyWatchdogPlan(plan, { statePath, originalState: watchdogBytes, outcome, target, digest, folder, receiptDir: basename(kit), receipt },
+    const liveRecord = applyWatchdogPlan(plan, { statePath, originalState: watchdogBytes, outcome, target, digest, folder, receipt },
       () => record("live", Date.now()));
     const publication = await releasePublication(mode, plan.exitCode, outcome, () => {
       if (liveRecord === undefined) throw new Error("Publication requires the live watchdog record");
@@ -882,10 +866,10 @@ async function main(): Promise<number> {
     if (cleanup !== undefined) console.error(cleanup);
     console.log(JSON.stringify({ outcome: outcome ?? step, reading, m5Problems: checked.problems, receipt, watchdog: plan.watchdog, journal: folder, publication }));
     if (reading === "unread" && STEPS.indexOf(step) >= STEPS.indexOf("armed")) console.error(`The host could not be read after the go: check that ${RUNNER_ROOT_LABEL}\\go.json is moved aside before the next run.`);
-    if (plan.watchdog === "keep") console.error("FAILED or unknown after the go: the watchdog stays armed and will alert and roll back. Do not rerun.");
+    if (plan.watchdog === "keep") console.error("FAILED or unknown after the go: the watchdog alerts but does not roll back. Do not rerun; follow docs/wiki/install/go-back.md.");
     // Last, so the failed step is the line the operator is left looking at.
     if (publication && "error" in publication) {
-      console.error(`Release publication failed: ${publication.error}. Retry with --publish-only ${digest}, the same --ssh-host and --watchdog-state.`);
+      console.error(`Release publication failed: ${publication.error}. Retry with --publish-only ${digest}, the same --ssh-host and --watchdog.`);
     }
     return plan.exitCode;
   };

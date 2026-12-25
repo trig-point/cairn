@@ -1,4 +1,4 @@
-import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-page";
+import type { PageMember, ProjectDetail, ReadyTicket } from "@cairn/contract/tracked-work-page";
 
 type Keel = NonNullable<ProjectDetail["keel"]>;
 export type KeelTask = Keel["tasks"][number];
@@ -37,6 +37,12 @@ export function sectionGroups(keel: Keel, state: KeelTask["state"]): TaskGroup[]
 export const inFlightElsewhere = (keel: Keel): TaskGroup[] =>
   sectionGroups({ ...keel, tasks: keel.tasks.filter((task) => ticketElsewhere(task) !== null) }, "in-flight");
 
+/** The keel tasks listed under Other open issues whatever project holds their ticket. */
+export const listedGroups = (keel: Keel | null) => {
+  const groups = (state: KeelTask["state"]) => (keel === null ? [] : sectionGroups(keel, state));
+  return { ready: groups("ready"), waiting: groups("waiting"), "not-read": groups("not-read"), "not-found": groups("not-found") };
+};
+
 /** Open and not started: the Issues view lists started tickets with no lane under its lanes. */
 const notStarted = (member: PageMember) => member.category !== "completed" && member.category !== "canceled" && member.category !== "started";
 
@@ -52,11 +58,24 @@ export function outsideKeel(detail: ProjectDetail): { openUnassigned: readonly P
   };
 }
 
-/** Whether Other open issues lists anything: a ready or waiting keel task, one in flight in another project, or an open ticket outside the keel with no lane. */
+/** The one lookup of a ready ticket's time or reason, by its task or by the ticket itself. */
+export const readyTicketOf = ({ readyTickets }: ProjectDetail, task: string | null, issueRef: ExternalRef | null): ReadyTicket | undefined =>
+  readyTickets?.find((ticket) => (task !== null && ticket.task === task) || (issueRef !== null && refKey(ticket.issueRef) === refKey(issueRef)));
+
+/** The ready tickets that no row of Other open issues shows, so every ticket the project counts is on the page. */
+export function readyWithoutRow(detail: ProjectDetail): ReadyTicket[] {
+  const { keel } = detail;
+  const groups = [...Object.values(listedGroups(keel)).flat(), ...(keel === null ? [] : inFlightElsewhere(keel))];
+  const shown = new Set([...groups.flatMap(({ tasks }) => tasks.map(({ task }) => readyTicketOf(detail, task, null))),
+    ...outsideKeel(detail).openUnassigned.map(({ issueRef }) => readyTicketOf(detail, null, issueRef))]);
+  return (detail.readyTickets ?? []).filter((ticket) => !shown.has(ticket));
+}
+
+/** Whether Other open issues lists anything: a keel task that is ready, waiting, not read or not found, one in flight in another project, an open ticket outside the keel with no lane, or a ready ticket without a row. */
 export function hasOtherOpen(detail: ProjectDetail): boolean {
   const keel = detail.keel;
-  return (keel !== null && (sectionGroups(keel, "ready").length > 0 || sectionGroups(keel, "waiting").length > 0 || inFlightElsewhere(keel).length > 0))
-    || outsideKeel(detail).openUnassigned.length > 0;
+  return Object.values(listedGroups(keel)).some((groups) => groups.length > 0) || (keel !== null && inFlightElsewhere(keel).length > 0)
+    || outsideKeel(detail).openUnassigned.length > 0 || readyWithoutRow(detail).length > 0;
 }
 
 /** Each mapped ticket's delivery stage by keel task; a task whose ticket is not loaded has none. */
@@ -82,7 +101,7 @@ export function ticketNames(detail: ProjectDetail): (ref: ExternalRef) => { task
   return (ref) => ({ task: tasks.get(refKey(ref)) ?? null, identifier: identifiers.get(refKey(ref)) ?? ref.externalId });
 }
 
-/** Open tickets with at least one open blocker, in member order; the project's blocked count counts these. */
+/** Open tickets with an open blocker or an open earlier task, in member order; the project's blocked count counts these. */
 export function blockedMembers(members: readonly PageMember[]): PageMember[] {
-  return members.filter((member) => member.category !== "completed" && member.category !== "canceled" && member.blockedBy.length > 0);
+  return members.filter((member) => member.category !== "completed" && member.category !== "canceled" && (member.blockedBy.length > 0 || member.earlierTasks !== undefined));
 }

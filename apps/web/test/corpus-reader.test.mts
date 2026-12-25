@@ -2,13 +2,22 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { chromium, type Page } from "playwright";
 
 import type {
   CorpusStateStore as CorpusStateStoreType,
   CorpusTransportContextValue,
 } from "../src/features/corpus/state.ts";
+import type {
+  CorpusInboxEntry,
+  CorpusInboxStore as CorpusInboxStoreType,
+  CorpusInboxTransport,
+} from "../src/features/corpus/inbox-state.ts";
+import type * as LinkedDocumentModule from "../src/features/corpus/linked-document.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { corpusScriptedFeedStatus } from "./corpus-scripted-server.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
 interface CorpusListingFixture {
   readonly relativePath: string;
@@ -49,15 +58,22 @@ let ShellProvider!: ShellContextModule["ShellProvider"];
 let CorpusProvider!: CorpusStateModule["CorpusProvider"];
 let CorpusStateStore!: CorpusStateModule["CorpusStateStore"];
 let CorpusStoreProvider!: CorpusAdapterStoreModule["CorpusStoreProvider"];
+let inboxModule!: typeof import("../src/features/corpus/inbox-state.ts");
+let resolveLinkedDocument!: typeof LinkedDocumentModule.resolveLinkedDocument;
 
 before(async function setupCorpusReaderModules() {
-  const [aidbViewModule, navContextModule, shellContextModule, corpusStateModule, corpusAdapterStoreModule] = await loadWebSsrModules([
+  const [aidbViewModule, navContextModule, shellContextModule, corpusStateModule, corpusAdapterStoreModule, loadedInboxModule, linkedDocumentModule] = await loadWebSsrModules([
     "/src/features/corpus/aidb-view.tsx",
     "/src/features/corpus/adapters/nav-context.tsx",
     "/src/features/corpus/adapters/shell-context.tsx",
     "/src/features/corpus/state.ts",
     "/src/features/corpus/adapters/store.ts",
-  ]) as [AidbViewModule, NavContextModule, ShellContextModule, CorpusStateModule, CorpusAdapterStoreModule];
+    "/src/features/corpus/inbox-state.ts",
+    "/src/features/corpus/linked-document.ts",
+  ]) as [AidbViewModule, NavContextModule, ShellContextModule, CorpusStateModule, CorpusAdapterStoreModule,
+    typeof inboxModule, typeof LinkedDocumentModule];
+  inboxModule = loadedInboxModule;
+  resolveLinkedDocument = linkedDocumentModule.resolveLinkedDocument;
   AidbView = aidbViewModule.AidbView;
   NavStoreProvider = navContextModule.NavStoreProvider;
   createNavStore = navContextModule.createNavStore;
@@ -84,7 +100,58 @@ const listing: readonly CorpusListingFixture[] = [
   },
 ];
 
-function renderBrowser(entries: readonly CorpusListingFixture[]): string {
+function listedInbox(entries: readonly CorpusInboxEntry[]): CorpusInboxStoreType {
+  const store = new inboxModule.CorpusInboxStore();
+  store.beginListing("inbox-test", nodeId);
+  store.receive({ type: "corpus.inbox.listing", requestId: "inbox-test", entries: [...entries] });
+  return store;
+}
+
+function waitingEntry(promotesTo: string, overrides: Partial<CorpusInboxEntry> = {}): CorpusInboxEntry {
+  return {
+    stagedRelativePath: `_inbox/${promotesTo}`,
+    promotesTo,
+    title: "Choice to approve",
+    op: "create",
+    source: null,
+    stagedAt: null,
+    updatesPath: null,
+    baseSha256: null,
+    proposedTopics: [],
+    proposedStatus: null,
+    clearProposedStatus: false,
+    modifiedAt: readAt,
+    bytes: 40,
+    contentSha256: "sha",
+    diff: null,
+    stagedBody: "Text that waits.",
+    stagedBodyTruncated: false,
+    ...overrides,
+  };
+}
+
+function prepareRead(path: string, content: string | null): (store: CorpusStateStoreType) => void {
+  return (store) => {
+    store.beginDocument("read-linked", nodeId, path);
+    if (content === null) {
+      store.receive({ type: "error", requestId: "read-linked", code: "not-found", message: "Not found" });
+      return;
+    }
+    store.receive({
+      type: "corpus.document", requestId: "read-linked", relativePath: path, content,
+      source: "host-folder", readAt,
+    });
+  };
+}
+
+function renderBrowser(
+  entries: readonly CorpusListingFixture[],
+  linked?: {
+    readonly path: string;
+    readonly prepare?: (store: CorpusStateStoreType) => void;
+    readonly waiting?: readonly CorpusInboxEntry[];
+  },
+): string {
   const store = new CorpusStateStore();
   const listingRequestId = "listing-test";
   store.beginListing(listingRequestId, nodeId);
@@ -96,6 +163,11 @@ function renderBrowser(entries: readonly CorpusListingFixture[]): string {
     source: "host-folder",
     readAt,
   });
+  linked?.prepare?.(store);
+  const inboxTransport: CorpusInboxTransport = {
+    ...inboxModule.createOfflineInboxTransport(),
+    store: listedInbox(linked?.waiting ?? []),
+  };
   const transport: CorpusTransportContextValue = {
     store,
     hostNodeId: nodeId,
@@ -106,14 +178,15 @@ function renderBrowser(entries: readonly CorpusListingFixture[]): string {
   };
   return renderToStaticMarkup(createElement(CorpusProvider, {
     value: transport,
-    children: createElement(CorpusStoreProvider, {
+    children: createElement(inboxModule.CorpusInboxProvider, { value: inboxTransport, children: createElement(CorpusStoreProvider, {
       children: createElement(NavStoreProvider, {
         store: createNavStore(),
         children: createElement(ShellProvider, {
+          ...(linked === undefined ? {} : { initialPath: linked.path }),
           children: createElement(AidbView, {}),
         }),
       }),
-    }),
+    }) }),
   }));
 }
 
@@ -124,4 +197,381 @@ void test("the ported browser renders the listing as desktop document rows", () 
   // The desktop row shows the basename in its label and the parent directory beside
   // the title; it never prints the full relative path the rewritten subset showed.
   assert.match(markup, /aria-label="Read architecture\.md"/u);
+});
+
+interface ReaderHarness {
+  readonly mountCorpusReader: (container: Element, path: string, content: string) => void;
+}
+
+async function withOpenDocument(width: number, run: (page: Page) => Promise<void>): Promise<void> {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`);
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/corpus-reader-browser-harness.js`) as unknown as ReaderHarness;
+      harness.mountCorpusReader(document.body.appendChild(document.createElement("div")), "docs/open.md", "Open text.");
+    }, sharedWebTestServerUrl());
+    await page.getByText("Open text.").waitFor();
+    await run(page);
+  } finally {
+    await browser.close();
+  }
+}
+
+void test("at phone width an open document has no list beside it", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await withOpenDocument(390, async (page) => {
+    const list = page.getByLabel("Docs minimap");
+    const handle = page.getByRole("separator", { name: "Resize document minimap" });
+    assert.equal(await list.count() + await handle.count(), 0);
+    await page.setViewportSize({ width: 640, height: 800 });
+    await list.waitFor();
+    await handle.waitFor();
+  });
+});
+
+void test("a visit at phone width keeps the chosen list width", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await withOpenDocument(1440, async (page) => {
+    const handle = page.getByRole("separator", { name: "Resize document minimap" });
+    const initial = await handle.getAttribute("aria-valuenow");
+    await handle.press("ArrowRight");
+    const chosen = await handle.getAttribute("aria-valuenow");
+    assert.notEqual(chosen, initial);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await handle.waitFor({ state: "detached" });
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await handle.waitFor();
+    assert.equal(await handle.getAttribute("aria-valuenow"), chosen);
+  });
+});
+
+const waitingPath = "notes/new-choice.md";
+const machine = { nodeId, known: true };
+const notFound = { kind: "error", code: "not-found", message: "Not found" } as const;
+
+void test("a linked live document that is not in the listing shows its text", () => {
+  const markup = renderBrowser(listing, {
+    path: "notes/written-later.md",
+    prepare: prepareRead("notes/written-later.md", "Text written after the listing."),
+  });
+  assert.match(markup, /Text written after the listing\./u);
+  assert.doesNotMatch(markup, /Waiting for approval/u);
+});
+
+void test("a linked waiting document shows its text, marked, and stays out of the list counts", () => {
+  const markup = renderBrowser(listing, {
+    path: waitingPath,
+    prepare: prepareRead(waitingPath, null),
+    waiting: [waitingEntry(waitingPath, { stagedBodyTruncated: true })],
+  });
+  assert.match(markup, /Text that waits\./u);
+  assert.match(markup, /Waiting for approval/u);
+  assert.match(markup, /Showing only the start of this document\./u);
+  assert.match(markup, />2 of 2</u);
+});
+
+void test("a live document wins over a waiting one with the same address", () => {
+  const waiting = [waitingEntry("docs/architecture.md", { op: "update" })];
+  const listed = renderBrowser(listing, {
+    path: "docs/architecture.md",
+    prepare: prepareRead("docs/architecture.md", null),
+    waiting,
+  });
+  assert.doesNotMatch(listed, /Text that waits|Waiting for approval/u);
+  const unlisted = resolveLinkedDocument(
+    waitingPath,
+    {
+      kind: "document",
+      document: {
+        type: "corpus.document", requestId: "read", relativePath: waitingPath, content: "Live text.",
+        source: "host-folder", readAt,
+      },
+    },
+    listedInbox([waitingEntry(waitingPath)]).getSnapshot(),
+    machine,
+  );
+  assert.equal(unlisted.kind === "shown" && unlisted.body, "Live text.");
+});
+
+void test("a link says Not found only after the live folder and the waiting documents both answered", () => {
+  const asking = new inboxModule.CorpusInboxStore();
+  asking.beginListing("inbox-asking", nodeId);
+  const answered = listedInbox([waitingEntry("_topics/new-topic.md", { op: "create-topic" })]).getSnapshot();
+  const text = (path: string, live: Parameters<typeof resolveLinkedDocument>[1], inbox = answered): string | null => {
+    const view = resolveLinkedDocument(path, live, inbox, machine);
+    return view.kind === "message" ? view.text : null;
+  };
+  assert.equal(text(waitingPath, undefined), "Opening new-choice");
+  assert.equal(text(waitingPath, { kind: "pending", requestId: "read" }), "Opening new-choice");
+  assert.equal(text(waitingPath, notFound, asking.getSnapshot()), "Opening new-choice");
+  assert.equal(text(waitingPath, notFound), "Not found: new-choice");
+  const topic = resolveLinkedDocument("_topics/new-topic.md", notFound, answered, machine);
+  assert.equal(topic.kind === "shown" && topic.waiting, true);
+});
+
+void test("a link that could not be read or looked for is not called missing", () => {
+  const listed = listedInbox([waitingEntry(waitingPath, { stagedBody: null })]).getSnapshot();
+  const refused = new inboxModule.CorpusInboxStore();
+  refused.beginListing("inbox-refused", nodeId);
+  refused.receive({ type: "error", requestId: "inbox-refused", code: "operator-session-required", message: "no" });
+  const empty = listedInbox([]).getSnapshot();
+  const unreadable = { kind: "error", code: "internal", message: "broken" } as const;
+  const cases = [
+    [unreadable, empty, machine],
+    [{ kind: "unknown", message: "lost" }, empty, machine],
+    [notFound, listed, machine],
+    [notFound, refused.getSnapshot(), machine],
+    [notFound, empty, { nodeId: undefined, known: true }],
+  ] as const;
+  for (const [live, inbox, inboxMachine] of cases) {
+    const view = resolveLinkedDocument(waitingPath, live, inbox, inboxMachine);
+    assert.equal(view.kind === "message" && view.text, "Couldn't open new-choice");
+  }
+});
+
+interface HarnessRoute {
+  addChildren(children: readonly HarnessRoute[]): HarnessRoute;
+}
+
+interface PageHarness extends LinkedHarness {
+  readonly QueryClient: new () => unknown;
+  readonly QueryClientProvider: unknown;
+  readonly FleetSourceProvider: unknown;
+  readonly LiveFleetSource: new () => { receive(message: unknown): void };
+  readonly CorpusPage: unknown;
+  readonly CorpusSessionProvider: unknown;
+  readonly Outlet: unknown;
+  readonly RouterProvider: unknown;
+  readonly createMemoryHistory: (options: { initialEntries: string[] }) => unknown;
+  readonly createRootRoute: () => HarnessRoute;
+  readonly createRoute: (options: Record<string, unknown>) => HarnessRoute;
+  readonly createRouter: (options: { routeTree: HarnessRoute; history: unknown }) => { load(): Promise<void> };
+}
+
+interface LinkedHarness {
+  readonly act: (callback: () => void) => void;
+  readonly createElement: (type: unknown, props: unknown, ...children: unknown[]) => unknown;
+  readonly createRoot: (container: Element) => { render(element: unknown): void };
+  readonly CorpusProvider: unknown;
+  readonly CorpusInboxProvider: unknown;
+  readonly CorpusStateStore: new () => CorpusStateStoreType;
+  readonly CorpusInboxStore: new () => CorpusInboxStoreType;
+  readonly useLinkedDocument: typeof LinkedDocumentModule.useLinkedDocument;
+}
+
+void test("an unreachable host connector is named above the open document, which stays mounted", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`);
+    const seen = await page.evaluate(async ({ origin, feed }) => {
+      const harness = await import(`${origin}/linked-document-browser-harness.js`) as unknown as PageHarness;
+      const path = "notes/written-later.md";
+      const store = new harness.CorpusStateStore();
+      store.beginListing("listing", "node-a");
+      store.receiveListing({ type: "corpus.listing", requestId: "listing", documents: [], truncated: false, source: "host-folder", readAt: new Date().toISOString() });
+      const transport = {
+        store, hostNodeId: "node-a", ready: true, requestStatus: () => null, requestListing: () => null,
+        readDocument: (node: string, relativePath: string) => {
+          store.beginDocument("read", node, relativePath);
+          return "read";
+        },
+      };
+      const source = new harness.LiveFleetSource();
+      const root = harness.createRootRoute();
+      const session = harness.createRoute({
+        getParentRoute: () => root, id: "_authenticated",
+        component: () => harness.createElement(harness.CorpusSessionProvider, null, harness.createElement(harness.Outlet, null)),
+      });
+      const corpus = harness.createRoute({ getParentRoute: () => session, path: "/corpus", component: harness.CorpusPage, validateSearch: (search: unknown) => search });
+      const router = harness.createRouter({
+        routeTree: root.addChildren([session.addChildren([corpus])]),
+        history: harness.createMemoryHistory({ initialEntries: [`/corpus?relativePath=${encodeURIComponent(path)}`] }),
+      });
+      await router.load();
+      const container = document.createElement("div");
+      harness.act(() => harness.createRoot(container).render(harness.createElement(harness.QueryClientProvider, { client: new harness.QueryClient() },
+        harness.createElement(harness.FleetSourceProvider, { source },
+          harness.createElement(harness.CorpusProvider, { value: transport }, harness.createElement(harness.RouterProvider, { router }))))));
+      harness.act(() => {
+        store.receive({ type: "corpus.document", requestId: "read", relativePath: path, content: "Live text.", source: "host-folder", readAt: new Date().toISOString() });
+      });
+      const reader = (): Element | null => container.querySelector('[data-walk="corpus-reader-content"]');
+      const before = reader();
+      const connector = (state: string | null): void => harness.act(() => {
+        source.receive({ ...feed, corpusHost: state === null ? null : { nodeId: "node-a", state } });
+      });
+      const look = () => {
+        const line = [...container.querySelectorAll('[role="status"]')].find((node) => node.textContent === "host-unreachable · node-a");
+        const now = reader();
+        return {
+          sameReader: before !== null && now === before,
+          line: line === undefined ? "none" : now !== null && line.compareDocumentPosition(now) === Node.DOCUMENT_POSITION_FOLLOWING ? "above" : "instead",
+        };
+      };
+      connector("host-unreachable");
+      const gone = look();
+      connector(null);
+      return [gone, look()];
+    }, { origin: sharedWebTestServerUrl(), feed: corpusScriptedFeedStatus("member", false) });
+    assert.deepEqual(seen, [{ sameReader: true, line: "above" }, { sameReader: true, line: "none" }]);
+  } finally {
+    await browser.close();
+  }
+});
+
+/** One step of a link's life, as the stores see it; each yields "<requests sent>: <reader text>". */
+type LinkedStep =
+  | "open" | "close" | "not-found" | "live-document" | "live-failed" | "live-forbidden" | "listed" | "listed-changed" | "listed-empty"
+  | "list-refused" | "list-forbidden" | "list-lost" | "drop" | "sign-out" | "machine-gone" | "machine-back";
+
+async function runLinked(scripts: readonly (readonly LinkedStep[])[]): Promise<string[][]> {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`);
+    return await page.evaluate(async ({ origin, entry, all }) => {
+      const harness = await import(`${origin}/linked-document-browser-harness.js`) as unknown as LinkedHarness;
+      return all.map((script) => {
+        const store = new harness.CorpusStateStore();
+        const inboxStore = new harness.CorpusInboxStore();
+        const sent: string[] = [];
+        let readId = "";
+        let inboxId = "";
+        let count = 0;
+        const transport = {
+          store, hostNodeId: "node-a", ready: true, requestStatus: () => null,
+          readDocument: (node: string, path: string) => {
+            sent.push("read");
+            readId = `read-${String(count += 1)}`;
+            store.beginDocument(readId, node, path);
+            return readId;
+          },
+        };
+        const inbox = {
+          store: inboxStore, ready: true,
+          requestInbox: (node: string) => {
+            sent.push("inbox");
+            inboxId = `inbox-${String(count += 1)}`;
+            inboxStore.beginListing(inboxId, node);
+            return inboxId;
+          },
+        };
+        const container = document.createElement("div");
+        const root = harness.createRoot(container);
+        let path: string | null = null;
+        let machine: { nodeId: string | undefined; known: boolean } = { nodeId: "node-a", known: true };
+        const Probe = (props: { path: string | null; machine: typeof machine }): unknown => {
+          const view = harness.useLinkedDocument(props.path, true, props.machine);
+          return view?.kind === "shown" ? view.body : view?.text;
+        };
+        const render = (): void => root.render(harness.createElement(harness.CorpusProvider, { value: transport },
+          harness.createElement(harness.CorpusInboxProvider, { value: inbox }, harness.createElement(Probe, { path, machine }))));
+        const readError = (code: string): void => {
+          store.receive({ type: "error", requestId: readId, code: code as "not-found", message: "no" });
+        };
+        const listed = (entries: (typeof entry)[]): void => {
+          inboxStore.receive({ type: "corpus.inbox.listing", requestId: inboxId, entries });
+        };
+        const refused = (code: string): void => {
+          inboxStore.receive({ type: "error", requestId: inboxId, code: code as "not-found", message: "no" });
+        };
+        const changes: Record<LinkedStep, () => void> = {
+          open: () => { path = entry.promotesTo; render(); },
+          close: () => { path = null; render(); },
+          "not-found": () => readError("not-found"),
+          "live-document": () => {
+            store.receive({
+              type: "corpus.document", requestId: readId, relativePath: entry.promotesTo, content: "Live text.",
+              source: "host-folder", readAt: entry.modifiedAt ?? "",
+            });
+          },
+          "live-failed": () => readError("internal"),
+          "live-forbidden": () => readError("operator-session-required"),
+          listed: () => listed([entry]),
+          "listed-changed": () => listed([{ ...entry, stagedBody: "Changed text." }]),
+          "listed-empty": () => listed([]),
+          "list-refused": () => refused("machine-not-connected"),
+          "list-forbidden": () => refused("operator-session-required"),
+          "list-lost": () => inboxStore.markRequestUnknown(inboxId, "lost"),
+          drop: () => store.invalidate(),
+          "sign-out": () => store.clear(),
+          "machine-gone": () => { machine = { nodeId: undefined, known: true }; render(); },
+          "machine-back": () => { machine = { nodeId: "node-a", known: true }; render(); },
+        };
+        return script.map((step) => {
+          harness.act(changes[step]);
+          return `${sent.splice(0).join("+")}: ${container.textContent ?? ""}`;
+        });
+      });
+    }, { origin: sharedWebTestServerUrl(), entry: waitingEntry(waitingPath), all: scripts });
+  } finally {
+    await browser.close();
+  }
+}
+
+/** Runs each named script and compares every script's steps at once, so a failure names the script. */
+async function assertLinked(table: Readonly<Record<string, readonly (readonly [LinkedStep, string])[]>>): Promise<void> {
+  const rows = Object.values(table);
+  const seen = await runLinked(rows.map((row) => row.map(([step]) => step)));
+  const named = (values: string[][]) => Object.fromEntries(Object.keys(table).map((name, index) => [name, values[index]]));
+  assert.deepEqual(named(seen), named(rows.map((row) => row.map(([, expected]) => expected))));
+}
+
+const text = ": Text that waits.";
+const opened = [["open", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"], ["listed", text]] as const;
+const reread = [["drop", "read: Text that waits."], ["not-found", "inbox: Text that waits."]] as const;
+
+void test("an open link asks for each answer it lacks, once, and keeps its text while asking", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await assertLinked({
+    "a reconnect, then a second visit": [
+      ...opened, ...reread, ["listed", text],
+      ["close", ": "], ["open", "read: Text that waits."], ["not-found", "inbox: Text that waits."],
+    ],
+  });
+});
+
+void test("an open link's text is replaced only by an answer about the document", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await assertLinked({
+    "the machine goes and comes back": [
+      ...opened, ["machine-gone", text], ["drop", "read: Text that waits."], ["not-found", text],
+      ["machine-back", "read: Text that waits."], ["not-found", "inbox: Text that waits."], ["listed", text],
+    ],
+    "approved while the machine was gone": [
+      ...opened, ["machine-gone", text], ["machine-back", "read: Text that waits."], ["live-document", ": Live text."],
+    ],
+    "removed while the machine was gone": [
+      ...opened, ["machine-gone", text], ["machine-back", "read: Text that waits."],
+      ["not-found", "inbox: Text that waits."], ["listed-empty", ": Not found: new-choice"],
+    ],
+    "the list is refused": [...opened, ...reread, ["list-refused", text]],
+    "the list is lost": [...opened, ...reread, ["list-lost", text]],
+    "the live read fails": [...opened, ["drop", "read: Text that waits."], ["live-failed", text]],
+    "the document was removed, and stays removed": [
+      ...opened, ...reread, ["listed-empty", ": Not found: new-choice"], ["drop", "read: Opening new-choice"],
+    ],
+    "the text changed": [...opened, ...reread, ["listed-changed", ": Changed text."]],
+    "the list may no longer be read": [...opened, ...reread, ["list-forbidden", ": Couldn't open new-choice"]],
+    "the live read may no longer be made": [
+      ...opened, ["drop", "read: Text that waits."], ["live-forbidden", ": Couldn't open new-choice"],
+    ],
+    "a sign-out": [...opened, ["sign-out", "read: Opening new-choice"]],
+  });
+});
+
+void test("a link that could not be looked for asks again when the machine comes back", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await assertLinked({
+    "no machine at the first opening": [
+      ["machine-gone", ": "], ["open", "read: Opening new-choice"], ["not-found", ": Couldn't open new-choice"],
+      ["machine-back", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"], ["listed", text],
+    ],
+    "the machine refused on its way out": [
+      ["open", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"],
+      ["list-refused", ": Couldn't open new-choice"], ["machine-gone", ": Couldn't open new-choice"],
+      ["machine-back", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"], ["listed", text],
+    ],
+  });
 });

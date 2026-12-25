@@ -7,11 +7,15 @@ import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./loc
 import { installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
-import { createSubscriptionJudge } from "./subscription-judge.ts";
+import { createChoosingJudge, createClaudeJudge, createCodexJudge, createSubscriptionJudge } from "./subscription-judge.ts";
+import { readPlaneUsage } from "@cairn/host-service/plane-client";
+import { openReviewClaudeRoute, openReviewCodexRoute } from "./model-gateway/launch-route.ts";
 import { createPaidJudge } from "./paid-judge.ts";
-import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
+import { installedReviewAdmissionService, readReviewCredentials, ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
 import { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
+import { createClaudeAccounts, type BalancerAccounts } from "./uplink/claude-accounts.ts";
+import { systemDockerRunner } from "./model-gateway/docker-exec.ts";
 import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
 import { openTeamClaudeUsage } from "./uplink/teamclaude-usage.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
@@ -50,6 +54,8 @@ import {
 import { CONNECTOR_REVOKED_EXIT_CODE, CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_RELAY_REPLY_MARGIN_MS, sameAgentProfileIdentity, type DaemonFeedSource, type LaneCredential } from "@cairn/contract/fleet";
 import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
 import { createAgentIdentities } from "./agent-identity-runtime.ts";
+import { createCommandProofReader } from "./claude-command-proof.ts";
+import { createSessionSettingsReader } from "./session-settings.ts";
 import {
   AppliedPaneGeometry,
   HerdrDaemonClient,
@@ -59,13 +65,15 @@ import {
   monotonicNowMs,
 } from "@cairn/herdr-client";
 import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError } from "./connector.ts";
+import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
+import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { acquireNodeLock, type NodeLock } from "./actions/node-lock.ts";
 import { PromptAttachmentStore, startPromptAttachmentSweeps } from "./actions/prompt-attachment-store.ts";
 import { ConnectorDirectoryListing } from "./directory/index.ts";
 import { claudeNeverOpened, seedClaudeTrust, type ClaudeTrustSeedOptions, type TrustSeedOutcome } from "./trust/claude-trust.ts";
 import type { ActionExecutorOptions } from "./actions/executor.ts";
 import { seedCodexTrust } from "./trust/codex-trust.ts";
-import { checkMuseTrust } from "./trust/muse-trust.ts";
+import { checkRunTrust } from "./trust/muse-trust.ts";
 import { assertCodexLaunchConfig, codexResumeIsLegacy, prepareCodexProfileLaunch, prepareCodexProfileResume } from "./codex-profile-launch.ts";
 import { trustReceiptRun } from "./trust/shared.ts";
 import { codexMcpRegistrationReader, resolveCorpusMcpFlags } from "./actions/launch-flags.ts";
@@ -93,7 +101,7 @@ import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
 import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
+import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
 import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
@@ -144,8 +152,9 @@ export function createTrustSeeder(
   const connector = requireConnectorConfig(config);
   return async (request) => {
     const { pinnedClaudeEnvironment } = request;
-    if (pinnedClaudeEnvironment === undefined && request.kind === "muse") {
-      return await checkMuseTrust({
+    if (pinnedClaudeEnvironment === undefined && (request.kind === "muse" || request.kind === "gemini")) {
+      return await checkRunTrust({
+        readTrusted: request.readTrusted,
         kind: request.kind,
         workingDirectory: request.workingDirectory,
         spawnRoot: connector.paths.spawnRoot,
@@ -160,7 +169,7 @@ export function createTrustSeeder(
       acceptBypass: request.permissionMode === "bypass",
       record: receipt.record,
     };
-    const freshOptions = { ...seedOptions, kind: request.kind, homeDirectory: homedir() };
+    const freshOptions = { ...seedOptions, kind: request.kind, homeDirectory: homedir(), readTrusted: request.readTrusted };
     const outcome = pinnedClaudeEnvironment !== undefined
       ? await seedClaudePolicyTrust(pinnedClaudeEnvironment, seedOptions)
       : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions) : await seedCodexTrust(freshOptions);
@@ -173,16 +182,35 @@ export function createTrustSeeder(
   };
 }
 
-/** Only the gateway machine of a codex-lb serves its accounts, and always on the port it installed. */
+/** Only a gateway machine serves its balancers' accounts, codex-lb's always on the port it installed. */
 export function providerAccountOptions(
   config: CairnConfig, onDiagnostic: (message: string) => void, open: typeof createCodexLbAccounts = createCodexLbAccounts,
-) {
+): { providerAccounts?: BalancerAccounts } {
   const gateway = config.connector?.modelGateway;
-  if (gateway?.mode !== "gateway" || gateway.codex === undefined) return {};
+  if (gateway?.mode !== "gateway" || (gateway.claude === undefined && gateway.codex === undefined)) return {};
   const usage = config.connector?.providerUsage?.codex;
-  return { providerAccounts: open({
-    installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic,
-  }) };
+  return { providerAccounts: {
+    ...(gateway.claude === undefined ? {} : {
+      claude: createClaudeAccounts({ docker: systemDockerRunner(process.platform, gateway.dockerHost), onDiagnostic }),
+    }),
+    ...(gateway.codex === undefined ? {} : {
+      codex: open({ installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic }),
+    }),
+  } };
+}
+
+/**
+ * Endpoint work is offered only by a gateway machine with the Gemini balancer. Key work takes the Gemini store from the
+ * gateway and the Claude one from the accounts it was built with, so both share one lock on TeamClaude's file.
+ */
+function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccounts }: { providerAccounts?: BalancerAccounts }) {
+  const providerKeys = { ...modelGateway?.providerKeys, ...(providerAccounts?.claude?.keys === undefined ? {} : { claude: providerAccounts.claude.keys }) };
+  return {
+    ...(providerAccounts === undefined ? {} : { providerAccounts }),
+    ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
+    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...(modelGateway?.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
+  };
 }
 
 /** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
@@ -338,6 +366,26 @@ function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPo
   };
 }
 
+// One scorer slot serves every setting; with both gateway judges set, it chooses between them per round.
+export function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[2], openClaudeRoute: Parameters<typeof createClaudeJudge>[2],
+  judges: Parameters<typeof buildConnector>[0]["reviewHistory"], admissionService: Parameters<typeof createCodexJudge>[1],
+  diagnostic: (message: string) => void, readUsage: Parameters<typeof createChoosingJudge>[2]) {
+  if (judges?.subscriptionJudge) {
+    return { subscriptionJudge: createSubscriptionJudge(judges.subscriptionJudge, admissionService, { diagnostic }) };
+  }
+  if (judges?.claudeJudge && judges.codexJudge) {
+    return { subscriptionJudge: createChoosingJudge(
+      createClaudeJudge(judges.claudeJudge, admissionService, openClaudeRoute, { diagnostic }),
+      createCodexJudge(judges.codexJudge, admissionService, openCodexRoute, { diagnostic }), readUsage, { diagnostic }) };
+  }
+  if (judges?.claudeJudge) {
+    return { subscriptionJudge: createClaudeJudge(judges.claudeJudge, admissionService, openClaudeRoute, { diagnostic }) };
+  }
+  if (!judges?.codexJudge) return {};
+  return { subscriptionJudge: createCodexJudge(judges.codexJudge, admissionService,
+    openCodexRoute, { diagnostic }) };
+}
+
 /**
  * The lock comes before the dial: only the holder may send an acknowledgement, which speaks for the
  * whole machine. The kernel lock excludes every live competitor and is never taken over by age.
@@ -396,6 +444,12 @@ export async function buildConnector(
     onDiagnostic,
   });
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
+  const sessionSettings = createSessionSettingsReader({
+    claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+    codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
+    codexServer: sharedCodexAppServer,
+  });
+  const commandProof = createCommandProofReader(resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path);
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
@@ -556,9 +610,10 @@ export async function buildConnector(
       ? readReviewCredentials(admissionService.directory) : reviewCapacity.credentials?.(),
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
-    ...(config.reviewHistory?.subscriptionJudge && {
-      subscriptionJudge: createSubscriptionJudge(config.reviewHistory.subscriptionJudge, admissionService, { diagnostic: onDiagnostic }),
-    }),
+    judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
+    ...reviewJudge((options) => openReviewCodexRoute(connectorConfig, options),
+      (options) => openReviewClaudeRoute(connectorConfig, options), config.reviewHistory, admissionService,
+      onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     shutdown,
     slashCommands,
@@ -646,6 +701,7 @@ export async function buildConnector(
     },
     allowBypass: connectorConfig.allowBypass,
     restartResume: connectorConfig.restartResume,
+    herdrUpgradeStateRoot: connectorConfig.paths.stateRoot,
     reviewRoundCheckpoint: configuredReviewRoundCheckpoint(connectorConfig.paths.reviewRoundTokenDirectory, environment),
     reviewRoundWrite: configuredReviewRoundWriter(connectorConfig.paths.reviewRoundTokenDirectory, environment),
     fleetSettings: {
@@ -758,8 +814,7 @@ export async function buildConnector(
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
-    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
-    ...providerAccountOptions(config, onDiagnostic),
+    ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic)),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     transcript: {
@@ -807,7 +862,10 @@ export async function buildConnector(
     }),
     ...claudeSessionStatusOption(claudeSessionStatus),
     activeRuns: new ActiveRunReader({ directory: activeRunDirectory(process.env, homedir()), session: herdrSession, onDiagnostic }),
+    sessionSettings,
+    commandProof,
     agentIdentities: createAgentIdentities({
+      sessionSettings,
       path: resolveAgentIdentitiesPath(dispatchRosterPath),
       herdrSession,
       startCodexThreadServer: (configArgs, invocation, diagnostic = onDiagnostic) =>
@@ -893,8 +951,10 @@ export function createModelGateway(config: CairnConfig, secret: string, nodeId: 
   overrides: Pick<ModelGatewayOptions, "keyAdmin" | "clock" | "windowsPrivacy"> = {}): ModelGateway | undefined {
   const connectorConfig = requireConnectorConfig(config);
   if (connectorConfig.modelGateway === undefined) return undefined;
+  const restart = connectorConfig.restartResume;
   return new ModelGateway({
     ...overrides,
+    ...(restart === undefined ? {} : { geminiRestoreGate: geminiRestoreGate(config, nodeId, restart) }),
     config: connectorConfig.modelGateway,
     ...(connectorConfig.codexGatewayImage === undefined ? {} : { codexImage: connectorConfig.codexGatewayImage }),
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -903,6 +963,14 @@ export function createModelGateway(config: CairnConfig, secret: string, nodeId: 
     stateRoot: connectorConfig.paths.stateRoot,
     onDiagnostic: (message) => writeDiagnostic(message),
   });
+}
+
+/** The Gemini launch checks the running Herdr's config the same way the restart sweep does. */
+function geminiRestoreGate(config: CairnConfig, nodeId: string, binding: HerdrConfigBinding): HerdrRestoreGate {
+  const client = new HerdrDaemonClient({ nodeId, stateFeedUrl: config.daemon.stateFeedUrl, callDeadlineMs: 2_000,
+    maxReplyFrameBytes: requireConnectorConfig(config).daemon.maxFrameBytes });
+  client.setFeedGeneration(1);
+  return new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(client, nodeId));
 }
 
 function canonicalPublicationReporter(
@@ -1090,6 +1158,9 @@ async function runConnector(
     });
     if (!stopAnnounced) {
       try {
+        dropClaudePortWithoutClaude(listenerConfig.modelGateway, listenerConfig.paths.stateRoot, writeDiagnostic);
+        await dropCodexDefaultWithoutGateway({ codex: listenerConfig.modelGateway?.codex, stateRoot: listenerConfig.paths.stateRoot,
+          nodeId: credential.nodeId, onDiagnostic: writeDiagnostic });
         await modelGateway?.start(localStarting.signal);
       } catch (error) {
         if (!localStarting.signal.aborted || error !== localStarting.signal.reason) throw error;

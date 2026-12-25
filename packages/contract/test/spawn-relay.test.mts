@@ -4,7 +4,7 @@ import test from "node:test";
 import fc from "fast-check";
 import { managedRoutesSchema, parseConnectorAgentSpawn, parseSpawnRelayRequest, parseSpawnRelayReply, MAX_SPAWN_RELAY_BYTES } from "../src/fleet/spawn-relay.ts";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type SidecarToConnectorFrame } from "../src/fleet/uplink-wire.ts";
-const request = { relay: 1, nodeId: "target", name: "lane", kind: "claude", workingDirectory: "/work", keepOpen: false, firstPrompt: "brief" } as const;
+const request = { relay: 1, nodeId: "target", name: "lane", kind: "claude", workingDirectory: "/work", oneShot: false, firstPrompt: "brief" } as const;
 
 void test("lane attempts frames preserve the cursor and reject unexpected fields", () => {
   const read = { type: "connector.lane-attempts.read", requestId: "read", after: 15 } as const;
@@ -46,6 +46,16 @@ void test("spawn relay rejects missing, empty, malformed, oversized and privileg
   assert.throws(() => parseSpawnRelayRequest("{"));
   assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...request, firstPrompt: "a".repeat(MAX_SPAWN_RELAY_BYTES) })), /spawn-relay-too-large/);
 });
+void test("a start keeps its pane on both hops, and an unusable pane is dropped without refusing it", () => {
+  const { relay, ...payload } = request;
+  for (const [parse, message] of [[parseSpawnRelayRequest, { ...payload, relay }],
+    [parseConnectorAgentSpawn, { ...payload, type: "connector.agent.spawn", requestId: "request" }]] as const) {
+    assert.equal(parse(JSON.stringify({ ...message, senderPane: "w1:p1" })).senderPane, "w1:p1");
+    for (const senderPane of ["", 7, null, "p".repeat(1025)]) {
+      assert.equal(parse(JSON.stringify({ ...message, senderPane })).senderPane, undefined);
+    }
+  }
+});
 void test("ordinary relay requests and frames enforce the lane ticket key", () => {
   const { relay, ...payload } = request;
   const frame = { ...payload, type: "connector.agent.spawn", requestId: "request" };
@@ -78,8 +88,8 @@ const validPayload = fc.record({
   kind: fc.constantFrom("claude" as const, "codex" as const, "muse" as const, "gemini" as const),
   firstPrompt: fc.string({ minLength: 1, maxLength: 200 }).filter(value => value.trim().length > 0),
   model: identifier, effort: fc.constantFrom("low" as const, "medium" as const, "high" as const, "xhigh" as const, "max" as const, "ultra" as const),
-  permissionMode: fc.constantFrom("default" as const, "bypass" as const), parentName: identifier, keepOpen: fc.boolean(),
-}, { requiredKeys: ["nodeId", "name", "kind", "workingDirectory", "firstPrompt", "keepOpen"] })
+  permissionMode: fc.constantFrom("default" as const, "bypass" as const), parentName: identifier, oneShot: fc.boolean(),
+}, { requiredKeys: ["nodeId", "name", "kind", "workingDirectory", "firstPrompt", "oneShot"] })
   .map(({ kind, ...value }) => (
     kind === "muse"
       ? { ...value, kind, profile: null }
@@ -173,7 +183,7 @@ void test("managed spawn round trips and rejects incompatible versions and mixed
     const placement = { version: "1", startId, confirmation: offer, ...(explicit ? { mode: "explicit", nodeId } : { mode: "automatic" }) };
     const browser = { type: "agent.spawn.managed", requestId: "browser", name: "lane", kind,
       workingDirectory: ".", parentAgentId: null, placement };
-    const payload = { name: "lane", kind, workingDirectory: ".", keepOpen: false, firstPrompt: "brief", placement,
+    const payload = { name: "lane", kind, workingDirectory: ".", oneShot: false, firstPrompt: "brief", placement,
       ...(nativeKind === "muse" ? { profile: null }
         : nativeKind === "gemini" ? { profile: null, ...(explicit && resume ? { resumeSessionId: startId, resumeOfferProof: offer.route.revision } : {}) }
         : explicit && resume ? { resumeSessionId: startId, resumeOfferProof: offer.route.revision } : {}) };
@@ -200,19 +210,19 @@ void test("managed spawn round trips and rejects incompatible versions and mixed
   }));
 });
 
-void test("keepOpen is required on the relay and uplink codecs and round-trips as either boolean", () => {
+void test("oneShot is required on the relay and uplink codecs and round-trips as either boolean", () => {
   const managed = { name: "lane", kind: "claude", workingDirectory: ".", firstPrompt: "brief", placement: { version: "1", startId: "00000000-0000-4000-8000-000000000001", mode: "automatic" } } as const;
   const unmanaged = { nodeId: "target", name: "lane", kind: "claude", workingDirectory: "/work", firstPrompt: "brief" } as const;
   for (const payload of [unmanaged, managed]) {
-    for (const keepOpen of [true, false]) {
-      const local = { relay: 1, ...payload, keepOpen };
+    for (const oneShot of [true, false]) {
+      const local = { relay: 1, ...payload, oneShot };
       assert.deepEqual(parseSpawnRelayRequest(JSON.stringify(local)), local);
-      const frame = { type: connectorSpawnType, requestId: "request", ...payload, keepOpen } as const;
+      const frame = { type: connectorSpawnType, requestId: "request", ...payload, oneShot } as const;
       assert.deepEqual(parseConnectorFrame(serializeFrame(frame)), frame);
     }
-    for (const keepOpen of [undefined, "true", 1, null]) {
-      assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ relay: 1, ...payload, keepOpen })), /spawn-relay-invalid-fields/u);
-      assert.throws(() => parseConnectorFrame(JSON.stringify({ type: connectorSpawnType, requestId: "request", ...payload, keepOpen })));
+    for (const oneShot of [undefined, "true", 1, null]) {
+      assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ relay: 1, ...payload, oneShot })), /spawn-relay-invalid-fields/u);
+      assert.throws(() => parseConnectorFrame(JSON.stringify({ type: connectorSpawnType, requestId: "request", ...payload, oneShot })));
     }
   }
 });
@@ -235,7 +245,7 @@ void test("start-only relay frames allow no prompt or other launch options", () 
   const frame = { ...fields, type: "connector.agent.spawn" };
   assert.deepEqual(parseSpawnRelayRequest(JSON.stringify(start)), start);
   assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame);
-  for (const invalid of [{ firstPrompt }, { model: "custom" }, { keepOpen: true }, { kind: "muse" }, { requestId: undefined }]) {
+  for (const invalid of [{ firstPrompt }, { model: "custom" }, { oneShot: true }, { kind: "muse" }, { requestId: undefined }]) {
     assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...start, ...invalid })), /spawn-relay-invalid-fields/u);
     assert.throws(() => parseConnectorFrame(JSON.stringify({ ...frame, ...invalid })));
   }
