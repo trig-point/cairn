@@ -20,12 +20,12 @@ export async function setRestartResume(config: CairnConfigInput, paths: HerdrSet
   config.connector.restartResume = { executable, configPath: join(paths.herdr, "config.toml"), installConfigDirectory: paths.herdr };
 }
 
-/** Whether the config on disk carries the switch; undefined where it cannot be read. */
-export async function restartSwitchWritten(configPath: string): Promise<boolean | undefined> {
+/** Whether the config on disk carries the switch, or why it cannot be read. */
+export async function restartSwitchWritten(configPath: string): Promise<boolean | Error> {
   try {
     const saved = JSON.parse((await readFile(configPath, "utf8")).replace(/^\uFEFF/u, "")) as { connector?: { restartResume?: unknown } } | null;
     return saved?.connector?.restartResume !== undefined;
-  } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : undefined; }
+  } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : error as Error; }
 }
 
 /** A failed put-back prints its cause and the manual fix, and the uninstall or rollback goes on. */
