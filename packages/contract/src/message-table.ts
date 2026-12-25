@@ -2692,6 +2692,8 @@ export const wireMessageTable = {
       questionAcceptsText: { kind: "boolean", optional: true },
       questionNeedsOpen: { kind: "boolean", optional: true },
       occurrenceId: occurrenceIdField,
+      // The open pull request of the lane's ticket, from the host's tracked-work reads. Absent when none is known.
+      reviewPullRequest: { kind: "integer", min: 1, optional: true },
       changedAt: { ...nonEmptyStringField, optional: true },
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },

@@ -94,7 +94,9 @@ export function cardStatus(card: DashboardCard, lanes: readonly AgentRow[] = [])
   }
   const lanesStatus = workingLanesStatus(row, lanes);
   const { word, tone } = lanesStatus ?? statusWord(row);
-  const activity = lanesStatus === null ? activityTime(row) : { time: "", stale: false };
+  // The age is dropped beside "In review #N", which leaves the name its room on a phone.
+  const aged = lanesStatus === null && !word.startsWith("In review #");
+  const activity = aged ? activityTime(row) : { time: "", stale: false };
   return { word, tone, ...activity, stuck: isStartingAgentStuck(row) };
 }
 

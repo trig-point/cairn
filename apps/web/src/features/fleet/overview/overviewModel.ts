@@ -66,7 +66,9 @@ export function laneStatus(row: AgentRow): LaneStatus {
     case "starting":
       return "idle";
     default:
-      return "unknown";
+      // "In review #N" is an idle lane with a label.
+      return row.assignment === "waiting" && row.reviewPullRequest !== undefined && row.feed === "live" && row.liveness !== "unknown"
+        ? "idle" : "unknown";
   }
 }
 

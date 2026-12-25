@@ -170,6 +170,8 @@ export interface AgentRow {
   inputReady?: boolean;
   // A sessionless row herdr has seen finish a turn: it has run, whatever its session.
   hasWorked?: boolean;
+  /** The open pull request of the lane's ticket. */
+  reviewPullRequest?: number;
   // The launch the feed named for this row scopes departure and replay rejection while
   // machine plus id remains the terminal identity. Absent on rows the live feed never
   // produced: fixture rows and the synthetic parent stub, which no launch frame can name.
