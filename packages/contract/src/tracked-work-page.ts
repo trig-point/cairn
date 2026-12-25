@@ -604,6 +604,14 @@ function buildTokensText(number: BuildTokens, formatTime: (timestamp: string) =>
     "Not counted: Codex sub-agents, codex exec runs, reviews",
   ], formatTime);
 }
+/** How long questions to the director waited. Durations are null when there is nothing to measure. */
+const directorWaitSchema = zod.discriminatedUnion("state", [
+  zod.object({ state: zod.literal("read"), markedSince: timestamp.nullable(), answered: count, medianMs: zod.number().nonnegative().nullable(), longestMs: zod.number().nonnegative().nullable(),
+    open: count, oldestOpenMs: zod.number().nonnegative().nullable(), notJudged: count, detail: label(500) }).strict(),
+  zod.object({ state: zod.enum(["no-director", "not-read"]) }).strict(),
+]);
+export type DirectorWait = zod.output<typeof directorWaitSchema>;
+
 const mergeGaps = { noAccess: count, notRead: count, incomplete: zod.boolean() };
 /** How the pull requests merged in the window stood against their last review round recorded before the merge. Each is in exactly one count. */
 const reviewedAtMergeSchema = zod.discriminatedUnion("state", [
@@ -611,8 +619,9 @@ const reviewedAtMergeSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("not-read"), ...mergeGaps }).strict(),
 ]);
 export type ReviewedAtMerge = zod.output<typeof reviewedAtMergeSchema>;
+
 /** The numbers above the projects, over every tracked project. One optional key for each; a number with no source has none. */
-const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional(), reviewTokens: reviewTokensSchema.optional(), buildTokens: buildTokensSchema.optional(), reviewedAtMerge: reviewedAtMergeSchema.optional() }).strict();
+const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional(), reviewTokens: reviewTokensSchema.optional(), buildTokens: buildTokensSchema.optional(), directorWait: directorWaitSchema.optional(), reviewedAtMerge: reviewedAtMergeSchema.optional() }).strict();
 export type BoardNumbers = zod.output<typeof boardNumbersSchema>;
 
 /** One decimal at most: "48 min", "3 h", "2.5 d". */

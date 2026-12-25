@@ -17,7 +17,7 @@ import {
   type KeelNotReadReason,
   type PageMember,
   type NotReportingMachine,
-  type BoardNumbers,
+  type BoardNumbers, type DirectorWait,
   type OpenToMerge,
   type ProjectDetail,
   type RailEntry,
@@ -111,6 +111,8 @@ export type PageInput = Readonly<{
   reviewTokens?: Observation<"review-tokens">;
   /** The stored answers about the sessions that built them. */
   buildTokens?: Observation<"build-tokens">;
+  /** How long questions to the director waited, from the host's delivery records. */
+  directorWait?: DirectorWait;
   /** True for the first minutes after a host start, while a machine that is not connected may still come back. */
   hostStarting?: boolean;
 }>;
@@ -322,7 +324,9 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const mergeSetUp = input.mergeReader === true && derived.some(({ evidence }) => evidence.merges.some(({ rows }) => rows.some((row) => row.confirmed !== null)));
   const keelSetUp = derived.some(({ item, evidence }) => keelSnapshot(item, evidence) !== null);
   const fleetSections: readonly TrackedWorkSection[] = input.fleetReporting === true ? ["lanes", "assignments"] : [];
-  const numbers = boardNumbersOf(input);
+  const stored = boardNumbersOf(input);
+  // Needs no GitHub read, so it stands without the other numbers.
+  const numbers = input.directorWait === undefined ? stored : { ...stored, directorWait: input.directorWait };
   const waiting = SECTIONS_NOT_SET_UP.filter((section) => !fleetSections.includes(section) && (section !== "merge" || !mergeSetUp) && (section !== "keel" || !keelSetUp)
     && (section !== "asks" || input.asks === undefined) && (section !== "reviewRounds" || !reviewsRead(input.reviews)));
   return {

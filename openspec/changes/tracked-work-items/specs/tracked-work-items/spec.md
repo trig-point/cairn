@@ -631,6 +631,50 @@ The host SHALL ask the machines on a timer of its own and never when the page op
 - **WHEN** no row of the session table names the ticket before the merge
 - **THEN** the pull request is left out as one with no session known
 
+### Requirement: The host measures how long a question waited for the director
+
+The host SHALL record with each delivery between the director and another agent that agent's Cairn ID and whether the sender marked the message as needing an answer, as not needing one, or did not say. It MUST NOT read the message text for this and MUST NOT match an asker by name. A question is a message to the director that was marked as needing an answer. The director's first later message to that asker answers each of its open questions, each with its own wait. The tracked-work numbers SHALL give the count, median and longest wait of the questions answered in the last seven days, the open questions apart with the age of the oldest, and how many messages of those days could not be judged. A question and its answer SHALL leave the numbers together: nothing older than the delivery records' retention time of 30 days is read, so an open question leaves the count after 30 days. With no director named, the number SHALL say so and give no count. Only the director the board names takes a question and answers it, whoever else holds the role. The number SHALL say from when messages were marked, or that none was yet. No line for this number is shown on the page yet.
+
+#### Scenario: Two questions before one answer
+
+- **WHEN** an agent asks twice and the director then writes to it once
+- **THEN** two questions count as answered, each with its own wait
+
+#### Scenario: A message that needs no answer
+
+- **WHEN** a message to the director is marked as needing no answer
+- **THEN** it is neither a question nor counted as not judged
+
+#### Scenario: The sender did not say, or has no Cairn ID
+
+- **WHEN** a message carries no mark, or a question comes from an agent with no Cairn ID
+- **THEN** it counts as not judged, and with no marked question there is no median
+
+#### Scenario: New sessions
+
+- **WHEN** the director or the asker starts a new session, or the asker moves to another machine, before the answer
+- **THEN** the answer still closes the question
+
+#### Scenario: An old question
+
+- **WHEN** a question is older than the retention time, answered or not
+- **THEN** neither it nor its answer is counted
+
+#### Scenario: No director is named
+
+- **WHEN** no director is named, also where an agent holds the director role
+- **THEN** the number says so and gives no count
+
+#### Scenario: Another agent holds the director role
+
+- **WHEN** an agent that holds the role and is not the named director writes to an asker
+- **THEN** the asker's question stays open
+
+#### Scenario: The records cannot be read
+
+- **WHEN** the host cannot read its delivery records
+- **THEN** the number says it was not read and gives no count
+
 ### Requirement: The host counts merges at a commit that nobody reviewed
 
 With the merge of a pull request the host SHALL store the pull request's own last commit, never the squash commit, beside the merge agreement and never as part of it. It is stored with the first read of the merge, as null when GitHub gives none. A stored merge without it SHALL NOT be read again, and its commit stays not known. A status read's head SHALL NOT stand in for it.

@@ -6,6 +6,8 @@ import {
   type AgentStartActionResult,
   type AgentSettingsReadActionPayload,
   type AgentSettingsReadResult,
+  type AgentPaidModelReadActionPayload,
+  type AgentPaidModelReadResult,
   type ConnectorActionRequestFrame,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
@@ -150,6 +152,15 @@ export class RemoteRestartPort implements RestartPort {
     if (outcome.kind === "refused") return undefined;
     const { settlement } = await outcome.settled;
     return settlement.outcome === "ok" ? settlement.result : undefined;
+  }
+
+  /** Unreadable covers a machine with no such question, a refusal and no answer in time. */
+  public async readPaidModel(nodeId: string, payload: AgentPaidModelReadActionPayload): Promise<AgentPaidModelReadResult> {
+    const outcome = this.#options.authority.dispatch(nodeId, readCaller(nodeId), "agent.paid-model.read", payload,
+      { deadline: Deadline.after(this.#options.callDeadlineMs, this.#clock), mutation: false });
+    if (outcome.kind === "refused") return { answer: "unreadable" };
+    const { settlement } = await outcome.settled;
+    return settlement.outcome === "ok" ? settlement.result : { answer: "unreadable" };
   }
 
   public async readProcess(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): ReturnType<NonNullable<RestartPort["readProcess"]>> {
