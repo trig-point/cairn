@@ -299,6 +299,10 @@ day and holds nothing. From a terminal, `cairn lane starts list --machine <node>
 ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
 has not ended.
 
+After a Herdr restart, the home page shows, for each machine, the agents that did not come back, each
+with its reason, **Dismiss**, and the command that resumes it where there is one. While a machine is
+still working, it reads `Restarting agents`. A machine that is not set to resume agents shows nothing.
+
 After a Herdr restart, `cairn lane not-back` lists the agents on this machine that did not come back,
 each with its reason and, where one can be given, the command that resumes it on that machine. Add
 `--machine <node>` for another machine or `--all` for every machine.
