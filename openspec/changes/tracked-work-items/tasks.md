@@ -282,19 +282,19 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.7: the host keeps the start but not its ticket, so the board could start a second lane. Tests: a start without an answer is found after a restart; a late confirmation lifts it; an old row reads "ticket not recorded".
 - [ ] 9.14 The host reads whether a ticket holds the requirements of its approach check (CAI-6987)
   Split from 9.7: a heading in the ticket names the check, and the host stores only whether it is there. Tests: another check's heading, an empty list and a failed read are three different answers.
-- [ ] 9.15 With lanes set up, a ready ticket that no tracked project holds can be the next step, and a lane on it is seen (CAI-6997)
+- [x] 9.15 With lanes set up, a ready ticket that no tracked project holds can be the next step, and a lane on it is seen (CAI-6997)
   Found by the second review of 9.3: today such a ticket is passed over and a later one is named. Tests: it is named; a lane holds it; it could not be read.
-- [ ] 9.16 A review round's answer carries its worst open finding, critical included, and what the open findings touch (CAI-7002)
+- [x] 9.16 A review round's answer carries its worst open finding, critical included, and what the open findings touch (CAI-7002)
   A split SHIP with an open security finding must not read as clear to merge. Tests: a critical round; a finding judged false positive; one without a judgment; a round from before the change.
 - [ ] 9.17 agent-config: recording a review round sends whether it was critical and what each finding touches (CAI-7007)
   The recorder checks its input against the installed release, so it comes after 9.16. Tests: each value; an unknown value; a missing field.
 - [ ] 9.18 The page shows how long merged pull requests took from opening to merge (CAI-7003)
   The first of the four numbers the operator wants in front during stage A, and the place for all of them. 9.20 and 9.22 add the tokens, 9.9 the stops by type and the director's waiting time. Tests: too few pull requests; a merge that could not be read; a merged pull request of an open ticket.
-- [ ] 9.19 An approach check stores how many numbered requirements each seat gave (CAI-7006)
+- [x] 9.19 An approach check stores how many numbered requirements each seat gave (CAI-7006)
   So 9.14 can see that every requirement was copied, without reading prose. Tests: a gap in the numbers; none at all; a check from before the change.
 - [ ] 9.20 The page shows the review tokens of each merged pull request (CAI-7010)
   Split from 9.18. The counts are already in the review records on the host. Tests: a seat without a count; cached input apart from new input; a review whose record is missing.
-- [ ] 9.21 The host stores which session worked on which ticket, and from when to when (CAI-7011)
+- [x] 9.21 The host stores which session worked on which ticket, and from when to when (CAI-7011)
   Split from 9.18, and early, because older sessions cannot be added later. Tests: a session that changes its ticket; a moved session; a host restart.
 - [ ] 9.22 The tokens line also counts the build lanes, read from Claude and Codex sessions on their machines (CAI-7012)
   Split from 9.18. Tests, with captured session files: a message written on three lines; a sub-agent; a session with two tickets; a machine that is off and comes back.
