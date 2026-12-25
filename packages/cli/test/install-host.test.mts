@@ -42,6 +42,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeAttachedRecords } from "./support/attached-records.mts";
 import { HerdrRestoreGate } from "@cairn/connector";
 import { returnHerdrRestoreFor } from "../src/herdr-restart-switch.ts";
+import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
@@ -551,6 +552,40 @@ void test("a config rolled back to one without the switch gets Herdr's restore b
   delete before.connector.restartResume;
   await returnHerdrRestoreFor(JSON.stringify(before), fixture.paths.configPath, fixture.paths, context);
   await assert.rejects(readFile(config, "utf8"), { code: "ENOENT" });
+}));
+
+void test("a host replacement that rolls back to a config without the switch gives Herdr its restore back", launchdOnly, () => sandbox(async fixture => {
+  const config = join(fixture.paths.herdr, "config.toml");
+  const original = "[session]\nresume_agents_on_restore = true\n";
+  await mkdir(fixture.paths.herdr, { recursive: true });
+  await writeFile(config, original);
+  await installed(fixture);
+  assert.match(await readFile(config, "utf8"), /resume_agents_on_restore = false/u);
+  const before = await rawConfig(fixture);
+  delete before.connector!.restartResume;
+  await writeFile(fixture.paths.configPath, JSON.stringify(before));
+  fixture.launchctl.bootstrapFailureLabels.add(fixture.service("sidecar"));
+  const result = await runInstall({ ...rerun, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "b".repeat(64) }, fixture.context);
+  assert.equal(result.status, "refused");
+  assert.equal(await readFile(config, "utf8"), original);
+}));
+
+void test("host readiness starts after a Herdr that answers 30 seconds late", () => sandbox(async fixture => {
+  const context = await installedGatewayHost(fixture);
+  const upgrade = await hostHerdrUpgrade(fixture);
+  const clock = new SteppedAdmissionClock();
+  const agent = hostRestoreAgent(fixture);
+  const saved = configSchema.parse(await rawConfig(fixture));
+  await writeAttachedRecords(saved.fleet.dispatchRosterPath, fixture.context.environment, [agent]);
+  let bootedAt: number | undefined;
+  let readinessAt: number | undefined;
+  fixture.launchctl.control.afterBootstrap = name => { if (name === fixture.service("herdr")) bootedAt = clock.now(); return Promise.resolve(); };
+  const outcome = await runInstall(upgrade, { ...context, host: { ...context.host, clock,
+    readiness: () => { readinessAt = clock.now(); return Promise.resolve({ ready: false, reason: "stop here" }); },
+    herdrRead: () => bootedAt !== undefined && clock.now() - bootedAt < 30_000 ? Promise.reject(new Error("agent.list timed out"))
+      : Promise.resolve({ type: "agent_list", agents: [agent] }) } });
+  assert.equal(outcome.status, "refused");
+  assert.ok(bootedAt !== undefined && readinessAt !== undefined && readinessAt - bootedAt >= 30_000, String(readinessAt));
 }));
 
 async function withHostResume(fixture: Fixture,

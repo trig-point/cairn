@@ -197,7 +197,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Counted with a script from Git, Linear and GitHub. A reason that no record gives is "not recorded". The report has at most five proposals, each with its number.
 - [x] 6.46 Every keel keeps a log beside it, and `cairn keel check` refuses a change without its reason (CAI-6798) (merged: #558)
   What happened is computed, only the reason is written. The fixed list of reasons comes from the audit. Tests: an added task or a changed dependency without a line is refused; a tick passes; an old keel without a log passes until it changes.
-- [ ] 6.47 SPIKE (no PR): a design for the board doing an orchestrator's routine work, with judgment calls going to one director (CAI-6800)
+- [x] 6.47 SPIKE (no PR): a design for the board doing an orchestrator's routine work, with judgment calls going to one director (CAI-6800) (done: the operator approved its first stage, section 9)
   First the written order: the plan says which ready task comes first, the board shows it as next, and a start that passes over it needs a reason. Then five questions: which step first, how many judgment calls a day, what happens when the script does not know, what it saves, and which project tries it. Nothing is built before the operator says yes.
 - [x] 6.48 The board lists only the dependencies on which the plan and Linear really disagree, so the crew that owns the project can settle them (CAI-6802)
   The plan is the one owner of its dependencies. The approach review of Dec 24, 2026 dropped the command that copies them into Linear, because the plan can be read wherever the order matters. Tests: a dependency only the plan has gives no line; a link only Linear has gives one; the reverse gives the second kind; a finished ticket at either end gives none.
@@ -264,16 +264,24 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   The answer stays "ready". It uses the function from 9.3.
 - [ ] 9.5 agent-config: a lane start that passes over the next ticket is noted and goes on (CAI-6967)
   Nothing is refused for the order in this section.
-- [ ] 9.6 The board shows each pull request's last review round (CAI-6968)
-  Round, result and the commit it judged, from the records reviews write today. Tests: a result for an older commit says so; "could not be read" stays apart from "no review yet".
+- [ ] 9.6 The host reads each pull request's last review round and keeps the answer (CAI-6968)
+  Round, result and the commit it judged, from the records reviews write today, for the host only and without review text. Tests: a corrected round 1 recorded after round 2 is not the last round; "could not be read" stays apart from "no review yet"; an existing store keeps its data.
 - [ ] 9.7 One function names the next step or the stop for each ticket on the board (CAI-6969)
-  One next step or one stop of a fixed type, from stored facts only. A judgment ticket without an approved approach check gets that check as its next step. What the list does not cover is a stop of its own type. A look at comparable tools comes before its approach check.
+  One next step or one stop of a fixed type, from stored facts only. A judgment ticket with no recorded approach check gets that check as its next step; a check that did not approve is a stop. What the list does not cover is a stop of its own type. Approved with an approach check on Dec 24, which moved two of its inputs to 9.13 and 9.14; until they land, the function reads them as "not recorded". Tests: one for each rule, and a replay of twelve tickets of Dec 24.
 - [ ] 9.8 The host records the board's next steps for the projects a live setting names (CAI-6970)
   The setting holds the project names, the highest number of them, and the review round from which the operator is always asked. A change counts without a restart. Tests: no project by default; one record per change, not per poll.
 - [ ] 9.9 The page, the command and a director tool show the board's next steps and how often they matched (CAI-6971)
   Stops are counted by type for seven days. Each step is compared with what then happened to the ticket.
 - [ ] 9.10 The result of an approach check is stored with its ticket, where the board can read it (CAI-6973)
-  Split from 9.6: today the result stays in a folder on the machine where the check ran. It takes the route that review rounds take. An approach check comes before the build. Tests: a missing seat is not an approval; a result that could not be stored is an error.
+  Split from 9.6: today the result stays in a folder on the machine where the check ran. It takes the route that review rounds take and builds on the read of 9.6. Approved with an approach check on Dec 24. Tests: a missing seat is not an approval; a result that could not be stored is an error.
+- [ ] 9.11 The board shows each pull request's last review round (CAI-6978)
+  Split from 9.6: the page and the command, and the old empty field goes. Tests: a result for an older commit says so; "not read yet", "no review yet" and "could not be read" are three texts.
+- [ ] 9.12 agent-config: an approach check sends its result to Cairn (CAI-6979)
+  Split from 9.10: the skill that runs the checks never calls Cairn today, so the table would stay empty.
+- [ ] 9.13 A lane start that nobody confirmed can be found by its ticket (CAI-6986)
+  Split from 9.7: the host keeps the start but not its ticket, so the board could start a second lane. Tests: a start without an answer is found after a restart; a late confirmation lifts it; an old row reads "ticket not recorded".
+- [ ] 9.14 The host reads whether a ticket holds the requirements of its approach check (CAI-6987)
+  Split from 9.7: a heading in the ticket names the check, and the host stores only whether it is there. Tests: another check's heading, an empty list and a failed read are three different answers.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -413,9 +421,13 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.5", "ticket": "CAI-6967", "noPr": null, "dependsOn": ["9.4"], "complexity": "standard", "gate": "none" },
     { "task": "9.6", "ticket": "CAI-6968", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.7", "ticket": "CAI-6969", "noPr": null, "dependsOn": ["9.3", "9.6", "9.10"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7", "9.12", "9.13", "9.14"], "complexity": "judgment", "gate": "none" },
     { "task": "9.9", "ticket": "CAI-6971", "noPr": null, "dependsOn": ["9.4", "9.8"], "complexity": "standard", "gate": "none" },
-    { "task": "9.10", "ticket": "CAI-6973", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "9.10", "ticket": "CAI-6973", "noPr": null, "dependsOn": ["9.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.11", "ticket": "CAI-6978", "noPr": null, "dependsOn": ["9.6"], "complexity": "standard", "gate": "none" },
+    { "task": "9.12", "ticket": "CAI-6979", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" },
+    { "task": "9.13", "ticket": "CAI-6986", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.14", "ticket": "CAI-6987", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

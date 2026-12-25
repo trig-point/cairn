@@ -127,7 +127,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "3.21", "ticket": "CAI-6602", "noPr": null, "dependsOn": ["3.10"], "waitsFor": "A check started during the install run of Dec 24 sends its \"not finished\" message, and it arrives on the phone.", "complexity": "standard", "gate": "none" },
     { "task": "3.22", "ticket": "CAI-6475", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.23", "ticket": "CAI-6486", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.24", "ticket": "CAI-6613", "noPr": "OPS", "dependsOn": ["3.21"], "waitsFor": "The install nights of Dec 24 and Dec 25 both end good without help by hand.", "complexity": "standard", "gate": "none" },
+    { "task": "3.24", "ticket": "CAI-6613", "noPr": "OPS", "dependsOn": ["3.21"], "waitsFor": "Two automatic install runs in a row are good; the nightly start and an automatic start in the daytime both count.", "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6376", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }

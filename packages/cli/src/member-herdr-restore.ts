@@ -133,7 +133,7 @@ export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: No
     const current = await readHerdrConfig(path);
     const lasting = isKeptHerdrBackup(saved ?? "");
     const restored = configToPutBack(current, { original, disabled, lasting });
-    const present = await herdrConfigFile(path);
+    const present = lasting ? await herdrConfigFile(path) : undefined;
     if (restored !== current) {
       if (await readHerdrConfig(path) !== current) throw new Error("Herdr config changed during recovery");
       if (restored === null) await unlink(path);

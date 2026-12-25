@@ -1,6 +1,7 @@
 import { join } from "node:path";
+import { HERDR_CONFIG_BACKUP } from "@cairn/connector";
 import { parseExistingConfig, type CairnConfigInput } from "@cairn/contract/config";
-import { keepHerdrRestoreOff, putHerdrRestoreBack, type HerdrSettingPaths } from "./herdr-restore-setting.ts";
+import { herdrRestoreKept, keepHerdrRestoreOff, putHerdrRestoreBack, type HerdrSettingPaths } from "./herdr-restore-setting.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
 
 type SwitchContext = Readonly<{
@@ -22,13 +23,24 @@ export async function turnHerdrRestoreOff(paths: HerdrSettingPaths, context: Swi
   else if (outcome.changed) context.print?.("Turned off Herdr's own agent restore; Cairn restarts agents.");
 }
 
-/** A setting that cannot be put back is said and left, so an uninstall goes on. */
+/** A setting that cannot be put back is said, with its cause and the way out, so the uninstall or rollback goes on. */
+async function putKeptBack(paths: HerdrSettingPaths, context: SwitchContext, wanted: () => boolean): Promise<void> {
+  try {
+    // Only a kept value is this switch's to put back; an open upgrade's backup stays for its own recovery.
+    if (await herdrRestoreKept(paths) && wanted()) await putHerdrRestoreBack(paths, context.platform, context.writeOperations);
+  } catch (error) {
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+    // A parser quotes the file under its first line.
+    const why = (cause instanceof Error ? cause.message : String(cause)).split("\n")[0];
+    context.print?.(`Herdr's restore setting was not put back: ${why}. Set resume_agents_on_restore in ${join(paths.herdr, "config.toml")} by hand; the earlier value is in ${join(paths.herdr, HERDR_CONFIG_BACKUP)}.`);
+  }
+}
+
 export async function returnHerdrRestore(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
-  try { await putHerdrRestoreBack(paths, context.platform, context.writeOperations); }
-  catch (error) { context.print?.(error instanceof Error ? error.message : String(error)); }
+  await putKeptBack(paths, context, () => true);
 }
 
 /** After a rollback to `configText`: a config without the switch leaves agents to Herdr, so Herdr gets its setting back. */
 export async function returnHerdrRestoreFor(configText: string, configPath: string, paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
-  if (parseExistingConfig(configText, configPath).connector?.restartResume === undefined) await returnHerdrRestore(paths, context);
+  await putKeptBack(paths, context, () => parseExistingConfig(configText, configPath).connector?.restartResume === undefined);
 }

@@ -733,6 +733,19 @@ void test("a member upgrade leaves Herdr running while the connector is still re
   assert.deepEqual(seen, []);
 });
 
+void test("a member uninstall puts Herdr's restore setting back", launchdOnly, async () => sandbox(async fixture => {
+  await admitted(fixture);
+  const herdrConfig = join(fixture.paths.herdr, "config.toml");
+  const original = "[session]\nresume_agents_on_restore = true\n";
+  await writeFile(herdrConfig, original);
+  await rm(`${herdrConfig}.cairn-member-restore.json`, { force: true });
+  assert.equal((await runMemberInstall(rerun, fixture.context)).status, "written");
+  assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
+  // It exits 1 here: the fixture host never confirms the revocation.
+  await runUninstallCommand(["--yes"], memberUninstallContext(fixture));
+  assert.equal(await readFile(herdrConfig, "utf8"), original);
+}));
+
 void test("member upgrade of stopped Herdr starts it with the restore already off", launchdOnly, async () => sandbox(async fixture => {
   await admitted(fixture);
   const herdrConfig = join(fixture.paths.herdr, "config.toml");
@@ -1091,8 +1104,13 @@ void test("CAI-4909: a take-over records Herdr as managed, retires the old job a
 
 void test("CAI-4909: a take-over whose new job fails to start puts the old Herdr back and keeps the record", launchdOnly, async (context) => {
   const { fixture, install, disabled, record, oldProcess } = await externalHerdrMember(context);
+  const herdrConfig = join(fixture.paths.herdr, "config.toml");
+  const restoring = "[session]\nresume_agents_on_restore = true\n";
+  await writeFile(herdrConfig, restoring);
+  await rm(`${herdrConfig}.cairn-member-restore.json`, { force: true });
   // The settled rerun first, so the bytes compared are the ones the take-over step starts from.
   assert.equal((await runMemberInstall(rerun, install)).status, "written");
+  assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
   const before = await record();
   oldProcess.restartsAsNew = true;
   // The first install already recorded this job, so only the take-over can put it back.
@@ -1105,6 +1123,8 @@ void test("CAI-4909: a take-over whose new job fails to start puts the old Herdr
   assert.match(await readFile(receipt, "utf8"), /cairn\.herdr/u);
   assert.match(refusalReason(result), /^Take-over failed: .*The old Herdr is running again and the install record is unchanged\./u);
   assert.equal(await record(), before);
+  // The old Herdr restores its own agents, so it has the person's setting again.
+  assert.equal(await readFile(herdrConfig, "utf8"), restoring);
   assert.ok(fixture.output.includes("worker is back."), fixture.output.join("\n"));
   assert.deepEqual(result.herdrResume?.map(issue => issue.name), ["shell-worker"]);
   assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), fixture.launchctl.loaded.has("cairn.herdr")], [[], true, false]);

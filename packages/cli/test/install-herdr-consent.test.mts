@@ -18,6 +18,7 @@ import type { InstallOutcome } from "../src/install-shared-types.ts";
 import type { HostInstallRequest } from "../src/install-host.ts";
 import { readInstallRecord, type InstallRecord } from "../src/host-install-record.ts";
 import type { MemberInstallRecord } from "../src/install-shared-types.ts";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 
 // The host cases drive the Task Scheduler fake on every platform; a POSIX fixture cannot satisfy the Windows drive-path guard.
 const pathModule = new URL("../src/windows-host-config.ts", import.meta.url).href;
@@ -397,6 +398,19 @@ void test("a host install refused at the Herdr question leaves an interrupted He
   assert.equal(await refusedWithoutWrites(fixture.root, fixture.scheduler.operations, () => runInstall(rerun, context)), "pending-restart");
   written(await runInstall({ ...rerun, restartHerdr: true }, context));
   await recovered();
+}));
+
+void test("a host install that cannot recover an interrupted Herdr restore refuses and names the backup", () => hostSandbox(async fixture => {
+  await installGatewayHost(fixture);
+  const herdr = resolveHostInstallPaths(fixture.context.environment, request.nodeId).herdr;
+  await interruptedHerdrRestore(herdr);
+  await editRecord(fixture.recordPath, record => { record.pendingRestarts.push(fixture.herdr); });
+  const result = await runInstall({ ...rerun, restartHerdr: true }, { ...fixture.context, writeOperations: { ...nodeConfigWriteOperations,
+    async commitReplacing(temporary, target) {
+      if (target === join(herdr, "config.toml")) throw new Error("Fixture recovery failure");
+      await nodeConfigWriteOperations.commitReplacing(temporary, target);
+    } }, host: { ...fixture.context.host, herdrRead: () => Promise.resolve({ type: "agent_list", agents: [] }) } });
+  assert.match(result.status === "refused" ? result.reason : "", /Herdr config restore failed.*cairn-member-restore\.json/u);
 }));
 
 void test("a member install refused at the Herdr question leaves an interrupted Herdr restore pending, and a yes recovers it", () => memberSandbox(async (fixture, windows) => {
