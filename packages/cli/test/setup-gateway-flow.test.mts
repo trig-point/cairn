@@ -66,7 +66,7 @@ async function gatewayRuntime(testContext: TestContext, readings: SetupCheck[], 
   const runtime = createSetupHostRuntime(context, (line) => { lines.push(line); }, { clock,
     install: (_request, installation) => { installs += 1; asked.push(installation.modelGatewayRuntime?.loginPrompt, installation.modelGatewayRuntime?.dashboardBrowser);
       installation.print?.("Gateways running. Add accounts with: cairn model-gateway login"); return Promise.resolve({ status: "written", configPath: "/fixture", role: "host", nodeId: "host" }); },
-    gatewayCheck: () => Promise.resolve(readings.length > 1 ? readings.shift()! : readings[0]!), keyCheck: () => Promise.resolve(look(looks += 1)) });
+    gatewayCheck: () => Promise.resolve(readings.length > 1 ? readings.shift()! : readings[0]!), keyCheck: () => Promise.resolve().then(() => look(looks += 1)) });
   const request = setupHostRequest(answers, cloud);
   const finish = (cancel = signal) => runtime.gateway!.finish(request, () => runtime.install(request, () => undefined, cancel), cancel);
   return { gateway: runtime.gateway!, request, finish, lines, asked, clock, counts: () => ({ installs, looks }) };
