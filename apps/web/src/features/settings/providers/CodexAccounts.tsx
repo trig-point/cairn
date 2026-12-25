@@ -97,15 +97,18 @@ export function AccountActions({ balancer, account, name, open, pending, startin
 export type Shown = Map<string, Readonly<{ name: string | null; text: string }>>;
 
 /**
- * No two rows show the same text, and a row keeps its text while its handle and name last: an unnamed row, or one
- * whose name another row holds, carries the start of its handle.
+ * No two rows show the same text. A row keeps its text while its handle and name last and no other row holds it: an
+ * unnamed row, or one whose name another row holds, carries the start of its handle.
  */
 export function labels(accounts: readonly ProviderAccount[], shown: Shown): readonly string[] {
+  const taken = new Set<string>();
+  // A row that was alone on the page can have kept the same text as one that was away then.
   const kept = accounts.map(({ handle, displayLabel }) => {
     const before = shown.get(handle);
-    return before?.name === displayLabel ? before.text : undefined;
+    if (before?.name !== displayLabel || taken.has(before.text)) return undefined;
+    taken.add(before.text);
+    return before.text;
   });
-  const taken = new Set(kept.filter((text) => text !== undefined));
   let shortest = 4;
   while (new Set(accounts.map(({ handle }) => handle.slice(0, shortest))).size < accounts.length) shortest += 1;
   return accounts.map(({ handle, displayLabel }, index) => {

@@ -4,7 +4,7 @@ import type { ProviderAccountsResult } from "@cairn/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import type { ProviderSettingsSection } from "../src/features/settings/providers/ProviderSettingsSection.tsx";
@@ -883,6 +883,8 @@ void test("a Google sign-in sends the pasted address once, reads the list before
     await add.click();
     await page.getByRole("button", { name: "Show link" }).click();
     assert.equal(await field.getAttribute("placeholder"), "Paste the address");
+    await page.getByRole("button", { name: "Send address", disabled: false }).waitFor();
+    assert.equal(await page.getByLabel("Google API key").count(), 0, "no key field beside an open sign-in");
     await field.fill(`  ${address}  `);
     await page.getByRole("button", { name: "Send address" }).click();
   };
@@ -933,5 +935,93 @@ void test("a Google sign-in sends the pasted address once, reads the list before
   await page.getByText("Removed", { exact: true }).waitFor();
   await page.getByText("No accounts", { exact: true }).waitFor();
   await page.getByLabel("Google API key").waitFor();
+  hold = true;
+  held = undefined;
+  await page.getByLabel("Google API key").fill("made-up-key-0123456789");
+  const keysReadAgain = page.waitForResponse((response) => response.url().endsWith("/settings/provider-keys")
+    && (response.request().postDataJSON() as { op: string }).op === "list");
+  await page.getByRole("button", { name: "Add key" }).click();
+  await (await keysReadAgain).finished();
+  while (held === undefined) await new Promise((done) => setImmediate(done));
+  await frames();
+  assert.equal(await page.getByLabel("Google API key").count(), 0, "no key field until the list is read after a key");
+  hold = false;
+  (held as () => void)();
+  await page.getByLabel("Google API key").waitFor();
   assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
+});
+
+/** Signs account a in, removes it, signs b in, then a again: each was once the only row that read "Google account". */
+async function twoGoogleAccountsAfterReturn(page: Page) {
+  const window = { status: "unavailable" } as const;
+  const listed = new Map<string, object>();
+  const coming = ["a", "b", "a"].map((letter) => letter.repeat(43));
+  const removed: string[] = [];
+  const link = { status: "link", attemptId: "1".repeat(22), wrongAccount: false,
+    url: `https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=${encodeURIComponent("http://localhost:51121/oauth-callback")}&state=made-up` };
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string; handle?: string };
+    // By handle, as the gateway lists by file name.
+    if (request.op === "list") return route.fulfill({ json: { status: "available", observedAt, accounts: [...listed.keys()].sort().map((handle) => listed.get(handle)) } });
+    if (request.op === "add") return route.fulfill({ json: link });
+    if (request.op === "remove") {
+      removed.push(request.handle!);
+      listed.delete(request.handle!);
+      return route.fulfill({ json: { status: "done" } });
+    }
+    const handle = coming.shift()!;
+    listed.set(handle, { handle, accountState: "active", displayLabel: "Google account", fiveHour: window, weekly: window });
+    return route.fulfill({ json: { status: "done", handle } });
+  });
+  await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "available", fingerprints: [] } }));
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiRow(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountGeminiRow(container);
+  }, sharedWebTestServerUrl());
+  const rows = page.getByRole("list", { name: "Gemini accounts" }).getByRole("listitem");
+  const signIn = async (count: number) => {
+    await page.getByRole("button", { name: "Add account", disabled: false }).click();
+    await page.getByRole("button", { name: "Show link" }).click();
+    await page.getByLabel("Address").fill("http://localhost:51121/oauth-callback?state=made-up&code=made-up");
+    await page.getByRole("button", { name: "Send address" }).click();
+    await rows.nth(count - 1).waitFor();
+    await page.getByRole("button", { name: "Add account", disabled: false }).waitFor();
+  };
+  await signIn(1);
+  await rows.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("button", { name: "Confirm removal" }).click();
+  await page.getByText("No accounts", { exact: true }).waitFor();
+  await signIn(1);
+  await signIn(2);
+  return { rows, removed, names: () => rows.locator("h4").allInnerTexts() };
+}
+
+void test("no two Google account rows read the same after one was removed and signed in again", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const { names } = await twoGoogleAccountsAfterReturn(page);
+  assert.deepEqual(await names(), ["Google account", "Google account (bbbb)"]);
+});
+
+void test("Remove names a Google account as its row does and takes away the account whose row was pressed", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const { rows, removed, names } = await twoGoogleAccountsAfterReturn(page);
+  const pressed = rows.nth(1);
+  const name = await pressed.locator("h4").innerText();
+  await pressed.getByRole("button", { name: "Remove" }).click();
+  await pressed.getByText(`Remove ${name}?`, { exact: true }).waitFor();
+  assert.equal(name, "Google account (bbbb)");
+  await pressed.getByRole("button", { name: "Confirm removal" }).click();
+  await page.getByText("Removed", { exact: true }).waitFor();
+  assert.deepEqual(await names(), ["Google account"]);
+  assert.deepEqual(removed, ["a".repeat(43), "b".repeat(43)]);
 });

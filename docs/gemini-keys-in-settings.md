@@ -20,7 +20,7 @@ Paste the key into Google API key and press Add key. The page reads "Added" once
 - The list shows each key as a fingerprint, the same one `cairn model-gateway usage gemini` prints. It never shows the key.
 - A Google account does not serve `gemini-3.1-flash-lite-preview`.
 - "Already added" means the gateway holds this key.
-- "Remove the Google account first" means a Google account is signed in on the gateway. Cairn then adds no key. A key added before the account stays listed beside it.
+- "Remove the Google account first" means a Google account is signed in on the gateway. Cairn then adds no key. With a key stored, signing an account in is refused.
 - After the next `cairn install` run, an account also answers to the short names `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-helium` and `gemini-3.8-flash`.
 - "Not confirmed" means the list did not show the key yet. Check it before you paste again.
 - "Not added, try again" means the gateway was being changed.
