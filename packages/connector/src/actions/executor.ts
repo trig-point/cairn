@@ -3610,6 +3610,8 @@ export class ActionExecutor {
         const read = async () => (await this.readStartForeground(request, "pane.process_info", "pane_process_info")).process_info;
         reading = "read-failed";
         do {
+          // Asked before the reading: unclaimed then, so whatever it shows was still on the way to the script.
+          const unclaimed = await launcher.armed();
           const info = await read();
           const pid = markedProcess(info, launcher.marker);
           if (pid !== undefined) {
@@ -3618,7 +3620,7 @@ export class ActionExecutor {
             break;
           }
           reading = { first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted", reason: "marker-not-found" };
-          if (!startingMarkedProcess(info, launcher.marker) && !await launcherStillStarting(info, launcher)) break;
+          if (!unclaimed && !startingMarkedProcess(info, launcher.marker) && !await launcherInFront(info, launcher)) break;
           await this.waitForLaunchPoll(deadline);
         } while (!deadline.expired());
       }
@@ -7724,12 +7726,9 @@ function startingMarkedProcess(info: unknown, marker: LaunchMarker): boolean {
     || (argv?.[0] === "/usr/bin/env" && argv.includes(marker.link));
 }
 
-async function launcherStillStarting(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
-  if (foregroundShellVerdict(info) === "qualified") return launcher.armed();
-  const foreground = foregroundProcessSummary(info);
-  if (foreground.foreground !== "non-shell" || foreground.foregroundPid === null) return false;
-  if (await launcher.ownerPid() === foreground.foregroundPid) return true;
-  return foreground.comm === "sh" && foreground.argvCount === null && await launcher.armed();
+async function launcherInFront(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
+  const { foregroundPid } = foregroundProcessSummary(info);
+  return foregroundPid !== null && await launcher.ownerPid() === foregroundPid;
 }
 
 function sameLaunchProcess(first: ProcessIdentity | undefined, second: ProcessIdentity | undefined): boolean {
