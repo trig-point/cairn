@@ -1852,6 +1852,11 @@ export class FleetConnector {
       saved: savedGeminiConversations(geminiHome, this.onDiagnostic),
       record: (pane, conversation) =>
         recordGeminiRoute(this.startAttempts, daemon.readSocketIdentity?.(), pane, conversation, readGeminiGatewayMark),
+      // Without attempts state there is no restart sweep record to keep.
+      moved: {
+        note: (listed, held, why) => this.startAttempts?.noteGeminiMoved(listed, held, why),
+        clear: (listed) => this.startAttempts?.clearGeminiMoved(listed),
+      },
       report: async (paneId, conversation) => {
         await daemon.request(options.credential.nodeId, "pane.report_agent_session", {
           pane_id: paneId,

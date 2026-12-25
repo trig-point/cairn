@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { StartAttempts } from "./actions/start-attempts.ts";
+import type { GeminiMovedWhy, StartAttempts } from "./actions/start-attempts.ts";
 import { geminiPresenceFolder, type HeldConversation } from "./gemini-lock.ts";
 import { markedProcess } from "./managed-pane-launch.ts";
 
@@ -31,6 +31,11 @@ export interface GeminiSessionSyncOptions {
   /** False when the conversation's route is not known, so Herdr is not told of it. */
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
   readonly report: (paneId: string, conversation: string) => Promise<void>;
+  /** Kept on disk, so a restart still knows the listed conversation is not the one the agy was in. */
+  readonly moved: {
+    note(listed: string, held: string, why: GeminiMovedWhy): void;
+    clear(listed: string): void;
+  };
   readonly refresh: () => void;
   /** Changes whenever an agy may have taken another conversation. */
   readonly folderStamp?: () => string;
@@ -224,8 +229,11 @@ export class GeminiSessionSync {
     }
     state.emptyLeft = 0;
     this.held.set(pane.terminalId, lock.conversation);
-    if (lock.conversation === pane.session) return false;
     try {
+      if (lock.conversation === pane.session) {
+        this.options.moved.clear(lock.conversation);
+        return false;
+      }
       return await this.move(pane, lock.conversation, state);
     } catch (error: unknown) {
       state.again = true;
@@ -244,6 +252,10 @@ export class GeminiSessionSync {
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */
   private async move(pane: GeminiForeground & { paneId: string }, conversation: string, state: PaneState): Promise<boolean> {
     const epoch = this.epoch;
+    const { session } = pane;
+    const note = (why: GeminiMovedWhy) => { if (session !== undefined) this.options.moved.note(session, conversation, why); };
+    // Written before anything else, so a stop at any later step leaves it behind.
+    note("pending");
     const saved = this.saved();
     if (saved === undefined) {
       state.again = true;
@@ -251,6 +263,7 @@ export class GeminiSessionSync {
     }
     if (!saved.has(conversation)) {
       state.unsaved = conversation;
+      note("unsaved");
       return false;
     }
     const now = await this.options.foreground(pane.paneId);
@@ -259,6 +272,7 @@ export class GeminiSessionSync {
       return false;
     }
     if (!await this.options.record(now, conversation)) {
+      note("refused");
       this.onDiagnosticOnce(pane, conversation, new Error("Its route is not known."));
       return false;
     }
@@ -270,6 +284,7 @@ export class GeminiSessionSync {
       state.again = true;
       return false;
     }
+    if (session !== undefined) this.options.moved.clear(session);
     return true;
   }
 }
