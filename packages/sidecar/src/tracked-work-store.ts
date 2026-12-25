@@ -41,6 +41,7 @@ import {
   type TrackedState,
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
+import { BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardRecord, writePass, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
@@ -219,6 +220,7 @@ export const MIGRATIONS = [
     UPDATE keel_notices SET director_told_at = outside_since, last_notice_at = outside_since`,
   "ALTER TABLE keel_notices ADD COLUMN kind TEXT NOT NULL DEFAULT 'outside'",
   "CREATE TABLE ticket_requirements (connection_id TEXT PRIMARY KEY, entries TEXT NOT NULL) STRICT",
+  BOARD_RECORD_TABLES,
   `CREATE TABLE board_settings (sequence INTEGER PRIMARY KEY, projects TEXT NOT NULL, project_limit INTEGER NOT NULL,
     operator_from_round INTEGER NOT NULL, set_at TEXT NOT NULL, set_by TEXT NOT NULL) STRICT`,
 ] as const;
@@ -533,6 +535,24 @@ export class TrackedWorkStore {
       for (const { issueRef, since, cover, planKey } of kept) save.run(itemId, issueRef.connectionId, issueRef.externalId, since, cover === null ? null : JSON.stringify(cover), planKey);
       return { kind: "saved" } as const;
     });
+  }
+
+  /** Writes one pass over the board's next steps whole; a busy store or a bad pass writes nothing. Removing a project leaves its entries, which the next pass ends. */
+  public saveBoardPass(pass: BoardPass): Busy | Invalid | Readonly<{ kind: "saved" }> {
+    try {
+      const checked = checkedPass(pass);
+      return writeTransaction(this.#database, () => {
+        writePass(this.#database, checked);
+        return { kind: "saved" } as const;
+      });
+    } catch (error) {
+      if (error instanceof BoardRecordError) return { kind: "invalid", message: error.message };
+      throw error;
+    }
+  }
+
+  public boardRecord(): BoardRecord {
+    return readBoardRecord(this.#database);
   }
 
   /** Applies the patch only if the stored version still equals `expectedVersion`. */

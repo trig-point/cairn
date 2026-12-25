@@ -103,6 +103,23 @@ void test("after a herdr restart a unique resume binds with its new terminal and
   assert.deepEqual(hints, [{ cairnAgentId: CLAUDE_ID, lastBoundTerminalId: "term-restarted", lastBoundPaneId: "w7:p3" }]);
 });
 
+void test("a Gemini session left on a restored shell moves no record until that terminal's agy holds its lock", () => {
+  const session = { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: CLAUDE_SESSION };
+  const listed = { ...agent("term-restarted", "w1:p1", "claude", undefined), agent: "agy", agent_session: session };
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { agentKind: "gemini", tuple: session, launchTerminalId: "term-old",
+    lastBoundTerminalId: "term-old", lastBoundPaneId: "w1:p1" })];
+  const stamped = (proven: boolean, rows = records) => {
+    const { event, hints } = stampFeedEvent({ event: "agent.list", agents: [listed] }, { kind: "ok", records: rows }, "default",
+      undefined, undefined, () => proven);
+    assert.ok(event.event === "agent.list");
+    return [event.agents[0]?.cairn_agent_id, hints.length];
+  };
+  assert.deepEqual(stamped(false), [null, 0]);
+  assert.deepEqual(stamped(true), [CLAUDE_ID, 1]);
+  // Cairn's own start in this terminal needs no lock: a new conversation holds none yet.
+  assert.deepEqual(stamped(false, [{ ...records[0]!, launchTerminalId: "term-restarted" }]), [CLAUDE_ID, 1]);
+});
+
 void test("a blank saved name falls back to a unique roster match for the bound identity and pane", () => {
   const roster = { cairnAgentId: CLAUDE_ID, pane: "w7:p3", parentName: "orch" };
   const agents = [agent("term-restarted", roster.pane, "claude", CLAUDE_SESSION, null)];

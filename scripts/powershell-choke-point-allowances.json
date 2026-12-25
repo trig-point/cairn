@@ -1658,6 +1658,14 @@
       "arguments": "launch",
       "reason": "openTeamClaudeUsage: a parameter reaches a PowerShell launch"
     },
+    "packages/connector/src/windows-command-lines.ts#readWindowsCommandLines": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readWindowsCommandLines: a parameter reaches runScript"
+    },
     "packages/connector/src/windows-gh-launcher.ts#installWindowsGitHubLauncher": {
       "value": [
         ""
@@ -3182,7 +3190,7 @@
     },
     "packages/connector/src/actions/executor.ts": {
       "count": 18,
-      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endPaneTree; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTable; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTable; terminalRunLine in executeTerminalRun (2)"
+      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endPaneTree; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; terminalRunLine in executeTerminalRun (2)"
     },
     "packages/connector/src/actions/launch-flags.ts": {
       "count": 2,
@@ -3209,8 +3217,8 @@
       "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
     },
     "packages/connector/src/connector.ts": {
-      "count": 20,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in readBirth; readWindowsProcessTable in readPaneShellTable"
+      "count": 22,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readTable; readWindowsCommandLines in commandLines; readWindowsProcessTable in readPaneShellTable"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3303,6 +3311,10 @@
     "packages/connector/src/uplink/teamclaude-usage.ts": {
       "count": 2,
       "reason": "readPrivateClientKey in openTeamClaudeUsage (2)"
+    },
+    "packages/connector/src/windows-command-lines.ts": {
+      "count": 4,
+      "reason": "a PowerShell string in module scope (2); a PowerShell string in readWindowsCommandLines; runScript in readWindowsCommandLines"
     },
     "packages/connector/src/windows-gh-launcher.ts": {
       "count": 1,

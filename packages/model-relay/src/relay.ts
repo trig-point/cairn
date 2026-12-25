@@ -145,8 +145,7 @@ type Route = {
   readonly timings: ModelRelayTimings;
   /** Set on the review route only: a leg silent for this long is down. */
   readonly silenceBoundMilliseconds: number | undefined;
-  /** Undefined on the review route, which refuses at once when no pooled socket is idle. */
-  readonly poolWaitMilliseconds: number | undefined;
+  readonly poolWaitMilliseconds: number;
   readonly idlePool: Leg[];
   readonly poolLegs: Set<Leg>;
   readonly streamLegs: Set<Leg>;
@@ -263,7 +262,7 @@ class Relay {
       poolTarget: reviewSettings.idleTarget, maxPoolSockets: reviewSettings.maxPoolSockets,
       maxStreamsPerClient: reviewSettings.maxStreamsPerClient, maxStreams: reviewSettings.maxPairedStreams,
       maxPending: reviewSettings.maxPendingHandshakes, timings: DEFAULT_RELAY_TIMINGS, silenceBoundMilliseconds: REVIEW_SILENCE_BOUND_MILLISECONDS,
-      poolWaitMilliseconds: undefined,
+      poolWaitMilliseconds: DEFAULT_RELAY_TIMINGS.poolWaitMilliseconds,
     });
     this.log = options.log ?? (() => undefined);
     this.httpServer.headersTimeout = this.model.timings.handshakeDeadlineMilliseconds;
@@ -466,14 +465,13 @@ class Relay {
 
   /**
    * One-use and atomic: the pooled socket leaves the idle list before anything is sent on it. With
-   * sockets open but none idle, a model stream waits for the gateway's replacement (it dials one per open).
+   * sockets open but none idle, a stream waits for the gateway's replacement (it dials one per open).
    */
   private tryPair(pendingStream: PendingStream): void {
     const { route } = pendingStream;
     const poolLeg = route.idlePool.shift();
     if (poolLeg === undefined) {
       if (route.poolLegs.size === 0) return this.refuse(pendingStream, "gateway-offline");
-      if (route.poolWaitMilliseconds === undefined) return this.refuse(pendingStream, "pool-empty");
       route.waiters.push(pendingStream);
       pendingStream.waitStartedAt = this.clock.now();
       pendingStream.waitTimer = this.clock.setTimeout(() => this.refuse(pendingStream, "pool-empty"), route.poolWaitMilliseconds);
