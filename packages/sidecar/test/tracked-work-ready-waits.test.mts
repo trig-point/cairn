@@ -364,12 +364,24 @@ void test("lists of lanes that arrive together or repeat are one pass, a short l
   assert.equal(judged, 2);
 });
 
+const routesOf = (run: ReturnType<typeof host>) => createTrackedWorkDispositions({
+  store: () => run.store, connections: [{ connectionId: "linear" }], refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readyWaits: run.waits,
+  policyFor: () => ({ derive: { refreshIntervalMs: { project: MINUTE, membership: MINUTE }, reviewStates: new Map() }, staleAfterMs: STALE_MS }),
+}, { now: () => run.state.now, fleet: () => { if (run.state.fleet instanceof Error) throw run.state.fleet; return run.state.fleet; } });
+
+function pageDetail(run: ReturnType<typeof host>, project: string) {
+  const route = routesOf(run)["tracked-work.page.get"];
+  assert.ok(route.kind === "handler");
+  const replies: string[] = [];
+  void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project }) } as never, { operatorAuthenticated: true, send: (reply: { page: string }) => replies.push(reply.page) } as never);
+  const decoded = decodeTrackedWorkPage(replies[0] ?? "");
+  assert.ok(decoded.ok && decoded.value.selection.kind === "project");
+  return decoded.value.selection.detail;
+}
+
 /** What the page and the summary say about the one project's ready tickets, after checking that both say the same. */
 function shown(run: ReturnType<typeof host>) {
-  const routes = createTrackedWorkDispositions({
-    store: () => run.store, connections: [{ connectionId: "linear" }], refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readyWaits: run.waits,
-    policyFor: () => ({ derive: { refreshIntervalMs: { project: MINUTE, membership: MINUTE }, reviewStates: new Map() }, staleAfterMs: STALE_MS }),
-  }, { now: () => run.state.now, fleet: () => { if (run.state.fleet instanceof Error) throw run.state.fleet; return run.state.fleet; } });
+  const routes = routesOf(run);
   const [page, summary] = (["tracked-work.page.get", "tracked-work.summary.get"] as const).map((type) => {
     const route = routes[type];
     assert.ok(route.kind === "handler");
@@ -515,4 +527,54 @@ void test("handed-in reads also decide whether the project that holds a plan's t
   run.commit(run.project("other"), { role: "membership" }, failed);
   assert.equal(run.waits.answer(item, STALE_MS, (listed) => loaded.get(listed.itemId)!).waits.length, 1);
   assert.equal(run.waits.answer(item, STALE_MS).cannotTell.length, 1);
+});
+
+void test("a ready ticket that no tracked project holds can be the next step, and a lane on it is seen", async (context) => {
+  const OUT: ExternalRef = { connectionId: "linear", externalId: "uuid-1" };
+  const answered = (run: ReturnType<typeof host>, key = "PER-1", failure: { at: string; reason: string } | null = null) => run.store.saveOutsideTickets("linear", new Map([["PER-1",
+    { failure, answer: { readAt: at(run.state.now), ticket: { issueId: OUT.externalId, key, url: `${LINEAR}/cai/issue/${key}`, statusName: "Todo", category: "unstarted" } } }]]));
+  const outsideLinks = (run: ReturnType<typeof host>) => run.commit(OUT, { role: "open-links" }, { outcome: "read", snapshot: { links: [] } });
+  /** The plan names PER-1 first, then a member that would be next if PER-1 were not. */
+  const planned = (inner: TestContext, tasks: readonly Task[] = [{ ticket: "PER-1" }, { ticket: "CAI-2" }]) => {
+    const run = host(inner);
+    const itemId = run.register("board");
+    run.membership("board", { "CAI-2": "unstarted" });
+    run.keel("board", tasks);
+    run.links("CAI-2");
+    return Object.assign(run, { itemId });
+  };
+  const seen = (run: ReturnType<typeof planned>) => {
+    run.pass();
+    const { nextStep, noNextStep } = pageDetail(run, run.itemId);
+    return nextStep === null ? noNextStep : nextStep?.identifier;
+  };
+  const lane = (key: string) => fleetOf([agent({ id: "lane-a", ticket: key })]);
+  const notRead = { state: "not-read" };
+  const rows: readonly (readonly [string, (run: ReturnType<typeof planned>) => void, unknown, (readonly Task[])?])[] = [
+    ["nobody on it", (run) => { answered(run); outsideLinks(run); }, "PER-1"],
+    ["a lane holds it", (run) => { answered(run); outsideLinks(run); run.state.fleet = lane("PER-1"); }, "CAI-2"],
+    ["the lanes are not read", (run) => { answered(run); outsideLinks(run); run.state.fleet = new Error("feed closed"); }, notRead],
+    ["the ticket was not read again", (run) => { answered(run, "PER-1", { at: at(NOW), reason: "unreachable" }); outsideLinks(run); }, notRead],
+    ["its links are not read", (run) => answered(run), notRead],
+    ["moved, nobody on it", (run) => { answered(run, "WEB-7"); outsideLinks(run); }, "WEB-7"],
+    ["moved, a lane under its older key", (run) => { answered(run, "WEB-7"); outsideLinks(run); run.state.fleet = lane("PER-1"); }, "CAI-2"],
+    ["moved, a lane under its new key", (run) => { answered(run, "WEB-7"); outsideLinks(run); run.state.fleet = lane("WEB-7"); }, "CAI-2"],
+    ["the waits-for line passes over a lane's ticket", (run) => { answered(run, "WEB-7"); outsideLinks(run); run.state.fleet = lane("PER-1"); },
+      { state: "nothing-ready", task: "1.2", after: [], event: "A release." }, [{ ticket: "PER-1", dependsOn: ["1.2"] }, { ticket: "CAI-2", waitsFor: "A release." }]],
+  ];
+  for (const [name, change, expected, tasks] of rows) await context.test(name, (inner) => {
+    const run = planned(inner, tasks);
+    change(run);
+    assert.deepEqual(seen(run), expected);
+  });
+  await context.test("two plans name it, and each lists and counts it", (inner) => {
+    const run = planned(inner);
+    const second = run.register("second");
+    run.membership("second", {});
+    run.keel("second", [{ ticket: "PER-1" }]);
+    answered(run);
+    outsideLinks(run);
+    run.pass();
+    for (const itemId of [run.itemId, second]) assert.deepEqual(run.answer(itemId).waits.filter(([id]) => id === OUT.externalId), [[OUT.externalId, at(NOW)]]);
+  });
 });

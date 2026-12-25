@@ -5,7 +5,7 @@ import { isHerdrService, recordedSystemdHerdrRoot, type ServicePlan } from "./ho
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { redactCommandText } from "./command-redaction.ts";
-import { HERDR_RESTORE_UNAVAILABLE_CODE, type HerdrChangeCause, type HerdrResumeIssue, type InstallOutcome, type InstallRecord } from "./install-shared-types.ts";
+import { type HerdrChangeCause, type HerdrResumeIssue, type InstallOutcome, type InstallRecord } from "./install-shared-types.ts";
 import { herdrConsentCode, herdrConsentReason } from "./herdr-consent-text.ts";
 
 const SESSION_OPTION = "--session";
@@ -19,10 +19,9 @@ function restartsHerdr(plan: ServicePlan): boolean {
   return plan.operation === "replace" && isHerdrService(serviceName(plan.spec.target));
 }
 
-export function missingHerdrRestoreHandler(plans: readonly ServicePlan[], consent: boolean, hasHandler: boolean): Extract<InstallOutcome, { status: "refused" }> | undefined {
-  if (hasHandler || !consent || !plans.some(restartsHerdr)) return;
-  return { status: "refused", reasonCode: { code: HERDR_RESTORE_UNAVAILABLE_CODE, cause: "missing-restore-handler" },
-    reason: "Herdr replacement requires a restore handler." };
+/** A stopped Herdr that an install starts brings its panes back as shells too. */
+export function startsHerdr(plan: ServicePlan): boolean {
+  return (plan.operation === "start" || plan.operation === "register") && isHerdrService(serviceName(plan.spec.target));
 }
 
 export function withHerdrResume(outcome: InstallOutcome, issues: readonly HerdrResumeIssue[] | undefined): InstallOutcome {
@@ -42,8 +41,10 @@ export function herdrResumeLines(issues: readonly HerdrResumeIssue[] | undefined
 export function herdrManualResume(issues: readonly HerdrResumeIssue[] | undefined): string | undefined {
   // Setup can run several installs, so a pane counts once.
   const count = new Set((issues ?? []).filter(issue => issue.status === "unconfirmed").map(issue => issue.paneId)).size;
-  if (count === 0) return;
-  return count === 1 ? "1 agent needs a manual resume." : `${String(count)} agents need a manual resume.`;
+  if (count > 0) return count === 1 ? "1 agent needs a manual resume." : `${String(count)} agents need a manual resume.`;
+  const rerun = new Set((issues ?? []).filter(issue => issue.status === "rerun").map(issue => issue.paneId)).size;
+  if (rerun === 0) return;
+  return `Run the same install again to bring ${rerun === 1 ? "1 agent" : `${String(rerun)} agents`} back.`;
 }
 
 /** The one refusal, shared by host and member, that a plan stopping or replacing Herdr gets without consent. */

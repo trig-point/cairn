@@ -1,6 +1,8 @@
 export const previousReviewEnvelopeVersion = 10;
 export const currentEnvelopeVersion = 11;
 export const museReviewSeatId = "musewonder-1.0";
+/** The most tokens one gateway reviewer request may ask for, thinking and answer together. The yo adapter refuses more. */
+export const gatewayAnswerTokenLimit = 131_072;
 export const museRefusalStatuses = ["signed_out", "quota_exhausted"] as const;
 export type MuseRefusalStatus = (typeof museRefusalStatuses)[number];
 

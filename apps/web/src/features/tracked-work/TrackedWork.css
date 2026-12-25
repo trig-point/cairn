@@ -21,13 +21,22 @@
   color: var(--color-ink-2);
 }
 
-.tracked-work__silent {
+.tracked-work__silent,
+.tracked-work__numbers {
   margin: 0;
   padding: var(--spacing-3) var(--spacing-5);
   list-style: none;
   border-bottom: 1px solid var(--color-border);
   color: var(--color-ink-2);
   font-size: var(--step--1);
+}
+
+.tracked-work__numbers {
+  overflow-wrap: anywhere;
+}
+
+.tracked-work__numbers summary {
+  cursor: pointer;
 }
 
 .tracked-work__silent-line {

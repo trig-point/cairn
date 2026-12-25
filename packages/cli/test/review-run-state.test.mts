@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  classifyReviewRunWithIdentity, finishReviewRunManifest, readReviewRunManifest,
+  classifyReviewRunWithIdentity, finishReviewRunManifest, parseReviewRunManifest, readReviewRunManifest,
   resolveReviewRunsRoot, writeReviewRunManifest,
 } from "../src/review-panel/run-state.ts";
 
@@ -48,6 +48,13 @@ void test("keeps the review run identity through status reads and completion", (
   assert.equal(readReviewRunManifest(directory).kind, "malformed");
   writeReviewRunManifest(directory, manifest);
   assert.deepEqual(readReviewRunManifest(directory), live);
+});
+
+void test("an approach run stored with one ticket as text reads as a list of one", () => {
+  const stored = { mode: "approach", runId: "approach-old", round: "R2", ticket: "CAI-1", selectedSeatIds: ["codex"], expectedSeats: 1, startedAt: "2026-12-24T11:00:00.000Z", pid: 1 };
+  const read = parseReviewRunManifest(JSON.stringify(stored));
+  assert.ok(read.kind === "ok" && read.manifest.mode === "approach");
+  assert.deepEqual(read.manifest.tickets, ["CAI-1"]);
 });
 
 void test("a finished run records its count of complete reviews and leaves an unknown count out", (context) => {

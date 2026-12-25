@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import type { AgentSpawnReleaseResultMessage, AgentSpawnStuckListedMessage } from "@cairn/contract";
 import type { StuckStartsClient } from "../../../shared/fleet/stuck-starts.ts";
 import { ageLabel } from "../health/model.ts";
+import { ROW_BUTTON_CLASS } from "./rowButtonClass.ts";
 
 const StuckStartsContext = createContext<StuckStartsClient | undefined>(undefined);
 export const StuckStartsProvider = StuckStartsContext.Provider;
@@ -84,7 +85,7 @@ function MachineStarts({ nodeId, request, onEntries }: { nodeId: string; request
   }
 
   const offline = busy || request === undefined;
-  const buttonClass = "ml-2 text-accent underline disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+  const buttonClass = ROW_BUTTON_CLASS;
   return (
     <section className="py-1" aria-label={`Stuck starts on ${nodeId}`}>
       <span>{nodeId}</span>

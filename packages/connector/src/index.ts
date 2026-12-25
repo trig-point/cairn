@@ -20,6 +20,7 @@ export {
   claudeSessionStatusReaderFor,
 } from "./claude-session-status.ts";
 export { resolveClaudeHome } from "./transcript/claude/mapping.ts";
+export { toolsReconnectedItemId } from "./transcript/indexed-paging.ts";
 export {
   DispatchRosterReader,
   mergeDispatchRoster,
@@ -62,6 +63,8 @@ export {
 } from "./agent-identities.ts";
 export { label, listedTuple, sessionRotations, stamp, stampFeedEvent, type AgentIdentityStamp } from "./agent-identity-binder.ts";
 export { LaneTicketReader, stampLaneTickets } from "./lane-tickets.ts";
+export { stampGeminiRoute } from "./gemini-route-stamp.ts";
+export { StartAttempts } from "./actions/start-attempts.ts";
 export { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 export { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 export {
@@ -217,8 +220,8 @@ export {
   type CodexTrustSeedOptions,
 } from "./trust/codex-trust.ts";
 export {
-  checkMuseTrust,
-  type MuseTrustOptions,
+  checkRunTrust,
+  type RunTrustOptions,
 } from "./trust/muse-trust.ts";
 export { startCorpusRelayListener } from "./corpus-relay/listener.ts";
 export { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type GatewayCaRefusal, type StoredGatewayCa } from "./gateway-ca.ts";
@@ -230,7 +233,8 @@ export { PublicationJobReader } from "./corpus/publication-job.ts";
 export { authenticateLocalClient, deriveLaneStartKey } from "./local-socket.ts";
 export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError } from "./local-resume.ts";
 export { herdrUpgradeLockPath } from "./herdr-upgrade-lock.ts";
-export { requestAgentRestarts } from "./spawn-relay-client.ts";
+export { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
+export { askAgentRestarts, type LocalAgentRestarts } from "./spawn-relay-client.ts";
 export { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "./model-gateway/herdr-restore-gate.ts";
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
 export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyReply } from "./spawn-relay-client.ts";
@@ -289,3 +293,4 @@ export { prepareWindowsLaneEnvironment } from "./windows-lane-environment.ts";
 export { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 
 export { requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
+export { paidAccount, paidConversationsPath } from "./paid-conversations.ts";

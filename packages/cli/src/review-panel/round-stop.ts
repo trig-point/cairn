@@ -1,12 +1,11 @@
 import { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED } from "@cairn/connector";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
-import { namesHoldingRun } from "@cairn/critic-harness";
 
 // Only these texts of our own are repeated; any other error text may carry a path, an address or an account.
 const repeatable = new Set([
   "Review ownership unknown", "Review launch lock unavailable", "Review launch identity unverified",
   "Review process identity unavailable", "Review process census unavailable", "Review process census incomplete",
-  "Review start refused: no slot is free",
+  "Review start refused: no slot is free", "Review ran past its end time",
   "Review process could not start", "Review calibration stopped", "Review calibration owner changed",
   "Seat route could not be reached", "Seat route stopped sending data", "Seat route returned an invalid HTTP response",
   "Seat route listener could not be confirmed",
@@ -31,15 +30,17 @@ class RoundStop extends DOMException {
 
 export function roundStop(kind: string, from: { seat?: string | undefined; error?: unknown; refused?: true } = {}): Error {
   const { seat, error, refused = false } = from;
-  const detail = error instanceof Error && (repeatable.has(error.message) || namesHoldingRun(error.message)) ? `: ${error.message}` : "";
+  const detail = error instanceof Error && repeatable.has(error.message) ? `: ${error.message}` : "";
   return new RoundStop(`${kind}${seat === undefined ? "" : ` for seat ${seat}`}${detail}`, seat, refused, error);
 }
+
+export const timedOut = ({ aborted, reason }: AbortSignal): boolean => aborted && reason instanceof DOMException && reason.name === "TimeoutError";
 
 export function roundStopReason(signal: AbortSignal): string | undefined {
   if (!signal.aborted) return undefined;
   const reason: unknown = signal.reason;
   if (reason instanceof RoundStop) return reason.message;
-  return reason instanceof DOMException && reason.name === "TimeoutError" ? "Review budget expired" : "Review round was cancelled";
+  return timedOut(signal) ? "Review budget expired" : "Review round was cancelled";
 }
 
 /** The round's first words about an unproven exit. An abort keeps its first reason, so the saved one takes them here. */

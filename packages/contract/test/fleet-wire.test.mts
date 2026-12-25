@@ -1,3 +1,4 @@
+import { GEMINI_GATEWAY_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -396,7 +397,7 @@ void test("review history validates direction, wire size and mutation IDs", () =
 
 void test("history keeps the established review identities and leaves research on its existing route", () => {
   const expectedTools = [
-    "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
+    "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
     "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report",
     "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
   ];
@@ -406,6 +407,15 @@ void test("history keeps the established review identities and leaves research o
     assert.equal(reviewHistoryToolRoute(tool), "existing");
     assert.equal(parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation: { name: tool, arguments: {} } })), undefined);
   }
+});
+
+void test("the host's own review read is refused from a connector and from a command, and reaches the data host only from the sidecar", () => {
+  const operation = { name: "host_reviews", arguments: { pullRequests: [{ repository: "owner/repo", number: 7 }] } };
+  const text = JSON.stringify(operation);
+  assert.deepEqual([parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation })), parseReviewRequest(text), parseLocalReviewHistoryOperation(text)],
+    [undefined, undefined, undefined]);
+  const serve = { ...reviewRequest, type: "connector.review-history.serve", callerNodeId: "host", operation };
+  assert.deepEqual(parseReviewHistorySidecarFrame(JSON.stringify(serve)), serve);
 });
 
 const sidecarFrames: readonly SidecarToConnectorFrame[] = [
@@ -2617,4 +2627,49 @@ void test("the feed keeps an owner/repo, and drops any other repository value wi
     assert.equal(Object.hasOwn(parsed({ github_repo: refused }), "github_repo"), false, JSON.stringify(refused));
   }
   assert.equal(Object.hasOwn(parsed({}), "github_repo"), false);
+});
+
+void test("the Gemini gateway refusal table holds exactly these reasons and sentences", () => {
+  assert.deepEqual(GEMINI_GATEWAY_REFUSALS, {
+    "route-missing": "Gateway route missing.",
+    "mode-unreadable": "Provider mode cannot be read.",
+    "route-mismatch": "Gateway route does not match fleet mode.",
+    "record-pending": "Fleet mode change pending.",
+    "record-unreadable": "Fleet mode record unreadable.",
+    "gateway-unreachable": "Model gateway unreachable.",
+    "port-not-ready": "Gemini gateway port not ready.",
+    "balancer-missing": "Gateway lacks gemini; rerun the gateway install with gemini.",
+    "model-not-served": "Gemini is not served by the gateway.",
+    "key-rejected": "Gateway rejected this machine's key.",
+    "start-refused": "Gateway refused the Gemini start.",
+    "agy-settings-unwritten": "Cairn could not write agy's gateway settings.",
+    "agy-option-unsupported": "Update Cairn to use this agy version.",
+    "agy-unregistered": "agy path is not registered.",
+    "agy-never-opened": "agy was never opened on this machine.",
+    "gateway-key-missing": "Gateway key missing.",
+    "gateway-key-unsafe": "Gateway key file is not private.",
+    "herdr-native-restore-unverified": "Herdr still restores agents itself.",
+    "herdr-config-unverified": "Herdr's restore setting could not be checked.",
+    "gemini-marked-platform-unsupported": "Gemini gateway does not support Windows yet.",
+    "missing-route-key": "Gateway route missing.",
+    "unknown-route-key": "Gemini gateway start refused.",
+    "bad-label": "Gemini gateway start refused.",
+    "bad-provider-name": "Gemini gateway start refused.",
+    "route-target-not-absolute": "Gemini gateway start refused.",
+    "route-target-missing": "Gemini gateway start refused.",
+    "route-target-not-file": "Gemini gateway start refused.",
+    "route-target-unreadable": "Gemini gateway start refused.",
+    "route-target-invalid": "Gemini gateway start refused.",
+    "resume-unavailable": "Gemini gateway resume unavailable",
+    "acp-unavailable": "Gemini gateway ACP unavailable",
+    "route-changed": "Gemini gateway route changed",
+    "receipt-unavailable": "Gemini gateway launch receipt unavailable",
+    "marked-launch-unavailable": "Gemini gateway marked launch unavailable",
+    "agy-unavailable": "Gemini gateway agy executable unavailable",
+    "agy-script": "Gemini gateway agy resolved to a script",
+    "conversation-on-gateway": "Conversation runs on the gateway.",
+    "conversation-on-own-sign-in": "Conversation runs on its own sign-in.",
+    "conversation-unrecorded": "Gateway conversation was not recorded.",
+    "conversations-unreadable": "Conversation records cannot be read.",
+  });
 });

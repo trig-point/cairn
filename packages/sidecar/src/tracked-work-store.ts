@@ -36,6 +36,7 @@ import {
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
+import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
 
 export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
   prepare(sql: string): Pick<StatementSync, "get" | "run" | "all">;
@@ -201,6 +202,7 @@ export const MIGRATIONS = [
     ALTER TABLE keel_notices ADD COLUMN last_notice_at TEXT;
     UPDATE keel_notices SET director_told_at = outside_since, last_notice_at = outside_since`,
   "ALTER TABLE keel_notices ADD COLUMN kind TEXT NOT NULL DEFAULT 'outside'",
+  "CREATE TABLE ticket_requirements (connection_id TEXT PRIMARY KEY, entries TEXT NOT NULL) STRICT",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -450,13 +452,34 @@ export class TrackedWorkStore {
 
   /** Drops the row of every connection not named; opens no write when there is none. */
   public keepOutsideTickets(connectionIds: ReadonlySet<string>): Busy | Readonly<{ kind: "kept" }> {
-    const gone = this.#database.prepare("SELECT connection_id FROM outside_tickets").all().map((row) => text(row.connection_id)).filter((connectionId) => !connectionIds.has(connectionId));
+    return this.#keepConnectionRows("outside_tickets", connectionIds, () => { this.#outsideGeneration += 1; });
+  }
+
+  #keepConnectionRows(table: "outside_tickets" | "ticket_requirements", connectionIds: ReadonlySet<string>, dropped: () => void): Busy | Readonly<{ kind: "kept" }> {
+    const gone = this.#database.prepare(`SELECT connection_id FROM ${table}`).all().map((row) => text(row.connection_id)).filter((connectionId) => !connectionIds.has(connectionId));
     if (gone.length === 0) return { kind: "kept" };
     return writeTransaction(this.#database, () => {
-      for (const connectionId of gone) this.#database.prepare("DELETE FROM outside_tickets WHERE connection_id = ?").run(connectionId);
-      this.#outsideGeneration += 1;
+      for (const connectionId of gone) this.#database.prepare(`DELETE FROM ${table} WHERE connection_id = ?`).run(connectionId);
+      dropped();
       return { kind: "kept" } as const;
     });
+  }
+
+  /** Whether each of the connection's tickets holds its approach check's requirements, as last read. */
+  public ticketRequirements(connectionId: string): RequirementsEntries {
+    const row = this.#database.prepare("SELECT entries FROM ticket_requirements WHERE connection_id = ?").get(connectionId);
+    return row === undefined ? new Map() : decodeRequirementsEntries(text(row.entries));
+  }
+
+  public saveTicketRequirements(connectionId: string, entries: RequirementsEntries): Busy | Readonly<{ kind: "saved" }> {
+    return writeTransaction(this.#database, () => {
+      this.#database.prepare("INSERT INTO ticket_requirements VALUES (?, ?) ON CONFLICT (connection_id) DO UPDATE SET entries = excluded.entries").run(connectionId, encodeRequirementsEntries(entries));
+      return { kind: "saved" } as const;
+    });
+  }
+
+  public keepTicketRequirements(connectionIds: ReadonlySet<string>): Busy | Readonly<{ kind: "kept" }> {
+    return this.#keepConnectionRows("ticket_requirements", connectionIds, () => {});
   }
 
   /** The project's tickets seen outside its plan, for which a row alone does not mean that anyone was told, the ready ones told of, and its plan row. */
@@ -636,6 +659,13 @@ export class TrackedWorkStore {
   public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {
     const row = this.#database.prepare(SELECT_OBSERVATION).get(scope.role, subject.connectionId, subject.externalId, scopeKey(scope));
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
+  }
+
+  /** Changes with every stored confirmed membership read, and tells that without parsing the snapshot. */
+  public confirmedMembershipSequence(project: ExternalRef): number | undefined {
+    const sequence = this.#database.prepare("SELECT confirmed_sequence FROM observations WHERE role = 'membership' AND connection_id = ? AND external_id = ?")
+      .get(project.connectionId, project.externalId)?.["confirmed_sequence"];
+    return typeof sequence === "number" ? sequence : undefined;
   }
 
   /** Every scope row of one subject, newest sequence first, so an earlier scope stays readable as last known evidence. */

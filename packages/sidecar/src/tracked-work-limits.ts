@@ -5,8 +5,25 @@ export const LIGHT_BATCH = 25;
 export const OPEN_LINKS_INTERVAL_MS = 300_000;
 /** Ready tickets far outnumber started ones, and at the started tickets' interval they would use up the hour's link reads. */
 export const READY_LINKS_INTERVAL_MS = 6 * OPEN_LINKS_INTERVAL_MS;
+/** From the end of one review store read to the next. */
+export const REVIEWS_INTERVAL_MS = 300_000;
+/** How long an answer about the tokens of merged pull requests counts; whether one is due is looked at every `REVIEWS_INTERVAL_MS`. */
+export const REVIEW_TOKENS_INTERVAL_MS = 60 * 60_000;
+/**
+ * Pull requests in one such request. The store reads a repository's rounds anew for each one, so small ones cost more:
+ * for 934 pull requests, 19 requests of 50 took 3.7 s, and 5 of 200 took 1.4 s, none over 0.31 s.
+ */
+export const REVIEW_TOKENS_BATCH = 200;
+/** How long a session without a final token count waits before its machine is asked about it again. */
+export const BUILD_TOKENS_INTERVAL_MS = 60 * 60_000;
+/** A token count asked for this long after the session's last time on the ticket is final. The hour covers clocks that differ and a sub-agent's late write. */
+export const BUILD_TOKENS_FINAL_AFTER_MS = 60 * 60_000;
+/** For one request. A machine took 0.7 s for a 450 MB session file, so a full request of 32 such sessions takes about 22 s. */
+export const BUILD_TOKENS_DEADLINE_MS = 30_000;
 export const PR_STATUS_INTERVAL_MS = 120_000;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
+/** How often the fleet rows' "in review" answer is re-read from the store. */
+export const REVIEW_STAMP_INTERVAL_MS = 30_000;
 export const PR_STATUS_MAX_BACKOFF_MS = 1_200_000;
 export const PR_STATUS_MAX_FAILURES = 4;
 export const STATUS_POINTS_SHARE = 0.2;

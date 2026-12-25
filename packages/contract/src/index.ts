@@ -1,6 +1,7 @@
 export { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN, type SlashCommand, type MachineSlashCommands } from "./slash-commands.ts";
 export {
   isLoopbackBind,
+  isSecretSafeLink,
   isMissingOperatorEmailHealth,
   CLIENT_HELLO_TIMEOUT_MILLISECONDS,
   JOIN_REQUESTS_CAPABILITY,
@@ -23,7 +24,7 @@ export {
 export { directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
-  findSentIds, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender, sentImageId, withoutSenderLine,
+  findSentIds, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender, sentImageId, type ToolsReconnectNotice, withoutSenderLine,
   type PromptSender, type PromptSenderHeader, type PromptSenderKind, type PromptSenderRef, type PromptSenderRelation, type PromptSenderVia, type SentId,
 } from "./prompt-sender.ts";
 export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";
@@ -34,6 +35,9 @@ export {
   DROPPED_FLAG_PATTERN,
   DROPPED_FLAGS_MAX,
   OTHER_ARGUMENTS_ENTRY,
+  RESTART_UNFINISHED_REASONS,
+  RESTARTING_REASON,
+  WAITING_REASON,
   type AgentRestartOutcome,
 } from "./agent-restart.ts";
 export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-operation-id.ts";
@@ -163,7 +167,7 @@ export type {
   WireMessageTable,
 } from "./message-table.ts";
 export * from "./generated/index.ts";
-export { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, type AgentCommandName } from "./agent-command.ts";
+export { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, agentCommandToolInputSchema, type AgentCommandName } from "./agent-command.ts";
 export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
@@ -190,8 +194,11 @@ export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRo
 export { isLinearKey, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, LINEAR_WORKSPACE_PATTERN, linearConnectionChangeSchema, linearConnectionNameSchema, linearConnectionRowSchema, linearConnectionsResponseSchema, linearKeySchema, linearVaultRowsSchema, linearWebhookRowsSchema, linearWorkspaceSchema, LINEAR_VAULT_MAX_ROWS, type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearVaultRows, type LinearWebhookRow, type LinearWebhookRows, type LinearWebhookState } from "./linear-connections.ts";
 export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
 export { DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, claudeSignInUrl, claudeSignInCode, providerSignInEnded, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema, requestProviderAccounts, type ProviderAccount, type ProviderAccountsRequest, type ProviderAccountsWrite, type ProviderAccountsSignIn, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "./provider-accounts.ts";
+export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
+export { otherProvidersKey, PAID_KEY_PREFIX, paidKeyName, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, PROVIDER_KEYS_REASON_TEXT, providerKey, providerKeysRequestSchema, providerKeysResultSchema, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable } from "./provider-keys.ts";
 export { PROVIDER_SETTINGS_PATH, providerModeChangeSchema, providerModesConfigSchema, requestProviderModes, type ProviderModeChange, type ProviderModes } from "./provider-settings.ts";
+export { ONE_SHOT_NEEDS_PARENT, oneShotRefusal } from "./one-shot.ts";
 export { RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, requestRecentClosedLanes, type RecentClosedLane } from "./recent-lanes.ts";
 export {
   LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,

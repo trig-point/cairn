@@ -16,6 +16,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 - [x] 2.4 CAI-6045: repair the remaining Nightly failures
 - [x] 2.5 CAI-6432: the backup-init cases pass on an elevated windows-latest runner (#114, dc49eeca8)
 - [x] 2.6 CAI-6437: the sidecar compose-local-connector file finishes inside the 150 s limit in the Windows nightly
+- [ ] 2.7 CAI-7033: the private install workflows run on the home machines only, without the cloud choice
 
 ## 3. Clean upgrades and restarts
 
@@ -71,10 +72,11 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "1.5", "ticket": "CAI-6044", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.1", "ticket": "CAI-6025", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.2", "ticket": "CAI-6026", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
-    { "task": "2.3", "ticket": "CAI-6029", "noPr": null, "dependsOn": ["2.2"], "waitsFor": "Both home test guests, the Mac and the Windows one, have passed three scheduled Install runs in a row.", "complexity": "standard", "gate": null },
+    { "task": "2.3", "ticket": "CAI-6029", "noPr": null, "dependsOn": ["2.2", "2.7"], "complexity": "standard", "gate": null },
     { "task": "2.4", "ticket": "CAI-6045", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.5", "ticket": "CAI-6432", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.6", "ticket": "CAI-6437", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
+    { "task": "2.7", "ticket": "CAI-7033", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "3.1", "ticket": "CAI-6019", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "3.2", "ticket": "CAI-5998", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "3.3", "ticket": "CAI-5692", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },

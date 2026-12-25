@@ -6,6 +6,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CliSeatCommand } from "./seat-cli-process.ts";
+import { cliCheckLimitMs } from "./review-time-limits.ts";
 import { readRegularFile, within } from "./seat-repo-tools.ts";
 import type { ToolSchema } from "./core/tool-schema.ts";
 import { externalToolPath, repositoryTools, seatToolList, type SeatToolDiscovery } from "./seat-tools.ts";
@@ -452,7 +453,7 @@ async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortS
     throw new SeatQualificationError(`Muse ${probed} probe could not be admitted`);
   }));
   async function inspect(args: string[], capture: CliSeatCapture): Promise<boolean> {
-    const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
+    const timeout = Math.max(1, Math.min(cliCheckLimitMs, deadline - Date.now()));
     const probe = await runSeatCli({ ...profile, args, unverifiedDrain,
       ...(process.platform === "win32" && { windowsDeadline: Math.min(deadline, Date.now() + timeout) }) },
     AbortSignal.any([signal, AbortSignal.timeout(timeout)]), capture, preparation, checkLaunch);
@@ -507,7 +508,7 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
   if (pooled && !gate) throw new SeatUnavailable("Claude pool qualification requires review admission");
   async function inspect(args: string[], loginStatus = false): Promise<string> {
     signal.throwIfAborted();
-    const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
+    const timeout = Math.max(1, Math.min(cliCheckLimitMs, deadline - Date.now()));
     if (gate) {
       let loginExit: number | null = 0;
       const output = (await runReviewPreparation({ command: profile.command, args, cwd: profile.cwd, env: profile.env,

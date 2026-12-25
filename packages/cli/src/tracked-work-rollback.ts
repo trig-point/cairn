@@ -3,8 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { resolveFleetStateLockPath } from "@cairn/contract/config";
-import { DurableRevocationStore, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "@cairn/sidecar";
+import { DurableRevocationStore, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 
 type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
@@ -13,7 +12,7 @@ type Seen = Readonly<{ version: number; sha256: string }>;
 type RestoreCopy = Readonly<{ backup: Seen; liveVersion?: number }>;
 /** The sidecar's rename, which retries on Windows when a scanner briefly holds a file. */
 type Renamer = Readonly<{ renameTemporaryDocument: (from: string, to: string) => Promise<void> }>;
-type Hold =Readonly<{ kind: "held"; release: () => Promise<void> | void }> | Readonly<{ kind: "busy" }> | Readonly<{ kind: "failed"; message: string }>;
+type Hold =Readonly<{ kind: "held"; release: () => Promise<void> | void }> | Readonly<{ kind: "busy"; holder: string }> | Readonly<{ kind: "failed"; message: string }>;
 
 /** The sidecar opens its asks database at this path (compose.ts); the database carries no schema version. */
 const operatorAsksPath = (fleetStatePath: string): string => `${fleetStatePath}.operator-asks`;
@@ -30,6 +29,7 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",
   refresh_counter: "Refresh advances its sequence through #begin (tracked-work-refresh.ts) and beginRefresh (tracked-work-store.ts).",
+  ticket_requirements: "Refresh asks Linear again for the ticket descriptions it judges in #askTicketRequirements (tracked-work-refresh.ts), and this table holds only those answers.",
   "tracked_items.canonical_project_id": "The project read fills the cached Linear ID through #readMembership (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts).",
 });
 
@@ -67,13 +67,13 @@ function seen(path: string): Seen {
   return { ...inspect(path), sha256: createHash("sha256").update(readFileSync(path)).digest("hex") };
 }
 
-/** The sidecar's own lock code: it holds this path as a text file, which SQLite cannot open. */
-async function takeFleetStateLock(fleetStatePath: string, output: Output): Promise<Hold> {
-  const sidecarLock = new DurableRevocationStore({ statePath: fleetStatePath, lockPath: resolveFleetStateLockPath(fleetStatePath), onDiagnostic: output.warn });
+/** Takes the lock through the sidecar's own store, which owns its path and its refusal. */
+async function takeFleetStateLock(fleetStatePath: string): Promise<Hold> {
+  const sidecarLock = new DurableRevocationStore({ statePath: fleetStatePath, command: "cairn tracked-work" });
   try {
     await sidecarLock.open();
   } catch (error) {
-    return error instanceof RevocationStateLockedError ? { kind: "busy" } : { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+    return error instanceof RevocationStateLockedError ? { kind: "busy", holder: error.holder } : { kind: "failed", message: error instanceof Error ? error.message : String(error) };
   }
   return { kind: "held", release: () => sidecarLock.close() };
 }
@@ -82,17 +82,17 @@ async function takeFleetStateLock(fleetStatePath: string, output: Output): Promi
 async function takeTrackedWorkHold(fleetStatePath: string): Promise<Hold> {
   const attempt = await tryTakeRunLock(trackedWorkHoldPath(trackedWorkStorePath(fleetStatePath)));
   if (attempt.kind === "held") return { kind: "held", release: () => attempt.lock.release() };
-  return attempt.kind === "busy" ? { kind: "busy" } : { kind: "failed", message: attempt.kind === "failed" ? attempt.message : "sqlite is unavailable" };
+  return attempt.kind === "busy" ? { kind: "busy", holder: UNNAMED_STATE_HOLDER } : { kind: "failed", message: attempt.kind === "failed" ? attempt.message : "sqlite is unavailable" };
 }
 
 /** The fleet state lock protects asks and rulings, and the run lock protects tracked work. */
 async function whileSidecarStopped(fleetStatePath: string, output: Output, action: () => Promise<number>): Promise<number> {
   const held: Extract<Hold, { kind: "held" }>[] = [];
   try {
-    for (const take of [() => takeFleetStateLock(fleetStatePath, output), () => takeTrackedWorkHold(fleetStatePath)]) {
+    for (const take of [() => takeFleetStateLock(fleetStatePath), () => takeTrackedWorkHold(fleetStatePath)]) {
       const attempt = await take();
       if (attempt.kind !== "held") {
-        output.warn(attempt.kind === "busy" ? "A sidecar holds the stores. Stop it first." : `Cannot check the stores: ${attempt.message}`);
+        output.warn(attempt.kind === "busy" ? `The stores are held by ${attempt.holder}. Stop it first.` : `Cannot check the stores: ${attempt.message}`);
         return 1;
       }
       held.push(attempt);

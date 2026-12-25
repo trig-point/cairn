@@ -23,6 +23,23 @@ void test("preserves the caller mutation ID and raw tool result", async () => {
   assert.deepEqual(output, [JSON.stringify(result)]);
 });
 
+void test("an approach record succeeds only when the store confirms that run", async () => {
+  const operation = { name: "approach_record", operationId: "approach-op", arguments: { runId: "approach-run" } };
+  const stored = { ok: true, status: "recorded", runId: "approach-run", tickets: ["CAI-1"] };
+  const reply = (body: unknown, isError?: true) => ({ outcome: "tool-result" as const, result: { ...isError && { isError }, content: [{ type: "text", text: JSON.stringify(body) }] } });
+  for (const [name, result, expected] of [
+    ["stored", reply(stored), 0], ["stored before", reply({ ...stored, status: "already_recorded" }), 0],
+    ["refused", reply({ code: "RUN_CONFLICT", message: "other content" }, true), 1], ["another run", reply({ ...stored, runId: "other-run" }), 1],
+    ["no confirmation", reply({ ok: true }), 1], ["no reply", { outcome: "delivery-unconfirmed" as const }, 1],
+  ] as const) {
+    const output: string[] = [], warnings: string[] = [];
+    const exitCode = await runReviewRequest([], { input: Readable.from([JSON.stringify(operation)]), write: body => output.push(body), warn: line => warnings.push(line),
+      judge: () => assert.fail("Record reached judge dispatch"), judgeUnenrolled: () => assert.fail("Record read judge enrollment"),
+      dispatch: () => Promise.resolve({ kind: "fleet", result }) });
+    assert.deepEqual([exitCode, output.length, warnings.length], expected === 0 ? [0, 1, 0] : [1, 0, 1], name);
+  }
+});
+
 void test("rejects invalid review request envelopes before dispatch", async () => {
   for (const payload of ["", "{}{}", Buffer.of(0xff), '{"name":"review_record","arguments":{}}',
     '{"name":"review_query","arguments":{},"operationId":"write"}', Buffer.alloc(MAX_REVIEW_HISTORY_FRAME_BYTES + 1)]) {

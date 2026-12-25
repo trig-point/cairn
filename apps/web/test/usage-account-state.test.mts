@@ -536,6 +536,67 @@ void test("No accounts stays away until the read after a change lists the accoun
   }
 });
 
+void test("a pasted Gemini key is sent once, leaves the field, and the page claims only what the host says", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const canary = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
+  const answers: (number | object)[] = [401, 403, { status: "added", fingerprint: "a".repeat(64) }];
+  const sent: string[] = [];
+  let fingerprints: string[] = [];
+  let debugOn = true;
+  await page.route("**/settings/provider-keys", (route) => {
+    const request = route.request().postDataJSON() as { op: string; key?: string };
+    if (request.op === "list") return route.fulfill({ json: debugOn ? { status: "unavailable", reason: "debug-on" } : { status: "available", fingerprints } });
+    sent.push(request.key!);
+    const answer = answers.shift()!;
+    if (typeof answer === "number") return route.fulfill({ status: answer, json: { error: "refused" } });
+    fingerprints = ["a".repeat(64)];
+    return route.fulfill({ json: answer });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiKeys(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountGeminiKeys(container);
+  }, sharedWebTestServerUrl());
+  await page.getByText("Turn off NODE_DEBUG to add keys").waitFor();
+  assert.equal(await page.getByLabel("Google API key").count(), 0, "debug output leaves no field to paste into");
+  debugOn = false;
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiKeys(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountGeminiKeys(container);
+  }, sharedWebTestServerUrl());
+  await page.getByText("No keys. Paste a Google API key to add one.").waitFor();
+  const field = page.getByLabel("Google API key");
+  assert.equal(await field.getAttribute("type"), "password");
+  assert.equal(await field.getAttribute("autocomplete"), "new-password");
+  // Longer than the contract allows: it is refused whole, never cut to fit and sent.
+  await field.fill("A".repeat(1025));
+  await page.getByRole("button", { name: "Add key" }).click();
+  await page.getByText(/^(Not a valid key|Not confirmed)$/u).waitFor();
+  assert.deepEqual(sent, []);
+  await field.fill("short");
+  await page.getByRole("button", { name: "Add key" }).click();
+  await page.getByText("Not a valid key", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "", "a refused value leaves the field");
+  assert.deepEqual(sent, []);
+  for (const told of ["Not confirmed", "Not added", "Added"]) {
+    await field.fill(`  ${canary}  `);
+    await page.getByRole("button", { name: "Add key" }).click();
+    await page.getByText(told, { exact: true }).waitFor();
+    assert.equal(await field.inputValue(), "", told);
+  }
+  await page.getByText("a".repeat(64), { exact: true }).waitFor();
+  assert.deepEqual(sent, [canary, canary, canary]);
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
+});
+
 void test("a poll with no answer says so, and the page stops after the longest a code lives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const browser = await chromium.launch({ headless: true });
   context.after(() => browser.close());
@@ -616,4 +677,109 @@ void test("a gateway without endpoints shows no Endpoints section", () => {
   assert.doesNotMatch(settingsMarkup(reading, undefined, client), /endpoint/iu);
   client.setQueryData(["settings", "provider-endpoints"], { status: "available", endpoints: [] });
   assert.match(settingsMarkup(reading, undefined, client), /No endpoints/u);
+});
+
+void test("paid keys are listed apart, added by name and key, and removed after asking", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const madeUp = ["sk", "ant", "made", "up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
+  const handle = "h".repeat(43);
+  const unavailableWindow = { status: "unavailable" };
+  const row = { handle, accountState: "active", displayLabel: "paid-work", fiveHour: unavailableWindow, weekly: unavailableWindow, paidKey: { switchedOn: true } };
+  const sent: object[] = [];
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string };
+    if (request.op !== "list") { sent.push(request); return route.fulfill({ json: { status: "done" } }); }
+    return route.fulfill({ json: { status: "available", observedAt: "2026-12-24T06:00:00.000Z", accounts: [row] } });
+  });
+  await page.route("**/settings/provider-keys", (route) => {
+    const request = route.request().postDataJSON() as { op: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", fingerprints: [] } });
+    sent.push(request);
+    return route.fulfill({ json: { status: "added", fingerprint: "a".repeat(64) } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountClaudeAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountClaudeAccounts(container);
+  }, sharedWebTestServerUrl());
+  await page.getByText("No accounts", { exact: true }).waitFor();
+  for (const text of ["work", "May be used automatically", "Set the spending limit at Anthropic"]) await page.getByText(text, { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Rename" }).count(), 0);
+  const field = page.getByLabel("Anthropic API key");
+  assert.equal(await field.getAttribute("type"), "password");
+  assert.equal(await field.getAttribute("maxlength"), null);
+  await page.getByLabel("Paid key name").fill("Not Allowed");
+  await field.fill(madeUp);
+  await page.getByRole("button", { name: "Add paid key" }).click();
+  await page.getByText("Name: a-z, 0-9 and hyphens, up to 32", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "");
+  assert.deepEqual(sent, []);
+  await page.getByLabel("Paid key name").fill("spare");
+  await field.fill("made-up-google-value-0123");
+  await page.getByRole("button", { name: "Add paid key" }).click();
+  await page.getByText("This is not an Anthropic key", { exact: true }).waitFor();
+  assert.deepEqual(sent, []);
+  await field.fill(madeUp);
+  await page.getByRole("button", { name: "Add paid key" }).click();
+  await page.getByText("Added", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("button", { name: "Confirm remove" }).click();
+  await page.getByText("Removed", { exact: true }).waitFor();
+  assert.deepEqual(sent, [{ balancer: "claude", op: "add", name: "spare", key: madeUp }, { balancer: "claude", op: "remove", handle }]);
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
+});
+
+void test("Codex's paid key is added by name, listed, and removed after asking", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const madeUp = ["sk", "made", "up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
+  const sent: object[] = [];
+  let names: string[] = [];
+  let gemini = false;
+  await page.route("**/settings/provider-keys", (route) => {
+    const request = route.request().postDataJSON() as { op: string; name: string };
+    if (request.op === "list") return route.fulfill({ json: gemini ? { status: "paid", names } : { status: "unavailable", reason: "not-configured" } });
+    sent.push(request);
+    names = request.op === "add" ? [request.name] : [];
+    return route.fulfill({ json: request.op === "add" ? { status: "added", fingerprint: "a".repeat(64) } : { status: "removed" } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  const mount = () => page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountCodexPaidKeys(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountCodexPaidKeys(container);
+  }, sharedWebTestServerUrl());
+  await mount();
+  await page.getByText("Needs the Gemini balancer", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("OpenAI API key").count(), 0);
+  gemini = true;
+  await mount();
+  await page.getByText("Set the spending limit at OpenAI", { exact: true }).waitFor();
+  const field = page.getByLabel("OpenAI API key");
+  assert.equal(await field.getAttribute("maxlength"), null);
+  await page.getByLabel("Paid key name").fill("work");
+  await field.fill(["sk", "ant", "made", "up", "0123456789"].join("-"));
+  await page.getByRole("button", { name: "Add paid key" }).click();
+  await page.getByText("This is not an OpenAI key", { exact: true }).waitFor();
+  assert.deepEqual(sent, []);
+  await field.fill(madeUp);
+  await page.getByRole("button", { name: "Add paid key" }).click();
+  await page.getByText("Added", { exact: true }).waitFor();
+  await page.getByText("Paid key", { exact: true }).last().waitFor();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByText("Remove work? Delete the key at OpenAI too.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Confirm remove" }).click();
+  await page.getByText("Removed. Delete the key at OpenAI too", { exact: true }).waitFor();
+  assert.deepEqual(sent, [{ balancer: "codex", op: "add", name: "work", key: madeUp }, { balancer: "codex", op: "remove", name: "work" }]);
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
 });

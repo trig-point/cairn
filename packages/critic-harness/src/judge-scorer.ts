@@ -37,6 +37,8 @@ export interface JudgeScorerOptions {
   readonly route?: CredentialProviderRoute | undefined;
   readonly gate?: SeatProcessGate;
   readonly unverifiedDrain?: () => void;
+  /** When the judge's budget ends, in wall time. */
+  readonly deadline?: number | undefined;
 }
 
 type JudgeRequest = (init: RequestInit) => Promise<Response>;
@@ -119,7 +121,8 @@ function openJudgeTransport(options: JudgeScorerOptions, route: CredentialProvid
   try {
     // The transport passes its words, which a judge's callback would take for a retained scratch path.
     const drain = options.unverifiedDrain;
-    const request = openSeatTransport(route, endpoint, options.signal, options.gate, drain && (() => drain()), options.gate !== undefined);
+    const request = openSeatTransport(route, endpoint, options.signal, options.gate, drain && (() => drain()), options.gate !== undefined,
+      undefined, undefined, { deadline: options.deadline });
     return init => request(endpoint.href, init);
   } catch {
     throw new SeatRouteUnavailable("Judge credential handoff is unavailable");

@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import type { AgentSpawnMessage, AgentSpawnedMessage, ServerMessage } from "@cairn/contract";
 
-import { SpawnHandler } from "../src/spawn/index.ts";
+import { SpawnHandler, type SpawnRequester } from "../src/spawn/index.ts";
+import { FeedConsumer } from "../src/feed/index.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
+import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
+import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { pinnedWorkspace } from "./pinned-workspace.mts";
 import { identityHarness, IDENTITY_NODE_ID, until, type IdentityHarness } from "./cairn-agent-id-harness.mts";
 
@@ -140,4 +144,38 @@ void test("a Codex resume with no model known is one line saying what to give, a
     assert.ok(harness.world.methods.includes("pane.close"), harness.world.methods.join(" "));
     assert.deepEqual(harness.world.startArgs, []);
   });
+});
+
+void test("a lane's relayed Claude resume reaches the machine marked as relayed, and a person's does not", async (context) => {
+  for (const [requester, relayed] of [[{ ...REQUESTER, profile: null, fromLane: true as const }, true], [REQUESTER, undefined]] as const) {
+    await withHarness(() => true, async (harness) => {
+      const start = context.mock.method(harness.port, "startAgent");
+      spawned(await handlerFor(harness).handleClientMessage(spawnMessage("claude", "relayed-resume", ENDED_SESSION), requester));
+      assert.equal(start.mock.calls[0]?.arguments[2].relayed, relayed);
+    });
+  }
+});
+
+void test("the host marks every start from a lane's connection, and none from the operator's page", async (context) => {
+  const marks: (true | undefined)[] = [];
+  const spawnHandler = { handleClientMessage: (message: AgentSpawnMessage, requester: SpawnRequester) => {
+    marks.push(requester.fromLane);
+    return Promise.resolve<ServerMessage>({ type: "error", requestId: message.requestId, code: "internal", message: "seen" });
+  } } as unknown as SpawnHandler;
+  const ttlMs = TEST_HANG_CEILING_MILLISECONDS;
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: ttlMs });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs }), assert.ifError, { spawnHandler });
+  context.after(() => { controller.close(); consumer.close(); });
+  const route = controller.createDispositionTable()["agent.spawn"];
+  assert.equal(route.kind, "handler");
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+    nodeIdDefault: IDENTITY_NODE_ID, version: 45, peerCapabilities: [], send: () => undefined,
+    sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
+  const lane: RouterHandlerContext = { ...operator, ownerId: "lane", inputOrigin: "automation", laneNodeId: IDENTITY_NODE_ID,
+    laneCredentialCurrent: () => true };
+  for (const sender of [lane, operator]) {
+    controller.openConnection(sender);
+    await route.handle(spawnMessage("claude", "from-a-connection", ENDED_SESSION), sender);
+  }
+  assert.deepEqual(marks, [true, undefined]);
 });

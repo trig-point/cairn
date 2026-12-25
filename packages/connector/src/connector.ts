@@ -1,5 +1,7 @@
+import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
+import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
@@ -33,6 +35,7 @@ import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-bench
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
 import { LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import type { ProcessTableRead } from "./process-table.ts";
+import { readPosixCommandLines } from "./posix-command-lines.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
@@ -43,7 +46,8 @@ import type { SessionSettingsReader } from "./session-settings.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
-import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes } from "@cairn/contract";
+import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
+import { refusingSignIn } from "./uplink/google-accounts.ts";
 import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
 import {
   DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
@@ -93,6 +97,7 @@ import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
+import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
@@ -160,6 +165,7 @@ import {
  */
 const DEFAULT_CLOSE_GRACE_MS = 2_000;
 const PANE_SHELL_TABLE_TIMEOUT_MS = 10_000;
+const COMMAND_LINES_MAX_BYTES = 8 * 1024 * 1024;
 
 // Deliberately not unref'd: while the sidecar is down, the reconnect delay is the only thing
 // holding the connector process open, and a process that exits during an outage never reconnects.
@@ -354,6 +360,7 @@ export type FleetConnectorOptions = Readonly<{
   promptAttachments?: ActionExecutorOptions["promptAttachments"];
   /** Lists a directory's past conversations; absent, the hello does not offer agent.sessions.list. */
   sessionLister?: ActionExecutorOptions["sessionLister"];
+  sessionTokens?: ActionExecutorOptions["sessionTokens"];
   /** The machine config's `connector.allowBypass`; absent refuses every bypass start. */
   allowBypass?: boolean;
   /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
@@ -387,20 +394,23 @@ export type FleetConnectorOptions = Readonly<{
   reviewCredentials?: () => import("@cairn/contract/fleet").ReviewCredentials | undefined;
   reviewCapacity?: ReviewCapacityPublisher | undefined;
   providerUsage?: ProviderUsageOptions;
+  paidConversationsPath?: string;
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
+  geminiMode?: ActionExecutorOptions["geminiMode"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
+  providerKeys?: BalancerKeys;
   laneCredentials?: LaneCredentialReadings;
   sampleGatewayHealth?: ((routes: Readonly<NonNullable<GatewayHealth["routes"]>>, publish: (reading: GatewayHealth) => void) => Promise<GatewayHealth>) | undefined;
   gatewayHealthRoutes?: () => Readonly<NonNullable<GatewayHealth["routes"]>>;
   /** Read at every hello on the gateway machine: the TeamClaude public CA the host hands to clients. */
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
-  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
+  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"], geminiMode: ConnectorHelloAckFrame["geminiMode"]) => void;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
   /** The ANTHROPIC_API_KEY baseline and its probe, started and stopped with the connector. */
   environmentProbe?: Readonly<{
@@ -468,7 +478,8 @@ function promptAttachmentOptions(
 
 function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "startAttempts"> {
   const root = options.startAttemptStateRoot;
-  return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId) };
+  return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId, undefined,
+    (message, error) => options.onDiagnostic?.(message, error)) };
 }
 
 function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "agentCliPresence" | "probeAgentCliPresence" | "probeAgentSignedOut" | "probeClaudeNeverOpened"> {
@@ -493,11 +504,18 @@ function processTableOptions(
   };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints"> {
+/** A Google sign-in's paste holds a code, so it travels only where a key may. */
+function heldToSafeLink(accounts: BalancerAccounts, uplinkUrl: string): BalancerAccounts {
+  return accounts.gemini === undefined || isSecretSafeLink(uplinkUrl) ? accounts : { ...accounts, gemini: refusingSignIn(accounts.gemini) };
+}
+
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
-    ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
+    ...(options.providerAccounts === undefined ? {} : { providerAccounts: heldToSafeLink(options.providerAccounts, options.uplinkUrl) }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
+    // A key travels only where it cannot be read on the way.
+    ...(options.providerKeys === undefined || !isSecretSafeLink(options.uplinkUrl) ? {} : { providerKeys: options.providerKeys }),
   };
 }
 
@@ -522,12 +540,14 @@ function transcriptOptions(
 function launchOptions(
   options: FleetConnectorOptions,
 ): Pick<ActionExecutorOptions,
-  "corpusMcpFlags" | "launchRoute" | "ownSignIn" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
+  "corpusMcpFlags" | "launchRoute" | "paidConversationsPath" | "ownSignIn" | "geminiMode" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
 > {
   return {
     ...(options.corpusMcpFlags === undefined ? {} : { corpusMcpFlags: options.corpusMcpFlags }),
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    ...(options.paidConversationsPath === undefined ? {} : { paidConversationsPath: options.paidConversationsPath }),
     ...(options.ownSignIn === undefined ? {} : { ownSignIn: options.ownSignIn }),
+    ...(options.geminiMode === undefined ? {} : { geminiMode: options.geminiMode }),
     ...(options.workspaceEnvironment === undefined ? {} : { workspaceEnvironment: options.workspaceEnvironment }),
     ...(options.verifySpawnProfile === undefined ? {} : { verifySpawnProfile: options.verifySpawnProfile }),
     ...(options.claudeResume === undefined ? {} : { claudeResume: options.claudeResume }),
@@ -807,6 +827,7 @@ export class FleetConnector {
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
+          sessionTokens: options.sessionTokens,
           commandProof: options.commandProof,
           ...processTableOptions(options),
           ...launchOptions(options),
@@ -1047,6 +1068,7 @@ export class FleetConnector {
   private launchProofLink: OwnedSocket | undefined;
   private offeredLaunchProofLink: OwnedSocket | undefined;
   private offeredGeminiKindLink: OwnedSocket | undefined;
+  private offeredProviderKeysLink: unknown;
 
 
   private placementAck: { link: OwnedSocket | undefined; version: number | undefined } | undefined;
@@ -1068,6 +1090,11 @@ export class FleetConnector {
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
+      liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
+        ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
+      // The sweep starts no Codex on Windows, so nothing there asks.
+      commandLines: async () => process.platform === "win32" ? undefined
+        : await readPosixCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES),
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
       },
@@ -1193,11 +1220,9 @@ export class FleetConnector {
     const unavailable = { kind: "unavailable" } as const;
     const abort = () => finish(unavailable, "timeout");
     const link = this.controlLink;
-    const uplink = URL.parse(this.options.uplinkUrl);
-    const local = uplink !== null && ["127.0.0.1", "[::1]"].includes(uplink.hostname);
     if (signal.aborted) abort();
     else if (link === undefined || this.receiptAdmittedLink !== link || this.feedServingLink !== link
-      || (uplink?.protocol !== "wss:" && !(local && uplink?.protocol === "ws:"))) finish(unavailable, "not-sent");
+      || !isSecretSafeLink(this.options.uplinkUrl)) finish(unavailable, "not-sent");
     else {
       signal.addEventListener("abort", abort, { once: true });
       this.githubTokenRequests.set(requestId, { link, resolve: finish });
@@ -1647,6 +1672,7 @@ export class FleetConnector {
       this.offeredKnowledgeTopicListLink = hello.type === "connector.hello" && hello.knowledgeTopicList === true ? link : undefined;
       this.offeredKnowledgeNameTopicLink = hello.type === "connector.hello" && hello.knowledgeNameTopic === true ? link : undefined;
       this.offeredKnowledgeQuizLink = hello.type === "connector.hello" && hello.knowledgeQuiz === true ? link : undefined;
+      this.offeredProviderKeysLink = hello.type === "connector.hello" && hello.capabilities?.includes("balancer.providerKeys") === true ? link : undefined;
       this.offeredGeminiKindLink = hello.type === "connector.hello" && hello.geminiKind === true ? link : undefined;
       this.offeredLaunchProofLink = hello.type === "connector.hello" && hello.startLaunchProof === true ? link : undefined;
       link.send(serializeFrame(hello));
@@ -1947,12 +1973,19 @@ export class FleetConnector {
     };
   }
 
+  /** Said only where a pasted code cannot be read on the way, so the host holds the step back otherwise. */
+  private googleSignInHello(control: boolean): Readonly<{ googleSignIn?: true }> {
+    return control && this.options.providerAccounts?.gemini !== undefined && isSecretSafeLink(this.options.uplinkUrl) && !transportDebugEnabled()
+      ? { googleSignIn: true } : {};
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
       ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
+      ...this.googleSignInHello(control),
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: this.options.daemon.forkCommit,
       daemonProtocolVersion: this.options.daemon.protocolVersion,
@@ -2000,7 +2033,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.sessionTokensHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -2017,6 +2050,7 @@ export class FleetConnector {
       ...agentParentSet,
       ...this.ticketHello(),
       ...this.restartsHello(),
+      ...this.sessionTokensHello(),
       ...this.commandProofHello(),
       ...bypass,
       ...resume,
@@ -2132,6 +2166,10 @@ export class FleetConnector {
       : { agentRestarts: true, ...(this.options.sessionSettings === undefined ? {} : { agentSettingsRead: true }) };
   }
 
+  private sessionTokensHello(): Readonly<{ agentSessionsTokens?: true }> {
+    return this.options.daemonClient === undefined || this.options.sessionTokens === undefined ? {} : { agentSessionsTokens: true };
+  }
+
   private commandProofHello(): Readonly<{ agentCommandProof?: true }> {
     return this.options.daemonClient === undefined || this.options.commandProof === undefined ? {} : { agentCommandProof: true };
   }
@@ -2165,7 +2203,7 @@ export class FleetConnector {
     return stampAgentReadings(event, {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
-      identities: { apply: (list) => this.stampIdentities(list, panes) },
+      identities: { apply: (list) => stampGeminiRoute(this.stampIdentities(list, panes), this.startAttempts, this.onDiagnostic) },
       laneTickets: tickets === undefined ? undefined
         : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
       dispatchRoster: this.dispatchRoster,
@@ -2334,8 +2372,8 @@ export class FleetConnector {
     }
   }
 
-  private applyFleetModelGateway(fleet: ConnectorHelloAckFrame["modelGateway"], link: OwnedSocket): void {
-    try { this.options.onFleetModelGateway?.(fleet); }
+  private applyFleetModelGateway({ modelGateway: fleet, geminiMode }: ConnectorHelloAckFrame, link: OwnedSocket): void {
+    try { this.options.onFleetModelGateway?.(fleet, geminiMode); }
     catch (error: unknown) { this.onDiagnostic("the hello acknowledgement's gateway choice was not applied", error); }
     this.gatewayAck = this.receiptAdmittedLink === link && fleet?.mode === "gateway"
       ? { link, binding: gatewayHealthBinding(fleet), gemini: fleet.balancers?.includes("gemini") === true } : undefined;
@@ -2402,6 +2440,20 @@ export class FleetConnector {
     this.directorRoleLink = frame.directorRole === true ? link : undefined;
   }
 
+  private receiveAction(frame: Extract<SidecarToConnectorFrame, { type: "connector.action.request" }>, link: OwnedSocket): void {
+    const actionExecutor = this.actionExecutor;
+    if (actionExecutor === undefined) {
+      this.onDiagnostic("connector received an action request without an action executor");
+      return;
+    }
+    // A key is taken only from the link whose hello offered to take it.
+    if (frame.action === "balancer.providerKeys" && link !== this.offeredProviderKeysLink) {
+      this.onDiagnostic("connector ignored a key request on a link that did not offer the action");
+      return;
+    }
+    actionExecutor.receive(frame, link);
+  }
+
   private handleControlMessage(text: string, originatingLink: OwnedSocket): void {
     let frame: SidecarToConnectorFrame;
     try {
@@ -2437,7 +2489,7 @@ export class FleetConnector {
       this.placementAck = { link: this.receiptAdmittedLink, version: frame.managedPlacement };
 
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
-      this.applyFleetModelGateway(frame.modelGateway, originatingLink);
+      this.applyFleetModelGateway(frame, originatingLink);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
       this.startAdmittedFeed(originatingLink);
@@ -2468,12 +2520,7 @@ export class FleetConnector {
       return;
     }
     if (frame.type === "connector.action.request") {
-      const actionExecutor = this.actionExecutor;
-      if (actionExecutor === undefined) {
-        this.onDiagnostic("connector received an action request without an action executor");
-        return;
-      }
-      actionExecutor.receive(frame, originatingLink);
+      this.receiveAction(frame, originatingLink);
       return;
     }
     switch (frame.type) {

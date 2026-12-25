@@ -84,6 +84,8 @@ export class HerdrRestoreGate {
   private missedUntil = 0;
   /** Why the last answer was not verified, for the log. */
   public detail = "";
+  /** True only when the last read found Herdr's config itself turning restore on. */
+  public restoring = false;
   private readonly locate: HerdrConfigLocator;
   private readonly binding: (generation: number) => HerdrConfigBinding | undefined;
   private readonly check: Check;
@@ -150,6 +152,7 @@ export class HerdrRestoreGate {
   }
 
   private read(): { reason?: RestoreRefusal; pending?: Promise<boolean> } {
+    this.restoring = false;
     let installed: HerdrConfigBinding | undefined;
     try { installed = this.installed(); }
     catch { return { reason: "herdr-config-unverified" }; }
@@ -170,7 +173,9 @@ export class HerdrRestoreGate {
       let cached = this.cached;
       if (cached?.identity !== key || (cached.retryAt !== undefined && this.now() >= cached.retryAt)) {
         this.cached = undefined;
-        if (!restoreDisabled(configPath) || identity(configPath) !== before) {
+        const disabled = restoreDisabled(configPath);
+        this.restoring = !disabled;
+        if (!disabled || identity(configPath) !== before) {
           this.detail = "resume_agents_on_restore is not false";
           return { reason };
         }

@@ -37,7 +37,7 @@ If sign-in does not finish, setup asks `Try again? [Y/n]`. Press Enter to retry,
 
 ## Bootstrap downloads
 
-The [installer bundle](https://cairn-downloads.pages.dev) already names the public download site. It downloads the runtime archive and its checksum without the GitHub CLI or a sign-in. The bundle's filename names the build it installs.
+The installer bundle from the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest) already knows where to download from. It downloads the runtime archive and its checksum without the GitHub CLI or a sign-in. The bundle's filename names the build it installs.
 
 To use another public download base, pass `--downloads`. Use the HTTPS base before `build-<commit>/`, not an archive URL:
 
@@ -320,9 +320,9 @@ cairn model-gateway endpoint remove <name>
 cairn model-gateway endpoint list
 ```
 
-Call an endpoint's model as `name/model` on the gateway's API. The one exception is the model
-`auto`, which lets the gateway pick any model it serves, endpoints included. Every machine's
-gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
+Call an endpoint's model as `name/model` on the gateway's API. The model `auto` gets an error:
+it reaches no endpoint and no paid key. A new or renamed endpoint may not be named `auto` or start
+with `paid-`. Every machine's gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
 asks for the key again. Settings, Providers lists the endpoints and renames, turns off, turns on
 and removes them; adding one and setting a key stay with the commands above. The base URL must work from inside the gateway's container, where
 `127.0.0.1` is the container itself. Never put a key into `--base-url`, because the shell history
@@ -519,7 +519,7 @@ Downgrade the members before the host. A newer connector may not connect to an o
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
 
 1. Take the SHA you noted from `cairn --version` before the update. If you did not note it, choose from the `cairn-<SHA>` folders in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. A folder can also belong to an update that never finished, so choose a release you know worked.
-2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [downloads page](#bootstrap-downloads).
+2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest).
 
    macOS:
 
@@ -551,7 +551,7 @@ operator asks database into that folder, along with `operator-rulings` if presen
 store's version (the asks database has no version and shows `version 0`). If
 `backup` prints the usage list, the installed release predates it: use the steps below instead. To roll back,
 stop the sidecar, run `cairn tracked-work restore <that folder>`, then start the older release.
-Both commands refuse with `A sidecar holds the stores. Stop it first.` while the sidecar runs.
+Both commands refuse with `The stores are held by <command> (pid <number>). Stop it first.` while the sidecar runs.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside
@@ -585,6 +585,15 @@ release refuses a version 8 store, so tracked work reads stay off until you rest
 before upgrading. The restore also reverts the operator asks (and the rulings, if the backup has them) to the
 backup, so anything added since is gone. Run `cairn tracked-work restore <that folder> --if-unchanged` to
 refuse the restore when the asks, the rulings or your tracked projects changed after the backup.
+
+A release that stores a plan's `next` list adds it on its first read of that plan, with no store migration. An older
+release then fails every project's page and summary with `Could not read tracked work` until you restore the backup
+taken before the upgrade. The restore also reverts the operator asks (and the rulings, if the backup has them), and
+`--if-unchanged` refuses it when something was added since.
+
+A release that shows how long pull requests took to merge stores when each one was opened and merged, on its first reads
+of them, with no store migration. An older release then fails every project's page and summary with `Could not read
+tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
 
 ## Uninstall details
 

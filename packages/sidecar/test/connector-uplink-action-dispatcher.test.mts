@@ -24,6 +24,7 @@ import {
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
+import { sessionTokensAsker } from "../src/tracked-work-build-tokens.ts";
 import {
   sendActionOnLeg,
   uplinkLegFromWebSocket,
@@ -997,6 +998,46 @@ void test("the connector answers a checkpoint over the admitted uplink", async (
       console.log(JSON.stringify(result));
     }
   }, "checkpoint connector round trip");
+});
+
+void test("a connector with a token reader offers it in its hello and answers over the admitted uplink", async () => {
+  const nodeId = CREDENTIAL.nodeId;
+  const spans = [{ from: "2026-12-01T02:00:00.000Z", to: "2026-12-01T03:00:00.000Z" }];
+  const sessions = [{ kind: "claude" as const, sessionId: "session-one", spans }, { kind: "muse" as const, sessionId: "session-two", spans }];
+  const answer = [{ state: "counted" as const, newInput: 1, cachedInput: 2, output: 3, lastWrittenAt: "2026-12-01T03:00:00.000Z" },
+    { state: "not-counted" as const, reason: "no-reader" as const }];
+  await withBoundedUplinkFixture(async (register) => ({
+    register, server: await startUplink(register, { bindHost: "127.0.0.1", port: 0,
+      verifier: new StaticMachineRegistry([CREDENTIAL]), helloTimeoutMs: 2_000 }),
+  }), async ({ server, register }) => {
+    const authority = new MachineAuthorityRegistry({ sendOnControlLeg: server.sendOnControlLeg.bind(server) });
+    authority.bindDispatcher(server.actionDispatcher);
+    server.useAuthority(authority);
+    const asked: unknown[] = [];
+    const ask = sessionTokensAsker({ authority, capabilitiesFor: (node) => server.actionCapabilitiesFor(node) });
+    assert.equal(await ask(nodeId, sessions), "off", "the machine is not connected yet");
+    const connector = new FleetConnector({
+      uplinkUrl: uplinkUrlFor(server.address().port), credential: CREDENTIAL,
+      daemon: { clientSocketPath: "/unused", protocolVersion: 20, forkCommit: "8504e5cf", helloTimeoutMs: 1_000, maxFrameBytes: 4_194_304 },
+      session: { defaultGeometry: { width: 120, height: 40 }, maxPendingFrames: 8, maxPendingBytes: 1_024,
+        reobserveBudget: 2, reobserveWindowMs: 60_000, baselineTimeoutMs: 1_000 },
+      feedSource: scriptedFeedSource(nodeId).source, observationFactory: fakeObservations().factory,
+      daemonClient: new HerdrDaemonClient({ nodeId, stateFeedUrl: "unix:/unused", callDeadlineMs: 1_000, maxReplyFrameBytes: 65_536 }),
+      reconnectInitialDelayMs: 60_000, reconnectMaxDelayMs: 60_000,
+      sessionTokens: (queries) => {
+        asked.push(queries);
+        return Promise.resolve(answer);
+      },
+    });
+    register(() => connector.stop());
+    connector.daemonGenerationChanged(7);
+    connector.start();
+    await waitForUplinkCondition(() => authority.controlReadiness(nodeId).acknowledgedFence !== undefined, "the connector admitted");
+    const action = "agent.sessions.tokens";
+    assert.ok(server.actionCapabilitiesFor(nodeId).includes(action), "the hello offers the token count");
+    assert.deepEqual(await ask(nodeId, sessions), answer);
+    assert.deepEqual(asked, [sessions]);
+  }, "session tokens round trip");
 });
 
 void test("an old connector is never sent a terminal action or an expected terminal id", async () => {

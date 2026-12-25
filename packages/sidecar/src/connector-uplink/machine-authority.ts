@@ -294,6 +294,8 @@ const ACTION_AUTHORITY = {
   "agent.ticket.set": { mutation: true, scope: "spawn", evidence: "none" },
   // The spawn form's list of past conversations reads session stores and changes nothing.
   "agent.sessions.list": { mutation: false, scope: "read", evidence: "none" },
+  // Counts tokens in session files and changes nothing.
+  "agent.sessions.tokens": { mutation: false, scope: "read", evidence: "none" },
   // A dismiss drops one of the connector's own marks and never reaches the daemon or a pane.
   "agent.restarts": { mutation: false, scope: "read", evidence: "none" },
   // Reads a session's transcript for a permission switch; nothing reaches the daemon or a pane.
@@ -306,6 +308,7 @@ const ACTION_AUTHORITY = {
   // Lists and changes the gateway's balancer accounts; no daemon or pane is touched, so no fence applies.
   "balancer.accounts": { mutation: false, scope: "read", evidence: "none" },
   "balancer.gatewayEndpoints": { mutation: false, scope: "read", evidence: "none" },
+  "balancer.providerKeys": { mutation: false, scope: "read", evidence: "none" },
 } as const satisfies Readonly<
   Record<
     UplinkActionName,

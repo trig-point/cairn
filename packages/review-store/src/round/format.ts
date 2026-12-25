@@ -1,4 +1,5 @@
 import type { ReviewDurationSource, SeatOutcome } from "@cairn/contract/review-panel";
+import type { ReviewTouch } from "@cairn/contract/tracked-work";
 export { currentEnvelopeVersion, scoreBucket } from "@cairn/contract/review-panel";
 export type { ScoreSemantics, SeatOutcome } from "@cairn/contract/review-panel";
 
@@ -17,6 +18,8 @@ export interface ReviewFinding {
   readonly foundBy: string;
   readonly corroboratedBy: readonly string[];
   readonly assessment?: FindingAssessment | undefined;
+  readonly critical?: boolean | undefined;
+  readonly touches?: readonly ReviewTouch[] | undefined;
 }
 export interface SeatCensus {
   readonly seatId: string;

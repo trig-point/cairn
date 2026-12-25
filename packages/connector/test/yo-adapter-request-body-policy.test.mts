@@ -146,9 +146,9 @@ void test("a model listing yields the required review models only when each appe
 
 void test("the new full-panel requests pass and retired Kimi is refused", () => {
   for (const [model, temperature] of [
-    ["deepseek-v4.1-flash-1214", 0], ["kimi-k3.1-pro", 1], ["minimax-m3.1-flash", 1],
+    ["deepseek-v4.1-flash-1214", 1], ["kimi-k3.1-pro", 1], ["minimax-m3.1-flash", 1],
   ] as const) {
-    const body = { ...BASE_BODY, model, temperature, reasoning_effort: "high", max_tokens: 64_000,
+    const body = { ...BASE_BODY, model, temperature, reasoning_effort: "high", max_tokens: 131_072,
       stream: true, stream_options: { include_usage: true }, tools: [WELL_FORMED_TOOL], tool_choice: "auto" };
     assert.equal(validateCompletionBody(body)?.payload, JSON.stringify(body), model);
   }

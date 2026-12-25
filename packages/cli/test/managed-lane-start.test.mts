@@ -377,7 +377,7 @@ void test("managed starts report only observed grouping and brief delivery", () 
   assert.ok(request && "placement" in request);
   assert.deepEqual(request, { relay: 1, name: "unconfirmed-cai-4200", placement: { version: "1", mode: "explicit", nodeId: "member", startId: request.placement.startId }, kind: "codex", workingDirectory: "C:\\work",
     // Test contract corrected because: CAI-5425 carries the managed ticket on the relay request.
-    parentName: "crew-orch", firstPrompt: brief, ...pins, keepOpen: false, profile: { identity }, ticket: "CAI-4200" });
+    parentName: "crew-orch", firstPrompt: brief, ...pins, oneShot: false, profile: { identity }, ticket: "CAI-4200" });
 }));
 
 void test("managed start prints a down feed as one retry line and relays nothing", () => withSharedPowerShell(async () => {
