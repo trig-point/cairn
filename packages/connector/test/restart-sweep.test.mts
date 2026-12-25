@@ -234,6 +234,10 @@ const ROWS: readonly Row[] = [
     name: "a Codex outside its pane names the session in quotes", records: [codex()], panes: [codexPane()], reason: "running elsewhere",
     options: { commandLines: () => Promise.resolve([`codex resume "${sessionOf(1)}"`]) },
   },
+  {
+    name: "a Codex outside its pane runs as CODEX.EXE", records: [codex()], panes: [codexPane()], reason: "running elsewhere",
+    options: { commandLines: () => Promise.resolve([`C:\\Tools\\CODEX.EXE resume ${sessionOf(1)}`]) },
+  },
   { name: "the process list is unreadable", records: [codex()], panes: [codexPane()], options: { commandLines: () => Promise.resolve(undefined) }, reason: "waiting" },
   { name: "Claude's sessions are unreadable", options: { liveClaudeSessions: () => Promise.resolve(undefined) }, reason: "waiting" },
   { name: "the shell is busy", options: { processInfo: () => Promise.resolve(resumed(sessionOf(9))) }, reason: "waiting" },

@@ -538,7 +538,7 @@ export class RestartSweep {
     if (agentKind === "claude") return (await this.options.liveClaudeSessions())?.has(tuple.value);
     return (await this.options.commandLines())?.some((line) => {
       const words = line.split(/\s+/u).map((word) => word.replace(/^["']|["']$/gu, ""));
-      return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/u.test(word));
+      return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/iu.test(word));
     });
   }
 

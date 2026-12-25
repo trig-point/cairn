@@ -36,7 +36,7 @@ import { readSessionSettingsWithin, type SessionSettingsReader } from "../sessio
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
-  CLAUDE_SHIM_REMOVES, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
+  CLAUDE_SHIM_REMOVES, isForeignWindowsScript, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading, type PaneShellFamily } from "../pane-cli-probe.ts";
@@ -5026,7 +5026,8 @@ export class ActionExecutor {
     if (probe !== undefined && this.platform === "win32" && probe.family !== "ps") return undefined;
     const context = probe === undefined ? undefined : codexPaneContext(probe.reading);
     const target = context === undefined ? undefined : await nativeLaunchTarget(probe!.reading.path, true);
-    if (target === undefined) onUnread?.();
+    // A script that was read is an answer for a person, as a shebang script is.
+    if (target === undefined && !(context !== undefined && await isForeignWindowsScript(probe!.reading.path))) onUnread?.();
     return context === undefined || target?.kind !== "native" ? undefined
       : { executable: target.executable, context: { executable: target.executable, ...context } };
   }
@@ -5327,6 +5328,8 @@ export class ActionExecutor {
     try {
       const info = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", deadline, { readOnly: true });
       const family = paneCliFamily(this.platform, info.process_info);
+      // "not-yet" means something else is in front of the shell, so nothing was read.
+      if (foregroundShellVerdict(info.process_info) === "not-yet") onUnread?.();
       if (family !== "posix" || foregroundShellVerdict(info.process_info) !== "qualified") return undefined;
       directory = await mkdtemp(join(tmpdir(), "cairn-command-"));
       const output = join(directory, "path");

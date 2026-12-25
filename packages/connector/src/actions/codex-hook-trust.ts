@@ -208,7 +208,7 @@ function switchOffOverride(keys: readonly string[]): readonly string[] {
 function withSwitchedOff(decision: HookDecision, keys: readonly string[]): HookDecision {
   // A refusal keeps Codex's own prompt, which reviews these hooks along with the rest.
   if (decision.flags.length === 0 && decision.reviewNotNeeded !== true) return decision;
-  return { flags: [...switchOffOverride(keys), ...decision.flags],
+  return { ...decision, flags: [...switchOffOverride(keys), ...decision.flags],
     message: `${decision.message}; switched off plugin hooks needing review: ${keys.join(" ")}` };
 }
 

@@ -3,6 +3,15 @@ import { runScript } from "@cairn/host-service";
 /** Codex, and what runs it through an npm shim: every other command line stays unread. */
 const CODEX_PROGRAMS = ["codex.exe", "node.exe", "cmd.exe", "powershell.exe", "pwsh.exe"];
 
+const reportedUnreadable = new Set<number>();
+
+/** Once per process: the sweep asks again after every pause. */
+function reportUnreadable(pid: unknown, onDiagnostic: (message: string) => void): void {
+  if (typeof pid !== "number" || reportedUnreadable.has(pid)) return;
+  reportedUnreadable.add(pid);
+  onDiagnostic(`Codex process ${pid}: command line not readable (elevated or another user)`);
+}
+
 /** Their command lines, or undefined where they cannot be read. They can hold keys, so only match them. */
 export async function readWindowsCommandLines(
   timeoutMs: number, maxBufferBytes: number, signal: AbortSignal, onDiagnostic: (message: string) => void = () => undefined,
@@ -10,7 +19,7 @@ export async function readWindowsCommandLines(
   const timeout = AbortSignal.timeout(timeoutMs);
   const filter = CODEX_PROGRAMS.map((name) => `Name='${name}'`).join(" OR ");
   const outcome = await runScript(undefined, "read-codex-command-lines",
-    `$rows = @(Get-CimInstance Win32_Process -Filter "${filter}" -ErrorAction Stop | Select-Object @{n='name';e={$_.Name}}, @{n='line';e={$_.CommandLine}})
+    `$rows = @(Get-CimInstance Win32_Process -Filter "${filter}" -ErrorAction Stop | Select-Object @{n='name';e={$_.Name}}, @{n='pid';e={$_.ProcessId}}, @{n='line';e={$_.CommandLine}})
 Emit @{ status = 'done'; rows = (ConvertTo-Json -InputObject $rows -Compress) }`,
     undefined, [], AbortSignal.any([signal, timeout]));
   if (timeout.aborted || signal.aborted || "failure" in outcome) return undefined;
@@ -32,10 +41,13 @@ export function parseWindowsCommandLines(
   }
   if (!Array.isArray(rows)) return undefined;
   const lines: string[] = [];
-  for (const row of rows as readonly ({ name?: unknown; line?: unknown } | null)[]) {
+  for (const row of rows as readonly ({ name?: unknown; pid?: unknown; line?: unknown } | null)[]) {
     if (typeof row?.line === "string" && row.line !== "") lines.push(row.line);
     // Another user's or an elevated Codex shows no command line, so whether it runs the session was not read.
-    else if (typeof row?.name !== "string" || row.name.toLowerCase() === "codex.exe") return undefined;
+    else if (typeof row?.name !== "string" || row.name.toLowerCase() === "codex.exe") {
+      reportUnreadable(row?.pid, onDiagnostic);
+      return undefined;
+    }
   }
   return lines;
 }

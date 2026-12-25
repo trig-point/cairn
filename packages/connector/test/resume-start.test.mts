@@ -2483,14 +2483,16 @@ for (const [name, row] of [
   ["starts a native program with a quoted switch-off", { flags: QUOTED_SWITCH_OFF, started: 1 }],
   ["tries again where the pane's Codex home did not read", { cliHome: "", started: 0, unread: true }],
   ["tries again where the program's file did not read", { program: "codex.exe", missing: true, started: 0, unread: true }],
+  ["leaves to a person a script that is not npm's shim", { program: "codex.cmd", script: "@echo off\r\n", started: 0 }],
 ] as ReadonlyArray<readonly [string, Readonly<{ started: number; program?: string; family?: "cmd"; flags?: readonly string[]; cliHome?: string;
-  unread?: true; missing?: true; verdict?: Readonly<{ flags: readonly string[]; message: string }> }>]>) void test(`on Windows the restart sweep ${name}`, posixLane, async context => {
+  unread?: true; missing?: true; script?: string; verdict?: Readonly<{ flags: readonly string[]; message: string }> }>]>) void test(`on Windows the restart sweep ${name}`, posixLane, async context => {
   const flags = row.flags ?? SWITCH_OFF;
   const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "win32",
     codexHookTrust: () => Promise.resolve(row.verdict ?? { flags, message: "none", reviewNotNeeded: true as const }) });
   harness.daemon.cwd = harness.directory;
   const program = join(harness.directory, row.program ?? "codex.exe");
-  if (row.missing !== true) await symlink(process.execPath, program);
+  if (row.script !== undefined) await writeFile(program, row.script);
+  else if (row.missing !== true) await symlink(process.execPath, program);
   // The fake pane runs no probe, so the pane's reading is given here.
   context.mock.method(harness.executor as unknown as { checkCodexVersion(): Promise<unknown> }, "checkCodexVersion", () => Promise.resolve({
     family: row.family ?? "ps", verify: () => Promise.resolve(),
@@ -2522,6 +2524,18 @@ void test("a hook listing that times out refuses as out of time, and the next re
   assert.equal(harness.daemon.starts.length, 0, harness.diagnostics.join("\n"));
   await harness.resume(target, 0);
   assert.equal(harness.daemon.starts.length, 1, harness.diagnostics.join("\n"));
+});
+
+void test("the restart sweep tries again where the shell is busy at the program lookup", posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "linux",
+    codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+  harness.daemon.cwd = harness.directory;
+  context.mock.method(harness.daemon, "processInfo" as never, (() => ({ type: "pane_process_info", process_info: {
+    shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "sleep" }] } })) as never);
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), unasked: true }, 0),
+    (error: unknown) => error instanceof LocalResumeRefusal && error.code === "budget-expired" && !error.asks && error.unwritten);
+  assert.equal(harness.daemon.starts.length, 0, harness.diagnostics.join("\n"));
 });
 
 for (const [name, shell, code, asks] of [
