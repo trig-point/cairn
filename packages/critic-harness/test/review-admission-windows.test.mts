@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { namesHoldingRun, provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
@@ -440,21 +438,28 @@ void test("Windows clears a launch whose end is confirmed after the round was ab
 
 /** One PowerShell session for the native calls Node has no way to make. */
 function powershellSession(context: TestContext) {
-  const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"],
-    { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let pending = "";
+  let output: string[] = [];
+  let answer = Promise.withResolvers<string>();
+  const tool = startToolProcess({ command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", "-"],
+    cwd: process.cwd(), env: process.env, signal: context.signal,
+    receive(chunk) {
+      pending += chunk.toString();
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines.map(line => line.trim())) {
+        if (line !== "<<done>>") { output.push(line); continue; }
+        answer.resolve(output.join("\n").trim());
+        output = [];
+      }
+    }, disconnected: error => answer.reject(error ?? new Error("PowerShell ended")),
+  });
   const run = async (command: string) => {
-    child.stdin.write(`${command}; [Console]::Out.WriteLine('<<done>>')\n`);
-    const output: string[] = [];
-    for (;;) {
-      const next = await Promise.race([lines.next(), new Promise<never>((_resolve, reject) =>
-        context.signal.addEventListener("abort", () => reject(new Error(`PowerShell did not answer: ${command}`)), { once: true }))]);
-      assert.equal(next.done, false, "PowerShell ended");
-      if (next.value === "<<done>>") return output.join("\n").trim();
-      output.push(next.value);
-    }
+    answer = Promise.withResolvers<string>();
+    tool.send(`${command}; [Console]::Out.WriteLine('<<done>>')\n`);
+    return answer.promise;
   };
-  return { run, close: () => new Promise<void>(resolve => { child.once("close", () => resolve()); child.stdin.end(); }) };
+  return { run, async close() { answer.promise.catch(() => {}); tool.close(); await tool.exited; } };
 }
 
 const processById = (pid: number) => `[System.Diagnostics.Process]::GetProcessById(${pid})`;
