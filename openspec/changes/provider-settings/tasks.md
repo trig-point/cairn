@@ -554,9 +554,11 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Second half of 7.50, whose patch was over the review's size limit. It writes only when something differs and keeps every other entry. Adding or rotating a key is refused while an account is there or the list cannot be read; removing one stays possible. A run on the pinned image comes before the merge, which waits for the public cutover.
 
-- [ ] 7.53 Cairn asks a machine whether a paid OpenAI key serves a model, and a paid Codex start carries that route (CAI-7029)
+- [x] 7.53 Cairn asks a machine whether a paid OpenAI key serves a model, and a paid Codex start carries that route (CAI-7029)
 
   Split from 7.44.
+
+  The host asks the machine, and the answer is served, not served or unreadable. A served answer carries the route of a start on that key. A start that names a paid Codex key is refused without an expected route, and asks again before it launches. Nothing calls the question before 7.41.
 
 ## 9. Other OpenAI-compatible endpoints
 

@@ -145,6 +145,8 @@ export type SpawnRequester = Readonly<{
   kickoffBytes?: (parent: ReadyParent) => number;
   admissionClaim?: ReturnType<SpawnHandler["claimReservation"]>;
   expectedRoute?: { kind: string; route: ManagedRoute };
+  /** The paid key a Codex start runs on. Its expected route comes from the machine's paid model answer. */
+  paidCodexKey?: string;
   /** `owner/name` the lane's folder must hold; the machine refuses another one. */
   expectedRepository?: string;
   /** Claims a repository and its newest pull request number. For managed starts only: an unmanaged one may run unchecked. */

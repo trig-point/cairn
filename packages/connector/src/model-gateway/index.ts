@@ -1,4 +1,4 @@
-import { isNativeGeminiRoute, isNativeMuseRoute, MODEL_BALANCER_IDS, type GeminiGatewayRefusalReason, type ManagedRoutes } from "@cairn/contract/fleet";
+import { isNativeGeminiRoute, isNativeMuseRoute, MODEL_BALANCER_IDS, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason, type ManagedRoutes } from "@cairn/contract/fleet";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -187,6 +187,11 @@ export class ModelGateway {
     this.geminiStartup = startup;
     this.geminiReady = this.startGemini(signal === undefined ? startup.signal : AbortSignal.any([signal, startup.signal]));
     return { geminiReady: this.geminiReady };
+  }
+
+  public async readPaidModel(name: string, model: string, waitMs: number, signal: AbortSignal): Promise<AgentPaidModelReadResult> {
+    await this.waitForGeminiPort(waitMs);
+    return await this.route.readPaidModel(name, model, signal);
   }
 
   /** A start that arrives while the connector starts waits for the Gemini port, never past its own budget. */
