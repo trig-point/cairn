@@ -212,6 +212,18 @@ type NotBack =
   | Readonly<{ kind: "entry"; reason: string; command: string | undefined }>
   | Readonly<{ kind: "nothing-restarts" | "working" | "not-started"; reason: string }>;
 
+/** What the end of the wait knows about an agent still pending. */
+function lateFate({ entry, fixed, cause, silent, cancelled, keyRead }: Readonly<{ entry: AgentNotBack | undefined; fixed: string | undefined;
+  cause: string | undefined; silent: boolean; cancelled: boolean; keyRead: boolean }>): NotBack {
+  if (fixed !== undefined) {
+    if (entry !== undefined) return { kind: "entry", reason: fixed, command: entry.command };
+    // An unread key says nothing about the connector.
+    return { kind: keyRead ? "nothing-restarts" : "not-started", reason: fixed };
+  }
+  if (cancelled) return { kind: "working", reason: UPGRADE_INTERRUPTED };
+  return { kind: silent ? "not-started" : "working", reason: entry?.reason ?? cause ?? `not back in ${String(HERDR_RESTORE_CEILING_MILLISECONDS / 1_000)} s` };
+}
+
 export function memberHerdrRestore(plan: { priorText?: string | undefined; paths: RestorePaths }, config: CairnConfig, context: RestoreContext) {
   const connector = config.connector;
   if (connector === undefined) return;
@@ -328,15 +340,7 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
         if (pending.length > 0 && fixed === undefined) await clock.wait(RETURN_POLL_MILLISECONDS, signal);
       }
     } finally { if (typeof key !== "string") key.fill(0); }
-    const late = cause ?? `not back in ${String(HERDR_RESTORE_CEILING_MILLISECONDS / 1_000)} s`;
-    const unasked: NotBack = signal.aborted ? { kind: "working", reason: UPGRADE_INTERRUPTED } : { kind: silent ? "not-started" : "working", reason: late };
-    for (const agent of pending) {
-      const entry = entryFor(agent);
-      if (fixed === undefined) issues.push(await notBack(agent, unasked));
-      else if (entry !== undefined) issues.push(await notBack(agent, { kind: "entry", reason: fixed, command: entry.command }));
-      // An unread key says nothing about the connector.
-      else issues.push(await notBack(agent, { kind: typeof key === "string" ? "not-started" : "nothing-restarts", reason: fixed }));
-    }
+    for (const agent of pending) issues.push(await notBack(agent, lateFate({ entry: entryFor(agent), fixed, cause, silent, cancelled: signal.aborted, keyRead: typeof key !== "string" })));
     return issues;
   };
   return {
