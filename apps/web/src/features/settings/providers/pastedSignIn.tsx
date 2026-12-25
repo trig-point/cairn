@@ -15,13 +15,16 @@ type Balancer = Extract<ClaudeAccountsSignIn["balancer"], "claude" | "gemini">;
 export type Words = Readonly<{
   reasons: Record<ProviderAccountsUnavailable, string | null>;
   link: string; field: string; placeholder?: string; send: string; notes: readonly string[];
-  done: (request: ClaudeAccountsSignIn, flow: Flow | undefined, result: Extract<ProviderAccountsResult, { status: "done" }>) => string;
+  /** `listed` holds the handles listed when the step was sent. */
+  done: (request: ClaudeAccountsSignIn, flow: Flow | undefined, result: Extract<ProviderAccountsResult, { status: "done" }>, listed: readonly string[]) => string;
 }>;
 
 /** Outcome of a sign-in step. A lost reply reads as not confirmed. */
-function notice(words: Words, request: ClaudeAccountsSignIn, flow: Flow | undefined, result: ProviderAccountsResult | undefined): string | null {
+function notice(
+  words: Words, request: ClaudeAccountsSignIn, flow: Flow | undefined, result: ProviderAccountsResult | undefined, listed: readonly string[],
+): string | null {
   if (result?.status === "link") return result.wrongAccount ? "Wrong account" : null;
-  if (result?.status === "done") return words.done(request, flow, result);
+  if (result?.status === "done") return words.done(request, flow, result, listed);
   return result?.status === "unavailable" ? words.reasons[result.reason] ?? "Not set up" : "Not confirmed, check the list";
 }
 
@@ -70,7 +73,8 @@ export function usePastedSignIn({ balancer, queryKey, words, operator, readBefor
     // Before the outcome shows, so it never stands beside the older list.
     const reading = request.op === "sign-in-code" ? readAgain() : undefined;
     if (request.op === "sign-in-code") onChanged?.();
-    setTold(notice(words, request, flow, result));
+    const listed = live.data?.status === "available" ? live.data.accounts.map((account) => account.handle) : [];
+    setTold(notice(words, request, flow, result, listed));
     setAdding(false);
     if (readBeforeNext) await reading;
     setPending(false);
@@ -89,10 +93,10 @@ export function usePastedSignIn({ balancer, queryKey, words, operator, readBefor
     }
     // The connector may have ended this account's sign-in, whatever it answered.
     setFlow((held) => held?.handle === request.handle ? undefined : held);
-    setTold(writeNotice(request, result));
-    // The list is read again whatever the change came to.
+    // The list is read again whatever the change came to, and the outcome shows after it.
     onChanged?.();
     await readAgain();
+    setTold(writeNotice(request, result));
     setOpen(undefined);
     setPending(false);
     sending.current = false;
@@ -118,7 +122,7 @@ export function PastedSignIn({ flow, words, pending, onCode, onClose }: Readonly
       <a className="break-all underline" href={flow.url} target="_blank" rel="noreferrer noopener">{words.link}</a>
       {words.notes.map((note) => <p key={note} className="m-0 text-step--1 text-ink-2">{note}</p>)}
       <form className="flex flex-wrap gap-2" onSubmit={submit}>
-        <Input key={flow.url} type="password" name="code" aria-label={words.field} placeholder={words.placeholder} autoComplete="off" maxLength={2048} required />
+        <Input key={flow.url} type="password" name="code" aria-label={words.field} placeholder={words.placeholder} autoComplete="new-password" maxLength={2048} required />
         <Button type="submit" variant="outline" disabled={pending}>{words.send}</Button>
         <Button type="button" variant="outline" onClick={onClose}>Close</Button>
       </form>

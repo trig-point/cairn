@@ -13,7 +13,8 @@ const words: Words = {
   reasons: { ...reasonText, "sign-in-expired": "Link expired", "paste-refused": "Paste the whole address from this link" },
   link: "Open Google sign-in", field: "Address", placeholder: "Paste the address", send: "Send address",
   notes: ["Google's last page stays empty", "Copy its address", "The link works for 5 minutes"],
-  done: (_request, flow) => flow?.handle === undefined ? "Added" : "Signed in",
+  done: (_request, flow, result, listed) => flow?.handle !== undefined ? "Signed in"
+    : result.handle !== undefined && listed.includes(result.handle) ? "Already signed in" : "Added",
 };
 
 function GoogleRow({ row, account, name, only }: Readonly<{
@@ -25,7 +26,7 @@ function GoogleRow({ row, account, name, only }: Readonly<{
     <li className="grid justify-items-start gap-2 rounded border border-border p-4">
       <h4 className="m-0 break-words text-step-0 font-semibold">{name}</h4>
       <p className={state === null ? "m-0 text-step--1 text-ink-2" : "m-0 text-step--1 text-caution"}>{state ?? "Running"}</p>
-      {only && open?.handle === account.handle && open.op === "remove" ? <p className="m-0 break-words">Gemini through the gateway stops on every machine</p> : null}
+      {only && open?.handle === account.handle && open.op === "remove" ? <p className="m-0 break-words">Without a key, Gemini through the gateway stops on every machine</p> : null}
       <AccountActions balancer="gemini" account={account} name={name} open={open} pending={pending} starting={false}
         onOpen={row.setOpen} onWrite={(request) => void row.change(request)}
         onSignIn={() => void row.send({ balancer: "gemini", op: "sign-in", handle: account.handle }, `Sign in again: ${name}`, account.handle)} />
@@ -54,7 +55,7 @@ function GoogleList({ row, accounts, names }: Readonly<{
   );
 }
 
-/** The Gemini balancer's Google accounts, and below them its keys. A key is not offered while an account is listed. */
+/** The Gemini balancer's Google accounts, and below them its keys. A key is offered only once a current list shows no account. */
 export function GeminiRow({ operator }: { readonly operator: boolean }): React.JSX.Element {
   const [shownLabels] = useState<Shown>(() => new Map());
   const client = useQueryClient();
@@ -64,6 +65,7 @@ export function GeminiRow({ operator }: { readonly operator: boolean }): React.J
   const read = live.isError ? undefined : live.data;
   const available = read?.status === "available" ? read : undefined;
   const accounts = available?.accounts ?? [];
+  const noAccounts = available !== undefined && !row.unread && accounts.length === 0;
   const names = labels(accounts, shownLabels);
   // Nothing shows until the list was asked for, so a host without this gateway never flashes the section.
   const hidden = !operator || (live.data === undefined && !live.isError) || (read?.status === "unavailable" && read.reason === "not-configured");
@@ -86,7 +88,7 @@ export function GeminiRow({ operator }: { readonly operator: boolean }): React.J
           {available === undefined ? null : <GoogleList row={row} accounts={accounts} names={names} />}
         </section>
       )}
-      <GeminiKeys operator={operator} accountListed={accounts.length > 0} onSent={() => setKeysChanged((count) => count + 1)} />
+      <GeminiKeys operator={operator} offerKey={noAccounts} onSent={() => setKeysChanged((count) => count + 1)} />
     </>
   );
 }

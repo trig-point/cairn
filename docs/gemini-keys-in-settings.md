@@ -6,6 +6,7 @@ Settings, Providers, has a Gemini keys row. It adds a Google API key to the gate
 
 The Gemini accounts row signs a Google account in to the gateway. Press Add account, then Show link, and open the Google sign-in. Google's last page stays empty: copy its address, paste it and press Send address. The link works for 5 minutes.
 
+- "Already signed in" means the account you pasted was listed before.
 - Sign in again shows for an account that needs a sign-in or whose state is unknown.
 - "Google blocked it" has no sign-in again. You can remove the account.
 - Removing the last account stops Gemini through the gateway on every machine, unless the gateway holds a key.
@@ -27,7 +28,7 @@ Paste the key into Google API key and press Add key. The page reads "Added" once
 
 ## When there is no key field
 
-The row says why. "Add it on the gateway machine" means this page cannot send it: run `cairn model-gateway login gemini` there. That command also works whenever no Google account is signed in. With Node's debug output on at the gateway machine, the command refuses and names `NODE_DEBUG`: turn it off first.
+With a Google account listed, the field is simply not there and no reason is shown. While the account list is unavailable the field stays away too. Otherwise the row says why. "Add it on the gateway machine" means this page cannot send it: run `cairn model-gateway login gemini` there. That command also works whenever no Google account is signed in. With Node's debug output on at the gateway machine, the command refuses and names `NODE_DEBUG`: turn it off first.
 
 ## Paid OpenAI key
 

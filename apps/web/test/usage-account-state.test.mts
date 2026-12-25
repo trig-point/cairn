@@ -793,7 +793,8 @@ void test("the Gemini row shows each Google account state, keeps a key beside it
   const row = (letter: string, accountState: string) => ({ handle: letter.repeat(43), accountState, displayLabel: "Google account", fiveHour: window, weekly: window });
   let accounts: object = { status: "available", observedAt, accounts: [row("a", "active"), row("b", "sign-in-required"), row("c", "refused"), row("d", "unknown")] };
   let fingerprints: string[] = [];
-  await page.route("**/settings/provider-accounts", (route) => route.fulfill({ json: accounts }));
+  let gate = Promise.resolve();
+  await page.route("**/settings/provider-accounts", async (route) => { await gate; return route.fulfill({ json: accounts }); });
   await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "available", fingerprints } }));
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   const mount = async () => {
@@ -823,6 +824,15 @@ void test("the Gemini row shows each Google account state, keeps a key beside it
   await page.getByText("Account list unavailable: read failed", { exact: true }).waitFor();
   await page.getByText("a".repeat(64), { exact: true }).waitFor();
   assert.equal(await page.getByText("No accounts").count(), 0);
+  assert.equal(await page.getByLabel("Google API key").count(), 0);
+  accounts = { status: "available", observedAt, accounts: [] };
+  let release = () => {};
+  gate = new Promise<void>((done) => { release = done; });
+  await mount();
+  await page.getByText("a".repeat(64), { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Google API key").count(), 0);
+  release();
+  await page.getByLabel("Google API key").waitFor();
 });
 
 void test("a Google sign-in sends the pasted address once, reads the list before offering another, and removal of the last account says what stops", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
@@ -839,7 +849,7 @@ void test("a Google sign-in sends the pasted address once, reads the list before
   let held: (() => void) | undefined;
   let hold = false;
   const sent: { op: string; code?: string }[] = [];
-  const answers: object[] = [{ status: "unavailable", reason: "sign-in-expired" }, { status: "done", handle: account.handle }];
+  const answers: object[] = [{ status: "unavailable", reason: "sign-in-expired" }, { status: "done", handle: account.handle }, { status: "done", handle: account.handle }];
   await page.route("**/settings/provider-accounts", async (route) => {
     const request = route.request().postDataJSON() as { op: string; code?: string };
     if (request.op === "list") {
@@ -851,8 +861,8 @@ void test("a Google sign-in sends the pasted address once, reads the list before
     if (request.op === "remove") listed = [];
     if (request.op === "remove") return route.fulfill({ json: { status: "done" } });
     const answer = answers.shift()!;
-    hold = answers.length === 1;
-    if (answers.length === 0) listed = [account];
+    hold = answers.length === 2;
+    if (answers.length < 2) listed = [account];
     return route.fulfill({ json: answer });
   });
   await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "available", fingerprints: [] } }));
@@ -876,17 +886,31 @@ void test("a Google sign-in sends the pasted address once, reads the list before
   await paste();
   await page.getByText("Link expired", { exact: true }).waitFor();
   assert.equal(await add.isDisabled(), true, "no new sign-in before the list is read");
+  assert.equal(await page.getByLabel("Google API key").count(), 0, "no key field beside a list from before the paste");
   hold = false;
   held!();
   await page.getByRole("button", { name: "Add account", disabled: false }).waitFor();
   await paste();
   await page.getByText("Added", { exact: true }).waitFor();
   assert.equal(await field.count(), 0);
-  assert.deepEqual(sent.filter((request) => request.op === "sign-in-code").map((request) => request.code), [address, address]);
+  await page.getByRole("button", { name: "Add account", disabled: false }).waitFor();
+  await paste();
+  await page.getByText("Already signed in", { exact: true }).waitFor();
+  assert.deepEqual(sent.filter((request) => request.op === "sign-in-code").map((request) => request.code), [address, address, address]);
   await page.getByRole("button", { name: "Remove" }).click();
-  await page.getByText("Gemini through the gateway stops on every machine", { exact: true }).waitFor();
+  await page.getByText("Without a key, Gemini through the gateway stops on every machine", { exact: true }).waitFor();
   assert.equal(sent.some((request) => request.op === "remove"), false, "asking sends nothing");
+  hold = true;
+  held = undefined;
+  const reading = page.waitForRequest((request) => request.url().endsWith("/settings/provider-accounts") && (request.postDataJSON() as { op: string }).op === "list");
   await page.getByRole("button", { name: "Confirm removal" }).click();
+  await reading;
+  // Two frames, so anything set before the read has been drawn.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await page.getByText("Removed", { exact: true }).count(), 0, "not said beside the old row");
+  while (held === undefined) await new Promise((done) => setImmediate(done));
+  hold = false;
+  (held as () => void)();
   await page.getByText("Removed", { exact: true }).waitFor();
   await page.getByText("No accounts", { exact: true }).waitFor();
   await page.getByLabel("Google API key").waitFor();
