@@ -18,8 +18,11 @@ const JUDGMENT = ticket({ classLabels: ["judgment"] });
 const DONE = ticket({ category: "completed" });
 const plan = (...tasks: Partial<Task>[]) => ({ plan: read(tasks.map((task): Task => ({ task: "1.1", ticketClass: "standard", noPr: false, hold: null, ...task }))) });
 const lanes = (states: readonly State[], more: Partial<BoardInput["lanes"]> = {}, onRun = false) =>
-  ({ lanes: { seen: states.map((state, index) => ({ node: "host-a", name: `lane-${index + 1}`, state, onRun })), doubt: null, silent: [], ...more } });
+  ({ lanes: { seen: states.map((state, index) => ({ node: "host-a", name: `lane-${index + 1}`, state, onRun })), doubt: null, lastSeenOn: [], silent: [], ...more } });
 const IDLE = lanes(["waiting"]);
+/** The ticket's own lane was last seen on a machine that is off now, or only some other machine is off. */
+const HIDDEN = lanes([], { lastSeenOn: ["host-b"] });
+const ELSEWHERE = lanes([], { silent: ["host-b"] });
 const round = (result: ReviewRound["result"], commit: string, worst: ReviewRound["worst"], patch: Partial<ReviewRound> = {}): ReviewRound => ({ number: 1, result, commit, at: ago(30), worst, touches: [], ...patch });
 /** One open pull request at head A whose checks passed, on a started ticket. */
 const pull = (review: ReviewRound | null | PullRequest["review"], patch: Partial<PullRequest> = {}) => ({ ...STARTED, pullRequests: { closed: null, doubt: null, readAt: ago(2), open: [
@@ -80,7 +83,17 @@ const RULES: readonly Row[] = [
   ["started, and its pull requests were not read", "pull-requests-not-read", { ...STARTED, ...noPull({ doubt: "pull-requests-failed" }) }],
   ["started, and its pull request was closed", "pull-request-closed", { ...STARTED, ...noPull({ closed: "o/r#7" }) }],
   ["an idle lane without a pull request", "lane-without-pull-request", { ...STARTED, ...IDLE }],
-  ["started, and a machine is silent", "lane-not-visible", { ...STARTED, ...lanes([], { silent: ["host-b"] }) }],
+  ["started, and another machine is silent", "started-without-work", { ...STARTED, ...ELSEWHERE }],
+  ["its lane was on a silent machine, findings open", "lane-not-visible", { ...pull(round("HOLD", "A", "high")), ...HIDDEN }],
+  ["another machine is silent, findings open", "findings-without-lane", { ...pull(round("HOLD", "A", "high")), ...ELSEWHERE }],
+  ["its lane was on a silent machine, clear otherwise", "lane-not-visible", { ...pull(round("SHIP", "A", "none")), ...HIDDEN }],
+  ["another machine is silent, clear otherwise", "clear-to-merge", { ...pull(round("SHIP", "A", "none")), ...ELSEWHERE }],
+  ["its lane was on a silent machine, and the plan holds it", "lane-not-visible", { ...HIDDEN, ...plan({ hold: { event: "a release" } }) }],
+  ["ready, and another machine is silent", "start-build", ELSEWHERE],
+  ["merged, and its lane was on a silent machine", "lane-not-visible", { ...delivery([], "o/r#7"), ...HIDDEN }],
+  ["merged, and another machine is silent", "nothing-to-do", { ...delivery([], "o/r#7"), ...ELSEWHERE }],
+  ["merged, its lane is idle and another machine is silent", "clean-up", { ...delivery([], "o/r#7"), ...lanes(["waiting"], { silent: ["host-b"] }) }],
+  ["ready, no lane seen, and the lanes were not read", "lanes-not-read", lanes([], { doubt: "lanes-not-read" })],
   ["started, with nothing to see", "started-without-work", { ...STARTED, ...plan({ hold: { event: "a release" } }) }],
   ["not in the project's plan", "not-in-plan", plan()],
   ["Urgent and not in the plan", "start-build", { ...ticket({ urgent: true }), ...plan() }],
@@ -171,17 +184,28 @@ void test("a step names its target, the age of its oldest read and what nobody j
   assert.deepEqual(targetOf(pull(round("SHIP", "A", "none"))), { ticket: "CAI-1", pullRequest: "o/r#7", commit: "A", round: 1 });
   assert.deepEqual(targetOf({ ...pull(round("SHIP", "A", "none"), { checks: "failed" }), ...IDLE }), { ticket: "CAI-1", pullRequest: "o/r#7", commit: "A", lane: { node: "host-a", name: "lane-1" }, checks: "failed" });
   assert.deepEqual(targetOf({ ...delivery([], "o/r#7"), ...IDLE }), { ticket: "CAI-1", pullRequest: "o/r#7", lane: { node: "host-a", name: "lane-1" } });
+  assert.deepEqual(answer(ELSEWHERE).notJudged, ["free-places", "account-limit", "container-ticket", "question-without-ticket", "silent-machines"]);
+  const [kept, alone, hidden] = [answer(ELSEWHERE, { operatorSteps: new Set(["start-build"]) }), answer({ ...STARTED, ...ELSEWHERE }), answer(HIDDEN)];
+  assert.ok(kept.kind === "stop" && alone.kind === "stop" && hidden.kind === "stop");
+  assert.deepEqual([kept.type, kept.notJudged], ["step-needs-operator", answer(ELSEWHERE).notJudged]);
+  assert.deepEqual([alone.facts, hidden.facts], [{ machines: ["host-b"] }, { machines: ["host-b"] }]);
+  const minutesOld = (patch: Partial<BoardInput>) => answer(patch).oldestReadMs! / 60_000;
+  const [first] = pull(null).pullRequests.open;
+  assert.equal(minutesOld({ questions: read([], 7) }), 7);
+  assert.equal(minutesOld({ pullRequests: { ...pull(null).pullRequests, open: [first!, { ...first!, id: "o/r#8", readAt: ago(8) }] } }), 8);
+  assert.equal(minutesOld({ ...delivery([], "o/r#7"), ...IDLE, questions: read([], 7) }), 7);
+  assert.equal(minutesOld({ ...DONE, delivery: read({ open: [], merged: "o/r#7" }, 6) }), 6);
   assert.deepEqual(answer({ plan: read(null) }).notJudged.at(-1), "may-need-no-pull-request");
   const unreviewed = answer(pull(round("SHIP", "B", "low")));
   assert.ok(unreviewed.kind === "stop");
   assert.deepEqual([unreviewed.facts, unreviewed.notJudged], [{ pullRequest: "o/r#7", round: 1, result: "SHIP", worst: "low", touches: [], commit: "B", head: "A" }, ["merges-main-only"]]);
 });
 
-void test("a cleared stop that comes back on another commit or machine is a stop of its own, unless it waits or could not be checked", () => {
-  const again = (first: Partial<BoardInput>, second: Partial<BoardInput>) => {
-    const stopped = answer(first);
+void test("a cleared stop that comes back on another commit or machine is a stop of its own, unless it waits, could not be checked or returns in normal work", () => {
+  const again = (first: Partial<BoardInput>, second: Partial<BoardInput>, settings: Partial<BoardSettings> = {}) => {
+    const stopped = answer(first, settings);
     assert.ok(stopped.kind === "stop");
-    return nameOf(answer(second, { clearedCauses: new Set([stopped.cause]) }));
+    return nameOf(answer(second, { ...settings, clearedCauses: new Set([stopped.cause]) }));
   };
   const held = (commit: string) => pull(round("HOLD", commit, "low"), { head: commit });
   const failed = (commit: string, checks: "none" | "pending" | "unknown") => pull(round("SHIP", commit, "none"), { head: commit, checks });
@@ -190,4 +214,12 @@ void test("a cleared stop that comes back on another commit or machine is a stop
   assert.equal(again(held("A"), failed("A", "none")), "no-checks");
   assert.equal(again(failed("A", "pending"), failed("A", "pending")), "checks-pending");
   assert.equal(again(failed("A", "unknown"), failed("A", "unknown")), "checks-not-read");
+  const returning: readonly Row[] = [
+    ["a lane asks again", "lane-asks", lanes(["question"])],
+    ["a lane is blocked again", "lane-blocked", lanes(["blocked"])],
+    ["the same question is open again", "operator-question", { questions: { value: ["ask-1"], readAt: null } }],
+    ["a round needs the operator again", "round-needs-operator", pull(null), { operatorFromRound: 1 }],
+    ["a step needs the operator again", "step-needs-operator", {}, { operatorSteps: new Set(["start-build"] as const) }],
+  ];
+  assert.deepEqual(returning.map(([rule, , patch, settings]) => [rule, again(patch, patch, settings)]), expected(returning));
 });

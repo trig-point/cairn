@@ -603,6 +603,8 @@ For each ticket, one pure function SHALL answer with exactly one next step or on
 
 A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
 
+When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds, builds or cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
+
 #### Scenario: Main was merged into a pull request after it shipped
 
 - **WHEN** the last round is SHIP with only a low finding open, and the head is another commit
@@ -613,6 +615,16 @@ A review result SHALL count only for the commit it judged. A result with an open
 
 - **WHEN** the last round is HOLD and the ticket's only lane is working
 - **THEN** the answer is nothing to do
+
+#### Scenario: The ticket's lane was on a machine that is asleep now
+
+- **WHEN** a pull request has open findings, no lane is seen, and the ticket's lane was last seen on a machine that is not connected
+- **THEN** the answer is the stop "lane not visible" with that machine's name, never a new lane
+
+#### Scenario: Another machine is asleep
+
+- **WHEN** a ticket is ready and the only machine that is not connected never had a lane of it
+- **THEN** the answer is start build, and it names the silent machines as not judged
 
 #### Scenario: The lanes could not be read
 
