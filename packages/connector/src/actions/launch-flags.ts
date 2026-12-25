@@ -46,7 +46,7 @@ export type LaunchRouteOutcome =
   | Readonly<{
       accepted: false;
       reason: string;
-      code?: "gateway-unreachable";
+      code?: "gateway-unreachable" | "gemini-never-opened";
       startCause?: StartRefusalCause;
       geminiGateway?: true;
       gatewayFailure?: "configuration" | "unavailable";

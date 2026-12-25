@@ -1,10 +1,10 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
-import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
-import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Deadline } from "@cairn/herdr-client";
 import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
@@ -514,7 +514,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       // A legacy resume can settle from the feed. A pinned resume needs the connector's verification.
       if (result.outcome !== "ok" && !(result.outcome === "unknown" && !needsSessionProof && options.resumeSessionId !== undefined
         && entry.claudeProfilePinned !== true)) {
-        throw this.startRefusal(result, entry, requester, options.name, forbiddenOccurrences);
+        throw await this.failedStart(result, entry, requester, options, forbiddenOccurrences, handlerDeadline);
       }
       const acknowledged = result.outcome === "ok" ? result.result : undefined;
       requirePinnedClaudeAcknowledgement(entry, options, acknowledged, result.dispatch);
@@ -599,9 +599,35 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     }
   }
 
+  private async failedStart(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
+    options: StartAgentOptions, forbidden: ReadonlySet<string>, deadline: Deadline): Promise<SpawnAdapterFailure> {
+    if (result.outcome === "unknown" && requester.expectedRoute?.route.label === "Gemini gateway") {
+      return await this.lostGeminiStart(entry, requester, deadline, result.dispatch);
+    }
+    return this.startRefusal(result, entry, requester, options.name, forbidden, options.kind === "gemini");
+  }
+
+  /** A lost answer is read back and never resent: revoking first means a late delivery types nothing. */
+  private async lostGeminiStart(entry: RemoteEntry, requester: SpawnRequester, deadline: Deadline,
+    dispatch: string): Promise<SpawnAdapterFailure> {
+    const attemptId = requester.reservation?.id;
+    const proof = attemptId === undefined || deadline.expired() ? undefined
+      : await this.recoverAttempt(entry.nodeId, attemptId, true, deadline.earliest(this.callDeadline()))
+        .catch((error: unknown) => {
+          this.retainOrphan(entry.nodeId, entry.marker, entry.paneId, `Lost Gemini start could not be read: ${String(error)}`);
+          return undefined;
+        });
+    const outcome = proof?.outcome;
+    const untyped = proof?.isCurrent?.() === true && (outcome?.kind === "revoked" || outcome?.kind === "bound"
+      && (outcome.settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true));
+    return untyped
+      ? new SpawnAdapterFailure("Gemini start was not sent.", { code: GEMINI_REFUSED_FAILURE, agentPresent: false, dispatch })
+      : new SpawnAdapterFailure("Gemini start is unconfirmed", { dispatch });
+  }
+
   private startRefusal(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
-    name: string, forbidden: ReadonlySet<string>): SpawnAdapterFailure {
-    if (requester.startOnly === undefined) return startFailure(result, entry.claudeProfilePinned === true, entry.nodeId);
+    name: string, forbidden: ReadonlySet<string>, gemini: boolean): SpawnAdapterFailure {
+    if (requester.startOnly === undefined) return startFailure(result, entry.claudeProfilePinned === true, entry.nodeId, gemini);
     const observed = this.currentRecord(entry.nodeId, entry.terminalId);
     const occurrenceId = observed !== undefined && observed.generation === entry.feedGeneration
       && observed.record.pane_id === entry.paneId && observed.record.name === name
@@ -1242,6 +1268,11 @@ function throwCanaryCreateRefusal(requester: SpawnRequester, settlement: Dispatc
   }
 }
 
+function geminiGatewayCause(reason: unknown): string | undefined {
+  const cause = typeof reason === "object" && reason !== null && "cause" in reason ? reason.cause : undefined;
+  return Object.values(GEMINI_GATEWAY_REFUSALS).find(candidate => candidate === cause);
+}
+
 function failureCodeField(settlement: Readonly<{ cause: string }> & object): { code: string } {
   return { code: ("reason" in settlement ? actionRefusalCode(settlement.reason) : undefined) ?? settlement.cause };
 }
@@ -1429,9 +1460,15 @@ function startFailure(settlement: Readonly<{
   cause: string;
   reason?: unknown;
   dispatch: string;
-}>, pinnedClaude: boolean, machine: string): SpawnAdapterFailure {
+}>, pinnedClaude: boolean, machine: string, gemini = false): SpawnAdapterFailure {
   const reason = settlement.reason;
   const refusalCode = actionRefusalCode(reason);
+  // A never-opened agy has its own line, which names the machine.
+  const gatewayCause = gemini && refusalCode !== "gemini-never-opened" ? geminiGatewayCause(reason) : undefined;
+  // Its own line, since a gateway refusal otherwise reads only as unreachable.
+  if (gatewayCause !== undefined) {
+    return new SpawnAdapterFailure(gatewayCause, { code: GEMINI_REFUSED_FAILURE, agentPresent: false, dispatch: settlement.dispatch });
+  }
   if (refusalCode === "mcp-list-unavailable") return mcpListStartFailure(reason, settlement.dispatch);
   const codexVersion = codexVersionStartFailure(reason, settlement.dispatch);
   if (codexVersion !== undefined) return codexVersion;
