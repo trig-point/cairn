@@ -1816,8 +1816,8 @@
     "reason": "readWithin: silent rejection handler."
   },
   "packages/review-store/src/judge-round.ts": {
-    "count": 4,
-    "reason": "routingCounts: catch without a binding; retryHistoryOperation: catch without a binding; scoreFreshSubscription: silent rejection handler; recoverSubscriptionJudgeRound: silent rejection handler."
+    "count": 3,
+    "reason": "routingCounts: catch without a binding; retryHistoryOperation: catch without a binding; reservationEnded: silent rejection handler."
   },
   "packages/review-store/src/query-review.ts": {
     "count": 1,

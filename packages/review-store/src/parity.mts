@@ -35,6 +35,10 @@ const cairnOwnedTables: Record<string, Table> = {
     key: ["judge_run_id"],
     columns: { judge_run_id: "text", account: "text" },
   },
+  review_judge_choice: {
+    key: ["judge_run_id"],
+    columns: { judge_run_id: "text", claude_room: "integer", codex_room: "integer" },
+  },
   review_judge_claim_owner: {
     key: ["round_key"],
     columns: {

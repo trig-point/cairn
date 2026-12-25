@@ -450,7 +450,8 @@ function validateReviewJudges(judges: { subscriptionJudge?: { account?: string |
   for (const key of isDataHost ? set : []) {
     context.addIssue({ code: "custom", path: ["reviewHistory", key], message: "Subscription judging requires a separate executor" });
   }
-  if (set.length > 1) {
+  // The two gateway judges may be set together: each round takes the one with more room.
+  if (judges.subscriptionJudge !== undefined && set.length > 1) {
     const rule = `Set only one of ${set.map((key) => `reviewHistory.${key}`).join(" and ")}`;
     context.addIssue({ code: "custom", path: ["reviewHistory", set[1]!], message: rule, params: { rule } });
   }

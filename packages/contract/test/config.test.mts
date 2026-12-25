@@ -420,7 +420,7 @@ void test("the Codex judge setting stands alone on a member and never on the dat
     ["Subscription judging requires a separate executor"]);
 });
 
-void test("a config sets at most one of the three review judges", () => {
+void test("a config sets both gateway judges together and no other pair with the own-login judge", () => {
   const input = validConfigInput();
   const root = tmpdir();
   const pooled = { command: join(root, "claude"), registryPath: join(root, "models.env") };
@@ -432,8 +432,8 @@ void test("a config sets at most one of the three review judges", () => {
   assert.notDeepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: { ...pooled, registryPath: "registry" } }), []);
   assert.deepEqual(messages({ dataHostNodeId: input.daemon.nodeId, databasePath: join(root, "history"), claudeJudge: pooled }),
     ["Subscription judging requires a separate executor"]);
-  for (const names of [["subscriptionJudge", "claudeJudge"], ["codexJudge", "claudeJudge"],
-    ["subscriptionJudge", "codexJudge", "claudeJudge"]] as const) {
+  assert.deepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: pooled, codexJudge: pooled }), [], "both gateway judges");
+  for (const names of [["subscriptionJudge", "claudeJudge"], ["subscriptionJudge", "codexJudge", "claudeJudge"]] as const) {
     const reviewHistory = { dataHostNodeId: "review-data-host", ...Object.fromEntries(names.map(name => [name, judges[name]])) };
     const rule = `Set only one of ${names.map(name => `reviewHistory.${name}`).join(" and ")}`;
     assert.deepEqual(messages(reviewHistory), [rule]);
