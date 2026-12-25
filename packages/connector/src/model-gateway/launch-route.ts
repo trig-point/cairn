@@ -3,13 +3,13 @@ import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
 import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type GeminiGatewayRefusalReason, type ManagedRoute } from "@cairn/contract/fleet";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PAID_KEY_PREFIX, paidKeyName, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
-import { PAID_HOOK_WAIT_MILLISECONDS, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
+import { PAID_HOOK_WAIT_MILLISECONDS, paidAccount, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
 import { hookCommand } from "../claude-profile-probe.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
@@ -167,33 +167,27 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     await Promise.all(this.reopening.splice(0));
   }
 
-  /**
-   * A listed session is marked as paid when a paid port's hook last ran for it: that port is what it bills,
-   * so a paid conversation resumed by hand in a subscription pane has no mark.
-   */
+  /** A listed Claude is marked as paid while its pane's port is open and its session is on record for that key. */
   protected override marked(event: RawFeedEvent): RawFeedEvent {
     if (event.event !== "agent.list") return event;
-    const paid = this.sessionsOnPaidPorts();
-    return paid.size === 0 ? event : { ...event, agents: event.agents.map((agent) => {
-      const paidKey = agent.agent === "claude" && agent.agent_session?.kind === "id" ? paid.get(agent.agent_session.value) : undefined;
+    return { ...event, agents: event.agents.map((agent) => {
+      const paidKey = agent.agent === "claude" && agent.agent_session?.kind === "id"
+        ? this.paidKeyOf(agent.pane_id, agent.agent_session.value) : undefined;
       return paidKey === undefined ? agent : { ...agent, paid_key: paidKey };
     }) };
   }
 
-  private sessionsOnPaidPorts(): ReadonlyMap<string, string> {
-    const sessions = new Map<string, string>();
-    const directory = this.gatewayOptions.routeDirectory;
+  private paidKeyOf(paneId: string, sessionId: string): string | undefined {
     try {
-      for (const name of readdirSync(`${directory}.ran`)) {
-        const key = settingsPaidKey(join(directory, name));
-        if (key !== undefined) sessions.set(readFileSync(this.markerPath(name), "utf8"), key);
+      for (const [name, pane] of this.filePanes()) {
+        const paid = pane === paneId ? settingsPaid(join(this.gatewayOptions.routeDirectory, name)) : undefined;
+        if (paid !== undefined && existsSync(paid.marker)
+          && paidAccount(this.gatewayOptions.paidConversationsPath, sessionId) === paid.key) return paid.key;
       }
     } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        this.gatewayOptions.onDiagnostic?.(`model gateway: a paid lane's mark could not be read (${errorCode(error)})`);
-      }
+      this.gatewayOptions.onDiagnostic?.(`model gateway: a paid lane's mark could not be read (${errorCode(error)})`);
     }
-    return sessions;
+    return undefined;
   }
 
   public override recover(): void {

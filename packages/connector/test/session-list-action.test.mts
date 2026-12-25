@@ -1,3 +1,4 @@
+import { paidConversationsPath } from "../src/paid-conversations.ts";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -46,9 +47,10 @@ function listerReturning(outcome: () => Promise<typeof LIST_RESULT>) {
   return { lister, requests };
 }
 
-function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister; stateRoot?: string; tokens?: SessionTokensReader; clock?: () => number }>): ActionExecutor {
+function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister; stateRoot?: string; paid?: string; tokens?: SessionTokensReader; clock?: () => number }>): ActionExecutor {
   return new ActionExecutor({
     ...(options.stateRoot === undefined ? {} : { agentProfileStateRoot: options.stateRoot }),
+    ...(options.paid === undefined ? {} : { paidConversationsPath: options.paid }),
     ...(options.tokens === undefined ? {} : { sessionTokens: options.tokens }),
     ...(options.clock === undefined ? {} : { clock: options.clock }),
     nodeId: NODE_ID,
@@ -167,4 +169,19 @@ void test("a token count is told to stop while its answer can still be sent, and
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(looks, [false, true, true]);
   assert.equal((await replyTo(executorWith({}), request)).outcome, "refused", "a connector without a reader refuses");
+});
+
+void test("a listed Claude conversation on a paid key carries its name", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "paid-list-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const paid = paidConversationsPath(directory);
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  await mkdir(paid, { recursive: true });
+  await writeFile(join(paid, sessionId), "work");
+  const entries = [{ ...LIST_RESULT.entries[0]!, sessionId }];
+  const resolver = resolverFor({ absolutePath: "/private/tmp/project" });
+  const { lister } = listerReturning(() => Promise.resolve({ ...LIST_RESULT, entries }));
+  const reply = await replyTo(executorWith({ resolver, lister, paid }), listRequest("/tmp/project"));
+  assert.ok(reply.outcome === "ok" && reply.action === "agent.sessions.list");
+  assert.deepEqual(reply.result.entries, [{ ...entries[0], paidKey: "work" }]);
 });

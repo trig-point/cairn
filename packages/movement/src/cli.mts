@@ -128,6 +128,7 @@ async function run(argumentsList: readonly string[]): Promise<number> {
     if (bundle === undefined) {
       throw new InvalidArgumentError("import requires a bundle directory");
     }
+    await refusePaidMove(await bundleSessionId(bundle), process.env);
     const result = await importSession({
       bundle,
       claudeHome: requiredFlag(argumentsList.slice(2), "--claude-home"),

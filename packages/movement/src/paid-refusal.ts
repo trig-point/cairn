@@ -15,7 +15,7 @@ export async function refusePaidMove(sessionId: string, environment: NodeJS.Proc
   }
   if (stateRoot === undefined) return;
   // Throws on a record that cannot be read, which refuses the move too.
-  if (paidAccount(paidConversationsPath(stateRoot), sessionId) !== null) throw new Error("This conversation runs on a paid key and cannot be moved.");
+  if (paidAccount(paidConversationsPath(stateRoot), sessionId) !== null) throw new Error("This conversation runs on a paid key and cannot be moved: resume it in Cairn Web.");
 }
 
 export async function bundleSessionId(bundle: string): Promise<string> {

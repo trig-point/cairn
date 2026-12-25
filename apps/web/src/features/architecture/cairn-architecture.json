@@ -144,7 +144,8 @@
     {"id":"relay-reads-state","from":"model-relay","to":"fleet-state","kind":"file","label":"Follows published revocations","pointers":[{"path":"packages/model-relay/src/registry-read.ts","symbol":"const text = readBytes ? await handle.readFile("}]},
     {"id":"chat-to-notify","from":"chat-webhooks","to":"notify","kind":"http","label":"Message webhooks","pointers":[{"path":"packages/notify/src/listener.ts","symbol":"export async function startNotificationListener("}]},
     {"id":"notify-to-ntfy","from":"notify","to":"ntfy","kind":"http","label":"Push notifications","pointers":[{"path":"packages/notify/src/delivery.ts","symbol":"const response = await fetch("}]},
-    {"id":"movement-copies","from":"movement","to":"agent-sessions","kind":"file","label":"Copies a session's files","pointers":[{"path":"packages/movement/src/movement.ts","symbol":"export async function exportSession("}]}
+    {"id":"movement-copies","from":"movement","to":"agent-sessions","kind":"file","label":"Copies a session's files","pointers":[{"path":"packages/movement/src/movement.ts","symbol":"export async function exportSession("}]},
+    {"id":"movement-reads-paid-records","from":"movement","to":"connector-gateway","kind":"file","label":"Refuses a move of a conversation on a paid key","pointers":[{"path":"packages/movement/src/paid-refusal.ts","symbol":"export async function refusePaidMove("}]}
   ],
   "levels": [
     {"level":null,"groups":[{"name":"Cairn and the services it uses","boxes":["operator","cairn","agent-clis","cloudflare","github","linear","chat-webhooks","ntfy"]}]},
