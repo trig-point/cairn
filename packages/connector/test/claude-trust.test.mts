@@ -570,9 +570,10 @@ void test("a folder Cairn may not write still reads as trusted when it already i
     await writeFile(statePath, state);
     const options = { kind: "claude", workingDirectory, homeDirectory: sandbox.home };
     for (const spawnRoot of [sandbox.spawnRoot, undefined]) {
-      assert.equal(await seedClaudeTrust({ ...options, spawnRoot }), "already-trusted");
+      assert.equal(await seedClaudeTrust({ ...options, spawnRoot }), "outside-spawn-root");
+      assert.equal(await seedClaudeTrust({ ...options, spawnRoot, readTrusted: true }), "already-trusted");
       // Claude would still stop at its bypass screen, which only a write could answer.
-      assert.equal(await seedClaudeTrust({ ...options, spawnRoot, acceptBypass: true }), "outside-spawn-root");
+      assert.equal(await seedClaudeTrust({ ...options, spawnRoot, readTrusted: true, acceptBypass: true }), "outside-spawn-root");
     }
     assert.equal(await readFile(statePath, "utf8"), state);
   } finally {

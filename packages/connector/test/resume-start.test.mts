@@ -2418,7 +2418,7 @@ for (const [name, trusted] of [["starts an agent trusted outside the spawn root"
     let home = "";
     const harness = await world(context, { gatewayMember: "configured",
       codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }),
-      seedTrust: ({ kind, workingDirectory }) => seedCodexTrust({ kind, workingDirectory, spawnRoot: undefined, homeDirectory: home }) });
+      seedTrust: ({ kind, workingDirectory, readTrusted }) => seedCodexTrust({ kind, workingDirectory, spawnRoot: undefined, homeDirectory: home, readTrusted }) });
     home = harness.directory;
     harness.daemon.cwd = home;
     await mkdir(join(home, ".codex"));
@@ -2432,6 +2432,18 @@ for (const [name, trusted] of [["starts an agent trusted outside the spawn root"
     assert.equal(harness.daemon.starts.length, trusted ? 1 : 0, harness.diagnostics.join("\n"));
   });
 }
+
+void test("a normal start in a trusted folder outside the root still answers outside-spawn-root", async context => {
+  let home = "";
+  const harness = await world(context, { gatewayMember: "configured", newCodexThread: THREAD,
+    seedTrust: ({ kind, workingDirectory, readTrusted }) => seedCodexTrust({ kind, workingDirectory, spawnRoot: undefined, homeDirectory: home, readTrusted }) });
+  home = harness.directory;
+  await mkdir(join(home, ".codex"));
+  await writeFile(join(home, ".codex", "config.toml"), `[projects.${JSON.stringify(home)}]\ntrust_level = "trusted"\n`);
+  harness.receive(startPayload("codex", { workingDirectory: home }));
+  await harness.replied();
+  assert.deepEqual([harness.reply().outcome, harness.reply().result?.trustSeeded], ["ok", "outside-spawn-root"], harness.diagnostics.join("\n"));
+});
 
 void test("a start whose settings are final launches them as sent and reads no session", async context => {
   let reads = 0;

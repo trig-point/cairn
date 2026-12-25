@@ -168,7 +168,7 @@ export function createTrustSeeder(
       acceptBypass: request.permissionMode === "bypass",
       record: receipt.record,
     };
-    const freshOptions = { ...seedOptions, kind: request.kind, homeDirectory: homedir() };
+    const freshOptions = { ...seedOptions, kind: request.kind, homeDirectory: homedir(), readTrusted: request.readTrusted };
     const outcome = pinnedClaudeEnvironment !== undefined
       ? await seedClaudePolicyTrust(pinnedClaudeEnvironment, seedOptions)
       : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions) : await seedCodexTrust(freshOptions);

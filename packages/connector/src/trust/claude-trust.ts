@@ -23,6 +23,8 @@ export type ClaudeTrustSeedOptions = Readonly<{
   completeOnboarding?: boolean;
   acceptBypass?: boolean;
   record?: TrustRecorder;
+  /** Read, never write, the trust of a folder outside the spawn root. Only the restart sweep asks for it. */
+  readTrusted?: true | undefined;
 }>;
 type TrustWriteOptions = Pick<ClaudeTrustSeedOptions, "completeOnboarding" | "acceptBypass" | "record">;
 
@@ -42,10 +44,11 @@ export async function seedClaudeTrust(
     return "not-applicable";
   }
   const spawnRoot = options.spawnRoot;
+  if (spawnRoot === undefined && options.readTrusted !== true) return "outside-spawn-root";
   try {
     const trustKey = await resolveTrustKey(options.workingDirectory);
     if (isHomeOrAbove(trustKey, options.homeDirectory)) return spawnRoot === undefined ? "outside-spawn-root" : "not-applicable";
-    if (spawnRoot === undefined || !isInsideRoot(spawnRoot, trustKey)) return await readClaudeTrust(trustKey, options);
+    if (spawnRoot === undefined || !isInsideRoot(spawnRoot, trustKey)) return options.readTrusted === true ? await readClaudeTrust(trustKey, options) : "outside-spawn-root";
     const settingsDirectory = options.configDirectory ?? join(options.homeDirectory, DEFAULT_CLAUDE_HOME_RELATIVE_PATH);
     return await seedTrustEntry(claudeStatePath(options.configDirectory, options.homeDirectory), trustKey, settingsDirectory, options);
   } catch {
