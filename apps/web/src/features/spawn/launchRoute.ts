@@ -142,13 +142,12 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
       };
     case "unusable": {
       const sentence = geminiRefusalSentence(agentKind, reported.reason);
-      const why = sentence === undefined ? ` (${reported.reason}).` : `: ${sentence}`;
       return {
         routeState: "unusable",
         route: { value: sentence === undefined ? `Unusable (${reported.reason})` : `Unusable: ${sentence}`, detail: `${machine} reported this route as unusable.` },
         billing: { value: "None", detail: "Cairn will not fall back to the CLI login." },
         apiKey,
-        refusal: `${machine}'s route for ${cli} is unusable${why} Nothing was created.`,
+        refusal: sentence ?? `${machine}'s route for ${cli} is unusable (${reported.reason}). Nothing was created.`,
       };
     }
   }

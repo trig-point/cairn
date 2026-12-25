@@ -39,10 +39,9 @@ void test("a lane with no recorded conversation is marked only in the terminal i
 
   assert.deepEqual(marks(store, [
     { pane_id: "pane-a", terminal_id: gateway.terminalId },
-    { pane_id: "pane-a", terminal_id: gateway.terminalId, conversation: "unknown-session" },
     { pane_id: "pane-a", terminal_id: "terminal-after-restart" },
     { pane_id: "pane-a", terminal_id: gateway.terminalId, agent: "claude" },
-  ]), ["gateway", "gateway", undefined, undefined]);
+  ]), ["gateway", undefined, undefined]);
   store.releaseGeminiTerminal(gateway);
   assert.deepEqual(marks(store, [{ pane_id: "pane-a", terminal_id: gateway.terminalId }]), [undefined]);
 });
@@ -58,11 +57,17 @@ void test("a recorded conversation decides its own route, whatever the pane held
   ]), [undefined, "gateway"]);
 });
 
+void test("a listed conversation no record knows is not marked by its terminal's gateway start", async (context) => {
+  const { store, launch } = await laneStore(context);
+  const gateway = launch("one", "pane-a", "gateway");
+
+  assert.deepEqual(marks(store, [{ pane_id: "pane-a", terminal_id: gateway.terminalId, conversation: "typed-by-hand" }]), [undefined]);
+});
+
 void test("unreadable lane records leave the list unmarked and are reported", () => {
   const reported: string[] = [];
   const list = { event: "agent.list", agents: [{ agent: "agy", pane_id: "pane-a", terminal_id: "terminal-a" }] } as unknown as RawFeedEvent;
-  const unreadable: GeminiLaneRecords = { hasGeminiGatewayLane: () => { throw new Error("locked"); },
-    geminiGatewayConversation: () => false, startedConversation: () => false };
+  const unreadable: GeminiLaneRecords = { runsOnGeminiGateway: () => { throw new Error("locked"); } };
   assert.equal(stampGeminiRoute(list, unreadable, (message) => reported.push(message)), list);
   assert.deepEqual(reported, ["Gemini lane routes could not be read."]);
 });

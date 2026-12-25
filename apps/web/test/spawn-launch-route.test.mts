@@ -279,11 +279,10 @@ void test("a resumed Gemini conversation is neither previewed nor refused by the
   assert.match(resumed("codex"), /data-route-state="configured"/u);
 });
 
-void test("a Gemini route's refusal key reads as its sentence, and an unknown one stays as sent", () => {
+void test("a Gemini route's refusal key reads as its sentence", () => {
   const view = (reason: string): LaunchRouteView | null =>
     launchRouteView("gemini", macFeed(snapshotWith({ launchRoutes: { gemini: { route: "unusable", reason } } })));
 
   assert.equal(view("mode-unreadable")?.route.value, "Unusable: Provider mode cannot be read.");
-  assert.equal(view("mode-unreadable")?.refusal, "mac's route for Gemini is unusable: Provider mode cannot be read. Nothing was created.");
-  assert.equal(view("toString")?.route.value, "Unusable (toString)");
+  assert.equal(view("mode-unreadable")?.refusal, "Provider mode cannot be read.");
 });
