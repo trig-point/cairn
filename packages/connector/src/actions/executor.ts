@@ -5557,7 +5557,7 @@ export class ActionExecutor {
   private async checkResume(entry: PendingAction, sessionLister: SessionLister,
     { kind, sessionId, workingDirectory, gatewayRoute }: Pick<SessionFindRequest, "kind" | "sessionId" | "gatewayRoute"> & { workingDirectory: string },
     verifiedCodex = false): Promise<boolean> {
-    if (!verifiedCodex) await this.assertProfileCanResume(entry, kind as ResumeTarget["kind"], sessionId);
+    if (!verifiedCodex) await this.assertProfileCanResume(entry, kind, sessionId);
     if (gatewayRoute !== undefined) {
       await verifyGeminiRoute(gatewayRoute);
       this.assertRunnable(entry);
