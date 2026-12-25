@@ -4,8 +4,14 @@ import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { configureDurability, syncDirectory } from "@cairn/connector";
+import type { TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import {
+  BOARD_SETTING_FIELDS,
+  BOARD_SETTING_LIMIT,
+  BOARD_SETTING_OPERATOR_FROM_ROUND,
   DEPLOY_RECORD_CONNECTION_ID,
+  boardSettingAuthorSchema,
+  boardSettingChangeSchema,
   completionObservationSchema,
   doneCheckSchema,
   evidenceRoleSchema,
@@ -20,6 +26,7 @@ import {
   storedSnapshotSchemas,
   trackedActorSchema,
   TRACKED_STATES,
+  type BoardSettingAuthor,
   type CompletionObservation,
   type EvidenceRole,
   type ExternalRef,
@@ -67,6 +74,15 @@ export type UpdateResult =
   | Busy;
 
 export type OrchestratorResult = Readonly<{ kind: "saved" | "not-found" }> | Invalid | Busy;
+
+/** The board setting ready for use. It says for which projects the host works out next steps and is never permission to act. */
+export type BoardSetting = TrackedWorkBoardSettingResultMessage["setting"];
+type StoredBoardSetting = NonNullable<BoardSetting["previous"]>;
+/** `denied`: the caller's proof had ended by the time of the write. `not-found`: a newly named project is not tracked. */
+export type BoardSettingResult = Readonly<{ kind: "saved"; setting: BoardSetting }> | Readonly<{ kind: "not-found" | "denied" }> | Invalid | Busy;
+const FIRST_BOARD_SETTING: StoredBoardSetting = {
+  sequence: 0, listed: [], limit: BOARD_SETTING_LIMIT.first, operatorFromRound: BOARD_SETTING_OPERATOR_FROM_ROUND.first, unreadable: [], setAt: null, setBy: null,
+};
 
 /** Role, subject and scope are fixed when the refresh begins; the commit writes exactly this scope. */
 export type RefreshTicket<Role extends EvidenceRole> = Readonly<{
@@ -205,6 +221,8 @@ export const MIGRATIONS = [
   "ALTER TABLE keel_notices ADD COLUMN kind TEXT NOT NULL DEFAULT 'outside'",
   "CREATE TABLE ticket_requirements (connection_id TEXT PRIMARY KEY, entries TEXT NOT NULL) STRICT",
   BOARD_RECORD_TABLES,
+  `CREATE TABLE board_settings (sequence INTEGER PRIMARY KEY, projects TEXT NOT NULL, project_limit INTEGER NOT NULL,
+    operator_from_round INTEGER NOT NULL, set_at TEXT NOT NULL, set_by TEXT NOT NULL) STRICT`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -565,6 +583,82 @@ export class TrackedWorkStore {
       const saved = this.#database.prepare("UPDATE tracked_items SET orchestrator_name = ?, orchestrator_set_by = ? WHERE item_id = ?").run(parsed.data, actorColumn(setBy), itemId);
       return { kind: saved.changes === 1 ? "saved" : "not-found" };
     });
+  }
+
+  /** Read fresh each time. A setting that cannot be read names no project and every field, so a failure never starts work. */
+  public boardSetting(onError: (error: unknown) => void): BoardSetting {
+    try {
+      return this.#readBoardSetting();
+    } catch (error) {
+      onError(error);
+      return { ...FIRST_BOARD_SETTING, sequence: null, unreadable: [...BOARD_SETTING_FIELDS], projects: [], skipped: [], previous: null };
+    }
+  }
+
+  /**
+   * Adds one row; a field left out keeps its value. A change to the values already in force adds none, so a request sent
+   * twice leaves `previous` as the way back. `mayChange` is asked inside the write, after any wait for the lock.
+   */
+  public changeBoardSetting(change: unknown, setBy: BoardSettingAuthor, mayChange: () => boolean = () => true): BoardSettingResult {
+    const parsed = boardSettingChangeSchema.safeParse(change);
+    if (!parsed.success) return invalid(parsed.error.issues);
+    return writeTransaction(this.#database, (): BoardSettingResult => {
+      if (!mayChange()) return { kind: "denied" };
+      const current = this.#readBoardSetting();
+      const { projects = current.listed, limit = current.limit, operatorFromRound = current.operatorFromRound } = parsed.data;
+      // A project that was untracked since stays allowed, or the setting before could not be put back.
+      const known = new Set([...current.listed, ...(current.previous?.listed ?? [])]);
+      if (projects.some((itemId) => !known.has(itemId) && !this.#isTracked(itemId))) return { kind: "not-found" };
+      const same = isDeepStrictEqual([projects, limit, operatorFromRound], [current.listed, current.limit, current.operatorFromRound]);
+      if (same && current.unreadable.length === 0) return { kind: "saved", setting: current };
+      this.#database.prepare("INSERT INTO board_settings (projects, project_limit, operator_from_round, set_at, set_by) VALUES (?, ?, ?, ?, ?)")
+        .run(JSON.stringify(projects), limit, operatorFromRound, this.#now().toISOString(), JSON.stringify(boardSettingAuthorSchema.parse(setBy)));
+      return { kind: "saved", setting: this.#readBoardSetting() };
+    });
+  }
+
+  /** The limit cuts the list first, so no project moves up into the place of one that is no longer tracked. */
+  #readBoardSetting(): BoardSetting {
+    // Text that is not JSON reads as null, which no field accepts.
+    const json = (column: string): string => `CASE WHEN json_valid(${column}) THEN ${column} ELSE 'null' END AS ${column}`;
+    const [latest, before] = this.#database.prepare(`SELECT sequence, ${json("projects")}, project_limit, operator_from_round, set_at, ${json("set_by")}
+      FROM board_settings ORDER BY sequence DESC LIMIT 2`).all();
+    if (latest === undefined) return { ...FIRST_BOARD_SETTING, projects: [], skipped: [], previous: null };
+    const setting = this.#readBoardSettingRow(latest);
+    const within = setting.listed.slice(0, setting.limit);
+    const projects = within.filter((itemId) => this.#isTracked(itemId));
+    return { ...setting, projects, skipped: within.filter((itemId) => !projects.includes(itemId)), previous: before === undefined ? FIRST_BOARD_SETTING : this.#readBoardSettingRow(before) };
+  }
+
+  #readBoardSettingRow(row: Row): StoredBoardSetting {
+    const sequence = positiveInteger(row.sequence);
+    const unreadable: StoredBoardSetting["unreadable"] = [];
+    const fallBack = <Value,>(field: (typeof unreadable)[number], value: Value): Value => {
+      unreadable.push(field);
+      return value;
+    };
+    const older = (column: "project_limit" | "operator_from_round", { first, min, max }: Readonly<{ first: number; min: number; max: number }>): number =>
+      Number(this.#database.prepare(`SELECT ${column} AS value FROM board_settings WHERE sequence < ? AND ${column} BETWEEN ? AND ? ORDER BY sequence DESC LIMIT 1`)
+        .get(sequence, min, max)?.value ?? first);
+    const fields = boardSettingChangeSchema.shape;
+    const projects = fields.projects.safeParse(JSON.parse(text(row.projects))).data;
+    const limit = fields.limit.safeParse(row.project_limit).data;
+    const operatorFromRound = fields.operatorFromRound.safeParse(row.operator_from_round).data;
+    const setAt = timestamp.safeParse(row.set_at).data;
+    const setBy = boardSettingAuthorSchema.safeParse(JSON.parse(text(row.set_by))).data;
+    return {
+      sequence,
+      listed: projects ?? fallBack("projects", []),
+      limit: limit ?? fallBack("limit", older("project_limit", BOARD_SETTING_LIMIT)),
+      operatorFromRound: operatorFromRound ?? fallBack("operatorFromRound", older("operator_from_round", BOARD_SETTING_OPERATOR_FROM_ROUND)),
+      setAt: setAt ?? fallBack("setAt", null),
+      setBy: setBy === undefined ? fallBack("setBy", null) : setBy.kind === "director" ? { kind: setBy.kind, name: setBy.name } : setBy,
+      unreadable,
+    };
+  }
+
+  #isTracked(itemId: string): boolean {
+    return this.#database.prepare("SELECT 1 FROM tracked_items WHERE item_id = ?").get(itemId) !== undefined;
   }
 
   public item(itemId: string): TrackedItem | undefined {

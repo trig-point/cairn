@@ -65,7 +65,7 @@ function startJobToolProcess(options: ToolProcessOptions, deadlineAt: number) {
   });
   const ended = tool.exited.then((exit) => {
     close(exit.failure);
-    return exit.cleanup;
+    return exit.cleanup || exit.gone === true;
   });
   options.signal.addEventListener("abort", abort, { once: true });
   return {
