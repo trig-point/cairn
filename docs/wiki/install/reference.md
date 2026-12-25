@@ -16,11 +16,11 @@ accepts, and what it prints. The install pages link here for details.
 
 ## Gateway sign-in
 
-On a host that runs the gateway, setup asks for no account. It starts the gateways, waits up to three minutes for the key this machine uses for them, and ends with `Gateways ready. Add accounts in Settings: https://<browser hostname>/settings`. Add your [Claude accounts](../../claude-accounts-in-settings.md) and [Codex accounts](../../codex-accounts-in-settings.md) there, from any computer. Agents of a kind can't work until it has an account. `cairn setup install` on its own ends with `Gateways installed. Next: cairn setup connect`, because `connect` sets up the web address.
+On a host that runs the gateway, setup asks for no account. It starts the gateways, waits up to three minutes for the key this machine uses for them, and ends with `Gateways ready. Add accounts in Settings: https://<browser hostname>/settings`. Add your [Claude accounts](../../claude-accounts-in-settings.md) and [Codex accounts](../../codex-accounts-in-settings.md) there, from any computer. Agents of a kind can't work until it has an account. With Gemini, the last line is `Add a Gemini key on <machine>: cairn model-gateway login gemini`; with Gemini alone, setup doesn't name Settings. `cairn setup install` on its own ends with `Gateways installed. Next: cairn setup connect`, because `connect` sets up the web address.
 
 If setup stops with `The gateways have no key yet.`, the host's service hasn't made the key. What is installed stays. Rerun setup in a few minutes.
 
-A member that runs the gateway asks for no account either. Its setup starts the gateways, waits for the key the same way, and ends with the address of Settings on the host. The host's setup waits for it at `Finish setup on <member>.` and goes on once every gateway accepts the member's key.
+A member that runs the gateway asks for no account either. Its setup starts the gateways, waits for the key the same way, and ends with the address of Settings on the host and, with Gemini, the same line about its key. The host's setup waits for it at `Finish setup on <member>.` and goes on once every gateway accepts the member's key.
 
 Without a browser for Settings, run `cairn model-gateway login` in a terminal on the gateway machine, host or member. It asks as described below. Docker must be running on the gateway machine, and the machine must stay awake.
 
@@ -109,7 +109,7 @@ and the gateway member repeats `--model-gateway`.
 | `--access-team-domain <host>` and `--access-audience-tag <64 hex>` | host | Your Cloudflare Access application, given together. Optional. |
 | `--access-operator-email <email>` | host | Set the operator sign-in email. Requires both Access flags. A rerun keeps the saved address. Replacing it needs `--overwrite`. |
 | `--model-gateway-machine <node>` and `--relay-hostname <host>` | host | Use a model gateway on that machine, given together. Leave both out for own logins. |
-| `--model-gateway-kinds <kinds>` | host | A comma-separated list of `claude`, `codex` and `gemini`, only with `--model-gateway-machine`. Without it, an install in an interactive terminal asks. Any other run uses the saved kinds, or on a first install the kinds installed on the host. See [Gemini on the gateway](#gemini-on-the-gateway). |
+| `--model-gateway-kinds <kinds>` | both | A comma-separated list of `claude`, `codex` and `gemini`. On the host, only with `--model-gateway-machine`; without it, an install in an interactive terminal asks, and any other run uses the saved kinds, or on a first install the kinds installed on the host. On a member, only with `--model-gateway`, and only to delete Gemini: it must name the host's kinds. See [Gemini on the gateway](#gemini-on-the-gateway). |
 | `--model-gateway` | member | The gateway machine's member install takes this, and no other member does. A host doesn't need it; naming the host in `--model-gateway-machine` does the same. |
 | `--scheduled-review-repository <owner/repo>` | member | The GitHub repository the scheduled review fetch reads. Leave it out and the machine saves none. A rerun keeps the saved one; changing it needs `--overwrite`. |
 | `--review-data-host <node>` | member | Use the review database on another fleet node. A member cannot name itself. |
@@ -121,7 +121,7 @@ and the gateway member repeats `--model-gateway`.
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
 | `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys and endpoints; on a member that runs the gateway, only an install with this flag does. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. On the gateway machine, together with a `--model-gateway-kinds` list without `gemini`, it deletes Gemini's Google keys and endpoints; alone it never does. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -245,9 +245,10 @@ hostname flags. If the gateway is a member, rerun its install with `--model-gate
 balancers you already have keep their containers, account volumes and logins. Members don't pick
 up the new kind on their own, so rerun each member's install after that.
 
-Removing a kind needs `--overwrite`. For `claude` or `codex`, the installer leaves that kind's
-balancer container as it is and names each one it left. A running container keeps running, and keeps
-its account volume.
+To take a kind out, leave it out at setup's gateway question, or rerun the host install with
+`--overwrite` and the kinds that stay. The installer leaves that kind's balancer container as it is
+and names each one it left. A running container keeps running, and keeps its volume. For `gemini`,
+the install command deletes both: see [Gemini on the gateway](#gemini-on-the-gateway).
 
 If a member has an agent kind installed that the gateway doesn't run, agents of that kind refuse
 to start before anything launches on the member. The member install prints
@@ -269,14 +270,15 @@ To add it, rerun setup on the host and name it at [the gateway question](setup-q
 or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then add a Google API key on the gateway machine with
 `cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
 
-To stop using it, leave it out at the same question. Its container and keys stay on the gateway machine,
+To stop using it, leave it out at setup's question. Its container and keys stay on the gateway machine,
 so naming it again brings it back.
 
 To delete it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
-without `gemini`. A gateway member then runs its own install again with `--overwrite`, after the host install.
+without `gemini`. If a member runs the gateway, then rerun its install with `--model-gateway`, `--overwrite` and
+the same list. `--overwrite` alone never deletes it.
 
 Deleting `gemini` removes its container, its volume, your Google keys, your endpoints with their
-keys, and Gemini access for every machine. If this stops partway, run the install again to finish it, with or without `--overwrite`. If it names
+keys, and Gemini access for every machine. If this stops partway, run the install again to finish it, with or without those flags. If you choose Gemini again instead, what is left of it stays. If it names
 something to remove by hand, remove that first, then run the same install again.
 
 ## Review judge on a member

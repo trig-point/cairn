@@ -42,6 +42,8 @@ export async function checkLocalSetupGateway(inputs: {
   readonly selection: SetupGatewaySelection;
   readonly installedHost: SetupCheck;
   readonly record: unknown;
+  /** The kinds this machine's config routes to its own gateway. */
+  readonly configured: readonly ModelBalancerId[];
   readonly inspect: (record: ModelGatewayInstallRecord, balancer: ModelBalancerId, signal: AbortSignal) => Promise<SetupCheck>;
   readonly signal: AbortSignal;
 }): Promise<SetupCheck> {
@@ -53,7 +55,10 @@ export async function checkLocalSetupGateway(inputs: {
   if (!validModelGatewayRecord(inputs.record)) return { state: "unknown", reason: "Cannot read the gateway install record." };
   const record = inputs.record;
   if (record.balancers === undefined) return { state: "unknown", reason: "Gateway agent kinds are not recorded." };
-  if (!sameBalancers(inputs.selection.balancers, record.balancers)) return { state: "conflicting", reason: GATEWAY_KINDS_DIFFER };
+  if (!sameBalancers(inputs.selection.balancers, record.balancers)) {
+    // The config is saved before the gateway install saves its record, so a record that is behind means that install stopped.
+    return sameBalancers(inputs.selection.balancers, inputs.configured) ? { state: "absent" } : { state: "conflicting", reason: GATEWAY_KINDS_DIFFER };
+  }
   return checkSelectedBalancers(inputs.selection, (balancer, signal) => inputs.inspect(record, balancer, signal), inputs.signal);
 }
 

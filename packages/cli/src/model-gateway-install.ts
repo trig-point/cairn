@@ -15,7 +15,7 @@ import type { InstallRecord } from "./install-shared-types.ts";
 import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
-import { ADD_ACCOUNTS_WITH, CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { ADD_ACCOUNTS_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
@@ -72,7 +72,7 @@ type ModelGatewayResourceInputs = Readonly<{
   askForSignIn: boolean;
   /** The sign-in command works on every kind; an install leaves the running ones alone while it adds or finishes another. */
   everyKind?: boolean;
-  /** `--overwrite`: without `gemini` in `balancers`, delete its container and keys. Otherwise a deselected Gemini stays. */
+  /** The person ordered it: without `gemini` in `balancers`, delete its container and keys. Otherwise a deselected Gemini stays. */
   removeGemini?: boolean;
   signal?: AbortSignal;
   balancers?: readonly ModelBalancerId[];
@@ -401,7 +401,7 @@ export async function installModelGateway(inputs: Readonly<{
   askForSignIn: boolean;
   /** The sign-in command works on every kind; an install leaves the running ones alone while it adds or finishes another. */
   everyKind?: boolean;
-  /** `--overwrite`: without `gemini` in `balancers`, delete its container and keys. Otherwise a deselected Gemini stays. */
+  /** The person ordered it: without `gemini` in `balancers`, delete its container and keys. Otherwise a deselected Gemini stays. */
   removeGemini?: boolean;
   signal?: AbortSignal;
   balancers?: readonly ModelBalancerId[];
@@ -483,13 +483,8 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     if (!preflight.plan.balancers.includes(BALANCER_OF[container.kind])) inputs.print(`Left Docker container ${container.name} unchanged.`);
   }
   const persist = inputs.persist;
-  const geminiChosen = inputs.balancers?.includes("gemini") === true;
   inputs = { ...inputs, balancers, persist: async () => {
-    if (inputs.record.modelGateway !== undefined) {
-      const gateway = { ...inputs.record.modelGateway, balancers };
-      if (geminiChosen) delete gateway.removingGemini;
-      inputs.record.modelGateway = gateway;
-    }
+    if (inputs.record.modelGateway !== undefined) inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
     await persist();
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
@@ -594,8 +589,9 @@ function recordedGemini(record: InstallRecord, plan: ModelGatewayPlan) {
   };
 }
 
-/** Whether this run deletes Gemini. The order is saved first, so a removal stopped anywhere needs no second `--overwrite`. */
+/** Whether this run deletes Gemini. The order is saved first, so a removal stopped anywhere needs no second order. */
 async function beginGeminiRemoval(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<boolean> {
+  if (inputs.balancers?.includes("gemini") === true && cancelGeminiRemoval(inputs.record)) await inputs.persist();
   const gateway = inputs.record.modelGateway;
   if (gateway === undefined || plan.balancers.includes("gemini")) return false;
   if (gateway.removingGemini === true) return true;
@@ -612,7 +608,7 @@ function withoutGemini(gateway: ModelGatewayInstallRecord): ModelGatewayInstallR
   return rest;
 }
 
-/** `done-and-ours` only when the record names every kind's container and Docker shows it; health is the gateway check's. */
+/** `done-and-ours` only when the record names every kind's container and Docker shows it running, not restarting; health is the gateway check's. */
 export async function inspectGatewayContainers(inputs: Readonly<{ adapter: ModelGatewayDockerAdapter; stateDirectory: string; record: InstallRecord;
   kinds: readonly ModelBalancerId[]; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride | undefined; clock?: AdmissionClock | undefined }>): Promise<import("./setup-types.ts").SetupCheck> {
   const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, inputs.kinds);
@@ -626,7 +622,7 @@ export async function inspectGatewayContainers(inputs: Readonly<{ adapter: Model
       for (const container of containers) {
         const observed = await inspectContainer(inputs.adapter, container, signal);
         if ("reason" in observed) return { state: "unknown" as const, reason: observed.reason };
-        if (!observed.exists) return { state: "absent" as const };
+        if (!observed.exists || !observed.running || observed.settings.restarting) return { state: "absent" as const };
       }
       return { state: "done-and-ours" as const };
     }, false, inputs.signal);

@@ -60,6 +60,8 @@ export type HostInstallRequest = Readonly<{
   modelGatewayKinds?: readonly ModelBalancerId[];
   /** Setup sets it: leaving a kind out of `modelGatewayKinds` takes it out of the fleet without `overwrite`; its container and data stay. */
   dropGatewayKinds?: true;
+  /** The install sets it when `overwrite` comes with `modelGatewayKinds` that omit `gemini`: Gemini's container and keys are deleted. */
+  removeGemini?: boolean;
   gatewayClientPorts?: GatewayClientPorts;
   relayHostname?: string;
   /** Served by the loopback webhook listener, with no Access login. */
@@ -198,6 +200,8 @@ export type MemberInstallRequest = Readonly<{
   claudeExecutable?: string;
   allowBypass?: boolean;
   role: "member"; nodeId?: string; uplinkUrl?: string; reviewResearchHost?: string; modelGateway?: boolean;
+  /** The host decides the kinds. Naming them here, without `gemini` and with `overwrite`, orders the removal of Gemini's keys. */
+  modelGatewayKinds?: readonly ModelBalancerId[];
   overwrite: boolean; session?: string; herdr?: string;
   /** Consent to stop or replace Herdr, which ends its panes. It never changes what the install plans. */
   restartHerdr?: boolean;

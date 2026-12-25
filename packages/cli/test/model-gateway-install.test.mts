@@ -15,7 +15,7 @@ import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
 import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
-import type { InstallRecord, InstallOutcome } from "../src/install-shared-types.ts";
+import type { InstallRecord, InstallOutcome, MemberInstallRequest } from "../src/install-shared-types.ts";
 import { SteppedAdmissionClock, memberFixture, memberRequest, memberUninstallContext } from "./member-install-fixture.mts";
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
 import { checkSetupGateway, setupGatewayTools } from "../src/setup-gateway-runtime.ts";
@@ -3276,7 +3276,7 @@ async function composedHostReply(balancers: readonly ("claude" | "gemini")[]) {
   }
 }
 
-void test("a gateway machine's member install adds Gemini when admitted with it and removes it when left out with --overwrite", async () => {
+void test("a gateway machine's member install adds Gemini when admitted with it and removes it only when --overwrite names the kinds without it", async () => {
   const fixture = await memberFixture();
   try {
     const { adapter, docker } = fakeGemini(fixture.context.platform === "win32" ? "win32" : "darwin");
@@ -3285,8 +3285,9 @@ void test("a gateway machine's member install adds Gemini when admitted with it 
       assert.deepEqual(reply.kind === "admitted" && reply.modelGateway?.mode === "gateway" ? reply.modelGateway.balancers : reply, balancers);
       fixture.control.admission = reply;
     };
-    const install = async (overwrite = false) => {
-      const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true, overwrite }, { ...fixture.context, docker: adapter });
+    const run = (request: Pick<MemberInstallRequest, "overwrite" | "modelGatewayKinds">) => runMemberInstall({ ...memberRequest, modelGateway: true, ...request }, { ...fixture.context, docker: adapter });
+    const install = async (request: Pick<MemberInstallRequest, "overwrite" | "modelGatewayKinds"> = { overwrite: false }) => {
+      const outcome = await run(request);
       assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
       const config = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { connector: { modelGateway: Record<string, unknown> } };
       return config.connector.modelGateway;
@@ -3295,9 +3296,15 @@ void test("a gateway machine's member install adds Gemini when admitted with it 
     assert.deepEqual((await install()).gemini, { port: 8317 });
     assert.equal(docker.containers.has("cliproxyapi"), true);
     await admit(["claude"]);
-    assert.equal((await install()).gemini, undefined);
-    assert.deepEqual([docker.containers.has("cliproxyapi"), docker.volumes.has("cliproxyapi-data")], [true, true]);
-    assert.equal((await install(true)).gemini, undefined);
+    // The troubleshooting page tells people to repair folders with --overwrite alone.
+    for (const request of [{ overwrite: false }, { overwrite: true }, { overwrite: false, modelGatewayKinds: ["claude"] }] as const) {
+      assert.equal((await install(request)).gemini, undefined);
+      assert.deepEqual([docker.containers.has("cliproxyapi"), docker.volumes.has("cliproxyapi-data")], [true, true], JSON.stringify(request));
+    }
+    const other = await run({ overwrite: true, modelGatewayKinds: ["codex"] });
+    assert.match(other.status === "refused" ? other.reason : other.status, /--model-gateway-kinds must name the host's kinds: claude/u);
+    assert.equal(docker.volumes.has("cliproxyapi-data"), true);
+    assert.equal((await install({ overwrite: true, modelGatewayKinds: ["claude"] })).gemini, undefined);
     assert.equal(docker.containers.has("cliproxyapi"), false);
     assert.equal(docker.volumes.has("cliproxyapi-data"), false);
   } finally { await fixture.close(); }
@@ -3354,6 +3361,10 @@ void test("CAI-6888 choosing Gemini again ends a removal that was stopped", asyn
     args[0].join(" ").startsWith("volume rm") ? Promise.reject(new Error("stopped")) : adapter.run(...args) } }) as ModelGatewayDockerAdapter;
   await assert.rejects(run(["claude", "codex"], { removeGemini: true, adapter: failing }), /stopped/u);
   assert.equal((await saved()).modelGateway?.removingGemini, true);
+  const silent: ModelGatewayDockerAdapter = Object.create(adapter, { run: { value: () => Promise.resolve({ exitCode: 1, stdout: "" }) } }) as ModelGatewayDockerAdapter;
+  assert.notEqual(await run(["claude", "codex", "gemini"], { adapter: silent }), undefined);
+  assert.equal(await run(["claude", "codex"]), undefined, "a later run after the choice stopped at Docker");
+  assert.equal(docker.volumes.has("cliproxyapi-data"), true);
   assert.equal(await run(["claude", "codex", "gemini"]), undefined);
   assert.equal(await run(["claude", "codex"]), undefined);
   assert.equal(docker.volumes.has("cliproxyapi-data"), true);

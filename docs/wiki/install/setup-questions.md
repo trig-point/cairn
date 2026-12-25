@@ -33,7 +33,7 @@ Setup asks `Use Claude Code here?` and `Use Codex here?`. You need at least one.
 
 ## Model gateway
 
-On the host, setup asks `Which model gateways (claude, codex, gemini or none)?` for the whole fleet, including agents used only by members. Type one or more names; Enter takes the offered ones. Unless you answer `none`, setup then asks `Gateway machine's node ID?`. If you choose a gateway but leave out Claude or Codex, agents of that kind don't start on any machine. Gemini is for small apps and the review judge; when you choose it, setup ends with the command that adds its key. [Model routes](reference.md#member-model-routes) and [Gemini on the gateway](reference.md#gemini-on-the-gateway) have the details.
+On the host, setup asks `Which model gateways (claude, codex, gemini or none)?` for the whole fleet, including agents used only by members. Type one or more names; Enter takes the offered ones. Unless you answer `none`, setup then asks `Gateway machine's node ID?`. If you choose a gateway but leave out Claude or Codex, agents of that kind don't start on any machine; setup says so before you confirm. Gemini is for small apps and the review judge; when you choose it, setup ends with the command that adds its key. [Model routes](reference.md#member-model-routes) and [Gemini on the gateway](reference.md#gemini-on-the-gateway) have the details.
 
 On a rerun, Enter keeps the installed gateways. If you leave one out, setup says what stops before you confirm. Its container and accounts or keys stay on the gateway machine, and choosing it again brings it back. An answers file that doesn't name `gemini` leaves an installed Gemini in place. Setup can't go back to no gateway at all.
 

@@ -55,6 +55,7 @@ import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
+import { cancelGeminiRemoval } from "./model-gateway-record.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { NO_AGENT_CLI, recordInstalledAgentKinds } from "./installed-agent-commands.ts";
 import { earlierGatewayPinLines, installModelGateway } from "./model-gateway-install.ts";
@@ -199,7 +200,9 @@ async function selectHostGatewayKinds(request: HostInstallRequest, context: Host
       catch { return { status: "refused", reason: `invalid config ${paths.configPath}` }; }
     }
     const kinds = await chooseGatewayKinds(savedConfig?.modelRelay?.balancers ?? record.agentKinds, request.modelGatewayKinds);
-    return { request: { ...request, modelGatewayKinds: kinds } };
+    // The kinds in the flag, not the recorded ones: --overwrite alone deletes nothing.
+    const removeGemini = request.overwrite && request.modelGatewayKinds?.includes("gemini") === false;
+    return { request: { ...request, modelGatewayKinds: kinds, removeGemini } };
   } catch (error) {
     return { status: "refused", reason: error instanceof Error ? error.message : "Gateway agent kinds were not selected." };
   }
@@ -575,6 +578,8 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       markApplicationPending(record, plans);
       linked.intend(stage);
     };
+    // Before the config: once Gemini is chosen there, no earlier order may delete it.
+    if (request.modelGatewayKinds?.includes("gemini") === true && cancelGeminiRemoval(record)) await writeInstallRecord(paths.recordPath, record, context.writeOperations);
     const backup = await saveHostConfigs(paths, text, configPlan, context, backupPath, () => {
       saveRestartMarks();
       return writeInstallRecord(paths.recordPath, record, context.writeOperations);
@@ -735,7 +740,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     writeOperations: context.writeOperations,
     record,
     ...(request.modelGatewayKinds === undefined ? {} : { balancers: request.modelGatewayKinds }),
-    removeGemini: request.overwrite,
+    removeGemini: request.removeGemini === true,
     persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations).catch((cause: unknown) => {
       if (!(cause instanceof ConfigPublicationError)) throw cause;
       const message = cause.outcome === "confirmed-refused" ? "Model gateway setup incomplete (confirmed-refused), prior record kept at "

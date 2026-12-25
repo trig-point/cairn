@@ -89,9 +89,18 @@ export type ModelGatewayInstallRecord = Readonly<{
   codexOnboarding?: Readonly<{ confirmed: true; containerId: string }>;
   /** The image each missing server container ran, so a new one is made on the same version. It says nothing about ownership. */
   missingImages?: Readonly<Partial<Record<ModelBalancerId, string>>>;
-  /** An install with --overwrite began to delete Gemini's container and keys; any later install without Gemini finishes it. */
+  /** An install was ordered to delete Gemini's container and keys; any later install without Gemini finishes it. */
   removingGemini?: true;
 }>;
+
+/** A choice with Gemini ends an earlier removal order; callers clear it with the first save of that choice. */
+export function cancelGeminiRemoval(record: { modelGateway?: ModelGatewayInstallRecord }): boolean {
+  if (record.modelGateway?.removingGemini === undefined) return false;
+  const gateway = { ...record.modelGateway };
+  delete gateway.removingGemini;
+  record.modelGateway = gateway;
+  return true;
+}
 
 export const resolveInstalledGemini: typeof import("@cairn/host-service/cliproxy-install").resolveInstalledGemini =
   async (...args) => (await import("@cairn/host-service/cliproxy-install")).resolveInstalledGemini(...args);

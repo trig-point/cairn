@@ -119,10 +119,10 @@ The production API-key route SHALL support all wire models `agy` sends: `gemini-
 - **AND** a revoked machine client key cannot make another request, and an outage reports a route refusal or error with zero direct provider requests
 
 #### Scenario: The operator takes Gemini out of the gateway
-- **WHEN** an install on the gateway machine with `--overwrite` deselects `gemini` and finishes provisioning the other kinds
+- **WHEN** an install on the gateway machine runs with `--overwrite` and a `--model-gateway-kinds` list without `gemini`, and finishes provisioning the other kinds
 - **THEN** the install removes the Gemini container, its volume with the Google and machine client keys, and their install record entries
 - **AND** the Claude and Codex containers are unchanged
-- **AND** a rerun finishes a removal that was interrupted, without a second `--overwrite`
+- **AND** a rerun finishes a removal that was interrupted, without a second order, unless Gemini was chosen again
 
 #### Scenario: The operator leaves Gemini out in setup
 - **WHEN** the operator answers setup's gateway question without `gemini` on a fleet that has it

@@ -23,6 +23,7 @@ import { askSetupQuestions, setupSummary } from "../src/setup-questions.ts";
 import { decodeSetupJoin, encodeSetupJoin } from "../src/setup-join.ts";
 import { readSavedSetupAnswers, readSetupDocument } from "../src/setup-answers.ts";
 import { runSetupCommand } from "../src/setup-command.ts";
+import { readInstalledGateways } from "../src/setup-selection.ts";
 import type { SetupStep } from "../src/setup-runner.ts";
 import { cloudflareTokenInstructions, cloudflareTokenLink } from "../src/setup/cloudflare-account.ts";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
@@ -257,6 +258,20 @@ await test("host asks for the token before its domain and offers unused defaults
   defaults.length = 0; pasted = false;
   assert.equal(await runSetupCommand([], options), 0, input.lines.join("\n"));
   assert.deepEqual(defaults, [chosen, ...["cairn-uplink", "cairn-relay"].map(label => `${label}.${host.cloudflare!.domain}`)]);
+});
+await test("CAI-6888 with an installed gateway the relay question offers its hostname, not a new one", testOptions, async (context) => {
+  const input = await fixture(context); await installedHost(input); await privateDirectory(dirname(input.path));
+  const { configPath } = resolveHostInstallPaths(input.environment, "host");
+  const config = JSON.parse(await readFile(configPath, "utf8")) as { tunnel: object };
+  const relayHostname = ["own-relay", host.cloudflare!.domain].join(".");
+  await writeFile(configPath, JSON.stringify({ ...config, tunnel: { ...config.tunnel, relayHostname }, modelRelay: { bindHost: "127.0.0.1", port: 4001, gatewayNodeId: "gateway", balancers: ["codex"] } }));
+  const names = { ...host.cloudflare! }; delete names.relayHostname;
+  const saved: SetupAnswers = { ...host, gatewayKinds: [], destination: { ...host.destination, modelGatewayMachine: null }, cloudflare: names };
+  const selection = { role: "host" as const, nodeId: "host", agents: host.agents, gatewayKinds: host.gatewayKinds, modelGatewayMachine: "gateway" };
+  const offered: string[] = [];
+  const answers = await askSetupQuestions((question, fallback) => { if (question === "Gateway relay hostname?") offered.push(fallback); return Promise.resolve(""); }, noPrint, "host", new AbortController().signal,
+    undefined, saved, selection, { zones: () => Promise.resolve([{ name: host.cloudflare!.domain }]), hostnameDefault: (domain, label, _signal, savedName) => Promise.resolve(savedName ?? `${label}-2.${domain}`) }, true, await readInstalledGateways(input.environment));
+  assert.deepEqual([offered, answers.cloudflare?.relayHostname], [[relayHostname], relayHostname]);
 });
 await test("add-gateway asks only the gateway and relay questions, keeps every other saved answer, and ends the no-gateway hint", testOptions, async (context) => {
   const input = await fixture(context); await installedHost(input); await privateDirectory(dirname(input.path));

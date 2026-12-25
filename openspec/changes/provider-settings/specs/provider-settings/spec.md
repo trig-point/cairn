@@ -169,8 +169,8 @@ Cairn SHALL turn the balancer's cooldown off for every endpoint. A refused key o
 
 ### Requirement: Removing Gemini names the endpoints it deletes
 
-Only an install with `--overwrite` deletes Gemini's volume, and every endpoint key with it; taking Gemini out in setup, or an install without `--overwrite`, SHALL leave its container, volume and record entries. The line printed before the removal SHALL name the endpoints, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and their keys are deleted. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
+Only an install with `--overwrite` and a `--model-gateway-kinds` list without `gemini` deletes Gemini's volume, and every endpoint key with it; taking Gemini out in setup, or an install that lacks either flag, SHALL leave its container, volume and record entries. The line printed before the removal SHALL name the endpoints, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and their keys are deleted. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
 
 #### Scenario: The operator takes Gemini out
-- **WHEN** a host install with `--overwrite` deselects `gemini` while endpoints are stored
+- **WHEN** a host install with `--overwrite` and a `--model-gateway-kinds` list without `gemini` runs while endpoints are stored
 - **THEN** it prints their names before it removes the container and volume

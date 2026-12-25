@@ -96,7 +96,7 @@ export async function askSetupQuestions(prompt: SetupPrompt, print: (line: strin
   const savedNames = saved?.cloudflare?.domain === domain ? saved.cloudflare : undefined;
   const browserHostname = await hostname("Browser hostname?", savedNames?.browserHostname, "browser", "cairn");
   const uplinkHostname = await hostname("Uplink hostname?", savedNames?.uplinkHostname, "uplink", "cairn-uplink");
-  const relay = modelGatewayMachine === null ? {} : { relayHostname: await hostname("Gateway relay hostname?", savedNames?.relayHostname, "relay", "cairn-relay") };
+  const relay = modelGatewayMachine === null ? {} : { relayHostname: await hostname("Gateway relay hostname?", installed?.relayHostname ?? savedNames?.relayHostname, "relay", "cairn-relay") };
   const webhook = savedNames?.webhookHostname === undefined ? {} : { webhookHostname: savedNames.webhookHostname };
   const allowedEmail = await askUntil("Allowed sign-in email?", saved?.cloudflare?.allowedEmail ?? "",
     (answer) => isOperatorEmail(answer) ? { value: answer } : { problem: "That is not an email address." });

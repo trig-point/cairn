@@ -90,7 +90,10 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
 
 /** A member's answers name no kinds, so its config says which gateways it has. */
 export function selectedGatewayKinds({ answers, environment }: Pick<SetupContext<SetupAnswers>, "answers" | "environment">): readonly ModelBalancerId[] {
-  if (answers.gatewayKinds.length > 0) return answers.gatewayKinds;
+  return answers.gatewayKinds.length > 0 ? answers.gatewayKinds : configuredGatewayKinds(environment);
+}
+
+function configuredGatewayKinds(environment: SetupContext<SetupAnswers>["environment"]): readonly ModelBalancerId[] {
   const gateway = configuredLocalGateway(environment);
   return MODEL_BALANCER_IDS.filter((kind) => gateway?.[kind] !== undefined);
 }
@@ -139,7 +142,7 @@ export async function checkSetupGateway(context: SetupDockerContext, request: Ho
     const selection = { nodeId, balancers };
     const codexGatewayImage = configuredCodexGatewayImage(context.environment);
     if (nodeId === request.nodeId) return await checkLocalSetupGateway({ selection, record: record.modelGateway,
-      installedHost: { state: "done-and-ours" }, signal,
+      installedHost: { state: "done-and-ours" }, configured: configuredGatewayKinds(context.environment), signal,
       inspect: (_gateway, balancer) => inspectGatewayBalancer({ ...setupGatewayTools(context, signal), codexGatewayImage, stateDirectory: paths.cairnState, record, balancer, signal }),
     });
     const text = await readProtectedText(paths.configPath, { platform: context.platform });

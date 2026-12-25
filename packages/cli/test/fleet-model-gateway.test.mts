@@ -21,6 +21,8 @@ import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } f
 import { parseSetupAnswers } from "../src/setup-answer-schema.ts";
 import { setupHostRequest } from "../src/setup-host.ts";
 import { checkSetupHost } from "../src/setup-host-runtime.ts";
+import { checkSetupGateway } from "../src/setup-gateway-runtime.ts";
+import { prepareHostInstallConfig } from "../src/install.ts";
 import type { HostInstallContext, HostInstallRequest } from "../src/install-types.ts";
 import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
@@ -136,6 +138,7 @@ void test("a host rerun with setup's saved answers keeps claude, codex and gemin
   assert.equal(await readFile(host.configPath, "utf8"), installed);
 }));
 
+const SETUP_RUNS_ELSEWHERE = process.platform === "win32" && "Each setup or install run starts PowerShell on Windows; the non-Windows jobs run this case";
 const ALL_KINDS = ["claude", "codex", "gemini"] as const;
 const TWO_KINDS = ["claude", "codex"] as const;
 /** The flags the person installs with; the names match what setup plans from its answers. */
@@ -224,10 +227,12 @@ void test("setup takes gemini from the installed config, and from an answers fil
   });
 }));
 
-/** A Docker that has exactly these kinds' containers. */
-const dockerHolding = (kinds: readonly ModelBalancerId[], status = "running") => dockerSpy((args) => args[1] === "ls"
+/** A Docker that has exactly these kinds' containers, one of them in another state if given. */
+const dockerHolding = (kinds: readonly ModelBalancerId[], status = "running", only?: ModelBalancerId) => dockerSpy((args) => args[1] === "ls"
   ? { exitCode: 0, stdout: kinds.map((kind) => MODEL_GATEWAY_CONTAINER_NAMES[kind]).find((name) => args.includes(`name=^/${name}$`)) ?? "" }
-  : { exitCode: 0, stdout: `${"c".repeat(64)}|example/image:1|always|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}|null|${status}` });
+  : { exitCode: 0, stdout: `${"c".repeat(64)}|example/image:1|always|bridge|{}|[]|${dockerFlags(only === undefined || args.at(-1) === MODEL_GATEWAY_CONTAINER_NAMES[only] ? status : "running")}` });
+/** What Docker reports as running, restarting and status; a restarting container counts as running too. */
+const dockerFlags = (status: string) => `${status !== "exited"}|${status === "restarting"}|null|null|{}|sha256:${"b".repeat(64)}|null|${status}`;
 const realHostCheck = (host: HostSandbox, answers: object, docker = dockerHolding(ALL_KINDS), overrides: Partial<HostInstallContext> = {}) =>
   checkSetupHost(setupHostRequest(parseSetupAnswers(answers), undefined), { ...host.context, docker: docker.adapter, ...overrides, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal);
 const container = (kind: ModelBalancerId, ports: readonly number[]) => ({ kind: "container", name: `${MODEL_GATEWAY_CONTAINER_NAMES[kind]}${ports.length === 0 ? "-login" : ""}`,
@@ -269,6 +274,8 @@ void test("the host check asks Docker for every recorded gateway container", asy
     { name: "every container", docker: dockerHolding(ALL_KINDS), state: "done-and-ours" },
     { name: "no gemini container", docker: dockerHolding(TWO_KINDS), state: "absent" },
     { name: "no codex container", docker: dockerHolding(["claude", "gemini"]), state: "absent" },
+    { name: "codex stopped", docker: dockerHolding(ALL_KINDS, "exited", "codex"), state: "absent" },
+    { name: "claude restarting", docker: dockerHolding(ALL_KINDS, "restarting", "claude"), state: "absent" },
     { name: "a container Docker is still removing (CAI-6731)", docker: dockerHolding(ALL_KINDS, "removing"), state: "unknown" },
     { name: "Docker fails", docker: dockerSpy(), state: "unknown" },
     { name: "Docker does not answer in time", docker: silent, state: "unknown", clock: expired },
@@ -314,6 +321,48 @@ void test("CAI-6888 the host check runs the install for a stopped Gemini removal
   assert.equal((await state(TWO_KINDS)).state, "absent", "removal stopped partway");
 })));
 
+void test("CAI-6888 a changed answer whose gateway step stopped runs that step again, and other kinds in the config are a conflict", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(() => withHost(async (host) => {
+  const read = async (kinds: readonly ModelBalancerId[]) => {
+    const answers = parseSetupAnswers(setupAnswers(kinds, "host-node"));
+    return await checkSetupGateway({ ...host.context, answers, docker: dockerHolding(ALL_KINDS).adapter }, setupHostRequest(answers, undefined), new AbortController().signal);
+  };
+  await stoppedInstall(host, ALL_KINDS);
+  await recordGateway(host, gatewayRecord(host, ALL_KINDS, ALL_KINDS));
+  assert.deepEqual(await read(TWO_KINDS), { state: "conflicting", reason: "Gateway agent kinds differ from setup answers." });
+  await stoppedInstall(host, TWO_KINDS, true);
+  await recordGateway(host, gatewayRecord(host, ALL_KINDS, ALL_KINDS));
+  assert.deepEqual(await read(TWO_KINDS), { state: "absent" });
+})));
+
+void test("CAI-6888 saving a choice with Gemini ends an earlier order to delete it, before any gateway step", async () => withSharedPowerShell(() => withHost(async (host) => {
+  await stoppedInstall(host, TWO_KINDS);
+  const ordered = async () => (await json<{ modelGateway: { removingGemini?: true } }>(host.recordPath)).modelGateway.removingGemini;
+  const prepare = async (kinds: readonly ModelBalancerId[]) => {
+    const outcome = await prepareHostInstallConfig({ ...flagInstall(kinds, false, "host-node"), role: "host", nodeId: "host-node" }, onHostGateway(host));
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  };
+  await recordGateway(host, { ...gatewayRecord(host, TWO_KINDS, ALL_KINDS), removingGemini: true });
+  await prepare(TWO_KINDS);
+  assert.equal(await ordered(), true, "a choice without Gemini keeps the order");
+  await prepare(ALL_KINDS);
+  assert.equal(await ordered(), undefined);
+})));
+
+void test("CAI-6888 on the host only --overwrite with named kinds orders the removal of Gemini's keys", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(() => withHost(async (host) => {
+  await stoppedInstall(host, TWO_KINDS);
+  const rows = [
+    { name: "--overwrite alone", named: {}, overwrite: true, ordered: undefined },
+    { name: "kinds without --overwrite", named: { modelGatewayKinds: TWO_KINDS }, overwrite: false, ordered: undefined },
+    { name: "both", named: { modelGatewayKinds: TWO_KINDS }, overwrite: true, ordered: true },
+  ] as const;
+  for (const row of rows) {
+    await recordGateway(host, gatewayRecord(host, TWO_KINDS, ALL_KINDS));
+    const outcome = await runInstall(hostRequest({ ...gatewayFlags, modelGatewayMachine: "host-node", tunnelName: "cairn-host-node", reviewResearchHost: "host-node", ...row.named, overwrite: row.overwrite }), onHostGateway(host));
+    assert.equal(outcome.status, "refused", row.name);
+    assert.equal((await json<{ modelGateway: { removingGemini?: true } }>(host.recordPath)).modelGateway.removingGemini, row.ordered, `${row.name}: ${outcome.status === "refused" ? outcome.reason : ""}`);
+  }
+})));
+
 void test("the host check does not rerun the install over a gateway record with a kind outside the plan", async () => withSharedPowerShell(() => withHost(async (host) => {
   const planned = ["claude", "gemini"] as const;
   await stoppedInstall(host, planned);
@@ -321,9 +370,12 @@ void test("the host check does not rerun the install over a gateway record with 
   assert.equal((await realHostCheck(host, setupAnswers(planned, "host-node"))).state, "done-and-ours");
 })));
 
-void test("setup install runs the host install again and fails while gemini is missing from the gateway", async () => withSharedPowerShell(() => withHost(async (host) => {
+for (const { fault, recorded, docker, skip } of [
+  { fault: "gemini is missing from the gateway", recorded: TWO_KINDS, docker: dockerHolding(ALL_KINDS), skip: false },
+  { fault: "codex-lb is stopped", recorded: ALL_KINDS, docker: dockerHolding(ALL_KINDS, "exited", "codex"), skip: SETUP_RUNS_ELSEWHERE },
+]) void test(`setup install runs the host install again and fails while ${fault}`, { skip }, async () => withSharedPowerShell(() => withHost(async (host) => {
   await stoppedInstall(host, ALL_KINDS);
-  await recordGateway(host, gatewayRecord(host, TWO_KINDS, TWO_KINDS));
+  await recordGateway(host, gatewayRecord(host, recorded, recorded));
   const lines: string[] = [];
   const replies = { ...typed, "Gateway machine": "host-node" };
   let runs = 0;
@@ -331,10 +383,10 @@ void test("setup install runs the host install again and fails while gemini is m
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => Promise.resolve(Object.entries(replies).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
-      check: (step) => realHostCheck(host, step.answers),
+      check: (step) => realHostCheck(host, step.answers, docker),
       action: async (step) => { runs += 1; await runInstall(setupHostRequest(step.answers, undefined), onHostGateway(host)); } } }] });
   assert.equal(runs, 1, lines.join("\n"));
-  assert.doesNotMatch(lines.join("\n"), /--overwrite/u);
+  assert.doesNotMatch(lines.join("\n"), /--overwrite|Gateways installed/u);
   assert.notEqual(exit, 0, lines.join("\n"));
 })));
 
@@ -365,14 +417,12 @@ void test("setup applies a gemini port flag to the gateway it restores", async (
   assert.deepEqual((await json<CairnConfigInput>(host.configPath)).connector?.modelGateway?.gemini, { port: 18318 });
 })));
 
-const SETUP_RUNS_ELSEWHERE = process.platform === "win32" && "Each setup run starts PowerShell on Windows; the non-Windows jobs run this case";
-
 void test("CAI-6888 Enter on a rerun keeps the installed gateways and says so when the saved answers differ", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(() => withHost(async (host) => {
   assert.equal((await runInstall(flagInstall(ALL_KINDS), host.context)).status, "written");
   const installed = await readFile(host.configPath, "utf8");
   await saveAnswers(host, [], undefined, ownLoginsAnswers());
   assert.match(await setupUpgrade(host), /^Installed gateways stay: claude, codex, gemini\.$/mu);
-  assert.doesNotMatch(await setupUpgrade(host), /Installed gateways stay|leaves the gateway/u);
+  assert.doesNotMatch(await setupUpgrade(host), /Installed gateways stay|will not start|lose Gemini/u);
   assert.equal(await readFile(host.configPath, "utf8"), installed);
 })));
 
@@ -388,14 +438,18 @@ void test("CAI-6888 an answers file from before the question leaves an installed
 
 void test("CAI-6888 a person's answer takes a gateway out, says what stops, and needs no --overwrite", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(async () => {
   const rows = [
-    { answer: "claude, codex", expected: TWO_KINDS, says: "Gemini leaves the gateway. Small apps and the review judge lose it. Its keys stay." },
-    { answer: "claude gemini", expected: ["claude", "gemini"], says: "Codex leaves the gateway. Codex agents stop on every machine. Its accounts stay." },
-    { answer: "gemini, codex", expected: ["codex", "gemini"], says: "Claude leaves the gateway. Claude Code agents stop on every machine. Its accounts stay." },
+    { answer: "claude, codex", expected: TWO_KINDS, says: ["Small apps and the review judge lose Gemini. Its keys stay."] },
+    { answer: "claude gemini", expected: ["claude", "gemini"], says: ["Codex agents will not start on any machine. Codex accounts stay."] },
+    { answer: "gemini, codex", expected: ["codex", "gemini"], says: ["Claude Code agents will not start on any machine. Claude accounts stay."] },
+    { answer: "gemini", first: true, expected: ["gemini"], says: ["Claude Code agents will not start on any machine.", "Codex agents will not start on any machine."] },
   ];
   for (const row of rows) await withHost(async (host) => {
-    assert.equal((await runInstall(flagInstall(ALL_KINDS), host.context)).status, "written", row.answer);
+    const before = row.first === true ? hostRequest({ tunnelName: "cairn-host-node", reviewResearchHost: "host-node" }) : flagInstall(ALL_KINDS);
+    assert.equal((await runInstall(before, host.context)).status, "written", row.answer);
     const lines = (await setupUpgrade(host, [], undefined, { "Which model gateways": row.answer })).split("\n");
-    assert.deepEqual(lines.filter((line) => line.includes("leaves the gateway")), [row.says]);
+    const said = lines.flatMap((line, index) => /will not start|lose Gemini/u.test(line) ? [index] : []);
+    assert.deepEqual(said.map((index) => lines[index]), row.says);
+    assert.ok(said.at(-1)! < lines.findIndex((line) => line.startsWith("? Continue with host")), lines.join("\n"));
     assert.deepEqual(await installedKinds(host), row.expected);
   });
 }));

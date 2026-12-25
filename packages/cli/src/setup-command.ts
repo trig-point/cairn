@@ -162,15 +162,16 @@ async function selectAnswers(file: string | undefined, previous: SetupAnswers | 
   return { answers: initial === undefined && previous !== undefined ? followInstalledGateways(previous, installed, false, options.print)
     : await askSetupQuestions(prompt, options.print, options.nodeId ?? hostname().split(".")[0]!, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, installed), confirmed: false };
 }
-/** What stops when an answer takes a gateway out of the fleet; its container and data stay. */
-const GATEWAY_LEAVES: Readonly<Record<ModelBalancerId, string>> = {
-  claude: "Claude leaves the gateway. Claude Code agents stop on every machine. Its accounts stay.",
-  codex: "Codex leaves the gateway. Codex agents stop on every machine. Its accounts stay.",
-  gemini: "Gemini leaves the gateway. Small apps and the review judge lose it. Its keys stay.",
-};
+/** What a fleet's gateways leave out: no agent falls back to its own login, and an installed gateway keeps its data. */
+function gatewayLossLines(kinds: readonly ModelBalancerId[], installed: readonly ModelBalancerId[]): string[] {
+  if (kinds.length === 0) return [];
+  const agents = ([["claude", "Claude Code", "Claude"], ["codex", "Codex", "Codex"]] as const).filter(([kind]) => !kinds.includes(kind))
+    .map(([kind, agent, account]) => `${agent} agents will not start on any machine.${installed.includes(kind) ? ` ${account} accounts stay.` : ""}`);
+  return installed.includes("gemini") && !kinds.includes("gemini") ? [...agents, "Small apps and the review judge lose Gemini. Its keys stay."] : agents;
+}
 function printSetupConfirmationSummary(answers: SetupAnswers, previous: SetupAnswers | undefined, machineName: string | undefined, options: SetupCommandOptions, installed: InstalledGateways | undefined): void {
   for (const line of setupSummary(answers, machineName, options.skipScheduledReviews !== true)) options.print(line);
-  if (answers.role === "host" && answers.gatewayKinds.length > 0) for (const kind of installed?.kinds ?? []) if (!answers.gatewayKinds.includes(kind)) options.print(GATEWAY_LEAVES[kind]);
+  for (const line of gatewayLossLines(answers.gatewayKinds, installed?.kinds ?? [])) options.print(line);
   if (installed === undefined && previous?.role === "host" && answers.role === "host" && previous.destination.modelGatewayMachine === null && answers.destination.modelGatewayMachine !== null) options.print("Adding a gateway can't be undone.");
 }
 async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers | undefined, joined: SetupDestination | undefined, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, cloudflare: SetupCloudflareQuestions | undefined): Promise<{ answers: SetupAnswers; confirmed: boolean; machineName: string | undefined } | undefined> {
@@ -241,7 +242,7 @@ function addingGateway(options: SetupCommandOptions, previous: SetupAnswers | un
 /** `--add-gateway` asks only the gateway questions on top of the saved answers, offering `current` again; undefined when the answer is none. */
 async function askGatewayOnly(previous: SetupAnswers, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, cloudflare: SetupCloudflareQuestions | undefined, installed: InstalledGateways | undefined, current?: SetupAnswers): Promise<SetupAnswers | undefined> {
   const added = await askAddedGateway(prompt, signal, previous, current === undefined ? undefined : { gatewayKinds: current.gatewayKinds, modelGatewayMachine: current.destination.modelGatewayMachine }, installed);
-  return added === undefined ? undefined : await askAddedGatewayAnswers(prompt, options.print, signal, previous, added, cloudflare, current?.cloudflare?.relayHostname);
+  return added === undefined ? undefined : await askAddedGatewayAnswers(prompt, options.print, signal, previous, added, cloudflare, current?.cloudflare?.relayHostname ?? installed?.relayHostname);
 }
 // A question waits for the person until it is answered or setup is cancelled.
 function cancellablePrompt(prompt: SetupPrompt): SetupPrompt {

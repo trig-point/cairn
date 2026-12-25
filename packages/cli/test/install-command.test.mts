@@ -66,6 +66,12 @@ void test("gateway kinds accept a nonempty declaration and reject malformed flag
   }
 });
 
+void test("CAI-6888 a member names gateway kinds only as the gateway machine", () => {
+  const parsed = parseInstallArguments(["install", "--role", "member", "--model-gateway", "--overwrite", "--model-gateway-kinds", "claude,codex"], "member-node");
+  assert.deepEqual(parsed, { role: "member", overwrite: true, modelGateway: true, modelGatewayKinds: ["claude", "codex"] });
+  assert.throws(() => parseInstallArguments(["install", "--role", "member", "--model-gateway-kinds", "claude"], "member-node"), { message: "--model-gateway-kinds on a member needs --model-gateway" });
+});
+
 void test("interactive gateway kinds default to the record and allow a fleet superset", async () => {
   const questions: string[] = [];
   assert.deepEqual(await chooseGatewayKinds(["claude"], undefined, (question) => { questions.push(question); return Promise.resolve(""); }), ["claude"]);
@@ -76,7 +82,7 @@ void test("interactive gateway kinds default to the record and allow a fleet sup
   await assert.rejects(chooseGatewayKinds([], undefined), { message: "Recorded agent kinds are missing; rerun install." });
   await assert.rejects(chooseGatewayKinds(["claude"], undefined, () => Promise.resolve("muse")), /model-gateway-kinds/u);
   assert.equal(questions[0], "Gateway gemini serves small apps and the judge; Antigravity lanes keep their own login.\n"
-    + "Add gemini to the list to install it; drop it with --overwrite, which deletes its Google keys and endpoints.\n"
+    + "Add gemini to the list to install it. To take it out, use --overwrite; its keys stay.\n--overwrite with --model-gateway-kinds without gemini deletes its Google keys and endpoints.\n"
     + "Fleet agent kinds (claude,codex,gemini) [claude]: ");
 });
 

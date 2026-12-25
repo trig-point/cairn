@@ -17,7 +17,7 @@ import { SETUP_CLOUDFLARE_TOKEN_PAGE } from "@cairn/contract/config";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { saveSetupSelection, setupSelectionPath } from "../src/setup-selection.ts";
-import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { buildInstallConfig, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { encodeSetupJoin } from "../src/setup-join.ts";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
@@ -315,11 +315,14 @@ for (const { args, kinds, last, key } of closingRows) for (const machine of ["ho
   assert.deepEqual(lines.filter(line => line.startsWith("Gateways ")), []);
 });
 
-for (const { machine, address, last } of [
+const geminiKeyLine = "Add a Gemini key on member: cairn model-gateway login gemini";
+for (const { machine, address, last, kinds, key } of [
+  { machine: "member", kinds: ["claude", "gemini"], address: `https://${recorded.dns.name}`, last: `Gateways ready. Add accounts in Settings: https://${recorded.dns.name}/settings`, key: geminiKeyLine },
+  { machine: "member", kinds: ["gemini"], last: "Gateways ready.", key: geminiKeyLine },
   { machine: "member", address: `https://${recorded.dns.name}`, last: `Gateways ready. Add accounts in Settings: https://${recorded.dns.name}/settings` },
   { machine: "member", last: "Gateways ready. Add accounts in Settings on the host." },
   { machine: "host" },
-]) await test(`CAI-6887 a member's setup with the gateway on ${machine} ${last === undefined ? "says nothing about accounts" : `ends with the next step for accounts, ${address === undefined ? "without" : "with"} the address`}`,
+]) await test(`CAI-6887 a member's setup with the gateway on ${machine} ${last === undefined ? "says nothing about accounts" : `${kinds === undefined ? "" : `and ${kinds.join(" and ")} `}ends with the next step for accounts, ${address === undefined ? "without" : "with"} the address`}`,
   { skip: process.platform === "win32" && "Each setup run starts PowerShell on Windows; the non-Windows jobs run this case" }, async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-member-last-line-"));
   context.after(() => { documents.clear(); return rm(root, { recursive: true, force: true }); });
@@ -327,9 +330,16 @@ for (const { machine, address, last } of [
   const answers: SetupAnswers = { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: { ...base.destination, modelGatewayMachine: machine, ...(address === undefined ? {} : { browserOrigin: address }) } };
   const file = join(root, "answers.json"), lines: string[] = [];
   documents.set(file, { answers, confirmed: true });
+  if (kinds !== undefined) {
+    const config = buildInstallConfig({ role: "member", nodeId: "member", uplinkUrl: answers.destination.uplinkUrl, environment });
+    const modelGateway = { mode: "gateway", relayUrl: answers.destination.uplinkUrl, clientKeyPath: join(root, "client-key"), ...Object.fromEntries(kinds.map((kind, index) => [kind, { port: 18_317 + index, ...(kind === "claude" ? { caCertPath: join(root, "gateway-ca") } : {}) }])) };
+    await mkdir(dirname(resolveSetupAnswersPath(environment)), { recursive: true });
+    await writeFile(join(root, "config", "cairn", "config.json"), JSON.stringify({ ...config, connector: { ...config.connector, modelGateway } }), { mode: 0o600 });
+  }
   assert.equal(await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, isTTY: false, print: line => lines.push(line) }), 0, lines.join("\n"));
-  assert.deepEqual(lines.filter(line => line.startsWith("Gateways ")), last === undefined ? [] : [last]);
-  if (last !== undefined) assert.equal(lines.at(-1), last);
+  const expected = [last, key].filter(line => line !== undefined);
+  assert.deepEqual(lines.filter(line => /^Gateways |Gemini key/u.test(line)), expected);
+  if (expected.length > 0) assert.deepEqual(lines.slice(-expected.length), expected);
 });
 
 function hostAnswers(): SetupAnswers {
