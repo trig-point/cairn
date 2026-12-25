@@ -301,7 +301,9 @@ has not ended.
 
 After a Herdr restart, the home page shows, for each machine, the agents that did not come back, each
 with its reason, **Dismiss**, and the command that resumes it where there is one. While a machine is
-still working, it reads `Restarting agents`. A machine that is not set to resume agents shows nothing.
+still working, it reads `Restarting agents`. `No answer` means the machine did not answer the last read.
+`Not dismissed` beside an agent means its dismissal did not happen. A machine that is not set to resume
+agents shows nothing.
 
 After a Herdr restart, `cairn lane not-back` lists the agents on this machine that did not come back,
 each with its reason and, where one can be given, the command that resumes it on that machine. Add

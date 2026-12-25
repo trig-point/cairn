@@ -8,6 +8,8 @@ import type { AgentRestartsClient, MachineRestarts } from "../src/shared/fleet/a
 
 interface Harness {
   readonly act: (callback: () => void) => void;
+  readonly QueryClient: new () => object;
+  readonly QueryClientProvider: unknown;
   readonly createElement: (type: unknown, props: object, ...children: unknown[]) => unknown;
   readonly createRoot: (container: Element) => { render(element: unknown): void };
   readonly createPageStory: (entry: string, scenario: string, options: { agentRestarts: AgentRestartsClient }) => unknown;
@@ -34,12 +36,12 @@ void test("Home shows each machine's agents that did not come back", async () =>
     document.body.append(container);
     harness.act(() => harness.createRoot(container).render(harness.createPageStory("/", "allLive", {
       agentRestarts: (nodeId) => Promise.resolve({ nodeId, state: "listed", since: "2026-01-02T03:04:00.000Z",
-        entries: [{ cairnAgentId: "lost", name: "lost-lane", kind: "claude", reason: "no conversation to resume", working: false }] }),
+        entries: [{ cairnAgentId: "lost", name: "lost-lane", kind: "claude", reason: "no saved conversation", working: false }] }),
     })));
   }, sharedWebTestServerUrl());
   const block = page.getByRole("region", { name: /^Not back on / }).first();
   await block.getByText("lost-lane").waitFor();
-  assert.match(await block.textContent() ?? "", /no conversation to resume/u);
+  assert.match(await block.textContent() ?? "", /no saved conversation/u);
   await page.close();
 });
 
@@ -70,8 +72,10 @@ async function mountBlock(page: Page, replies: Record<string, Reply[]>, machines
     const container = document.createElement("div");
     document.body.append(container);
     const root = harness.createRoot(container);
-    const render = (feeds: unknown) => harness.act(() => root.render(harness.createElement(fleet.AgentRestartsProvider, { value: client },
-      harness.createElement(fleet.AgentsNotBack, { machines: feeds, agents: [] }))));
+    const queries = new harness.QueryClient();
+    const render = (feeds: unknown) => harness.act(() => root.render(harness.createElement(harness.QueryClientProvider, { client: queries },
+      harness.createElement(fleet.AgentRestartsProvider, { value: client },
+        harness.createElement(fleet.AgentsNotBack, { machines: feeds, agents: [] })))));
     document.addEventListener("feeds", (event) => render((event as CustomEvent).detail));
     render(machines);
   }, { origin: sharedWebTestServerUrl(), replies, machines });
@@ -81,7 +85,7 @@ const feeds = (page: Page, machines: Machine[]) =>
   page.evaluate((detail) => { document.dispatchEvent(new CustomEvent("feeds", { detail })); }, machines);
 const asked = async (page: Page): Promise<string> => await page.locator("body").getAttribute("data-asked") ?? "";
 
-const entry = (cairnAgentId: string, reason = "pane gone") => ({ cairnAgentId, name: cairnAgentId, kind: "claude", reason,
+const entry = (cairnAgentId: string, reason = "no pane") => ({ cairnAgentId, name: cairnAgentId, kind: "claude", reason,
   working: true, command: `cairn lane resume ${cairnAgentId}` });
 const listed = (...entries: ReturnType<typeof entry>[]): MachineRestarts => ({ nodeId: "member", state: "listed",
   since: "2026-01-02T03:04:00.000Z", entries });
@@ -95,7 +99,7 @@ void test("a machine with entries and no live agent lists them, and Dismiss remo
   const block = page.getByRole("region", { name: "Not back on member" });
   const rows = block.getByRole("listitem");
   await rows.nth(1).waitFor();
-  assert.match(await rows.first().textContent() ?? "", /first · pane gone · since Jan .*cairn lane resume first/u);
+  assert.match(await rows.first().textContent() ?? "", /first · no pane · since Jan .*cairn lane resume first/u);
   await rows.first().getByRole("button", { name: "Dismiss" }).click();
   await rows.nth(1).waitFor({ state: "detached" });
   assert.match(await rows.first().textContent() ?? "", /^second/u);
@@ -108,22 +112,58 @@ void test("a machine with entries and no live agent lists them, and Dismiss remo
 
 void test("a dismissal that fails reads the list again", async () => {
   const page = await blankPage();
+  await mountBlock(page, { member: [listed(entry("first")), "fail", listed()] });
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await page.getByRole("region").waitFor({ state: "detached" });
+  assert.equal(await asked(page), "member:read;member:first;member:read;");
+  await page.close();
+});
+
+void test("Not dismissed stays with its own entry while other entries are dismissed", async () => {
+  const page = await blankPage();
   const [first, second, third] = [entry("first"), entry("second"), entry("third")];
-  await mountBlock(page, { member: [listed(first), "fail", listed(first, second), silent, listed(first, second, third),
-    "fail", listed(second, third)] });
-  const rows = page.getByRole("listitem");
-  const dismiss = () => rows.first().getByRole("button", { name: "Dismiss" }).click();
-  // A thrown send, then one the machine never answered: the entry is still there, so the page keeps saying so.
-  for (const count of [2, 3]) {
-    await dismiss();
-    await rows.nth(count - 1).waitFor();
-    assert.equal(await page.getByRole("alert").textContent(), "Not dismissed");
-  }
-  // The send failed but the entry is gone on the next read, so there is nothing left to report.
-  await dismiss();
-  await rows.nth(2).waitFor({ state: "detached" });
-  assert.equal(await page.getByRole("alert").count(), 0);
-  assert.equal(await asked(page), "member:read;member:first;member:read;".concat("member:first;member:read;".repeat(2)));
+  const all = listed(first, second, third);
+  await mountBlock(page, { member: [all, "fail", all, silent, all, listed(first, second), listed(second)] });
+  const row = (name: string) => page.getByRole("listitem").filter({ hasText: `cairn lane resume ${name}` });
+  const dismiss = (name: string) => row(name).getByRole("button", { name: "Dismiss" }).click();
+  await dismiss("first");
+  await row("first").getByRole("alert").getByText("Not dismissed").waitFor();
+  await dismiss("second");
+  await row("second").getByRole("alert").getByText("Not dismissed").waitFor();
+  assert.equal(await row("first").getByRole("alert").count(), 1);
+  await dismiss("third");
+  await row("third").waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("alert").count(), 2);
+  await dismiss("first");
+  await row("first").waitFor({ state: "detached" });
+  assert.equal(await row("second").getByRole("alert").count(), 1);
+  await page.close();
+});
+
+void test("a failed first read from a live machine is asked again by itself", async () => {
+  const page = await blankPage();
+  await page.clock.install();
+  await mountBlock(page, { member: ["fail", silent, listed(entry("first"))] });
+  await page.getByRole("alert").getByText("No answer").waitFor();
+  await page.clock.runFor(10_000);
+  await page.waitForFunction(() => document.body.dataset.asked === "member:read;member:read;");
+  await page.getByRole("alert").getByText("No answer").waitFor();
+  await page.clock.runFor(10_000);
+  await page.getByRole("listitem").waitFor();
+  await page.clock.runFor(60_000);
+  assert.equal(await asked(page), "member:read;".repeat(3));
+  await page.close();
+});
+
+void test("a Dismiss answered waiting goes on reading until the list is back", async () => {
+  const page = await blankPage();
+  await page.clock.install();
+  await mountBlock(page, { member: [listed(entry("first"), entry("second")), waiting, listed(entry("second"))] });
+  await page.getByRole("listitem").filter({ hasText: "resume first" }).getByRole("button", { name: "Dismiss" }).click();
+  await page.getByRole("heading", { name: "member: Restarting agents" }).waitFor();
+  await page.clock.runFor(10_000);
+  await page.getByRole("listitem").waitFor();
+  assert.equal(await asked(page), "member:read;member:first;member:read;");
   await page.close();
 });
 
@@ -177,14 +217,15 @@ void test("an entry still being restarted is read again until its reason is fina
   await page.close();
 });
 
-void test("changes during a read become one more read", async () => {
+void test("a change during a read reads again, and the older answer is dropped", async () => {
   const page = await blankPage();
   await mountBlock(page, { member: ["hold", listed(entry("first"))] });
+  await page.waitForFunction(() => document.body.dataset.asked === "member:read;");
   await feeds(page, [{ machine: "member", feed: "unreachable", since: null }]);
-  await feeds(page, [live("member")]);
-  assert.equal(await asked(page), "member:read;");
-  await page.evaluate(() => { document.dispatchEvent(new Event("release")); });
   await page.getByRole("listitem").waitFor();
-  assert.equal(await asked(page), "member:read;".repeat(2));
+  await page.evaluate(() => { document.dispatchEvent(new Event("release")); });
+  await feeds(page, [live("member")]);
+  await page.waitForFunction(() => document.body.dataset.asked === "member:read;".repeat(3));
+  assert.equal(await page.getByRole("listitem").count(), 1);
   await page.close();
 });
