@@ -210,6 +210,11 @@ function replayFacts({ nodeId, reply, refusal, dispatch, reason }: {
 
 type PlacementOffer = NonNullable<AgentSpawnPlacementMessage["offer"]>;
 
+function placementOffer(nodeId: string, startId: string, { kind, paidKey }: AgentSpawnManagedMessage,
+  route: ManagedRoute): PlacementOffer {
+  return { nodeId, startId, kind, route, ...(paidKey === undefined ? {} : { paidKey }) };
+}
+
 function matchesPlacementOffer(confirmation: PlacementOffer | undefined, offer: PlacementOffer): boolean {
   return confirmation?.nodeId === offer.nodeId && confirmation.startId === offer.startId
     && confirmation.kind === offer.kind && confirmation.paidKey === offer.paidKey
@@ -909,8 +914,7 @@ export class SpawnHandler {
       }
       const { candidate, route } = selection;
       nodeId = candidate.message.nodeId;
-      const offer = { nodeId, startId: placement.startId, kind: selected.kind, route,
-        ...(selected.paidKey === undefined ? {} : { paidKey: selected.paidKey }) };
+      const offer = placementOffer(nodeId, placement.startId, selected, route);
       if (claim === undefined || !matchesPlacementOffer(confirmation, offer)) {
         return response("confirm", { offer });
       }
