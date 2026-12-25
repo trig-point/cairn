@@ -95,6 +95,7 @@ import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
+import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
@@ -2176,7 +2177,7 @@ export class FleetConnector {
     return stampAgentReadings(event, {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
-      identities: { apply: (list) => this.stampIdentities(list, panes) },
+      identities: { apply: (list) => stampGeminiRoute(this.stampIdentities(list, panes), this.startAttempts, this.onDiagnostic) },
       laneTickets: tickets === undefined ? undefined
         : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
       dispatchRoster: this.dispatchRoster,

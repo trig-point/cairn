@@ -592,8 +592,8 @@ void test("working Gemini gets a wrap-up prompt only with an empty composer", as
   assert.deepEqual(typed.port.writes(), []);
 });
 
-void test("a Gemini gateway route refuses the switch before writing to the pane", async () => {
-  const target = world({ snapshot: agent({ agent: "agy",
+void test("a Gemini gateway lane refuses the switch before writing to the pane", async () => {
+  const target = world({ snapshot: agent({ agent: "agy", gemini_route: "gateway",
     agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: SESSION_ID } }),
     geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }) });
   target.port.readProcess = () => Promise.resolve({ ...target.port.process, permissionMode: "default" });
@@ -743,21 +743,21 @@ void test("Gemini rechecks the gateway route after process reads and before typi
     const target = geminiWorld({ geminiRouteFor: () => route });
     if (flip === "process") {
       const readProcess = target.port.readProcess.bind(target.port);
-      target.port.readProcess = () => { route = GEMINI_GATEWAY; return readProcess(); };
+      target.port.readProcess = () => { route = undefined; return readProcess(); };
     } else if (flip === "wrap-up") {
       const readScreen = target.port.readScreen.bind(target.port);
-      target.port.readScreen = () => { route = GEMINI_GATEWAY; return readScreen(); };
+      target.port.readScreen = () => { route = undefined; return readScreen(); };
     } else {
       let reads = 0;
       const readProcess = target.port.readProcess.bind(target.port);
       target.port.readProcess = () => {
         reads += 1;
-        if (reads === 2) route = GEMINI_GATEWAY;
+        if (reads === 2) route = undefined;
         return readProcess();
       };
     }
     target.port.typeStep = { kind: "refused", code: "no-lease" };
-    assert.equal(errorOf(await target.switchMode()).message, "Gemini gateway cannot switch permissions", flip);
+    assert.equal(errorOf(await target.switchMode()).message, "Gemini launch route not yet confirmed", flip);
     assert.deepEqual(target.port.writes(), [], flip);
   }
 });
@@ -775,7 +775,7 @@ void test("Gemini rechecks the route before Enter and preserves manual resume af
     await new Promise(resolve => setImmediate(resolve));
     if (flip === "after stop") {
       await until(() => hasWrite(target.port, "keys"), "Enter for the idle slash menu");
-      route = GEMINI_GATEWAY;
+      route = undefined;
       target.port.startStep = { kind: "refused", code: "gateway" };
       departs(target);
     }
@@ -1924,5 +1924,15 @@ void test("a failed settings read relaunches with the recorded values as a fallb
     ["claude-sonnet-5-5", "high", undefined, true]);
   target.port.screen = BYPASS_BOX;
   target.feed.apply(agent({ permission_mode: "bypass", state_change_seq: 14 }), "occurrence-2");
+  await pending;
+});
+
+void test("an own sign-in Gemini lane switches on a machine whose new starts take the gateway", async () => {
+  const target = geminiWorld({ geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }) });
+  let settled = false;
+  const pending = target.switchMode().finally(() => { settled = true; });
+  await until(() => settled || hasWrite(target.port, "type"), "a refusal or a pane write");
+  assert.deepEqual(target.port.writes()[0], { write: "type", text: "/exit" });
+  target.timers.fireAll();
   await pending;
 });

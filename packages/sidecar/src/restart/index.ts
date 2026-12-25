@@ -41,6 +41,7 @@ type ObservedRestartProcess = RestartProcess & Readonly<{
 }>;
 
 const EXIT_COMMAND = "/exit";
+const GEMINI_GATEWAY_REFUSAL = "Gemini gateway cannot switch permissions";
 const RELAUNCH_ATTEMPTS = 3;
 /** A relaunch is repeated only while this much of the start wait is left to resume in. */
 export const RELAUNCH_REPEAT_MIN_MS = 20_000;
@@ -402,7 +403,7 @@ export class AgentRestartHandler {
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
-    const routeRefusal = this.#geminiRouteRefusal(message.nodeId, kind)
+    const routeRefusal = (snapshot.gemini_route === "gateway" ? GEMINI_GATEWAY_REFUSAL : this.#geminiRouteRefusal(message.nodeId, kind))
       ?? this.#options.accountRefusalFor(message.nodeId, kind);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
     return {
@@ -737,8 +738,9 @@ export class AgentRestartHandler {
   #geminiRouteRefusal(nodeId: string, kind: RestartableKind): string | undefined {
     if (kind !== "gemini") return undefined;
     switch (this.#options.geminiRouteFor?.(nodeId)?.route) {
-      case "none": return undefined;
-      case "configured": return "Gemini gateway cannot switch permissions";
+      // A gateway machine still holds own sign-in lanes; a gateway lane is refused by its own route.
+      case "none":
+      case "configured": return undefined;
       case "unusable": return "Gemini launch route unusable";
       default: return "Gemini launch route not yet confirmed";
     }
@@ -1018,5 +1020,5 @@ function recordedSettings({ kind, launch, snapshot }: Switch): Pick<AgentStartAc
 /** Only a conversation the member confirms as own-login may be relaunched without the gateway. */
 function geminiLoginRefusal(conversation: GeminiConversationRoute | undefined): string | undefined {
   if (conversation === "own-login") return undefined;
-  return conversation === "gateway" ? "Gemini gateway cannot switch permissions" : "Gemini conversation records cannot be read";
+  return conversation === "gateway" ? GEMINI_GATEWAY_REFUSAL : "Gemini conversation records cannot be read";
 }
