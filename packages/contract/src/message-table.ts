@@ -598,6 +598,8 @@ const actionCapabilitiesField = {
       "agent.ticket.set",
       "agent.sessions.list",
       "agent.restarts",
+      "agent.settings.read",
+      "agent.command.proof",
       "gateway.key.issue",
       "gateway.key.store",
       "gateway.keys.reconcile",

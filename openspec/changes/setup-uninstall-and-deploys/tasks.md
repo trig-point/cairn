@@ -21,7 +21,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 2.1 CAI-6650 A finished host update publishes its GitHub release again
   - Every update since the repository became public ends with this failed step.
-- [ ] 2.2 CAI-5676 The host update drops the watchdog's broken way back and refuses to start without a live watchdog (depends on: 2.3)
+- [x] 2.2 CAI-5676 The host update drops the watchdog's broken way back and refuses to start without a live watchdog (depends on: 2.3)
   - Its way back needs files that the update tool no longer writes: `launch-host-rollback.ps1` and `go-read-task.ps1` go away with it.
 - [x] 2.3 CAI-6258 The deploy watchdog lives in the repository, only alerts, and alerts at once
   - The way back by hand is `docs/wiki/install/go-back.md`.
@@ -48,6 +48,9 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.15 CAI-5889 Herdr's service is not restarted by a change to a neighbouring Windows task or to an agent's CLI
   - Confirmed on three Macs on Dec 24: the same Herdr process before and after an update.
 - [x] 2.16 CAI-6864 A deploy with public downloads off no longer ends with a failure line
+- [ ] 2.17 CAI-6948 A setup that refuses because of an older Herdr leaves no new PATH line in the login profile
+- [ ] 2.18 CAI-6947 An update of a Mac whose older Herdr Cairn manages keeps that Herdr running and finishes (depends on: 2.17)
+- [ ] 2.19 CAI-6951 A Mac update keeps Herdr running when only a start script now comes before the same Claude or Codex
 
 ## 3. Setup and install say what is wrong
 
@@ -225,6 +228,9 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.14", "ticket": "CAI-6845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.15", "ticket": "CAI-5889", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.16", "ticket": "CAI-6864", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.17", "ticket": "CAI-6948", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
+    { "task": "2.18", "ticket": "CAI-6947", "noPr": null, "dependsOn": ["2.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.19", "ticket": "CAI-6951", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -289,7 +295,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "7.17", "ticket": "CAI-6380", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.18", "ticket": "CAI-6427", "noPr": null, "dependsOn": [], "waitsFor": "The next EBUSY failure of this test, with the name of the process that holds the folder.", "complexity": "standard", "gate": "none" },
     { "task": "7.19", "ticket": "CAI-6818", "noPr": null, "dependsOn": [], "waitsFor": "A killed backup leaves an empty or cut-short file, or CAI-6763 starts.", "complexity": "standard", "gate": "none" },
-    { "task": "7.21", "ticket": "CAI-6920", "noPr": null, "dependsOn": [], "waitsFor": "It turns a second pull request red.", "complexity": "standard", "gate": "none" },
+    { "task": "7.21", "ticket": "CAI-6920", "noPr": null, "dependsOn": [], "waitsFor": "The next red run, whose log now names the test case that asked for each start.", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "waitsFor": "The deploy and the installer read their downloads from the downloads host.", "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for it, or a planned restart of the host loses work again.", "complexity": "judgment", "gate": "none" },

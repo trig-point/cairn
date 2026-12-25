@@ -32,3 +32,4 @@
 - 2026-12-24 | 12.62 | added | split | The third rule of CAI-6911.
 - 2026-12-24 | 12.63 | added | split | What 12.57 leaves open, for the day it is seen.
 - 2026-12-24 | 12.64 | added | split | The older ways to send a slash command, once 12.56 is in use.
+- 2026-12-24 | 12.65 | added | operator | A machine had to be emptied by hand before its update.

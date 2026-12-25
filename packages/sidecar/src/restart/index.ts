@@ -9,7 +9,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
 import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
@@ -60,6 +60,7 @@ export type ConversationHeld = "held" | "not-held" | "unknown";
 export interface RestartPort {
   readScreen(nodeId: string, paneId: string): Promise<RestartScreenRead>;
   holdsConversation(nodeId: string, kind: RestartableKind, workingDirectory: string, sessionId: string): Promise<ConversationHeld>;
+  readSettings?(nodeId: string, payload: AgentSettingsReadActionPayload): Promise<AgentSettingsReadResult | undefined>;
   readProcess?(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): Promise<ObservedRestartProcess | undefined>;
   processExited?(nodeId: string, process: RestartProcess): Promise<boolean>;
   submitPrompt(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
@@ -396,6 +397,9 @@ export class AgentRestartHandler {
     if (held === "not-held") {
       return this.#result(message, "no-conversation");
     }
+    // Read while the old session still runs: a long transcript takes seconds. It wins over a later model change.
+    const settings = target.kind === "claude" ? await this.#options.port.readSettings?.(message.nodeId,
+      { kind: "claude", sessionId, ...recordedSettings(target) }) : undefined;
     if (admission?.canWrite() === false) return this.#unavailable(message);
     const watch = new AgentWatch(this.#options.feed, message.nodeId, (snapshot) => snapshot.terminal_id === message.agentId);
     let releaseHold: (() => void) | undefined;
@@ -435,7 +439,7 @@ export class AgentRestartHandler {
       } finally {
         watch.close();
       }
-      return await this.#relaunch(target, admission, prior, progress);
+      return await this.#relaunch(target, admission, prior, progress, settings);
     } finally {
       releaseHold?.();
     }
@@ -721,7 +725,7 @@ export class AgentRestartHandler {
   }
 
   async #relaunch(target: Switch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined,
-    progress: Progress): Promise<ServerMessage> {
+    progress: Progress, settings: AgentSettingsReadResult | undefined): Promise<ServerMessage> {
     const { message, record, sessionId } = target;
     if (target.caller.operatorCurrent?.() === false) {
       return this.#result(message, "start-failed", { sessionId, startCode: RESTART_OPERATOR_REQUIRED });
@@ -745,7 +749,7 @@ export class AgentRestartHandler {
       if (admission !== undefined && effect === undefined) {
         return this.#result(message, "start-failed", { sessionId, startCode: "source-held" });
       }
-      const payload = this.#startPayload(target);
+      const payload = this.#startPayload(target, settings);
       const started = await this.#options.port.start(message.nodeId, target.caller, payload, effect, () => {
         finishLaunch = this.#options.trackLaunch?.(message.nodeId, payload, message.agentId, message.occurrenceId);
       }, () => { progress.relaunchSent = true; });
@@ -802,12 +806,8 @@ export class AgentRestartHandler {
       : promptPermissionMode(screen.text, target.kind) === target.message.permissionMode);
   }
 
-  #startPayload(target: Switch): AgentStartActionPayload {
-    const { message, record, snapshot, launch } = target;
-    // A recorded Claude agent sends only its record's values: the pane's read-back describes its first flags.
-    const claude = target.kind === "claude";
-    const model = claude && launch !== undefined ? launch.model : launch?.model ?? snapshot.observed_launch?.model;
-    const effort = claude && launch !== undefined ? launch.effort : launch?.effort ?? snapshot.observed_launch?.effort;
+  #startPayload(target: Switch, settings: AgentSettingsReadResult | undefined): AgentStartActionPayload {
+    const { message, record, snapshot } = target;
     const parentName = snapshot.parent_name ?? undefined;
     const parentNode = snapshot.parent_node ?? undefined;
     const self = rowIdentity(snapshot);
@@ -823,9 +823,9 @@ export class AgentRestartHandler {
       ...(parentNode === undefined ? {} : { parentNode }),
       ...placementField("parentAgentId", parentPlacement({ source: "relaunch", row: snapshot, namedRows })),
       ...placementField("agentRole", rolePlacement({ newConversation: false, self, stored })),
-      ...(model === undefined ? {} : { model }),
-      ...(effort === undefined ? {} : { effort }),
-      ...(target.kind === "claude" ? { settingsAreFallback: true } : {}),
+      ...(settings === undefined
+        ? { ...recordedSettings(target), ...(target.kind === "claude" ? { settingsAreFallback: true } : {}) }
+        : { ...settings, settingsFinal: true as const }),
       // Bypass needs a recorded launch, so an agent Cairn never recorded gets a new ID.
       cairnAgentId: snapshot.cairn_agent_id ?? this.#mintAgentId(),
       ...(message.permissionMode === "bypass" ? { permissionMode: "bypass" as const } : {}),
@@ -937,6 +937,14 @@ export class AgentRestartHandler {
       ...(extra.droppedFlags === undefined ? {} : { droppedFlags: [...extra.droppedFlags] }),
     };
   }
+}
+
+// A recorded Claude agent sends only its record's values: the pane's read-back describes its first flags.
+function recordedSettings({ kind, launch, snapshot }: Switch): Pick<AgentStartActionPayload, "model" | "effort"> {
+  const claude = kind === "claude";
+  const model = claude && launch !== undefined ? launch.model : launch?.model ?? snapshot.observed_launch?.model;
+  const effort = claude && launch !== undefined ? launch.effort : launch?.effort ?? snapshot.observed_launch?.effort;
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
 
 /** Only a conversation the member confirms as own-login may be relaunched without the gateway. */

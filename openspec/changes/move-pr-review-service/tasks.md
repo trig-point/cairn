@@ -269,7 +269,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [ ] 10.99 OPS (no PR): the Codex judge scores a real review round on the M1 (CAI-6890)
   - After 10.29 and 10.97. The director sees the switch before it is made.
 - [x] 10.100 agent-config: a full review builds its search index only when the disk has room, and the index no longer makes the checkout count as changed (CAI-6896, agent-config #755 merged, a6fb811cf)
-- [ ] 10.101 agent-config: the search index of a review checkout stays at a size that fits a review, and goes away with the checkout (CAI-6899)
+- [x] 10.101 agent-config: the search index of a review checkout stays at a size that fits a review, and goes away with the checkout (CAI-6899, agent-config #762 merged, bc60eb49)
 - [x] 10.102 The Claude review judge can run on the gateway's shared accounts, not only on the machine's own login (CAI-6901, #734 merged, 416765013)
 - [x] 10.103 The review judge's setting also names the Claude organization, and the judge refuses another one (CAI-6909, #737 merged, ef901dc8c)
 - [x] 10.104 The review judge and the Claude review seats work on a Team account, where Claude Code always loads its own guard plugin (CAI-6910, #736 merged, e229d84b)
@@ -422,7 +422,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.47", "ticket": "CAI-4854", "noPr": null, "dependsOn": ["10.41"], "waitsFor": "A Cairn review seat with a finished answer ends only at its 20-minute silence limit.", "complexity": "standard", "gate": "none"},
     {"task": "10.48", "ticket": "CAI-4987", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.49", "ticket": "CAI-6184", "noPr": null, "dependsOn": ["10.50"], "complexity": "judgment", "gate": "none"},
-    {"task": "10.50", "ticket": "CAI-6220", "noPr": null, "dependsOn": ["10.41", "10.78"], "waitsFor": "The relay's list of review machines contains the Windows host; the next fleet update adds it.", "complexity": "judgment", "gate": "none"},
+    {"task": "10.50", "ticket": "CAI-6220", "noPr": null, "dependsOn": ["10.41", "10.78"], "complexity": "judgment", "gate": "none"},
     {"task": "10.51", "ticket": "CAI-2718", "noPr": null, "dependsOn": ["10.41", "10.42"], "complexity": "judgment", "gate": "none"},
     {"task": "10.52", "ticket": "CAI-6010", "noPr": null, "dependsOn": ["10.41"], "complexity": "standard", "gate": "none"},
     {"task": "10.53", "ticket": "CAI-6632", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
