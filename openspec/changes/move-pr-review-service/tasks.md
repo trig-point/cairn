@@ -284,6 +284,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.110 On native Windows a full review round starts all nine reviewers, instead of losing the Codex and Claude ones to a 5-second version check (CAI-6988, #831 merged, b6915b3b)
 - [ ] 10.111 A review's place on a machine never outlives the review: one rule on Windows, macOS and Linux, without a restart (CAI-7015)
   - Judgment, with an approach round first. It replaces the separate rules of 10.16, 10.46 and 10.107, and deletes more code than it adds.
+- [ ] 10.112 The Windows test that hands a gateway seat its key passes on a slow runner, where the boot check can run out of time (CAI-6960)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.79, 10.111 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
@@ -490,7 +491,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.108", "ticket": "CAI-6945", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.109", "ticket": "CAI-6974", "noPr": null, "dependsOn": ["10.50"], "complexity": "standard", "gate": "none"},
     {"task": "10.110", "ticket": "CAI-6988", "noPr": null, "dependsOn": ["10.50"], "complexity": "standard", "gate": "none"},
-    {"task": "10.111", "ticket": "CAI-7015", "noPr": null, "dependsOn": ["10.77", "10.107"], "complexity": "judgment", "gate": "none"}
+    {"task": "10.111", "ticket": "CAI-7015", "noPr": null, "dependsOn": ["10.77", "10.107"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.112", "ticket": "CAI-6960", "noPr": null, "dependsOn": [], "waitsFor": "A second failure of this test in CI.", "complexity": "standard", "gate": "none"}
   ]
 }
 ```

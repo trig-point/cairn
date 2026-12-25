@@ -48,3 +48,4 @@
 - 2026-12-25 | 3.2 | dependency | other | The proof with real reviews needs no harness and no measured record.
 - 2026-12-25 | 10.111 | added | bug | Sixth case of a review place that outlives its review; the piece is rewritten instead of patched.
 - 2026-12-25 | 3.2 | dependency | other | V1 needs one full panel at a time on every machine; it waits until a broken-off panel no longer blocks its machine.
+- 2026-12-25 | 10.112 | added | missed | The test failed once in CI on Dec 24 and passed on the rerun.
