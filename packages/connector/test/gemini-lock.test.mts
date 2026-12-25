@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { geminiPresenceFolder, readHeldConversations } from "../src/gemini-lock.ts";
+
+const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
+const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
+
+void test("the held conversation is the lock an agy keeps open, never a lock file left on disk", {
+  skip: process.platform === "win32",
+}, async () => {
+  const geminiHome = await mkdtemp(join(tmpdir(), "gemini-lock-"));
+  const folder = geminiPresenceFolder(geminiHome);
+  const read = async () => (await readHeldConversations([process.pid], { geminiHome })).get(process.pid);
+  try {
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, `${FIRST}.lock`), "");
+    await writeFile(join(folder, `${SECOND}.lock`), "");
+    assert.equal(await read(), "none");
+    const first = await open(join(folder, `${FIRST}.lock`), "r");
+    try {
+      assert.deepEqual(await read(), { conversation: FIRST });
+      const second = await open(join(folder, `${SECOND}.lock`), "r");
+      try {
+        assert.equal(await read(), "unknown", "two locks name no conversation");
+      } finally {
+        await second.close();
+      }
+    } finally {
+      await first.close();
+    }
+  } finally {
+    await rm(geminiHome, { recursive: true, force: true });
+  }
+});
+
+void test("a reading that fails is unknown, not an empty pane", { skip: process.platform === "win32" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "gemini-lock-failed-"));
+  try {
+    const missing = join(root, "missing");
+    for (const options of [{ platform: "darwin" as const, lsofPath: missing }, { platform: "linux" as const, procRoot: missing }]) {
+      assert.equal((await readHeldConversations([42], options)).get(42), "unknown", options.platform);
+    }
+    // One process gone leaves the reading of the other.
+    const fd = join(root, "7", "fd");
+    await mkdir(fd, { recursive: true });
+    await symlink(join(geminiPresenceFolder(root), `${FIRST}.lock`), join(fd, "3"));
+    const read = await readHeldConversations([7, 8], { platform: "linux", procRoot: root, geminiHome: root });
+    assert.deepEqual([read.get(7), read.get(8)], [{ conversation: FIRST }, "unknown"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

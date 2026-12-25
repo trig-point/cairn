@@ -5,7 +5,9 @@ import type { ProcessIdentity } from "../agent-identities.ts";
 import type { ProcessReadBounds } from "../agent-process-reader.ts";
 import { readGeminiChildEnvironment } from "../gemini-launch-env.ts";
 import { isMarkedGeminiAgent } from "../gemini-agent-proof.ts";
+import { foregroundShellVerdict } from "../environment-probe.ts";
 import { agentProcessId, harnessArgv, programName } from "../launch-readback.ts";
+import type { ProcessTableRead } from "../process-table.ts";
 import { markedProcess } from "../managed-pane-launch.ts";
 import type { GeminiGatewayLane, StartAttempts } from "./start-attempts.ts";
 
@@ -30,6 +32,7 @@ type Options = {
   diagnose: (message: string, error?: unknown) => void;
   signal?: (pid: number, signal: 0 | "SIGTERM" | "SIGKILL") => void;
   readEnvironment?: typeof readGeminiChildEnvironment;
+  readTable?: () => Promise<ProcessTableRead>;
 };
 
 export class UnroutedGemini {
@@ -130,6 +133,8 @@ export class UnroutedGemini {
       if (!hasAgy && this.options.attempts.releasedGeminiTerminal(target)) return { status: "clear" };
       if (lane === undefined && !hasAgy) return { status: "clear" };
       if (lane === null && !hasAgy && reported === undefined) return { status: "clear" };
+      // A restored plain shell still finds its old lane, and has no agy to refuse.
+      if (!hasAgy && await this.shellHasNoAgy(paneId, request, foreground)) return { status: "clear" };
       if (lane === null || deadline.expired()) return { status: UNREAD, terminalId };
       return await this.inspectForeground(target, lane, reported, request, signal, foreground);
     } catch {
@@ -138,6 +143,13 @@ export class UnroutedGemini {
       try { return { status: this.options.attempts.hasGeminiGatewayLane(paneId) ? UNREAD : "clear" }; }
       catch { return { status: UNREAD }; }
     }
+  }
+
+  private async shellHasNoAgy(paneId: string, request: DaemonRequestOptions, foreground: unknown): Promise<boolean> {
+    const { read, readTable } = this.options;
+    if (readTable === undefined) return false;
+    const info = foreground ?? (await read("pane.process_info", { pane_id: paneId }, "pane_process_info", request)).process_info;
+    return noAgyUnderShell(info, await readTable());
   }
 
   private async inspectForeground(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, recorded: GeminiGatewayLane | undefined,
@@ -253,7 +265,15 @@ function foregroundArgv(info: unknown): readonly string[] | undefined {
   return argv?.[0] ? argv : undefined;
 }
 
-function geminiSessionOf(value: unknown): string | undefined {
+/** A suspended agy leaves the shell in front, so the shell's children are read as well. */
+export function noAgyUnderShell(info: unknown, table: ProcessTableRead): boolean {
+  const shellPid = asRecord(info)?.shell_pid;
+  if (foregroundShellVerdict(info) !== "qualified" || table.kind !== "ok") return false;
+  return table.rows.some(row => row.pid === shellPid)
+    && !table.rows.some(row => row.parentPid === shellPid && (row.kind !== "valid" || programName(row.basename) === "agy"));
+}
+
+export function geminiSessionOf(value: unknown): string | undefined {
   const session = asRecord(value);
   return session?.agent === "agy" && session.kind === "id" && session.source === herdrSessionSourceFor("gemini")
     && isResumeSessionId(session.value) ? session.value : undefined;
@@ -261,7 +281,9 @@ function geminiSessionOf(value: unknown): string | undefined {
 
 function verifiedConversation(attempts: StartAttempts, lane: GeminiGatewayLane, terminalId: string,
   conversation: string | undefined): Verdict {
-  if (conversation !== undefined && !attempts.recordGeminiGatewayConversation(lane.id, conversation)) {
+  // One with an unrouted sighting stays unrecorded; the verified agy holding it is left running.
+  if (conversation !== undefined && !attempts.recordGeminiGatewayConversation(lane.id, conversation)
+    && attempts.rememberedGeminiRoute(conversation) !== "unrouted") {
     return { status: UNROUTED, terminalId };
   }
   return { status: "verified", terminalId };

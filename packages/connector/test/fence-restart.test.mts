@@ -24,6 +24,8 @@ import { fakeSockets, type FakeSocket, type FakeSocketWorld } from "./support/fa
 import { settle, waitUntil } from "./support/settle.mts";
 import { readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
 import { ActionExecutor } from "../src/actions/executor.ts";
+import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import { recordGeminiRoute } from "../src/gemini-session-sync.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 
@@ -752,4 +754,52 @@ void test("launch candidates require the exact target, generation and leg", asyn
   assert.equal(await readRemote("revoke", true), undefined);
   record("malformed", current, { ...launch, argvDigest: "malformed" });
   assert.equal(await readRemote("malformed-journal", false), undefined);
+});
+
+void test("the connector records a moved pane's conversation on its lane, and refuses one begun on the own sign-in", {
+  skip: process.platform === "win32",
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-gemini-route-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const attempts = new StartAttempts(root, NODE_ID);
+  const argv = [join(root, "agy")];
+  const started = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
+  const cleared = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
+  const ownLogin = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
+  const start = (id: string, pane: typeof started, sessionId: string | null, launch: object) => {
+    attempts.consumeCreate(id, 7);
+    attempts.bind(id, 7, pane);
+    assert.equal(attempts.consumeStart(id, 7, pane.paneId, pane.terminalId,
+      { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId }, launch, daemonIdentity: "daemon" } as unknown as
+        Parameters<StartAttempts["consumeStart"]>[4]), true);
+  };
+  start("own", { workspaceId: "w9", paneId: "w9:p9", terminalId: "term-9" }, ownLogin, {});
+  start("gateway", started, null, { link: argv[0]!, script: join(root, "launch"), leg: "leg", notBeforeMs: 0,
+    childEnv: geminiChildEnvironment("http://127.0.0.1:18470"),
+    argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex") });
+  const connector = new FleetConnector({ ...connectorOptions(), startAttemptStateRoot: root,
+    daemonClient: { readSocketIdentity: () => "daemon" } as unknown as HerdrDaemonClient });
+  context.after(() => connector.stop());
+  const { record } = (connector as unknown as { geminiSessions: { options: {
+    record: (pane: object, conversation: string) => Promise<boolean>;
+  } } }).geminiSessions.options;
+  const moved = { workspaceId: "w2", paneId: "w2:p7", terminalId: "term-1", session: undefined, pid: 11, startedAtMs: 1,
+    info: { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy", argv }] } };
+  assert.equal(await record(moved, cleared), true);
+  assert.equal(attempts.geminiConversationRoute(cleared, "w3:p3"), "gateway");
+  assert.equal(await record(moved, ownLogin), false);
+  assert.equal(attempts.geminiConversationRoute(ownLogin, "w3:p3"), "own-login");
+
+  // A conversation /clear made on the own sign-in has no start receipt, and must stay the own one.
+  const ownCleared = "5a1e0c77-2b4d-4f6a-9c3e-8d5b7f0a1c92";
+  const ownAgy = { ...moved, terminalId: "term-own", info: {} };
+  assert.equal(await recordGeminiRoute(attempts, "daemon", ownAgy, ownCleared, () => Promise.resolve(false)), true);
+  assert.equal(await record(moved, ownCleared), false);
+  assert.equal(attempts.geminiConversationRoute(ownCleared, "w1:p1"), "own-login");
+
+  const sighted = "c4b90d12-7e35-4a88-b1f6-0d2e9a47c5b3";
+  attempts.recordUnclearGeminiConversation(sighted, true);
+  assert.equal(await record(moved, sighted), false);
+  assert.equal(attempts.rememberOwnGeminiConversation(sighted), false);
+  assert.equal(attempts.geminiConversationRoute(sighted, "w1:p1"), "unrecorded");
 });

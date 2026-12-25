@@ -286,7 +286,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Found by the second review of 9.3: today such a ticket is passed over and a later one is named. Tests: it is named; a lane holds it; it could not be read.
 - [x] 9.16 A review round's answer carries its worst open finding, critical included, and what the open findings touch (CAI-7002)
   A split SHIP with an open security finding must not read as clear to merge. Tests: a critical round; a finding judged false positive; one without a judgment; a round from before the change.
-- [ ] 9.17 agent-config: recording a review round sends whether it was critical and what each finding touches (CAI-7007)
+- [x] 9.17 agent-config: recording a review round sends whether it was critical and what each finding touches (CAI-7007)
   The recorder checks its input against the installed release, so it comes after 9.16. Tests: each value; an unknown value; a missing field.
 - [x] 9.18 The page shows how long merged pull requests took from opening to merge (CAI-7003)
   The first of the four numbers the operator wants in front during stage A, and the place for all of them. 9.20 and 9.22 add the tokens, 9.9 the stops by type and the director's waiting time. Tests: too few pull requests; a merge that could not be read; a merged pull request of an open ticket.
@@ -306,7 +306,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.8, which reads it. The operator, with a command on the host, and the named director change it, and each change is kept with who made it. It is never permission to act. Tests: no project by default; each refused caller; each field that cannot be read; a change without a restart; a restore after a change.
 - [ ] 9.26 The board's facts count a ticket or pull request read as unknown when it is older than the last work on it (CAI-7040)
   Split from 9.8: its approach check found old reads that would become wrong steps in the record. Tests: merged, and the ticket not read since; a lane that worked after the last read; two pull requests with one old read; a cancelled ticket.
-- [ ] 9.27 The board's next steps have a record that survives a restart (CAI-7046)
+- [x] 9.27 The board's next steps have a record that survives a restart (CAI-7046)
   Split from 9.8, which writes to it. The storage only: nothing calls it yet, and it starts, sends or merges nothing. Tests: a stop that ended without being cleared and comes back; a write that fails halfway; a damaged entry; a gap in the recorded time; entries older than 90 days; a guarded restore after a write.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.

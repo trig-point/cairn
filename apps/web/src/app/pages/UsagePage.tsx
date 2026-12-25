@@ -2,7 +2,7 @@ import { useLocation, useNavigate, useRouteContext } from "@tanstack/react-route
 import type { UsageProviderState } from "@cairn/contract";
 
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
-import { ProviderAccounts, usageStatusText, useUsageReading } from "../../features/usage/index.tsx";
+import { GeminiAccounts, ProviderAccounts, usageStatusText, useUsageReading } from "../../features/usage/index.tsx";
 import { Button } from "../../shared/ui/button.tsx";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.ts";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
@@ -48,6 +48,10 @@ export function UsagePage(): React.JSX.Element {
           <>
             <Provider name="Claude" provider={reading.providers.claude} />
             <Provider name="Codex" provider={reading.providers.codex} />
+            <section className="grid min-w-0 gap-3" aria-label="Gemini">
+              <h2 className="m-0 text-step-1 font-semibold">Gemini</h2>
+              <GeminiAccounts gemini={reading.gemini} />
+            </section>
           </>
         ) : <p role="status" className="m-0 text-ink-2">{usageStatusText(reading, fleet.data?.transport.state === "live")}</p>}
       </div>
