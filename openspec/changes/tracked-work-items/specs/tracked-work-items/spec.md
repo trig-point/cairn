@@ -848,6 +848,38 @@ When a machine that is not connected last had a lane of the ticket that was not 
 - **WHEN** a cancelled ticket's pull requests were last read too long ago
 - **THEN** it is named among the finished tickets that nobody reads again, not among those that a later read will answer
 
+### Requirement: A stop is cleared only when its own fact was read and says so
+
+For each type of stop the rules SHALL ask one question about the one thing its cause names, from the ticket's facts alone, and a type without its question SHALL not compile. A stop SHALL be cleared only when that fact was read and says that the stop is over. A fact that is missing, old or could not be read SHALL clear nothing, and neither SHALL another answer in the stop's place. A stop for a read that failed SHALL be cleared by a good read of the same thing. Where the facts cannot answer the question, the stop SHALL stay until its ticket ends.
+
+A ticket that was read as finished, with its pull requests read and none open and with no lane left, SHALL clear its stops too, except those about two lanes, a lane that is not visible or has no pull request, a lane start, a question, a merge that is missing, or a read of the plan, the questions or the lanes. A stop about an approach check SHALL be cleared without a read of that check once the ticket's labels and its plan were read, name a class, and none of them is judgment. A type that the rules no longer know SHALL never be cleared.
+
+#### Scenario: Another task holds the ticket now
+
+- **WHEN** a ticket waits for a task of the plan, and later another task or an event holds it, or the earlier task cannot be read
+- **THEN** the stop is not cleared, and it is cleared once the plan was read, nothing in it holds the ticket, and the ticket is not started
+- **AND** for a started ticket it stays until the ticket ends, because nobody reads the earlier tasks for it
+
+#### Scenario: A lane that asked is in an unknown state
+
+- **WHEN** a ticket's lane asked a question and its state is unknown now, or the lane is no longer seen
+- **THEN** the stop is not cleared, and it is cleared once the lane is seen in a known state in which it neither asks nor is blocked
+
+#### Scenario: One of two open pull requests is replaced
+
+- **WHEN** a ticket had the pull requests 7 and 8 open, and later has 8 and 9 open
+- **THEN** the stop for two pull requests is not cleared, and it is cleared once at most one is open
+
+#### Scenario: Main is merged while a finding is open
+
+- **WHEN** a pull request with an open finding and no lane gets a new commit without a new round
+- **THEN** the stop is not cleared, and it is cleared by a newer round or once the pull request is not open
+
+#### Scenario: Nobody reads the blockers of a ticket
+
+- **WHEN** a ticket waited for a blocker and is in no tracked project any more
+- **THEN** the stop is not cleared, because its blockers were not read
+
 ### Requirement: The board's next steps have a record that survives a restart
 
 The tracked work store SHALL keep one entry each time a ticket's next step or stop changes. An entry SHALL hold the issue, the ticket's key at that time, the tracked projects that held the ticket, the whole answer as first given, the version of the rules, the number of the board setting, and when the answer was first seen. A step SHALL be the same while its target is the same, and a stop while its type and its cause are the same. A doubt about a whole project SHALL be one entry for the project. The record SHALL start, send and merge nothing.
