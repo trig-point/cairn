@@ -50,6 +50,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.16 CAI-6864 A deploy with public downloads off no longer ends with a failure line
 - [ ] 2.17 CAI-6948 A setup that refuses because of an older Herdr leaves no new PATH line in the login profile
 - [ ] 2.18 CAI-6947 An update of a Mac whose older Herdr Cairn manages keeps that Herdr running and finishes (depends on: 2.17)
+- [ ] 2.19 CAI-6951 A Mac update keeps Herdr running when only a start script now comes before the same Claude or Codex
 
 ## 3. Setup and install say what is wrong
 
@@ -229,6 +230,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.16", "ticket": "CAI-6864", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.17", "ticket": "CAI-6948", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
     { "task": "2.18", "ticket": "CAI-6947", "noPr": null, "dependsOn": ["2.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.19", "ticket": "CAI-6951", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
