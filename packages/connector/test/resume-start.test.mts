@@ -2414,7 +2414,7 @@ for (const [name, verdict, started] of [
 });
 
 for (const [name, trusted] of [["starts an agent trusted outside the spawn root", true], ["starts nothing for a folder not trusted", false]] as const) {
-  void test(`the restart sweep ${name}`, posixLane, async context => {
+  void test(`outside the spawn root, the restart sweep ${name}`, posixLane, async context => {
     let home = "";
     const harness = await world(context, { gatewayMember: "configured",
       codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }),
