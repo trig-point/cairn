@@ -221,6 +221,15 @@ function hookTrustPort(codexHookTrust: AgentIdentityPort["codexHookTrust"]) {
   return codexHookTrust === undefined ? {} : { codexHookTrust };
 }
 
+const paidGemini = (options: Readonly<{ paidCodex?: true }>) => options.paidCodex === true ? { gemini: { port: 14446 } } : {};
+const fleetBalancers = (options: Readonly<{ paidCodex?: true; geminiGateway?: boolean }>) => {
+  if (options.paidCodex === true) return { balancers: ["claude" as const, "codex" as const, "gemini" as const] };
+  return options.geminiGateway === true ? { balancers: ["gemini" as const] } : {};
+};
+const stopAfter = (context: test.TestContext, gateway: GatewayLaunchRoute | undefined) => context.after(() => gateway?.stop());
+const sessionRoutePort = (codexSessionRoute: ConstructorParameters<typeof ActionExecutor>[0]["codexSessionRoute"]) =>
+  codexSessionRoute === undefined ? {} : { codexSessionRoute };
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -338,22 +347,22 @@ async function world(t: test.TestContext, options: Readonly<{
   const claudeCaCertPath = join(directory, "gateway-ca.pem");
   const route = options.gatewayMember === "configured" ? {
     mode: "client" as const, relayUrl, clientKeyPath: join(directory, "client-key"), codex: { port: 14444 }, claude: { port: 14445, caCertPath: claudeCaCertPath },
-    ...(options.paidCodex === true ? { gemini: { port: 14446 } } : {}),
+    ...paidGemini(options),
   } : undefined;
   const follower = new FleetGatewayFollower({ route, recordPath: join(directory, "fleet-mode.json"), onDiagnostic: () => undefined,
     inspectCa: () => ({ kind: "ok", bundle: "", gatewayNodeId: "gateway-node" }) });
   if (options.gatewayMember !== undefined) follower.acknowledged({ mode: "gateway", gatewayNodeId: "gateway-node", relayUrl,
-    ...(options.paidCodex === true ? { balancers: ["claude", "codex", "gemini"] } : options.geminiGateway === true ? { balancers: ["gemini"] } : {}) });
+    ...(fleetBalancers(options)) });
   if (route !== undefined) await writeFile(claudeCaCertPath, "");
   if (options.ownLogins === true) follower.acknowledged({ mode: "own-logins" });
   const gateway = route === undefined ? undefined : new GatewayLaunchRoute({
-    ports: { codex: route.codex.port, claude: route.claude.port, ...(options.paidCodex === true ? { gemini: 14446 } : {}) },
+    ports: { codex: route.codex.port, claude: route.claude.port, ...(route.gemini === undefined ? {} : { gemini: route.gemini.port }) },
     claudeCaCertPath, routeDirectory: directory, paidCodexIngressPortPath: join(directory, "paid-codex-ingress-port"),
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
     paidConversationsPath: paidConversationsPath(directory),
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
-  t.after(() => gateway?.stop());
+  stopAfter(t, gateway);
   const { attempts, unrouted } = startRecords(directory, daemon, options, () => nowMs, diagnostics);
   if (attempts !== undefined) stores.push(attempts);
   const launchTable = new LaunchRouteTable(undefined);
@@ -362,7 +371,7 @@ async function world(t: test.TestContext, options: Readonly<{
     agentProfileStateRoot: directory,
     paidConversationsPath: paidConversationsPath(directory),
     ownSignIn: () => follower.usesOwnSignIn(),
-    ...(options.codexSessionRoute === undefined ? {} : { codexSessionRoute: options.codexSessionRoute }),
+    ...sessionRoutePort(options.codexSessionRoute),
     supportsStartRefusalCause: () => options.causes === true,
     corpusMcpFlags: () => options.corpusMcpFlags ?? { accepted: true, flags: [] },
     ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true,
