@@ -1830,7 +1830,7 @@ export class FleetConnector {
     const geminiHome = options.transcript?.geminiHome ?? join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
     const bounds = () => ({ ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
       deadline: Deadline.after(5_000, options.actionClock ?? monotonicNowMs) });
-    const read = (method: string, params: { pane_id: string }, expected: string) =>
+    const read = (method: string, params: Readonly<Record<string, string>>, expected: string) =>
       daemon.request(options.credential.nodeId, method, params, expected, bounds());
     return new GeminiSessionSync({
       foreground: async (paneId) => {
@@ -1857,6 +1857,11 @@ export class FleetConnector {
           seq: herdrHookSequence(process.platform, Date.now()),
         }, "ok", bounds());
       },
+      listedName: async (paneId) => {
+        const agent = (await read("agent.get", { target: paneId }, "agent_info")).agent as Record<string, unknown> | undefined;
+        return typeof agent?.name === "string" && agent.name !== "" ? agent.name : undefined;
+      },
+      rename: async (paneId, name) => { await read("agent.rename", { target: paneId, name }, "agent_info"); },
       refresh: () => options.feedSource.refresh?.(),
       folderStamp: () => geminiFolderStamp(geminiHome),
       summariesStamp: () => geminiSummariesStamp(geminiHome),

@@ -12,7 +12,7 @@ function liveAgents(messages: readonly ServerMessage[]): FleetAgent[] {
     if ((message.type !== "agent.state" && message.type !== "agent.gone") || message.nodeId === undefined) continue;
     const key = JSON.stringify([message.nodeId, message.occurrenceId]);
     if (message.type === "agent.gone") agents.delete(key);
-    else agents.set(key, { ...message, nodeId: message.nodeId, name: message.agentName ?? message.name });
+    else agents.set(key, { ...message, nodeId: message.nodeId, name: message.agentName ?? message.restoredName ?? message.name });
   }
   return [...agents.values()];
 }
