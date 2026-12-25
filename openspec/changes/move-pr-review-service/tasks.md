@@ -288,8 +288,9 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [ ] 10.113 Approach reviews run on native Windows through Cairn, instead of being refused, and are stored with their ticket (CAI-7026)
 - [ ] 10.114 On native Windows, one reviewer's helper that ends without proof costs that reviewer, not the whole review, and a clean end is no longer read as a failed start (CAI-7043)
   - Judgment, with an approach round first. The proof on member-b: a helper killed on purpose in the middle of a full review, and the other reviewers finish.
-- [ ] 10.115 The review panel keeps answering while its reviewers search the repository, instead of standing still until their searches are done (CAI-7044)
+- [x] 10.115 The review panel keeps answering while its reviewers search the repository, instead of standing still until their searches are done (CAI-7044, #932 merged, a208a728)
 - [ ] 10.116 Two full reviews at the same time no longer lose a reviewer: Cairn's yo adapter lets a request wait instead of answering "overloaded" (CAI-7047)
+- [ ] 10.117 The test for a review stopped by its time budget fails in seconds with the reviewer's reason, instead of hanging until the 150-second file limit (CAI-7048)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.111, 10.113 to 10.116, 10.79 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
@@ -501,7 +502,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.113", "ticket": "CAI-7026", "noPr": null, "dependsOn": ["10.111"], "complexity": "standard", "gate": "none"},
     {"task": "10.114", "ticket": "CAI-7043", "noPr": null, "dependsOn": ["10.108", "10.111"], "complexity": "judgment", "gate": "none"},
     {"task": "10.115", "ticket": "CAI-7044", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.116", "ticket": "CAI-7047", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "10.116", "ticket": "CAI-7047", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.117", "ticket": "CAI-7048", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```

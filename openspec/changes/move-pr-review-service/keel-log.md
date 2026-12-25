@@ -56,3 +56,4 @@
 - 2026-12-25 | 10.79 | dependency | bug | Its first full review broke off after 43 seconds; it waits for 10.114 and 10.115.
 - 2026-12-25 | 10.116 | added | bug | Two full reviews on two machines send ten requests at once; Cairn's adapter takes eight and refuses the rest, which cost both proof runs on the M5 a reviewer.
 - 2026-12-25 | 3.2 | dependency | bug | The proof run waits for 10.116.
+- 2026-12-25 | 10.117 | added | bug | main went red once because this test waited for a request that never came; it changes the test file only and does not hold V1.
