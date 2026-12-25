@@ -982,7 +982,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
     "setting": zod.object({
       "sequence": zod.number().int().min(0).nullable(),
       "listed": zod.array(zod.string().min(1)),
-      "limit": zod.number().int().min(1).max(5),
+      "limit": zod.number().int().min(1).max(50),
       "operatorFromRound": zod.number().int().min(1).max(10),
       "unreadable": zod.array(zod.enum(["projects", "limit", "operatorFromRound", "setAt", "setBy"])),
       "setAt": zod.string().min(1).nullable(),
@@ -997,7 +997,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "previous": zod.object({
         "sequence": zod.number().int().min(0).nullable(),
         "listed": zod.array(zod.string().min(1)),
-        "limit": zod.number().int().min(1).max(5),
+        "limit": zod.number().int().min(1).max(50),
         "operatorFromRound": zod.number().int().min(1).max(10),
         "unreadable": zod.array(zod.enum(["projects", "limit", "operatorFromRound", "setAt", "setBy"])),
         "setAt": zod.string().min(1).nullable(),
@@ -1029,7 +1029,7 @@ export const trackedWorkBoardSettingResultSchema = zod.object({
   "setting": zod.object({
     "sequence": zod.number().int().min(0).nullable(),
     "listed": zod.array(zod.string().min(1)),
-    "limit": zod.number().int().min(1).max(5),
+    "limit": zod.number().int().min(1).max(50),
     "operatorFromRound": zod.number().int().min(1).max(10),
     "unreadable": zod.array(zod.enum(["projects", "limit", "operatorFromRound", "setAt", "setBy"])),
     "setAt": zod.string().min(1).nullable(),
@@ -1044,7 +1044,7 @@ export const trackedWorkBoardSettingResultSchema = zod.object({
     "previous": zod.object({
       "sequence": zod.number().int().min(0).nullable(),
       "listed": zod.array(zod.string().min(1)),
-      "limit": zod.number().int().min(1).max(5),
+      "limit": zod.number().int().min(1).max(50),
       "operatorFromRound": zod.number().int().min(1).max(10),
       "unreadable": zod.array(zod.enum(["projects", "limit", "operatorFromRound", "setAt", "setBy"])),
       "setAt": zod.string().min(1).nullable(),

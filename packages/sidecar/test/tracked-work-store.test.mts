@@ -1082,7 +1082,7 @@ void test("an empty store gives the first board setting, and each change adds on
 
 void test("a bad board setting change, an untracked project and a caller whose proof ended write no row", (context) => {
   const { path, store, first, second } = storeWithProjects(context);
-  for (const bad of [{}, { limit: undefined }, { limit: 0 }, { limit: 6 }, { limit: 1.5 }, { limit: "2" }, { operatorFromRound: 0 }, { operatorFromRound: 11 }, { projects: [first, first] }, { projects: [""] }, { projects: first }, { projects: null }, { limit: 2, tier: "now" }, null]) {
+  for (const bad of [{}, { limit: undefined }, { limit: 0 }, { limit: 51 }, { limit: 1.5 }, { limit: "2" }, { operatorFromRound: 0 }, { operatorFromRound: 11 }, { projects: [first, first] }, { projects: [""] }, { projects: first }, { projects: null }, { limit: 2, tier: "now" }, null]) {
     assert.equal(store.changeBoardSetting(bad, byCommand).kind, "invalid", JSON.stringify(bad));
   }
   assert.deepEqual(store.changeBoardSetting({ projects: [first, "gone"] }, byCommand), { kind: "not-found" });
@@ -1091,6 +1091,7 @@ void test("a bad board setting change, an untracked project and a caller whose p
   for (const projects of [[first, second], [second]]) assert.equal(store.changeBoardSetting({ projects }, byCommand).kind, "saved");
   assert.equal(store.remove(first).kind, "removed");
   assert.equal(store.changeBoardSetting({ projects: [first, second] }, byCommand).kind, "saved", "the setting before can be put back after a project left the board");
+  assert.equal(store.changeBoardSetting({ limit: 50 }, byCommand).kind, "saved", "room for every project on the board");
 });
 
 void test("the board setting's limit cuts the list as written, so a project that left the board is named and none moves up", (context) => {

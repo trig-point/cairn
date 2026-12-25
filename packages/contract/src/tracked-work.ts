@@ -102,8 +102,8 @@ export const trackedActorSchema = zod.discriminatedUnion("kind", [
 ]);
 export type TrackedActor = zod.output<typeof trackedActorSchema>;
 
-/** The first value and the bounds of the board setting's numbers. Five projects is as much as one person can compare by hand with what the board says. */
-export const BOARD_SETTING_LIMIT = { first: 1, min: 1, max: 5 } as const;
+/** The first value and the bounds of the board setting's numbers. The limit's upper bound only catches a typing error: it leaves room for every project on the board, so turning the setting up needs no deploy. */
+export const BOARD_SETTING_LIMIT = { first: 1, min: 1, max: 50 } as const;
 /** The review round from which every further round goes to the operator. The upper bound keeps a typing error from removing the operator's say. */
 export const BOARD_SETTING_OPERATOR_FROM_ROUND = { first: 4, min: 1, max: 10 } as const;
 export const BOARD_SETTING_FIELDS = ["projects", "limit", "operatorFromRound", "setAt", "setBy"] as const;

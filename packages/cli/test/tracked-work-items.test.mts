@@ -463,7 +463,7 @@ void test("tracked-work board-setting reads and changes the setting on the host,
   const first = ["Projects: none", "Limit: 1", "Operator from round: 4", "Never changed"];
   assert.deepEqual(await onHost("board-setting"), { code: 0, out: first, err: [] });
   assert.deepEqual(await cairn("board-setting", "--limit", "2"), { code: 1, out: [], err: ["cairn tracked-work: Run this command on the host"] });
-  assert.deepEqual(await onHost("board-setting", "--limit", "6"), { code: 1, out: [], err: ["cairn tracked-work: Use a limit of 1 to 5, a round of 1 to 10, and each project once."] });
+  assert.deepEqual(await onHost("board-setting", "--limit", "51"), { code: 1, out: [], err: ["cairn tracked-work: Use a limit of 1 to 50, a round of 1 to 10, and each project once."] });
   assert.deepEqual((await onHost("board-setting", "--projects", "gone")).err, ["cairn tracked-work: No tracked project has that item ID"]);
   for (const args of [["--limit"], ["--limit", "two"], ["--limit", "1", "--limit", "2"], ["--projects", "a,,b"], ["--tier", "now"], ["extra"]]) assert.equal((await onHost("board-setting", ...args)).code, 64, args.join(" "));
   assert.deepEqual((await onHost("board-setting")).out, first);
