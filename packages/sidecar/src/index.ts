@@ -55,7 +55,7 @@ export {
   type SidecarConnection,
   type StartSidecarOptions,
 } from "./sidecar.ts";
-export { createNodeRevocationStateFilesystem, DurableRevocationStore, nodeRevocationStateFilesystem, RevocationStateLockedError } from "./connector-uplink/revocation-store.ts";
+export { createNodeRevocationStateFilesystem, DurableRevocationStore, nodeRevocationStateFilesystem, RevocationStateLockedError, UNNAMED_STATE_HOLDER } from "./connector-uplink/revocation-store.ts";
 export { openAsks, operatorAskDisposition } from "./operator-asks.ts";
 export { openOperatorRulings } from "./operator-rulings.ts";
 export { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "./tracked-work-store.ts";

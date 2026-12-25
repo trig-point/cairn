@@ -91,6 +91,7 @@ import { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } fr
 import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts";
 import { createSessionLister } from "./sessions/index.ts";
+import { createSessionTokensReader } from "./sessions/tokens.ts";
 import { CodexTranscriptReader, threadListedThroughDaemon } from "./transcript/codex/mapping.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 import { createPaneReaders } from "./agent-readings.ts";
@@ -106,6 +107,8 @@ import { createReviewGateway } from "./model-gateway/review-gateway.ts";
 import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
+import { AGY_PATH_KEY } from "@cairn/host-service";
+import { agyProblem } from "./gemini-launch-env.ts";
 import { EnvironmentProbe, type EnvironmentProbeOptions } from "./environment-probe.ts";
 import { resolveAidbRoot } from "@cairn/corpus-core/aidb-root";
 import { canonicalCorpusInbox } from "./corpus/canonical-inbox.ts";
@@ -482,6 +485,7 @@ export async function buildConnector(
   const appliedPaneGeometry = new AppliedPaneGeometry({ onDiagnostic });
   const claudeSettingsFiles = new ClaudeSettingsFiles({
     routeDirectory: claudeSettingsDirectory(connectorConfig.paths.stateRoot),
+    onDiagnostic,
     ...(process.platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}),
   });
   claudeSettingsFiles.recover();
@@ -835,6 +839,10 @@ export async function buildConnector(
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
     },
+    sessionTokens: createSessionTokensReader({
+      claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+      codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
+    }),
     sessionLister: createSessionLister({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       codexServer: sharedCodexAppServer,
@@ -948,11 +956,12 @@ function tapGatewayFeed(modelGateway: ModelGateway | undefined, source: HerdrSoc
 
 /** The gateway runs in this process only; its route reaches spawned agents through their launch lines. */
 export function createModelGateway(config: CairnConfig, secret: string, nodeId: string,
-  overrides: Pick<ModelGatewayOptions, "keyAdmin" | "clock" | "windowsPrivacy"> = {}): ModelGateway | undefined {
+  overrides: Pick<ModelGatewayOptions, "keyAdmin" | "clock" | "windowsPrivacy" | "agyProblem"> = {}): ModelGateway | undefined {
   const connectorConfig = requireConnectorConfig(config);
   if (connectorConfig.modelGateway === undefined) return undefined;
   const restart = connectorConfig.restartResume;
   return new ModelGateway({
+    agyProblem: () => agyProblem(process.env[AGY_PATH_KEY], homedir(), writeDiagnostic),
     ...overrides,
     ...(restart === undefined ? {} : { geminiRestoreGate: geminiRestoreGate(config, nodeId, restart) }),
     config: connectorConfig.modelGateway,

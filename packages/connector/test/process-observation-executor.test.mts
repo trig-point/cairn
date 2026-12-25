@@ -315,7 +315,7 @@ void test("a permission switch matches an unsaved gateway start by the pane's fo
   client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
   tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
   await turns(20);
-  client.calls[1]?.resolve({ pane: { pane_id: "w1:p1", terminal_id: "term-1", cwd: "/work/repo" } });
+  client.calls[1]?.resolve({ pane: { pane_id: "w1:p1", terminal_id: "term-1", cwd: "/work/./repo" } });
   await turns(20);
   const reply = replies[0];
   assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
@@ -345,7 +345,7 @@ void test("a failed pane read in the capture is bounded and named", async contex
   attempts.consumeCreate("start", 7);
   attempts.bind("start", 7, { workspaceId: "w1", paneId: "w9:p9", terminalId: "term-9" });
   attempts.consumeStart("start", 7, "w9:p9", "term-9", { result: { sessionId: null },
-    launch: { childEnv: { set: {}, unset: [] } } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+    launch: { childEnv: { set: {}, unset: [] }, folder: "/work/repo" } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
   const { executor, link, replies, tableReads, client, diagnostics } = world({ windows: true, startAttempts: attempts });
   executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16,
     conversationId: "22222222-2222-4222-8222-222222222222" }, 1_000), link);
@@ -385,7 +385,7 @@ void test("a recorded gateway conversation is captured without reading the pane"
 });
 
 void test("a second conversation is recorded as a gateway one only inside a verified gateway lane", async context => {
-  const [first, second, unverified, ownLogin] = [1, 2, 3, 4].map(n => `${n}1111111-1111-4111-8111-111111111111`) as [string, string, string, string];
+  const [first, second, unverified, ownLogin, unread] = [1, 2, 3, 4, 5].map(n => `${n}1111111-1111-4111-8111-111111111111`) as [string, string, string, string, string];
   const root = await mkdtemp(join(tmpdir(), "cairn-agy-second-"));
   const attempts = new StartAttempts(root, NODE_ID);
   context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
@@ -407,7 +407,7 @@ void test("a second conversation is recorded as a gateway one only inside a veri
     argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex") }, first);
   await writeFile(join(root, "pid"), "11\n");
   let conversation = first;
-  let marked = true;
+  let marked: boolean | undefined = true;
   const clock = new StepClock();
   const detector = new UnroutedGemini({
     attempts, clock: clock.clock, timer: clock.timer, generation: () => 7, processStartResolutionMs: 1_000,
@@ -427,10 +427,21 @@ void test("a second conversation is recorded as a gateway one only inside a veri
   assert.equal(await check(second), undefined);
   assert.equal(await check(ownLogin), "unrouted-agy");
   marked = false;
+  const unwritten = context.mock.method(attempts, "recordUnclearGeminiConversation", () => { throw new Error("disk full"); });
   assert.equal(await check(unverified), "unrouted-agy");
+  unwritten.mock.restore();
+  assert.equal(await check(unverified), "unrouted-agy");
+  marked = true;
+  assert.equal(await check(unverified), undefined);
+  marked = undefined;
+  assert.equal(await check(unread), "agy-could-not-check");
+  assert.equal(attempts.geminiConversationRoute(unread, "w2:p2"), "unrecorded");
+  marked = true;
+  assert.equal(await check(unread), undefined);
+  assert.equal(attempts.geminiConversationRoute(unread, "w2:p2"), "gateway");
   attempts.settleStart("gateway", { paneId: current.paneId, agentId: current.terminalId, sessionId: null });
   assert.deepEqual([first, second, unverified, ownLogin].map(id => attempts.geminiConversationRoute(id, "w2:p2")),
-    ["gateway", "gateway", "own-login", "own-login"]);
+    ["gateway", "gateway", "unrecorded", "own-login"]);
   assert.equal(attempts.geminiGatewayLane({ ...current, terminalId: "restored" }, "daemon", second)?.id, "gateway");
 });
 
@@ -682,7 +693,7 @@ void test("Gemini gateway detector refuses and stops only a session-matched unro
   });
   await context.test("verified marked and Own-login Gemini prompts remain available", async () => {
     assert.equal((await action("agent.prompt")).outcome, "ok");
-    assert.equal(readLane()?.sessionId, sessionId);
+    assert.equal(attempts.geminiLaneHolds(readLane()!.id, sessionId), true);
     coverage = false;
     processArgv = ["/usr/local/bin/agy", "--conversation", sessionId];
     assert.equal((await action("agent.prompt")).outcome, "ok");
@@ -696,7 +707,7 @@ void test("Gemini gateway detector refuses and stops only a session-matched unro
     assert.equal(detector.observe([pane], generation)[0]?.interactive_ready, true);
     assert.equal((await action("agent.prompt")).outcome, "ok");
     assert.deepEqual(signalLog, []);
-    assert.equal(readLane()?.sessionId, sessionId);
+    assert.equal(attempts.geminiLaneHolds(readLane()!.id, sessionId), true);
     paneReadable = false;
     detector.observe([pane], generation);
     await turns(10);

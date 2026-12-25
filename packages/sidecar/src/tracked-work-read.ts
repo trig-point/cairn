@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
-import { externalRefSchema, keelSourceSchema, registrationSchema, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { externalRefSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
@@ -432,6 +432,7 @@ export function createTrackedWorkDispositions(
     const fleet = reading ?? NO_FLEET;
     const issueOf = ticketIndex(items);
     const asks = readAsks(context, issueOf);
+    const ready = access!.readyTickets?.() ?? new Set<string>();
     return {
       request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
       claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
@@ -442,8 +443,11 @@ export function createTrackedWorkDispositions(
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
         : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
+      openTicketReads: (issueRef: ExternalRef) => ({ ready: ready.has(refKey(issueRef)), links: store.readObservation(issueRef, { role: "open-links" }) }),
+      prStatusOf: (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" }),
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
+      reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
       ...asks === undefined ? {} : { asks },
     };
   }
@@ -483,7 +487,9 @@ export function createTrackedWorkDispositions(
   function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
       const item = store.item(request.project);
-      const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) } });
+      const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
+        reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
+        prStatusOf: (prRef) => store.readObservation(prRef, { role: "pr-status" }) });
       return fitSlice(requestId, draft);
     });
   }

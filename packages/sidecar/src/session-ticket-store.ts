@@ -19,6 +19,8 @@ type SessionTicketRow = Readonly<{
   nodeId: string; agentKind: string | null; sessionId: string | null; name: string | null; reading: TicketReading; firstSeenMs: number; lastSeenMs: number;
 }>;
 export type SessionTicketRows = Readonly<{ kind: "read"; rows: readonly SessionTicketRow[] }> | Readonly<{ kind: "unavailable" }>;
+/** `open` says that the session was still on the ticket when its machine was last heard. */
+export type TicketSessions = Readonly<{ kind: "read"; sessions: readonly Readonly<{ key: string; nodeId: string; open: boolean }>[] }> | Readonly<{ kind: "unavailable" }>;
 type SessionTicketStoreOptions = Readonly<{ path: string; onDiagnostic?: ((message: string, error: unknown) => void) | undefined }>;
 
 type Sighting = Readonly<{ nodeId: string; agentId: string; agentKind: string | null; sessionId: string | null; name: string | null; reading: TicketReading }>;
@@ -40,6 +42,10 @@ const SCHEMA = `
 const SAVE = `INSERT INTO session_tickets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT (seq) DO UPDATE SET agent_id = excluded.agent_id, agent_kind = excluded.agent_kind, session_id = excluded.session_id,
     name = excluded.name, last_seen_ms = excluded.last_seen_ms`;
+
+const OF_TICKETS = "ticket_key IN (SELECT value FROM json_each(?))";
+const ticketList = (keys: readonly string[]): string => JSON.stringify(keys.map((key) => key.toUpperCase()));
+const ticketKeyOf = ({ reading }: Row): string => (reading.kind === "ticket" ? reading.key : "");
 
 const sameReading = (left: TicketReading, right: TicketReading): boolean =>
   left.kind === right.kind && (left.kind !== "ticket" || right.kind !== "ticket" || left.key === right.key);
@@ -110,7 +116,25 @@ export class SessionTicketStore {
 
   /** Every row of these tickets, oldest first. */
   public forTickets(keys: readonly string[]): SessionTicketRows {
-    return this.#read("ticket_key IN (SELECT value FROM json_each(?))", JSON.stringify(keys.map((key) => key.toUpperCase())));
+    return this.#read(OF_TICKETS, ticketList(keys));
+  }
+
+  /** Where these tickets had sessions. */
+  public sessionsOf(keys: readonly string[]): TicketSessions {
+    const rows = this.#rows(OF_TICKETS, ticketList(keys));
+    if (rows === undefined) return { kind: "unavailable" };
+    const lastHeard = new Map<string, number>();
+    for (const { nodeId, lastSeenMs } of [...this.#bySession.values(), ...this.#byAgent.values()]) lastHeard.set(nodeId, Math.max(lastSeenMs, lastHeard.get(nodeId) ?? 0));
+    return { kind: "read", sessions: rows.map((row) => ({ key: ticketKeyOf(row), nodeId: row.nodeId, open: this.#wasOpen(row, lastHeard.get(row.nodeId) ?? 0) })) };
+  }
+
+  #wasOpen(row: Row, lastHeardMs: number): boolean {
+    const newest = (row.sessionId === null ? this.#byAgent.get(agentKey(row)) : this.#bySession.get(sessionKey(row))) ?? row;
+    // A newer reading that is unknown does not prove that the session left the ticket.
+    if (newest.seq !== row.seq && newest.reading.kind !== "unknown") return false;
+    const listed = this.#listed.get(row.nodeId);
+    // After a host restart only the stored times tell, and those may lag.
+    return listed === undefined ? lastHeardMs - newest.lastSeenMs <= 2 * SESSION_TICKET_LIMITS.lastSeenLagMs : [...listed].some(({ seq }) => seq === newest.seq);
   }
 
   /** Every row of one session on any machine, oldest first. */
@@ -224,16 +248,20 @@ export class SessionTicketStore {
   }
 
   #read(where: string, value: string): SessionTicketRows {
+    const rows = this.#rows(where, value);
+    return rows === undefined ? { kind: "unavailable" } : { kind: "read", rows: rows.map(({ nodeId, agentKind, sessionId, name, reading, firstSeenMs, lastSeenMs }) =>
+      ({ nodeId, agentKind, sessionId, name, reading, firstSeenMs, lastSeenMs })) };
+  }
+
+  #rows(where: string, value: string): Row[] | undefined {
     const database = this.#open();
     // Rows that could not be written are missing from the file, so reading it would miss them.
-    if (database === undefined || this.#reported.has("written")) return { kind: "unavailable" };
+    if (database === undefined || this.#reported.has("written")) return undefined;
     try {
-      const rows = database.prepare(`SELECT * FROM session_tickets WHERE ${where} ORDER BY seq`).all(value).map(rowOf);
-      return { kind: "read", rows: rows.map(({ nodeId, agentKind, sessionId, name, reading, firstSeenMs, lastSeenMs }) =>
-        ({ nodeId, agentKind, sessionId, name, reading, firstSeenMs, lastSeenMs })) };
+      return database.prepare(`SELECT * FROM session_tickets WHERE ${where} ORDER BY seq`).all(value).map(rowOf);
     } catch (error: unknown) {
       this.#report("read", error);
-      return { kind: "unavailable" };
+      return undefined;
     }
   }
 

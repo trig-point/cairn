@@ -68,9 +68,9 @@ const trackerDetail: ProjectDetail = {
   ],
   nextStep: { issueRef: linear("CAI-5412"), identifier: "CAI-5412" },
   pullRequests: [
-    { ...pullRequest(2650, "CAI-5410"), url: prUrl(2650), merge: openPr, review: { round: 1, url: prUrl(2650) } },
-    { ...pullRequest(2650, "CAI-5411"), url: prUrl(2650), merge: openPr, review: null },
-    { ...pullRequest(2651, "CAI-5411"), url: null, merge: { state: "missing" }, review: null },
+    { ...pullRequest(2650, "CAI-5410"), url: prUrl(2650), merge: openPr, reviewRound: "Round 1: SHIP, current commit unknown" },
+    { ...pullRequest(2650, "CAI-5411"), url: prUrl(2650), merge: openPr, reviewRound: "Round 1: SHIP, current commit unknown" },
+    { ...pullRequest(2651, "CAI-5411"), url: null, merge: { state: "missing" } },
   ],
   asks: [{ askId: "ask_sample", title: "Approve the rail layout?", issueRef: linear("CAI-5411"), createdAt: readAt }],
 };
@@ -148,7 +148,7 @@ export function realSizeWebV1Page(project: string | null = null): TrackedWorkPag
   const pullRequests = realSizeWebV1.flatMap((row) => row.pullRequests.map((prRef) => ({
     prRef: { connectionId: "github", externalId: prRef }, issueRef: linear(row.id), name: `cairn ${prRef.slice(prRef.indexOf("#"))}`, title: realSizePullRequestTitle(prRef),
     url: `https://github.com/trig-point/cairn/pull/${prRef.slice(prRef.indexOf("#") + 1)}`,
-    merge: { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state: "merged", deliveredRevision: "abc123" }, review: null,
+    merge: { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state: "merged", deliveredRevision: "abc123" },
   })));
   return trackedWorkPageSchema.parse({
     ...installer, request: { directors: { scope: "all" }, project },
