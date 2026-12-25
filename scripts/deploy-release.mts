@@ -113,24 +113,36 @@ function releaseAssets(tag: string, command: Command): Asset[] {
   return (JSON.parse(command(["api", apiRoot + "/releases/tags/" + tag])) as { assets: Asset[] }).assets;
 }
 
-/** Adds the files an existing release lacks. A file already there is compared, never overwritten. */
+function sameFile(asset: Asset, path: string): boolean {
+  return asset.state === "uploaded" && asset.digest === "sha256:" + createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/** Never overwritten or deleted here: a person removes it, then publication is retried. */
+function differentFile(tag: string, asset: Asset): string {
+  return `Release ${tag} has a different or unfinished ${asset.name} (state ${asset.state}). `
+    + "Delete this file from the release, then run the deploy again with --publish-only";
+}
+
+/** Adds the files an existing release lacks. */
 function addMissingFiles(tag: string, files: BuildFiles, command: Command): void {
   const attached = releaseAssets(tag, command);
   const missing: string[] = [];
   for (const [name, path] of files) {
     const asset = attached.find(candidate => candidate.name === name);
     if (asset === undefined) missing.push(path);
-    else if (asset.state !== "uploaded" || asset.digest !== "sha256:" + createHash("sha256").update(readFileSync(path)).digest("hex")) {
-      throw new Error(`Release ${tag} already has a different or unfinished ${name} (state ${asset.state}); it was not overwritten`);
-    }
+    else if (!sameFile(asset, path)) throw new Error(differentFile(tag, asset));
   }
   if (missing.length > 0) command(["release", "upload", tag, ...missing, "--repo", repository]);
 }
 
-function confirmFiles(tag: string, names: Iterable<string>, command: Command): void {
-  const uploaded = new Set(releaseAssets(tag, command).filter(asset => asset.state === "uploaded").map(asset => asset.name));
-  const missing = [...names].filter(name => !uploaded.has(name));
-  if (missing.length > 0) throw new Error(`Release ${tag} lacks: ${missing.join(", ")}`);
+function confirmFiles(tag: string, files: BuildFiles, command: Command): void {
+  const attached = releaseAssets(tag, command);
+  const problems = [...files].flatMap(([name, path]) => {
+    const asset = attached.find(candidate => candidate.name === name);
+    if (asset === undefined) return [`Release ${tag} is missing ${name}`];
+    return sameFile(asset, path) ? [] : [differentFile(tag, asset)];
+  });
+  if (problems.length > 0) throw new Error(problems.join("; "));
 }
 
 export function publishDeployRelease(target: string, rollback: string, command: Command): string {
@@ -147,7 +159,7 @@ export function publishDeployRelease(target: string, rollback: string, command: 
     confirmLatest(tag);
     withBuildFiles(target, command, files => {
       addMissingFiles(tag, files, command);
-      confirmFiles(tag, files.keys(), command);
+      confirmFiles(tag, files, command);
     });
     return tag;
   };
@@ -174,7 +186,7 @@ export function publishDeployRelease(target: string, rollback: string, command: 
     if (!pinned) command(["api", "--method", "POST", "-f", "ref=" + ref, "-f", "sha=" + target, apiRoot + "/git/refs"]);
     // With files, gh uploads them to a draft and publishes it last.
     command(["release", "create", tag, ...files.values(), "--repo", repository, "--target", target, "--verify-tag", "--latest", "--title", tag, "--notes-file", "-"], body);
-    confirmFiles(tag, files.keys(), command);
+    confirmFiles(tag, files, command);
     return confirmLatest(tag);
   });
 }

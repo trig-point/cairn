@@ -21,11 +21,11 @@ const uploaded = (name: string, content = built(name)) =>
 
 /** Answers the release file calls as GitHub does, and passes every other call to `rest`. */
 function withReleaseFiles(rest: (args: string[], input?: string) => string, attached: ReturnType<typeof uploaded>[] = [],
-  { build = built, drop = "" } = {}) {
+  { build = built, drop = "", alter = "" } = {}) {
   const calls: string[][] = [];
   const folders: string[] = [];
   const attach = (paths: string[]) => attached.push(...paths.filter(path => basename(path) !== drop)
-    .map(path => uploaded(basename(path), readFileSync(path, "utf8"))));
+    .map(path => uploaded(basename(path), basename(path) === alter ? "altered on the way" : readFileSync(path, "utf8"))));
   const command = (args: string[], input?: string): string => {
     const [first, second] = args;
     if (first === "api" && args.at(-1)!.includes("/releases/tags/")) return JSON.stringify({ assets: attached });
@@ -66,7 +66,7 @@ void test("a retried release gets only its missing installer files and keeps a d
 
   for (const wrong of [uploaded(names[2]!, "other bytes"), { ...uploaded(names[2]!), state: "starter" }]) {
     const different = withReleaseFiles(released, [wrong]);
-    assert.throws(() => publishDeployRelease(target, rollback, different.command), new RegExp("different or unfinished " + names[2], "u"));
+    assert.throws(() => publishDeployRelease(target, rollback, different.command), new RegExp(`different or unfinished ${names[2]} .*Delete this file from the release, then run the deploy again with --publish-only$`, "u"));
     assert.deepEqual(different.calls.map(args => args[1]), ["download"]);
   }
   assert.ok(partial.folders.every(folder => !existsSync(folder)));
@@ -74,7 +74,9 @@ void test("a retried release gets only its missing installer files and keeps a d
 
 void test("a release is never reported with a missing or unchecked installer file", () => {
   const short = withReleaseFiles(released, [], { drop: names[3]! });
-  assert.throws(() => publishDeployRelease(target, rollback, short.command), new RegExp("lacks: " + names[3]!.replaceAll(".", "\\.") + "$", "u"));
+  assert.throws(() => publishDeployRelease(target, rollback, short.command), new RegExp("is missing " + names[3]!.replaceAll(".", "\\.") + "$", "u"));
+  const altered = withReleaseFiles(released, [], { alter: names[3]! });
+  assert.throws(() => publishDeployRelease(target, rollback, altered.command), new RegExp("different or unfinished " + names[3], "u"));
   const corrupt = withReleaseFiles(released, [], { build: name => name === names[2] ? "torn" : built(name) });
   assert.throws(() => publishDeployRelease(target, rollback, corrupt.command), /does not match its checksum file/u);
   assert.deepEqual(corrupt.calls.map(args => args[1]), ["download"]);
