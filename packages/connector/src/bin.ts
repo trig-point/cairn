@@ -888,7 +888,8 @@ export async function buildConnector(
         processReader: new AgentProcessReader({
           readProcessInfo: readPaneProcessInfo,
           readStartedAtMs: processTablePlatform === "windows"
-            ? async (pid) => await readWindowsProcessStartedAtMs(pid, config.input.daemonCallDeadlineMilliseconds)
+            ? async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
+              Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal)
             : async (pid, bounds) => await readPosixProcessStartedAtMs({
               pid, signal: bounds?.signal,
               timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
