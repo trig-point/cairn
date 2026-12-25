@@ -21,6 +21,7 @@ export { useFleetUiStore } from "./state/useFleetUiStore.js";
 export { useRailWidthControls } from "./state/useRailWidthStore.js";
 export { useRailGroups, type RailGroupsControls } from "./state/useRailGroups.ts";
 export { FleetDashboard } from "./dashboard/FleetDashboard.tsx";
+export { AgentsNotBack, AgentRestartsProvider } from "./components/AgentsNotBack.tsx";
 export { StuckStarts, StuckStartsProvider } from "./components/StuckStarts.tsx";
 export { FleetPageHeading } from "./dashboard/FleetPageHeading.tsx";
 export { FleetOverview } from "./overview/FleetOverview.tsx";
