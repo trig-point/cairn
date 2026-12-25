@@ -125,7 +125,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
       ? {}
       : { state_change_seq: requiredCounter(record, "state_change_seq") }),
     ...parseCompletionSeq(record),
-    ...(record.cwd === undefined ? {} : { cwd: nullableString(record, "cwd") }),
+    ...parseFolders(record),
     ...parseAgentNames(record),
     ...(record.parent_agent_id === undefined
       ? {}
@@ -182,6 +182,13 @@ function parseGitHubRepo(value: unknown): Pick<RawAgentSnapshot, "github_repo"> 
 function parseCompletionSeq(record: Record<string, unknown>): Pick<RawAgentSnapshot, "completion_seq"> {
   return record.completion_seq === undefined || record.completion_seq === null
     ? {} : { completion_seq: requiredCounter(record, "completion_seq") };
+}
+
+function parseFolders(record: Record<string, unknown>): Pick<RawAgentSnapshot, "cwd" | "foreground_cwd"> {
+  return {
+    ...(record.cwd === undefined ? {} : { cwd: nullableString(record, "cwd") }),
+    ...(record.foreground_cwd === undefined ? {} : { foreground_cwd: nullableString(record, "foreground_cwd") }),
+  };
 }
 
 function parseAgentNames(record: Record<string, unknown>): Pick<RawAgentSnapshot, "name" | "restored_name"> {
