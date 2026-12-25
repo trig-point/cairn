@@ -36,12 +36,12 @@ void test("Home shows each machine's agents that did not come back", async () =>
     document.body.append(container);
     harness.act(() => harness.createRoot(container).render(harness.createPageStory("/", "allLive", {
       agentRestarts: (nodeId) => Promise.resolve({ nodeId, state: "listed", since: "2026-01-02T03:04:00.000Z",
-        entries: [{ cairnAgentId: "lost", name: "lost-lane", kind: "claude", reason: "no saved conversation", working: false }] }),
+        entries: [{ cairnAgentId: "lost", name: "lost-lane", kind: "claude", reason: "no saved conversation for its folder", working: false }] }),
     })));
   }, sharedWebTestServerUrl());
   const block = page.getByRole("region", { name: /^Not back on / }).first();
   await block.getByText("lost-lane").waitFor();
-  assert.match(await block.textContent() ?? "", /no saved conversation/u);
+  assert.match(await block.textContent() ?? "", /no saved conversation for its folder/u);
   await page.close();
 });
 

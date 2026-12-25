@@ -5,7 +5,7 @@ import test from "node:test";
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { runLaneStartCommand } from "../src/lane-start.ts";
-import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, requestLanePlacement } from "../src/lane-placement.ts";
+import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, replayedLane, requestLanePlacement } from "../src/lane-placement.ts";
 import { identity, managed, pins, prepareManagedStarts, laneStartFixtureHooks } from "./support/lane-start-fixture.mts";
 
 const fixture = laneStartFixtureHooks(prepareManagedStarts);
@@ -206,4 +206,10 @@ void test("automatic placement refuses a mismatched offer or launch node", async
 
 void test("a start refused session-not-found keeps no journal entry", () => {
   assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code: "session-not-found" }), true);
+});
+
+void test("a replayed lane keeps the route its start was launched on", () => {
+  const replayed = replayedLane({ relay: 1, outcome: "placement", status: "replay",
+    result: { nodeId: "member", agentId: "agent", occurrenceId: "occurrence", paneId: "pane", route: "gateway" } } as never);
+  assert.equal("route" in replayed ? replayed.route : undefined, "gateway");
 });

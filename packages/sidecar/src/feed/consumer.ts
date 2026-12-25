@@ -762,7 +762,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   /** Every delivered or listed row passes here, so none leaves without its label. */
   private attributed(nodeId: string, message: AgentStateMessage): AttributedAgentStateMessage {
     const reviewPullRequest = reviewPullRequestOf(message, this.reviewPullRequests);
-    return attributedState(nodeId, reviewPullRequest === undefined ? message : { ...message, reviewPullRequest });
+    const oneShot = message.role === "lane" && this.reservations?.isOneShot(nodeId, message) === true;
+    return attributedState(nodeId, { ...message,
+      ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(oneShot ? { oneShot } : {}) });
   }
 
   public republishStatus(nodeId: string): void {
@@ -2534,6 +2536,7 @@ export function sameAgentState(
     && previousMessage.cairnAgentIdStatus === currentMessage.cairnAgentIdStatus
     && previousMessage.permissionMode === currentMessage.permissionMode
     && previousMessage.livePermissionMode === currentMessage.livePermissionMode
+    && previousMessage.geminiRoute === currentMessage.geminiRoute
     && ticketReading(previousMessage) === ticketReading(currentMessage)
     && JSON.stringify(previousMessage.slashCommands) === JSON.stringify(currentMessage.slashCommands)
     && previousMessage.replaces?.occurrenceId === currentMessage.replaces?.occurrenceId

@@ -60,7 +60,7 @@ export function confirmedLaneReusable(request: PlacementRequest, offer: Placemen
 
 export function replayedLane(reply: SpawnRelayReply): SpawnRelayReply {
   if (reply.outcome !== "placement" || reply.status !== "replay" || reply.result === undefined) return reply;
-  const { nodeId, cairnAgentId, agentId, occurrenceId, paneId, trustSeeded } = reply.result;
+  const { nodeId, cairnAgentId, agentId, occurrenceId, paneId, trustSeeded, route } = reply.result;
   return { relay: 1, outcome: "delivery-unconfirmed", nodeId, agentId: cairnAgentId ?? agentId, occurrenceId, paneId,
-    ...(trustSeeded === undefined ? {} : { trustSeeded }) };
+    ...(trustSeeded === undefined ? {} : { trustSeeded }), ...(route === undefined ? {} : { route }) };
 }

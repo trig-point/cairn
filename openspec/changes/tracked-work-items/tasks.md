@@ -274,7 +274,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Stops are counted by type for seven days. Each step is compared with what then happened to the ticket.
 - [x] 9.10 The result of an approach check is stored with its ticket, where the board can read it (CAI-6973)
   Split from 9.6: today the result stays in a folder on the machine where the check ran. It takes the route that review rounds take and builds on the read of 9.6. Approved with an approach check on Dec 24. Tests: a missing seat is not an approval; a result that could not be stored is an error.
-- [ ] 9.11 The board shows each pull request's last review round (CAI-6978)
+- [x] 9.11 The board shows each pull request's last review round (CAI-6978)
   Split from 9.6: the page and the command, and the old empty field goes. Tests: a result for an older commit says so; "not read yet", "no review yet" and "could not be read" are three texts.
 - [x] 9.12 agent-config: an approach check sends its result to Cairn (CAI-6979)
   Split from 9.10: the skill that runs the checks never calls Cairn today, so the table would stay empty.
@@ -292,15 +292,15 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   The first of the four numbers the operator wants in front during stage A, and the place for all of them. 9.20 and 9.22 add the tokens, 9.9 the stops by type and the director's waiting time. Tests: too few pull requests; a merge that could not be read; a merged pull request of an open ticket.
 - [x] 9.19 An approach check stores how many numbered requirements each seat gave (CAI-7006)
   So 9.14 can see that every requirement was copied, without reading prose. Tests: a gap in the numbers; none at all; a check from before the change.
-- [ ] 9.20 The page shows the review tokens of each merged pull request (CAI-7010)
+- [x] 9.20 The page shows the review tokens of each merged pull request (CAI-7010)
   Split from 9.18. The counts are already in the review records on the host. Tests: a seat without a count; cached input apart from new input; a review whose record is missing.
 - [x] 9.21 The host stores which session worked on which ticket, and from when to when (CAI-7011)
   Split from 9.18, and early, because older sessions cannot be added later. Tests: a session that changes its ticket; a moved session; a host restart.
-- [ ] 9.22 A machine answers how many tokens a Claude or Codex session used in a given time (CAI-7012)
+- [x] 9.22 A machine answers how many tokens a Claude or Codex session used in a given time (CAI-7012)
   Split from 9.18; the host's side is 9.24. Tests, with captured session files: a message written on three lines; a sub-agent; a session with two spans; an empty file.
-- [ ] 9.23 The host gathers the facts that the board's rule function needs for each ticket of a project (CAI-7016)
+- [x] 9.23 The host gathers the facts that the board's rule function needs for each ticket of a project (CAI-7016)
   Split from 9.7, which keeps the function. Tests: a silent machine; an unread review row; a lane start that nobody confirmed; each stored row is read once.
-- [ ] 9.24 The tokens line also counts the build lanes of each merged pull request (CAI-7021)
+- [x] 9.24 The tokens line also counts the build lanes of each merged pull request (CAI-7021)
   Split from 9.22, which keeps the machine's side. Tests: a session with two tickets; a session that goes on after the merge; a machine that is off and comes back.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
@@ -450,7 +450,7 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.14", "ticket": "CAI-6987", "noPr": null, "dependsOn": ["9.10", "9.19"], "complexity": "standard", "gate": "none" },
     { "task": "9.15", "ticket": "CAI-6997", "noPr": null, "dependsOn": ["9.3"], "complexity": "standard", "gate": "none" },
     { "task": "9.16", "ticket": "CAI-7002", "noPr": null, "dependsOn": ["9.6", "9.10"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.17", "ticket": "CAI-7007", "noPr": null, "dependsOn": ["9.16"], "complexity": "standard", "gate": "none", "waitsFor": "A Cairn release with CAI-7002 is installed" },
+    { "task": "9.17", "ticket": "CAI-7007", "noPr": null, "dependsOn": ["9.16"], "complexity": "standard", "gate": "none" },
     { "task": "9.18", "ticket": "CAI-7003", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.19", "ticket": "CAI-7006", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" },
     { "task": "9.20", "ticket": "CAI-7010", "noPr": null, "dependsOn": ["9.18"], "complexity": "judgment", "gate": "none" },

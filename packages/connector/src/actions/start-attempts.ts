@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
+import { writeFileDurablyExclusive } from "../durable-write.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 import type { MarkedAgentKind, AgentProfileIdentity, BulkMoveHoldResult, ManagedStartSettlement, RawAgentSnapshot, StartAttemptActionResult, StartResultReceipt, UplinkRefusalCode, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
@@ -30,6 +31,32 @@ const GATEWAY_LANE_ROWS = `
 const RECEIPT_SESSION = "COALESCE(json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
 /** A receipt can name one conversation in each field, and both stay recorded. */
 const RECEIPT_HOLDS = "? IN (json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
+
+export type GeminiListedLane = Readonly<{ paneId: string; terminalId: string; conversation?: string }>;
+
+function unclearGeminiIn(database: DatabaseSync, sessionId: string): "unrouted" | "unread" | undefined {
+  const row = database.prepare("SELECT unrouted FROM gemini_unclear WHERE session = ?").get(sessionId);
+  return row === undefined ? undefined : row.unrouted === 1 ? "unrouted" : "unread";
+}
+
+function gatewayConversationIn(database: DatabaseSync, sessionId: string): boolean {
+  return database.prepare(`
+    SELECT 1 FROM start_receipts
+    WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_HOLDS}
+    UNION ALL SELECT 1 FROM gemini_conversations WHERE session = ? LIMIT 1
+  `).get(sessionId, sessionId) !== undefined;
+}
+
+function gatewayPaneIn(database: DatabaseSync, paneId: string, terminalId?: string): boolean {
+  return database.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} AND json_extract(result, '$.terminalReleased') IS NOT 1
+    AND terminal = COALESCE(?, terminal) LIMIT 1`).get(paneId, terminalId ?? null) !== undefined;
+}
+
+/** A listed conversation is decided by its records alone; only a lane listing none is judged by its terminal. */
+export function readGeminiGatewayLane(database: DatabaseSync, { paneId, terminalId, conversation }: GeminiListedLane): boolean {
+  return conversation === undefined ? gatewayPaneIn(database, paneId, terminalId)
+    : unclearGeminiIn(database, conversation) !== "unrouted" && gatewayConversationIn(database, conversation);
+}
 
 /** The verified Cairn agent ID is kept beside the public receipt, so its launches can be read in order. */
 export type AttemptReceipt = StartResultReceipt & Readonly<{ cairnAgentId?: string; daemonIdentity?: string }>;
@@ -73,9 +100,12 @@ export class StartAttempts {
   private readonly capacity: number;
   private database: DatabaseSync | undefined;
   private closed = false;
+  private readonly onDiagnostic: (message: string, error: unknown) => void;
   private readonly liveWrites = new Set<string>();
 
-  public constructor(stateRoot: string, nodeId: string, capacity = 100_000) {
+  public constructor(stateRoot: string, nodeId: string, capacity = 100_000,
+    onDiagnostic: (message: string, error: unknown) => void = () => undefined) {
+    this.onDiagnostic = onDiagnostic;
     this.path = startAttemptsPath(stateRoot, nodeId);
     this.launcherRoot = join(stateRoot, `launchers-${createHash("sha256").update(nodeId).digest("hex")}`);
     this.capacity = capacity;
@@ -148,6 +178,7 @@ export class StartAttempts {
       const instancePrefix = `${this.instance}:`;
       database.prepare("DELETE FROM unresolved_launches WHERE substr(generation, 1, length(?)) IS NOT ?")
         .run(instancePrefix, instancePrefix);
+      endOwnLaunches(database, this.launcherRoot, this.onDiagnostic);
     } catch (error: unknown) {
       database.close();
       throw error;
@@ -264,7 +295,7 @@ export class StartAttempts {
     this.open().prepare("UPDATE launch_settlements SET acknowledged = 1 WHERE request = ?").run(requestId);
   }
 
-  public settleLaunch(id: string, outcome: "ready" | "fenced" | "no-write"): boolean {
+  public settleLaunch(id: string, outcome: "ready" | "fenced" | "no-write", ran = false): boolean {
     return this.writeReceipt(database => {
       const deleted = database.prepare(`
         DELETE FROM unresolved_launches WHERE id = ?
@@ -272,6 +303,7 @@ export class StartAttempts {
       `).run(id, id);
       if (deleted.changes !== 1) return false;
       database.prepare("UPDATE launch_settlements SET outcome = ? WHERE request = ?").run(outcome, id);
+      if (ran) database.prepare(MARK_LAUNCH_RAN).run(id);
       return true;
     });
   }
@@ -304,8 +336,8 @@ export class StartAttempts {
   }
 
   /** For a launch only this connector settles, once its process has ended or never ran. */
-  public settleEndedLaunch(requestId: string): void {
-    if (!this.closed) this.settleLaunch(requestId, "fenced");
+  public settleEndedLaunch(requestId: string, ran: boolean): void {
+    if (!this.closed) this.settleLaunch(requestId, "fenced", ran);
   }
 
   /** Settles ready with its proof, or returns the matching proof an earlier settle committed. */
@@ -484,16 +516,19 @@ export class StartAttempts {
   }
 
   public hasGeminiGatewayLane(paneId: string): boolean {
-    return this.existingDatabase()?.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} AND json_extract(result, '$.terminalReleased') IS NOT 1 LIMIT 1`).get(paneId) !== undefined;
+    const database = this.existingDatabase();
+    return database !== undefined && gatewayPaneIn(database, paneId);
+  }
+
+  public runsOnGeminiGateway(lane: GeminiListedLane): boolean {
+    const database = this.existingDatabase();
+    return database !== undefined && readGeminiGatewayLane(database, lane);
   }
 
   /** Reads every pane and needs no socket identity, so a conversation is found wherever it began. Throws on an unreadable store. */
   public geminiGatewayConversation(sessionId: string): boolean {
-    return this.existingDatabase()?.prepare(`
-      SELECT 1 FROM start_receipts
-      WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_HOLDS}
-      UNION ALL SELECT 1 FROM gemini_conversations WHERE session = ? LIMIT 1
-    `).get(sessionId, sessionId) !== undefined;
+    const database = this.existingDatabase();
+    return database !== undefined && gatewayConversationIn(database, sessionId);
   }
 
   /** Never decided by terminal, which changes on upgrade and is released by own-login starts. */
@@ -520,7 +555,7 @@ export class StartAttempts {
       SELECT pane, json_extract(result, '$.launch.folder') AS folder
       FROM start_attempts JOIN start_receipts USING (id)
         LEFT JOIN launch_settlements ON attempt = id
-      WHERE started = 1 AND refusal IS NULL AND (outcome IS NULL OR outcome = 'ready')
+      WHERE started = 1 AND refusal IS NULL AND (outcome IS NULL OR outcome = 'ready' OR json_extract(result, '$.launch.ran') = 1)
         AND json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL
         AND id NOT IN (SELECT start FROM gemini_conversations)
     `).all() ?? [];
@@ -577,8 +612,8 @@ export class StartAttempts {
   }
 
   private unclearGeminiConversation(sessionId: string): "unrouted" | "unread" | undefined {
-    const row = this.existingDatabase()?.prepare("SELECT unrouted FROM gemini_unclear WHERE session = ?").get(sessionId);
-    return row === undefined ? undefined : row.unrouted === 1 ? "unrouted" : "unread";
+    const database = this.existingDatabase();
+    return database === undefined ? undefined : unclearGeminiIn(database, sessionId);
   }
 
   /** The ticket of this gateway conversation's lane whose counting launch is latest; never an older lane's. */
@@ -778,6 +813,9 @@ function launchCandidate(id: string, result: string, value: string, proof: Candi
   return { id, marker, process };
 }
 
+// A launch that ran may have made a conversation, which must stay unknown rather than read as own sign-in.
+const MARK_LAUNCH_RAN = "UPDATE start_receipts SET result = json_set(result, '$.launch.ran', 1) WHERE id = ?";
+
 export function startAttemptsPath(stateRoot: string, nodeId: string): string {
   return join(stateRoot, `start-attempts-${createHash("sha256").update(nodeId).digest("hex")}.sqlite`);
 }
@@ -790,6 +828,54 @@ export function startAttemptsPath(stateRoot: string, nodeId: string): string {
 export function readLaneTickets(database: DatabaseSync, cairnAgentIds: readonly string[]): ReadonlyMap<string, string> {
   return new Map([...readLaneReadings(database, cairnAgentIds)]
     .flatMap(([agent, { ticket }]) => ticket === undefined ? [] : [[agent, ticket] as const]));
+}
+
+/**
+ * How the script in this launcher folder ended, or undefined while it can still run or be running. Fences one that
+ * never ran. A folder that is gone says nothing, so it counts as having run.
+ */
+function launcherEnd(folder: string): "never-ran" | "ran" | undefined {
+  if (!existsSync(folder)) return "ran";
+  const owner = join(folder, "pid");
+  if (writeFileDurablyExclusive(owner, "fenced:restart\n", 0o600).written) return "never-ran";
+  const claim = readFileSync(owner, "utf8");
+  if (claim.startsWith("fenced:")) return "never-ran";
+  const pid = Number(claim);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  try { process.kill(pid, 0); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return "ran";
+    // Another user's process holds the number; anything else is unexpected.
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+  }
+  return undefined;
+}
+
+/**
+ * No host reads back a launch the connector made its own attempt for (its attempt is its request),
+ * so one an earlier run left unfinished is ended here, or it would count for its lane for good.
+ */
+function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnostic: (message: string, error: unknown) => void): void {
+  const left = database.prepare(`
+    SELECT settlement.request AS request, settlement.attempt AS attempt, json_extract(receipt.result, '$.launch.link') AS link
+    FROM launch_settlements AS settlement JOIN start_receipts AS receipt ON receipt.id = settlement.attempt
+    WHERE settlement.attempt = settlement.request AND settlement.outcome IS NULL
+  `).all();
+  for (const { request, attempt, link } of left) {
+    // Only a folder directly under the root is ever removed, so a wrong link cannot take the root with it.
+    if (typeof link !== "string" || dirname(dirname(link)) !== launcherRoot) continue;
+    const folder = dirname(link);
+    // Each launch on its own: none may keep the connector from starting.
+    try {
+      const end = launcherEnd(folder);
+      if (end === undefined) continue;
+      if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(String(attempt));
+      rmSync(folder, { recursive: true, force: true });
+      database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
+    } catch (error: unknown) {
+      onDiagnostic("An unfinished launch could not be ended at start.", error);
+    }
+  }
 }
 
 /** The one rule for which launch counts: each agent's newest, by journal order, and the ticket it reads now. */

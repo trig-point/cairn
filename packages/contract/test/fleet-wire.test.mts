@@ -2632,6 +2632,7 @@ void test("the feed keeps an owner/repo, and drops any other repository value wi
 void test("the Gemini gateway refusal table holds exactly these reasons and sentences", () => {
   assert.deepEqual(GEMINI_GATEWAY_REFUSALS, {
     "route-missing": "Gateway route missing.",
+    "mode-unreadable": "Provider mode cannot be read.",
     "route-mismatch": "Gateway route does not match fleet mode.",
     "record-pending": "Fleet mode change pending.",
     "record-unreadable": "Fleet mode record unreadable.",
@@ -2641,6 +2642,8 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
     "model-not-served": "Gemini is not served by the gateway.",
     "key-rejected": "Gateway rejected this machine's key.",
     "start-refused": "Gateway refused the Gemini start.",
+    "agy-settings-unwritten": "Cairn could not write agy's gateway settings.",
+    "agy-option-unsupported": "Update Cairn to use this agy version.",
     "agy-unregistered": "agy path is not registered.",
     "agy-never-opened": "agy was never opened on this machine.",
     "gateway-key-missing": "Gateway key missing.",
@@ -2660,7 +2663,6 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
     "resume-unavailable": "Gemini gateway resume unavailable",
     "acp-unavailable": "Gemini gateway ACP unavailable",
     "route-changed": "Gemini gateway route changed",
-    "attempt-required": "Gemini gateway needs a managed start attempt",
     "receipt-unavailable": "Gemini gateway launch receipt unavailable",
     "marked-launch-unavailable": "Gemini gateway marked launch unavailable",
     "agy-unavailable": "Gemini gateway agy executable unavailable",

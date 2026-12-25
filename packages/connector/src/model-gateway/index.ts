@@ -22,10 +22,12 @@ import { readPrivateClientKey } from "./client-key.ts";
 import { systemDockerRunner } from "./docker-exec.ts";
 import { installedGeminiKeys, installedGeminiManagement } from "./gemini-keys.ts";
 import { createGatewayEndpoints, type GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
-import { createGatewayProviderKeys, type BalancerKeys } from "../uplink/gateway-provider-keys.ts";
+import { createGatewayPaidKeys, createGatewayProviderKeys, type BalancerKeys } from "../uplink/gateway-provider-keys.ts";
+import { createGoogleAccounts, type GoogleAccountsPort } from "../uplink/google-accounts.ts";
 import { machineGatewayKeys, type GatewayKeyActions } from "./key-actions.ts";
 import { GatewayStreamPool } from "./gateway-pool.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
+import { paidConversationsPath, type LaunchAccount } from "../paid-conversations.ts";
 import { gatewayRouteDirectories, GatewayLaunchRoute, removeClaudePortFile } from "./launch-route.ts";
 import type { AgyProblem } from "../gemini-launch-env.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
@@ -101,6 +103,7 @@ export class ModelGateway {
   public readonly keys: GatewayKeyActions;
   public readonly endpoints: GatewayEndpointsPort | undefined;
   public readonly providerKeys: BalancerKeys | undefined;
+  public readonly googleAccounts: GoogleAccountsPort | undefined;
   private readonly options: ModelGatewayOptions;
   private clientPorts: GatewayClientPorts | undefined;
   private geminiClientPort: GatewayClientPorts | undefined;
@@ -124,6 +127,7 @@ export class ModelGateway {
       clientKeyPath: config.clientKeyPath,
       ...(config.claude === undefined ? {} : { claudeCaCertPath: config.claude.caCertPath }),
       routeDirectory: directories.connector,
+      paidConversationsPath: paidConversationsPath(options.stateRoot),
       retireKeyedIn: [directories.profile],
       codexIngressPortPath: join(options.stateRoot, "codex-ingress-port"),
       ...(config.claude === undefined ? {} : { claudeIngressPortPath: claudeIngressPortPath(options.stateRoot) }),
@@ -137,7 +141,9 @@ export class ModelGateway {
       (() => resolveHostInstallPaths({ ...process.env, HOME: process.env.HOME ?? homedir() }, options.nodeId).recordPath);
     if (config.mode === "gateway" && config.gemini !== undefined) {
       this.endpoints = createGatewayEndpoints({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic });
-      this.providerKeys = { gemini: createGatewayProviderKeys({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic }) };
+      const keyStore = { open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic };
+      this.googleAccounts = createGoogleAccounts(keyStore);
+      this.providerKeys = { gemini: createGatewayProviderKeys(keyStore), codex: createGatewayPaidKeys(keyStore) };
     }
     this.keys = machineGatewayKeys({
       nodeId: options.nodeId,
@@ -361,6 +367,7 @@ function managedRoutesWith(table: LaunchRouteTable, gateway: ModelGateway | unde
 }
 
 export function launchArgsWith(
+  account: LaunchAccount,
   table: LaunchRouteTable,
   gateway: (Pick<ModelGateway, "route" | "probe"> & GeminiPortWait) | undefined,
   kind: string,
@@ -374,21 +381,24 @@ export function launchArgsWith(
   managed?: boolean,
   requireGateway?: boolean,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
+  if (account !== null && (kind !== "claude" || profileSettings !== undefined || !gateway?.route.covers(kind))) {
+    return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: PAID_ROUTE_REFUSAL };
+  }
   if (kind === "gemini" && requireGateway === true) {
     if (!gateway?.route.covers(kind)) return geminiRefusal("route-missing");
     return geminiGatewayLaunchArgs(gateway, paneId, waitMs, workingDirectory, profileSettings, managed);
   }
   if (managed === true && (gateway === undefined || kind === "muse" || kind === "gemini")) {
     return launchManagedStatic(table, kind, paneId, settingsFiles, () =>
-      launchArgsWith(table, gateway, kind, paneId, waitMs, settingsFiles, claudeHome, workingDirectory, readPaneDirectory, profileSettings));
+      launchArgsWith(account, table, gateway, kind, paneId, waitMs, settingsFiles, claudeHome, workingDirectory, readPaneDirectory, profileSettings));
   }
   if (gateway !== undefined && (kind === "claude" || kind === "codex")) {
     if (!gateway.route.covers(kind)) return { accepted: false, code: "gateway-unreachable",
       reason: missingGatewayBalancer(kind), gatewayFailure: "configuration" };
     if (kind === "claude" && workingDirectory === undefined && readPaneDirectory !== undefined) {
-      return readPaneDirectory().then((directory) => gatewayLaunchArgs(gateway, kind, paneId, waitMs, directory, profileSettings, managed));
+      return readPaneDirectory().then((directory) => gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, directory, profileSettings, managed));
     }
-    return gatewayLaunchArgs(gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed);
+    return gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed);
   }
   const route = table.launchArgs(kind);
   if (kind !== "claude" || !route.accepted) return route;
@@ -419,13 +429,13 @@ async function geminiGatewayLaunchArgs(
     await gateway.waitForGeminiPort?.(waitMs - (systemClock.now() - startedAt));
   });
   if (local !== undefined) return local;
-  return await gatewayLaunchArgs(gateway, "gemini", paneId, waitMs - (systemClock.now() - startedAt),
+  return await gatewayLaunchArgs(null, gateway, "gemini", paneId, waitMs - (systemClock.now() - startedAt),
     workingDirectory, profileSettings, managed);
 }
 
 /** Probes before building the route, so a refused spawn leaves no settings file behind. */
 async function gatewayLaunchArgs(
-  gateway: Pick<ModelGateway, "route" | "probe">, kind: SupportedAgentKind, paneId: string, waitMs: number,
+  account: LaunchAccount, gateway: Pick<ModelGateway, "route" | "probe">, kind: SupportedAgentKind, paneId: string, waitMs: number,
   workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
 ): Promise<LaunchRouteOutcome> {
   const reach = waitMs > 0 ? await gateway.probe(kind, waitMs) : { reachable: false, hop: "relay", detail: "no time left to probe" } as const;
@@ -437,10 +447,11 @@ async function gatewayLaunchArgs(
     return { accepted: false, code: "gateway-unreachable", gatewayFailure: "unavailable",
       reason: `model gateway unreachable: ${reach.hop} (${reach.detail})` };
   }
-  const route = await gateway.route.launchArgs(kind, paneId, workingDirectory, profileSettings, managed);
+  const route = await gateway.route.launchArgs(account, kind, paneId, workingDirectory, profileSettings, managed);
   return route.accepted ? { ...route, gateway: true } : { ...route, code: "gateway-unreachable", gatewayFailure: "configuration" };
 }
 
+export const PAID_ROUTE_REFUSAL = "A paid key runs only on this machine's Claude gateway route.";
 function geminiProbeReason(reach: Extract<GatewayReach, { reachable: false }>): GeminiGatewayRefusalReason {
   if ("refusal" in reach && reach.refusal === "unknown-balancer") return "balancer-missing";
   if (reach.detail === GEMINI_NO_UPSTREAM) return "model-not-served";

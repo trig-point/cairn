@@ -1,10 +1,12 @@
 import { missingGatewayBalancer } from "./model-gateway/index.ts";
 import { readFileSync } from "node:fs";
 import type { CairnConfig } from "@cairn/contract/config";
-import { MODEL_BALANCER_IDS, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
+import { MODEL_BALANCER_IDS, type LaunchRoutes, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
+import type { LaunchRoute } from "@cairn/contract";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import { geminiRefusal } from "./gemini-refusal.ts";
 import type { DurableWrite } from "./durable-write.ts";
+import type { LaunchAccount } from "./paid-conversations.ts";
 import { readFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
 import {
   gatewayCaFingerprint, inspectGatewayCaFile, validatedGatewayCa, writeGatewayCaFile,
@@ -15,7 +17,7 @@ type ConfiguredRoutes = Partial<Record<ModelBalancerId, Readonly<{ port: number 
 type ModelGatewayConfig = NonNullable<NonNullable<CairnConfig["connector"]>["modelGateway"]> & ConfiguredRoutes;
 type FleetModelGateway = NonNullable<ConnectorHelloAckFrame["modelGateway"]>;
 type GatewayChoice = Extract<FleetModelGateway, { mode: "gateway" }>;
-type LaunchRouteFunction = (kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
+type LaunchRouteFunction = (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
 
 export type FleetGatewayFollowerOptions = Readonly<{
   /** This machine's configured route, or undefined when its install wrote none. */
@@ -58,30 +60,47 @@ export class FleetGatewayFollower {
   readonly #options: FleetGatewayFollowerOptions;
   readonly #logged = new Set<string>();
   #acknowledgedGateway: FleetModelGateway | undefined;
+  #geminiMode: ConnectorHelloAckFrame["geminiMode"];
 
   public constructor(options: FleetGatewayFollowerOptions) {
     this.#options = options;
   }
 
-  public acknowledged(fleet: FleetModelGateway | undefined): void {
+  public geminiMode(): ConnectorHelloAckFrame["geminiMode"] {
+    return this.#geminiMode;
+  }
+
+  /** The Gemini entry says what a new start does now; with no saved mode the route table's entry stands. */
+  public launchRoutes(routes: LaunchRoutes, gatewayReading: () => LaunchRoute | undefined, platform: NodeJS.Platform): LaunchRoutes {
+    if (this.#geminiMode === undefined) return routes;
+    if (this.#geminiMode === "cli") return { ...routes, gemini: { route: "none" } };
+    const refusal = this.#geminiMode === "unreadable" ? "mode-unreadable"
+      : this.#geminiRefusalReason() ?? (platform === "win32" ? "gemini-marked-platform-unsupported" as const : undefined);
+    const gemini = refusal === undefined ? gatewayReading() : undefined;
+    // The wire takes the table's key; who shows it looks the sentence up.
+    return { ...routes, gemini: gemini ?? { route: "unusable", reason: refusal ?? "route-missing" } };
+  }
+
+  public acknowledged(fleet: FleetModelGateway | undefined, geminiMode?: ConnectorHelloAckFrame["geminiMode"]): void {
+    this.#geminiMode = geminiMode;
     try { this.#acknowledge(fleet); }
     catch (error) { this.#options.onDiagnostic(`model gateway: the acknowledgment's gateway choice was not applied (${error instanceof Error ? error.message : String(error)})`); }
   }
 
   /** Wraps a launch route so a gateway fleet never falls back to own logins and never launches Claude on an untrusted CA. */
   public launchRoute(inner: LaunchRouteFunction): LaunchRouteFunction {
-    return (kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
+    return (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
       const model = kind === "claude" || kind === "codex";
       if (kind === "gemini" && requireGateway === true) {
         const reason = this.#geminiRefusalReason();
-        if (reason === undefined) return inner(kind, paneId, waitMs, workingDirectory, managed, requireGateway);
+        if (reason === undefined) return inner(account, kind, paneId, waitMs, workingDirectory, managed, requireGateway);
         this.#options.onDiagnostic(`Gemini gateway start refused: ${reason}`);
         return geminiRefusal(reason);
       }
       if (model && this.#gatewayRouteMissing(requireGateway)) return refusal(NO_ROUTE, gatewayRouteRequired(kind));
       const problem = this.#spawnProblem(kind, requireGateway === true);
       return problem === undefined
-        ? inner(kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)
+        ? inner(account, kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)
         : refusal(problem);
     };
   }

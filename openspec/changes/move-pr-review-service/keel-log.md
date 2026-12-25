@@ -49,3 +49,5 @@
 - 2026-12-25 | 10.111 | added | bug | Sixth case of a review place that outlives its review; the piece is rewritten instead of patched.
 - 2026-12-25 | 3.2 | dependency | other | V1 needs one full panel at a time on every machine; it waits until a broken-off panel no longer blocks its machine.
 - 2026-12-25 | 10.112 | added | missed | The test failed once in CI on Dec 24 and passed on the rerun.
+- 2026-12-25 | 10.113 | added | operator | The operator wants the review service on every machine, Windows included; approach reviews were still refused there.
+- 2026-12-25 | 10.79 | dependency | other | Its condition is met: member-b runs 258054e9, and the place of the broken-off round there is free.

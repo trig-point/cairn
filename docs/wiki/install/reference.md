@@ -320,9 +320,9 @@ cairn model-gateway endpoint remove <name>
 cairn model-gateway endpoint list
 ```
 
-Call an endpoint's model as `name/model` on the gateway's API. The one exception is the model
-`auto`, which lets the gateway pick any model it serves, endpoints included. Every machine's
-gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
+Call an endpoint's model as `name/model` on the gateway's API. The model `auto` gets an error:
+it reaches no endpoint and no paid key. A new or renamed endpoint may not be named `auto` or start
+with `paid-`. Every machine's gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
 asks for the key again. Settings, Providers lists the endpoints and renames, turns off, turns on
 and removes them; adding one and setting a key stay with the commands above. The base URL must work from inside the gateway's container, where
 `127.0.0.1` is the container itself. Never put a key into `--base-url`, because the shell history

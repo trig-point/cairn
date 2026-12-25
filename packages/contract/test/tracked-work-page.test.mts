@@ -5,6 +5,7 @@ import { trackedWorkOrchestratorSetSchema } from "../src/generated/validators.ts
 import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
 import {
   boardNumberLines,
+  reviewTokenRowText,
   KEEL_NOT_READ_WORDS,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   READY_DOUBT_TEXT,
@@ -21,6 +22,7 @@ import {
   decodeTrackedWorkPage,
   decodeTrackedWorkPageTolerant,
   type BoardNumbers,
+  type ReviewTokenRow,
   decodeTrackedWorkSlice,
   decodeTrackedWorkSliceRequest,
   decodeTrackedWorkSummary,
@@ -687,4 +689,38 @@ void test("a reader skips a number it does not know and keeps the ones it does",
   assert.ok(decoded.ok, decoded.ok ? "" : decoded.detail);
   assert.deepEqual(decoded.value.numbers, { openToMerge: NUMBER });
   assert.equal(decodeTrackedWorkPage(newer).ok, false);
+});
+
+void test("the review tokens read in one line with what is left out and not counted, and each pull request in one", () => {
+  const counts = { measured: 41, total: 46, repositoryNotKnown: 1, noRound: 2, noCounts: 0, noPool: 1, notRead: 1, runsCounted: 120, runs: 130, unnamedRounds: 3, mergeNoAccess: 97, mergeNotRead: 2, incomplete: true, readAt: "2026-12-25T18:06:00.000Z" };
+  const base = "Last 7 days, merged pull requests linked to a ticket. Left out: 1 in a repository the review store does not know, 2 with no review round, 1 with new input not known, 1 not read. " +
+    "Merge not known: 97 in a repository without access, 2 not read. Counted 120 of 130 seat runs. Rounds that name no pull request: 3. Not counted: the judge, Claude's cache writes, seats without a meter. Some reads are missing or old. Read 2026-12-25T18:06:00.000Z";
+  const value = (median: number, atLeast = false) => ({ median, atLeast });
+  const lines: [BoardNumbers["reviewTokens"], string][] = [
+    [{ ...counts, state: "measured", newInput: value(1_200_000), cachedInput: value(8_400_000), output: value(60_000) }, ", median: 1.2M new, 8.4M cached, 60k out (41 of 46, incomplete)"],
+    [{ ...counts, state: "measured", newInput: value(999_950, true), cachedInput: value(999, true), output: value(0, true) }, ", median: at least 1M new, 999 cached, 0 out (41 of 46, incomplete)"],
+    [{ ...counts, state: "too-few" }, ": too few to tell (41 of 46, incomplete)"], [{ ...counts, state: "none-merged" }, ": none merged"], [{ ...counts, state: "not-read" }, ": not read"],
+  ];
+  for (const [reviewTokens, words] of lines) assert.deepEqual(boardNumberLines({ reviewTokens }, (time) => time), [{ line: `Review tokens${words}`, detail: base }]);
+  const row: ReviewTokenRow = { repository: "owner/repo", number: 7, mergedAt: null, rounds: 2, counted: 8, uncounted: 0, withoutPool: 1, newInput: 1_500, cachedInput: 20, output: 3, gap: null };
+  const rows: [Partial<ReviewTokenRow>, string][] = [
+    [{}, "at least 1.5k new, 20 cached, 3 out (8 of 8 seat runs)"], [{ uncounted: 1, withoutPool: 0 }, "at least 1.5k new, at least 20 cached, at least 3 out (8 of 9 seat runs)"],
+    [{ newInput: null, gap: "no-pool" }, "unknown new, 20 cached, 3 out (8 of 8 seat runs)"], [{ gap: "no-round" }, "no review round"], [{ gap: "repository-not-known" }, "in a repository the review store does not know"],
+  ];
+  for (const [change, words] of rows) assert.equal(reviewTokenRowText({ ...row, ...change }), `owner/repo#7  ${words}`);
+});
+
+void test("the build tokens read in one line with what is left out and not counted, and beside the review counts of each pull request", () => {
+  const value = (median: number, atLeast: boolean) => ({ median, atLeast });
+  const counts = { measured: 12, total: 20, leftOut: [{ gap: "several-tickets", pullRequests: 1 }, { gap: "no-session", pullRequests: 7 }], sessions: 15, inFull: 13, notInFull: [{ gap: "machine-off", sessions: 2 }],
+    mergeNoAccess: 0, mergeNotRead: 1, incomplete: false, readAt: "2026-12-25T18:06:00.000Z" } satisfies Partial<BoardNumbers["buildTokens"]>;
+  const detail = "Last 7 days, merged pull requests linked to a ticket. Left out: 1 with several tickets, 7 with no session known. Merge not known: 1 not read. Counted in full: 13 of 15 sessions. " +
+    "Not in full: 2 on a machine that is off or needs an update. Not counted: Codex sub-agents, codex exec runs, reviews. Read 2026-12-25T18:06:00.000Z";
+  assert.deepEqual(boardNumberLines({ buildTokens: { ...counts, state: "measured", newInput: value(1_200_000, true), cachedInput: value(84_000_000, true), output: value(60_000, true) } }, (time) => time),
+    [{ line: "Build tokens, median: at least 1.2M new, 84M cached, 60k out (12 of 20)", detail }]);
+  const row: ReviewTokenRow = { repository: "owner/repo", number: 7, mergedAt: null, rounds: 0, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, gap: "no-round" };
+  const build: NonNullable<ReviewTokenRow["build"]> = { gap: null, sessions: 2, inFull: 1, notInFull: ["machine-off"], newInput: 1_500, cachedInput: 20, output: 3 };
+  const rows: [Partial<typeof build>, string][] = [[{}, "at least 1.5k new, at least 20 cached, at least 3 out (1 of 2 sessions in full, on a machine that is off or needs an update)"],
+    [{ inFull: 2, notInFull: [] }, "1.5k new, 20 cached, 3 out (2 of 2 sessions in full)"], [{ gap: "no-session", notInFull: [] }, "no session known"]];
+  for (const [change, words] of rows) assert.equal(reviewTokenRowText({ ...row, build: { ...build, ...change } }), `owner/repo#7  no review round. Build: ${words}`);
 });

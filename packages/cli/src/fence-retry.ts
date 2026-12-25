@@ -7,7 +7,7 @@ export const FENCE_CEILING_MILLISECONDS = 15_000;
 export const FENCE_NOT_READY = "Connector fence did not settle";
 
 /** True once the local connector reports a settled fence before the deadline. */
-export async function waitForConnectorFence(socketPath: string, key: Buffer, clock: AdmissionClock, deadline: number, signal: AbortSignal): Promise<boolean> {
+async function waitForConnectorFence(socketPath: string, key: Buffer, clock: AdmissionClock, deadline: number, signal: AbortSignal): Promise<boolean> {
   const timeout = new AbortController();
   const cancelTimeout = clock.schedule(() => timeout.abort(), Math.max(0, deadline - clock.now()));
   const waiting = AbortSignal.any([signal, timeout.signal]);

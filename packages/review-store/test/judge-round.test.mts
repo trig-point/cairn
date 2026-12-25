@@ -222,14 +222,13 @@ void test("a missing or mismatched lease prevents paid execution and terminal wr
   }
 });
 
-void test("subscription replay waits for cleanup committed by a refused paid request",
+void test("subscription replay waits while the old judge still holds its reservation",
   { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "judge-replay-")));
     const directory = join(root, "admission");
     const nodeId = "member";
     await provisionReviewAdmission(nodeId, directory);
     const service = { directory, nodeId, uid: process.geteuid!() };
-    const admissionDb = new DatabaseSync(join(directory, "admission.sqlite"));
     const databasePath = join(root, "history.sqlite");
     const sql = new DatabaseSync(databasePath);
     loadSql(sql, ...["revision-2", "judge-revision-2"].map(stem => readFileSync(new URL(stem + ".sql", import.meta.url), "utf8")),
@@ -247,7 +246,7 @@ void test("subscription replay waits for cleanup committed by a refused paid req
     const paths = { databasePath, environment: {}, judgeWrites: true, judgeClock: () => clock };
     const writer = openReviewRoundWriter(paths);
     const reader = openReviewHistory(paths);
-    context.after(() => { writer.close(); reader.close(); sql.close(); admissionDb.close(); rmSync(root, { recursive: true, force: true }); });
+    context.after(() => { writer.close(); reader.close(); sql.close(); rmSync(root, { recursive: true, force: true }); });
     assert.equal(writer.recordRound({ ...fixture.input, repo: fixture.context.repo }, timestamp).ok, true);
     provisionReviewReceipts(paths);
     let kept = true;
@@ -274,23 +273,22 @@ void test("subscription replay waits for cleanup committed by a refused paid req
     assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...settings, admission: admit }), undefined);
     assert.ok(oldId, JSON.stringify(refusals));
     kept = false;
-    const oldReservation = "@paid:" + oldId;
-    await assert.rejects(ReviewAdmission.runPaid(service, "authority", "fixture:fixture", window, context.signal,
-      permit => permit.supervise((_gate, retain) => {
-        const owner = admissionDb.prepare("SELECT boot,pid,birth FROM panels WHERE id='@paid:authority'").get();
-        assert.ok(owner);
-        admissionDb.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES (?,?,?,?,'fixture:fixture','reserved')")
-          .run(oldReservation, owner.boot!, 2 ** 31 - 1, owner.birth!);
-        retain();
-        return Promise.resolve();
-      })), /Paid review drain unverified/u);
+    const holding = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    // The old judge still runs elsewhere, so its reservation is held.
+    const old = ReviewAdmission.runPaid(service, oldId, "fixture:fixture", window, context.signal, async () => {
+      holding.resolve();
+      await release.promise;
+    });
+    await holding.promise;
     assert.equal(await settled(oldId), false);
     assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...settings, admission: admit }), undefined);
     assert.deepEqual([claims, failures, await settled(oldId)], [1, 0, false]);
+    release.resolve();
+    await old;
     assert.equal((await recoverSubscriptionJudgeRound(request, call, { ...settings, invocationId: "fresh", admission: admit }))?.result.status, "failed");
-    assert.deepEqual([claims, failures, await settled(oldId)], [1, 0, true]);
-    await recoverSubscriptionJudgeRound(request, call, { ...settings, admission: admit });
-    assert.equal(failures, 1);
+    // The fresh request records the ended run as failed, then claims its own.
+    assert.deepEqual([claims, failures, await settled(oldId)], [2, 1, true]);
   });
 
 void test("a paid round runs inside its admission with the claimed finding count, names its tier, and hands back the receipt", { skip: judgeScoringSkip }, async context => {

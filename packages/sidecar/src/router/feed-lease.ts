@@ -38,7 +38,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
-import { isSetupCheckAgentName } from "@cairn/contract";
+import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, roleForAgentName } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -1382,6 +1382,12 @@ export class FeedLeaseRouterController {
       return { type: "error", requestId: message.requestId, code: "unauthorized", message: "Setup requires the authenticated host" };
     }
     if (!setup && !this.hasMutationCredential(context)) return operatorRequired(message.requestId);
+    const unclosable = message.oneShot === true
+      ? oneShotRefusal({ kind: message.kind, name: message.name, hasParent: message.parentAgentId !== null }) : undefined;
+    if (unclosable !== undefined) {
+      return { type: "error", requestId: message.requestId, code: "validation-failed", message: unclosable,
+        fieldPath: oneShotRefusalField(message) };
+    }
     if (setup) this.setupTargets.set(context, null);
     const profileException = spawnProfileException(message, setup);
     const read = profileException === undefined ? this.readSpawnProfile : undefined;
@@ -1389,7 +1395,9 @@ export class FeedLeaseRouterController {
     const requester: SpawnRequester = {
       ownerId: context.ownerId,
       ...(principal === undefined ? {} : { admissionOwner: principal }),
+      ...(message.oneShot === true ? { oneShot: true } : {}),
       ...(profileException === undefined ? {} : { profileException }),
+      ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
       ...(read === undefined ? { profile: null } : { readApprovedProfile: () => read(this.connectionSignal(context)) }),
       isCurrent: () => setup
         ? this.isLiveConnection(context) && context.setupHostCurrent?.() === true
@@ -2125,6 +2133,12 @@ function sendPaneError(
 }
 
 const START_RELEASE_CONFIRMATION_MS = 60_000;
+
+/** The field a person changes to make the refused one-shot start acceptable. */
+function oneShotRefusalField({ kind, name }: Readonly<{ kind: string | undefined; name: string }>): "oneShot" | "name" | "parentAgentId" {
+  if (kind === "muse") return "oneShot";
+  return isGroupLeader(roleForAgentName(name)) ? "name" : "parentAgentId";
+}
 
 function spawnProfileException(message: AgentSpawnMessage | AgentSpawnManagedMessage, setup: boolean): SpawnRequester["profileException"] {
   if (setup) return "setup";

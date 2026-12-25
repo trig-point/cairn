@@ -3266,12 +3266,13 @@ void test("taking Gemini out removes its container, volume and record entries an
 }));
 
 void test("taking Gemini out names the endpoints it deletes, also with the container stopped", async () => {
-  for (const [names, line] of [[["local", "lab"], "Endpoints and their keys are deleted too: local, lab."],
-    [["not a name"], "Any endpoints and their keys are deleted too."]] as const) {
+  for (const [names, line] of [[["local", "lab"], "Endpoints and their keys are deleted too: local, lab. Paid OpenAI keys are deleted too: work."],
+    [["not a name"], "Any endpoints and their keys are deleted too. Paid OpenAI keys are deleted too: work."]] as const) {
     await withTemporaryDirectory(async (directory) => {
       const { docker, state, output, run } = await geminiGateway(directory);
       const config = JSON.parse(state.config) as { "api-keys": Record<string, unknown> };
       config["api-keys"]["openai-compatibility"] = names.map((name) => ({ name }));
+      config["api-keys"].codex = [{ prefix: "paid-work" }];
       state.config = JSON.stringify(config);
       docker.containers.get("cliproxyapi")!.running = false;
       assert.equal(await run(["claude", "codex"]), undefined);

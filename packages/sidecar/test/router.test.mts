@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import test, { afterEach } from "node:test";
 import fc from "fast-check";
 import {
+  type AgentSpawnMessage,
   PROTOCOL_VERSION_MAX,
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN,
   PROTOCOL_VERSION_MIN,
@@ -54,6 +55,7 @@ import {
   type RouterDispositionTable,
   type RouterHandlerContext,
 } from "../src/router/index.ts";
+import type { SpawnHandler, SpawnRequester } from "../src/spawn/index.ts";
 import type { SidecarConnection, SidecarHandle } from "../src/sidecar.ts";
 import {
   closeTestSidecar,
@@ -1180,6 +1182,7 @@ async function startRouterFixture(
     onConnection?: (connection: SidecarConnection) => void;
     onConnectionClose?: (context: RouterHandlerContext) => void;
     leaseResumeWindowMs?: number;
+    spawnHandler?: SpawnHandler;
   }> = {},
 ): Promise<RouterFixture> {
   const source = new ScriptedFeedSource();
@@ -1191,6 +1194,7 @@ async function startRouterFixture(
     paneSources: options.paneSources,
     paneAttachOptions: options.paneAttachOptions ?? TEST_PANE_ATTACH_OPTIONS,
     inputHandler,
+    spawnHandler: options.spawnHandler,
   });
   const baseTable = controller.createDispositionTable();
   const router = new MessageRouter({
@@ -1710,6 +1714,31 @@ void test("a replaced attach still waiting on its snapshot cannot remove its suc
     fixture.controller.closeConnection(context);
     fixture.close();
   }
+});
+
+void test("a browser start asks for a one-shot lane only when marked, and one that could never close is refused", async () => {
+  const asked: (boolean | undefined)[] = [];
+  const spawnHandler = { handleClientMessage: ({ requestId }: AgentSpawnMessage, requester: SpawnRequester) => {
+    asked.push(requester.oneShot);
+    return Promise.resolve({ type: "error", requestId, code: "spawn-failed", message: "stub" } as const);
+  } } as unknown as SpawnHandler;
+  const fixture = await startRouterFixture(undefined, () => undefined, { spawnHandler });
+  fixture.source.open();
+  const socket = await connectClient(fixture.sidecar, "one-shot", PROTOCOL_VERSION_MIN);
+  const reader = new JsonFrameQueue(socket);
+  const start = async (fields: object) => {
+    send(socket, { type: "agent.spawn", requestId: "one-shot-start", nodeId: "node-router", kind: "claude", name: "agent",
+      parentAgentId: "parent", workingDirectory: "repo", ...fields });
+    const reply = parseServerMessage(await reader.next());
+    assert.equal(reply.type, "error");
+    return [reply.message, reply.fieldPath];
+  };
+  await start({ oneShot: true });
+  await start({});
+  assert.deepEqual(await start({ oneShot: true, parentAgentId: null }), ["One-shot needs a parent", "parentAgentId"]);
+  assert.deepEqual(await start({ oneShot: true, kind: "muse" }), ["Muse lanes cannot be one-shot", "oneShot"]);
+  assert.deepEqual(await start({ oneShot: true, name: "review-orch" }), ["Orchestrators cannot be one-shot", "name"]);
+  assert.deepEqual(asked, [true, undefined]);
 });
 
 void test("director roles and parents cross the browser socket", async () => {
