@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
+import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, holdBuild, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
 import { parseGo, sha256 } from "./host-deploy-runner.mts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
@@ -45,7 +45,8 @@ const facts = (candidate = target): GateFacts => ({
 
 void test("the Windows deploy gates require Linux CI, Windows CI and spawn evidence", () => {
   const clean = facts();
-  const dispatch = 'gh workflow run nightly.yml --repo trig-point/cairn --ref build-' + target + ' -f windows-only=true';
+  const dispatch = `gh api --silent repos/trig-point/cairn/git/ref/tags/nightly-${target} || gh api --silent repos/trig-point/cairn/git/refs -f ref=refs/tags/nightly-${target} -f sha=${target}; ` +
+    `gh workflow run nightly.yml --repo trig-point/cairn --ref nightly-${target} -f windows-only=true`;
   const missingEvidence = { kind: "missing" as const, path: "receipt.json", error: "receipt file is missing" };
   assert.deepEqual({
     redWindows: gateProblems({ ...clean, windows: { ...successfulWindows, conclusion: "failure" } }),
@@ -165,7 +166,7 @@ void test("the Windows reader ignores probes, other SHAs and runs with skipped W
 });
 
 void test("a Windows-only nightly dispatch on the candidate SHA counts across refs", () => {
-  const buildTag = { ...nightlyRun(42), event: "workflow_dispatch", display_title: "Nightly Windows only", head_branch: `build-${target}` };
+  const buildTag = { ...nightlyRun(42), event: "workflow_dispatch", display_title: "Nightly Windows only", head_branch: `nightly-${target}` };
   const branch = { ...buildTag, head_branch: "agent/nightly-check" };
   const fullDispatch = { ...nightlyRun(42), event: "workflow_dispatch" };
   const pages = { [jobsPath(42, 1)]: [windowsJob()] };
@@ -175,7 +176,8 @@ void test("a Windows-only nightly dispatch on the candidate SHA counts across re
 
 void test("a pending or failed nightly Windows job refuses with the run URL or dispatch command", () => {
   const clean = facts();
-  const dispatch = 'gh workflow run nightly.yml --repo trig-point/cairn --ref build-' + target + ' -f windows-only=true';
+  const dispatch = `gh api --silent repos/trig-point/cairn/git/ref/tags/nightly-${target} || gh api --silent repos/trig-point/cairn/git/refs -f ref=refs/tags/nightly-${target} -f sha=${target}; ` +
+    `gh workflow run nightly.yml --repo trig-point/cairn --ref nightly-${target} -f windows-only=true`;
   const wait = `Wait for ${successfulWindows.runUrl}`;
   const cases: [string, ReturnType<typeof windowsJob>[], string, string][] = [
     ["queued", [], "nightly run is queued with no windows job", wait],
@@ -250,20 +252,62 @@ void test("GitHub read and payload errors give a missing Windows reading", () =>
   });
 });
 
-void test("a missing release or pruned target archive gives the operator a build to select", () => {
-  const notFound = () => { throw new Error("gh api exited 1: gh: Not Found (HTTP 404)"); };
-  const pruned = () => JSON.stringify({ ...release(), assets: [] });
-  const valid = () => JSON.stringify(release());
-  const expected = `build-${target} has no release archive. Pick a build from the last 24 hours or one of the newest 20.`;
+void test("the target archive comes from the shared pre-release, else from the build's own release, else the operator picks another build", () => {
+  const asset = { ...release().assets[0]!, uploader: { login: "github-actions[bot]" } };
+  const others = Array.from({ length: 100 }, (_, index) => ({ ...asset, id: 100 + index, name: `cairn-${index.toString(16).padStart(40, "0")}.tar.gz` }));
+  const api = (shared: object[] | undefined, own?: object) => (path: string): string => {
+    const page = Number(/^repos\/trig-point\/cairn\/releases\/5\/assets\?per_page=100&page=(\d+)$/u.exec(path)?.[1]);
+    if (page && shared) return JSON.stringify(shared.slice((page - 1) * 100, page * 100));
+    if (path.endsWith("/releases/tags/builds") && shared) return JSON.stringify({ id: 5 });
+    if (path.endsWith(`/releases/tags/build-${target}`) && own) return JSON.stringify(own);
+    throw new Error("gh api exited 1: gh: Not Found (HTTP 404)");
+  };
+  const found = { asset: { id: 7, digest, size: 10 } }, none = { problem: `build ${target} has no published archive. Pick one of the newest 180 builds.` };
   assert.deepEqual({
-    missing: readTargetArchive(target, notFound),
-    pruned: readTargetArchive(target, pruned),
-    valid: readTargetArchive(target, valid),
-  }, {
-    missing: { problem: expected },
-    pruned: { problem: expected },
-    valid: { asset: { id: 7, digest, size: 10 } },
+    second: readTargetArchive(target, api([...others, asset])),
+    own: readTargetArchive(target, api([], release())),
+    noShared: readTargetArchive(target, api(undefined, release())),
+    neither: readTargetArchive(target, api([])),
+    unfinished: readTargetArchive(target, api([{ ...asset, state: "starter" }])),
+    stranger: readTargetArchive(target, api([{ ...asset, uploader: { login: "someone" } }])),
+    emptied: readTargetArchive(target, api([], { ...release(), assets: [] })),
+  }, { second: found, own: found, noShared: found, neither: none, unfinished: none, stranger: none, emptied: none });
+  const unread = readTargetArchive(target, () => { throw new Error("gh api exited 1: HTTP 502"); });
+  assert.deepEqual(unread, { problem: `Cannot verify build ${target}: gh api exited 1: HTTP 502` });
+});
+
+void test("an update tags its build once, and refuses a tag on another commit", () => {
+  const tag = (commit: string, sha = commit) => ({ ref: `refs/tags/nightly-${commit}`, object: { type: "commit", sha } });
+  const changes = (tags: object[], act: (command: (args: string[]) => string) => void) => {
+    const calls: string[] = [];
+    act((args) => {
+      if (args.includes("--paginate")) { assert.equal(args.at(-1), "repos/trig-point/cairn/git/matching-refs/tags/nightly-"); return JSON.stringify([tags]); }
+      calls.push(args.slice(2).join(" "));
+      return "";
+    });
+    return calls;
+  };
+  assert.deepEqual(changes([tag(live)], (command) => { holdBuild(target, command); }), [`--method POST -f ref=refs/tags/nightly-${target} -f sha=${target} repos/trig-point/cairn/git/refs`]);
+  assert.deepEqual(changes([tag(target)], (command) => { holdBuild(target, command); }), []);
+  assert.throws(() => changes([tag(target, live)], (command) => { holdBuild(target, command); }), /names another commit/u);
+});
+
+void test("after a deploy the nightly tags of the rollback and of newer commits stay, and a failure stops nothing", (context) => {
+  const printed = context.mock.method(console, "error", () => {});
+  const [older, side, newer, unread, stuck] = ["1", "2", "3", "4", "5"].map((digit) => digit.repeat(40)) as [string, string, string, string, string];
+  const statuses = new Map([[live, "behind"], [older, "behind"], [stuck, "behind"], [target, "identical"], [side, "diverged"], [newer, "ahead"]]);
+  const removed: string[] = [];
+  releaseHeldBuilds(target, live, (args) => {
+    const endpoint = args.at(-1)!, commit = endpoint.slice(-40);
+    if (args.includes("--paginate")) return JSON.stringify([[stuck, live, unread, newer, older, side, target].map((sha) => ({ ref: `refs/tags/nightly-${sha}`, object: { type: "commit", sha } }))]);
+    if (endpoint === `repos/trig-point/cairn/compare/${target}...${commit}` && commit !== unread) return `${statuses.get(commit)!}\n`;
+    if (args.includes("DELETE") && commit !== stuck) { removed.push(endpoint); return ""; }
+    throw new Error("gh api exited 1: HTTP 502");
   });
+  assert.deepEqual(removed, [older, side, target].map((commit) => `repos/trig-point/cairn/git/refs/tags/nightly-${commit}`));
+  assert.equal(printed.mock.callCount(), 2);
+  releaseHeldBuilds(target, live, () => { throw new Error("gh api exited 1: HTTP 502"); });
+  assert.equal(printed.mock.callCount(), 3);
 });
 
 void test("the CI archive asset is picked only from a workflow build release of the exact sha", () => {

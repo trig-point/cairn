@@ -39,7 +39,7 @@ If sign-in does not finish, setup asks `Try again? [Y/n]`. Press Enter to retry,
 
 The installer bundle from the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest) already knows where to download from. It downloads the runtime archive and its checksum without the GitHub CLI or a sign-in. The bundle's filename names the build it installs.
 
-To use another public download base, pass `--downloads`. Use the HTTPS base before `build-<commit>/`, not an archive URL:
+To use another public download base, pass `--downloads`. Use the HTTPS base address, not an archive URL:
 
 ```bash
 sh install.sh --downloads <https-base-url>
@@ -49,7 +49,7 @@ sh install.sh --downloads <https-base-url>
 powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads <https-base-url>
 ```
 
-The archive is `build-<commit>/cairn-<commit>.tar.gz` under that base, and its checksum has the same name with `.sha256` added. The bootstrap compares the archive's SHA-256 with that file before unpacking. A mismatch stops it with both the expected and actual values. A missing or malformed checksum also stops it.
+On GitHub Releases the archive is `builds/cairn-<commit>.tar.gz` under that base. On any other base it is `build-<commit>/cairn-<commit>.tar.gz`. Its checksum has the same name with `.sha256` added. The bootstrap compares the archive's SHA-256 with that file before unpacking. A mismatch stops it with both the expected and actual values. A missing or malformed checksum also stops it.
 
 On a Mac without Cairn installed, run `sh install.sh --cli-only` to install the
 CLI without running setup. Put `--cli-only` first. It accepts only the download
