@@ -14,6 +14,7 @@ const REREAD_MS = 10_000;
 
 /** `detail` is the host's or transport's own wording, kept to the tooltip. */
 type Problem = { text: "No answer" | "Not dismissed"; detail: string | undefined };
+type Failed = { cairnAgentId: string; detail: string | undefined };
 
 const entriesOf = (list: MachineRestarts | undefined) => list?.state === "listed" ? list.entries ?? [] : [];
 const isUnfinished = (list: MachineRestarts | undefined): boolean =>
@@ -45,6 +46,8 @@ function useNotBack(nodeId: string, revision: string, request: AgentRestartsClie
   const [list, setList] = useState<MachineRestarts>();
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
+  // Kept apart from a read's problem: the read that follows a failed dismissal must not clear it.
+  const [failed, setFailed] = useState<Failed>();
   const held = useRef<{ list?: MachineRestarts; reading: boolean; again: boolean; mounted: boolean;
     timer?: ReturnType<typeof setTimeout> }>({ reading: false, again: false, mounted: true });
   const client = useRef(request);
@@ -94,27 +97,31 @@ function useNotBack(nodeId: string, revision: string, request: AgentRestartsClie
   async function dismiss(cairnAgentId: string): Promise<void> {
     if (request === undefined) return;
     setBusy(true);
-    setProblem(undefined);
+    setFailed(undefined);
     try {
       const reply = await request(nodeId, cairnAgentId);
       if (reply.state === "no-answer") {
-        setProblem({ text: "Not dismissed", detail: reply.reason });
+        setFailed({ cairnAgentId, detail: reply.reason });
         read();
       } else {
         held.current.list = reply;
         setList(reply);
-        if (reply.refused !== undefined) setProblem({ text: "Not dismissed", detail: reply.refused });
+        setProblem(undefined);
+        if (reply.refused !== undefined) setFailed({ cairnAgentId, detail: reply.refused });
       }
     } catch (cause) {
       console.error("Dismissing an entry failed", cause);
-      setProblem({ text: "Not dismissed", detail: words(cause) });
+      setFailed({ cairnAgentId, detail: words(cause) });
       read();
     } finally {
       setBusy(false);
     }
   }
 
-  return { list, problem, busy, dismiss };
+  // Said only while the entry it is about is still listed.
+  const notDismissed: Problem | undefined = entriesOf(list).some((entry) => entry.cairnAgentId === failed?.cairnAgentId)
+    ? { text: "Not dismissed", detail: failed?.detail } : undefined;
+  return { list, problem: notDismissed ?? problem, busy, dismiss };
 }
 
 function MachineNotBack({ nodeId, name, live, revision, request }: {

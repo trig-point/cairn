@@ -108,10 +108,22 @@ void test("a machine with entries and no live agent lists them, and Dismiss remo
 
 void test("a dismissal that fails reads the list again", async () => {
   const page = await blankPage();
-  await mountBlock(page, { member: [listed(entry("first")), "fail", listed()] });
-  await page.getByRole("button", { name: "Dismiss" }).click();
-  await page.getByRole("region").waitFor({ state: "detached" });
-  assert.equal(await asked(page), "member:read;member:first;member:read;");
+  const [first, second, third] = [entry("first"), entry("second"), entry("third")];
+  await mountBlock(page, { member: [listed(first), "fail", listed(first, second), silent, listed(first, second, third),
+    "fail", listed(second, third)] });
+  const rows = page.getByRole("listitem");
+  const dismiss = () => rows.first().getByRole("button", { name: "Dismiss" }).click();
+  // A thrown send, then one the machine never answered: the entry is still there, so the page keeps saying so.
+  for (const count of [2, 3]) {
+    await dismiss();
+    await rows.nth(count - 1).waitFor();
+    assert.equal(await page.getByRole("alert").textContent(), "Not dismissed");
+  }
+  // The send failed but the entry is gone on the next read, so there is nothing left to report.
+  await dismiss();
+  await rows.nth(2).waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("alert").count(), 0);
+  assert.equal(await asked(page), "member:read;member:first;member:read;".concat("member:first;member:read;".repeat(2)));
   await page.close();
 });
 
