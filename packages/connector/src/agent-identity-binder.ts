@@ -1,3 +1,4 @@
+import { shownSwitch } from "./agent-identities.ts";
 import { supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot, RawCairnAgentIdStatus, RawFeedEvent } from "@cairn/contract/fleet";
 
@@ -424,6 +425,10 @@ function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly Ag
 }
 
 /** Stamps every agent of a complete list; any other event passes through unchanged. */
+function switchStamp(record: AgentIdentityRecord | undefined): Pick<RawAgentSnapshot, "agent_switch"> {
+  return record?.switch === undefined ? {} : { agent_switch: shownSwitch(record.switch) };
+}
+
 export function stampFeedEvent(
   event: RawFeedEvent,
   store: AgentIdentityStoreRead,
@@ -478,6 +483,7 @@ export function stampFeedEvent(
           cairn_agent_id_status: entry.status,
           ...(restoredName?.trim() ? { restored_name: restoredName } : {}),
           ...(marks[index] === true ? { permission_mode: "bypass" as const } : {}),
+          ...switchStamp(entry.cairnAgentId === null ? undefined : recordsById.get(entry.cairnAgentId)),
           ...launchRepository(agent, records, readings),
         };
       }),

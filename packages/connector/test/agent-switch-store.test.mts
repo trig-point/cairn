@@ -67,7 +67,7 @@ void test("cancel closes an open switch so that nothing starts the agent, and a 
 });
 
 void test("cancel is refused while an end or a start can still take effect", async (t) => {
-  for (const pending of [{ endSentAtMs: 5 }, { written: true as const }, { state: "starting" as const }]) {
+  for (const pending of [{ endSentAtMs: 5 }, { state: "starting" as const, written: true as const }]) {
     const path = await scratchStore(t);
     await saveAgentSwitch(path, { ...candidate, switch: { ...wish, ...pending } });
     assert.deepEqual(await cancelAgentSwitch(path, "switch-1"), { kind: "in-effect" });
@@ -96,4 +96,10 @@ void test("another conversation listed in the terminal closes the switch of an a
   await saveAgentSwitch(path, candidate);
   await rewriteIdentityHints(path, [{ cairnAgentId: FIRST_ID, attached: { cwd: "/work", otherSession: true } }]);
   assert.equal((await only(path)).switch?.reason, "conversation-changed");
+});
+
+void test("a switch that stopped after its start line was written can be cancelled", async (t) => {
+  const path = await scratchStore(t);
+  await saveAgentSwitch(path, { ...candidate, switch: { ...wish, state: "stopped", reason: "start-unconfirmed", written: true, endSentAtMs: 5 } });
+  assert.equal((await cancelAgentSwitch(path, "switch-1")).kind, "cancelled");
 });

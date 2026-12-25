@@ -1,8 +1,8 @@
-import type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { AgentSwitchActionPayload, AgentSwitchActionResult, RawAgentSnapshot } from "@cairn/contract/fleet";
 
-import type { AgentIdentityRecord, ProcessIdentity, SavedSwitch } from "./agent-identities.ts";
+import { shownSwitch, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch } from "./agent-identities.ts";
 import type { AgentIdentityPort } from "./actions/executor.ts";
-import { agentProcessId, harnessArgv } from "./launch-readback.ts";
+import { agentProcessId, claudeArgvPermissionMode, harnessArgv } from "./launch-readback.ts";
 
 /** How long the checked process may stay alive before the switch is given up. */
 export const SWITCH_STOP_DEADLINE_MS = 15 * 60_000;
@@ -17,11 +17,6 @@ export type AgentSwitchDependencies = Readonly<{
   allowBypass: boolean;
   refuse(code: "unsupported-action" | "not-found" | "busy" | "launch-precondition-failed", words: string): Error;
 }>;
-
-/** What a row may show: nothing the machine needs for itself. */
-export function shownSwitch({ id, permissionMode, state, reason, detail }: SavedSwitch): AgentSwitch {
-  return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
-}
 
 export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: AgentSwitchDependencies): Promise<AgentSwitchActionResult> {
   const { identities, refuse } = deps;
@@ -47,6 +42,30 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
     outcome.kind === "session-held-twice" ? "Conversation saved twice" : "Saved agents unreadable");
 }
 
+export type SwitchSettleDependencies = Readonly<{
+  identities: AgentIdentityPort;
+  readBirth(pid: number): Promise<ProcessIdentity | undefined>;
+  processExists(pid: number): boolean;
+  nowMs(): number;
+}>;
+
+/** A process that cannot be read is neither alive nor gone, so its switch waits. */
+export async function settleAgentSwitches(deps: SwitchSettleDependencies): Promise<void> {
+  const { identities } = deps;
+  const { updateSwitch } = identities;
+  const stored = await identities.read();
+  if (updateSwitch === undefined || stored.kind !== "ok") return;
+  for (const saved of stored.records.map((record) => record.switch)) {
+    if (saved === undefined || saved.state !== "waiting" || saved.goneAtMs !== undefined) continue;
+    const birth = deps.processExists(saved.process.pid) ? await deps.readBirth(saved.process.pid) : "gone";
+    if (birth === undefined) continue;
+    const alive = birth !== "gone" && birth.startedAtMs === saved.process.startedAtMs;
+    if (alive && deps.nowMs() < saved.deadlineAtMs) continue;
+    await updateSwitch(saved.id, (current) => current.state !== "waiting" || current.goneAtMs !== undefined ? undefined
+      : alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() });
+  }
+}
+
 async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step: "save" }>, deps: AgentSwitchDependencies,
   records: readonly AgentIdentityRecord[]): Promise<AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>> {
   const { switchId, paneId, terminalId, sessionId, permissionMode, expectedRoute, paidKey } = payload;
@@ -63,8 +82,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   if (process === undefined) throw refuse("launch-precondition-failed", "Process unread");
   const known = records.find((record) => record.tuple.value === sessionId && record.agentKind === "claude");
   // A hand-started agent has no record, so its own arguments say the mode it runs in now.
-  const mode = known?.launchSettings?.permissionMode
-    ?? (harnessArgv(info)?.includes("--dangerously-skip-permissions") ? "bypass" as const : "default" as const);
+  const mode = known?.launchSettings?.permissionMode ?? claudeArgvPermissionMode(harnessArgv(info) ?? []);
   return {
     cairnAgentId: deps.newAgentId(),
     herdrSession: deps.identities.herdrSession,

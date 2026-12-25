@@ -7,10 +7,10 @@ import test from "node:test";
 import type { AgentSwitchActionPayload, RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import {
-  cancelAgentSwitch, readAgentIdentities, resolveAgentIdentitiesPath, saveAgentSwitch,
+  cancelAgentSwitch, readAgentIdentities, resolveAgentIdentitiesPath, saveAgentSwitch, updateAgentSwitch,
 } from "../src/agent-identities.ts";
 import type { AgentIdentityPort } from "../src/actions/executor.ts";
-import { runAgentSwitch, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
+import { runAgentSwitch, settleAgentSwitches, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
 
 const save = { step: "save", switchId: "switch-1", paneId: "w1:p1", terminalId: "term-1", sessionId: "session-1",
   permissionMode: "bypass" } as const satisfies AgentSwitchActionPayload;
@@ -28,6 +28,7 @@ async function scratch(t: test.TestContext, over: Partial<AgentSwitchDependencie
       read: async () => await readAgentIdentities(path),
       saveSwitch: async (candidate) => await saveAgentSwitch(path, candidate),
       cancelSwitch: async (switchId) => await cancelAgentSwitch(path, switchId),
+      updateSwitch: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
     } as AgentIdentityPort,
     listAgents: async () => agents,
     processInfo: async () => ({ shell_pid: 10, foreground_process_group_id: 11,
@@ -75,4 +76,41 @@ void test("end and start are refused as not built, and cancel of an unknown swit
   const { deps } = await scratch(t);
   for (const step of ["end", "start"] as const) await assert.rejects(runAgentSwitch({ step, switchId: "switch-1" }, deps), /Not built yet/u);
   await assert.rejects(runAgentSwitch({ step: "cancel", switchId: "switch-1" }, deps), /not-found/u);
+});
+
+void test("only a process proved alive past the deadline ends the switch, and one proved gone never does", async (t) => {
+  const late = 1_000 + SWITCH_STOP_DEADLINE_MS;
+  for (const [exists, startedAtMs, nowMs, expected] of [
+    [true, 100, late - 1, ["waiting", undefined, undefined]],
+    [true, 100, late, ["closed", "not-stopped", undefined]],
+    [true, undefined, late, ["waiting", undefined, undefined]],
+    [false, 100, late, ["waiting", undefined, late]],
+    [true, 200, 5_000, ["waiting", undefined, 5_000]],
+  ] as const) {
+    const { path, deps } = await scratch(t);
+    await runAgentSwitch(save, deps);
+    const settle = { identities: deps.identities, processExists: () => exists, nowMs: () => nowMs,
+      readBirth: async (pid: number) => startedAtMs === undefined ? undefined : { pid, startedAtMs } };
+    await settleAgentSwitches(settle);
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    const saved = read.records[0]?.switch;
+    assert.deepEqual([saved?.state, saved?.reason, saved?.goneAtMs], expected);
+    if (saved?.goneAtMs === undefined) continue;
+    await settleAgentSwitches({ ...settle, processExists: () => true, nowMs: () => late * 2, readBirth: async (pid) => ({ pid, startedAtMs: 100 }) });
+    const again = await readAgentIdentities(path);
+    assert.ok(again.kind === "ok");
+    assert.equal(again.records[0]?.switch?.state, "waiting");
+  }
+});
+
+void test("a hand-started agent in bypass is saved as bypass under either spelling", async (t) => {
+  for (const argv of [["claude", "--dangerously-skip-permissions"], ["claude", "--permission-mode", "bypassPermissions"], ["claude", "--permission-mode=bypassPermissions"]]) {
+    const { path, deps } = await scratch(t, { processInfo: async () => ({ shell_pid: 10, foreground_process_group_id: 11,
+      foreground_processes: [{ pid: 11, argv }] }) });
+    await runAgentSwitch({ ...save, permissionMode: "default" }, deps);
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    assert.equal(read.records[0]?.launchSettings?.permissionMode, "bypass");
+  }
 });

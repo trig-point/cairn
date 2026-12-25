@@ -1,3 +1,4 @@
+import { shownSwitch } from "./agent-identities.ts";
 import { isDeepStrictEqual } from "node:util";
 
 import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, WAITING_REASON } from "@cairn/contract";
@@ -156,6 +157,7 @@ export class RestartSweep {
         cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }),
         kind: record.agentKind, ...(paneId === undefined ? {} : { paneId }), reason,
         working: record.attached?.working === true, ...(command === undefined ? {} : { command }),
+        ...(record.switch === undefined ? {} : { switch: shownSwitch(record.switch) }),
       }];
     });
     return { state: "listed", since: this.options.run.since, entries };

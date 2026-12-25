@@ -68,7 +68,11 @@ export type AgentIdentityRecord = Readonly<{
   switch?: SavedSwitch;
 }>;
 
-/** What the row shows, and what this machine needs to end the agent and start it again. */
+/**
+ * What the row shows, and what this machine needs to end the agent and start it again.
+ * Cancel is refused only while something can still take effect: a start in `starting`, or a sent end
+ * of a `waiting` agent not yet proved gone. Whoever stops waiting for a start moves it to `stopped`.
+ */
 export type SavedSwitch = AgentSwitch & Readonly<{
   sessionId: string;
   terminalId: string;
@@ -480,8 +484,7 @@ export async function cancelAgentSwitch(path: string, switchId: string): Promise
     const saved = found?.[1].switch;
     if (found === undefined || saved === undefined) return false;
     const [id, record] = found;
-    if (saved.state !== "closed" && (saved.state === "starting" || saved.written === true
-      || (saved.endSentAtMs !== undefined && saved.goneAtMs === undefined))) {
+    if (saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.goneAtMs === undefined)) {
       outcome = { kind: "in-effect" };
       return false;
     }
@@ -508,6 +511,22 @@ function closedSwitch(saved: SavedSwitch, reason: AgentSwitchReason): SavedSwitc
 function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
   return record.switch === undefined || record.switch.state === "closed" ? {}
     : { switch: closedSwitch(record.switch, "conversation-changed") };
+}
+
+/** What a row may show: nothing the machine needs for itself. */
+export function shownSwitch({ id, permissionMode, state, reason, detail }: SavedSwitch): AgentSwitch {
+  return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
+}
+
+/** Changes one switch under the store's lock; an undefined result leaves it as it is. */
+export async function updateAgentSwitch(path: string, switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined): Promise<void> {
+  await mutateAgentIdentities(path, (records) => {
+    const found = [...records].find(([, record]) => record.switch?.id === switchId);
+    const next = found?.[1].switch === undefined ? undefined : change(found[1].switch);
+    if (found === undefined || next === undefined) return false;
+    records.set(found[0], { ...found[1], switch: next });
+    return true;
+  }, () => undefined);
 }
 
 /** A launch process is written once, and not to a record that was relaunched since it was read. */

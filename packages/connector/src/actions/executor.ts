@@ -35,7 +35,7 @@ import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
-import { runAgentSwitch } from "../agent-switch-action.ts";
+import { runAgentSwitch, settleAgentSwitches } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchOutcome } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
@@ -489,6 +489,7 @@ export type AgentIdentityPort = Readonly<{
   /** Absent, agent.switch is not served. */
   saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>) => Promise<SaveSwitchOutcome>;
   cancelSwitch?: (switchId: string) => Promise<CancelSwitchOutcome>;
+  updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
   newClaudeSessionId(): string;
   codexHookTrust?: (
     context: CodexHookLaunchContext, args: readonly string[], signal: AbortSignal, budgetMs: number, clock: MonotonicClock,
@@ -978,6 +979,7 @@ export class ActionExecutor {
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
   private readonly geminiMode: ActionExecutorOptions["geminiMode"];
   private readonly identities: ActionExecutorOptions["identities"];
+  private settlingSwitches = false;
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly readPaidModel: ActionExecutorOptions["readPaidModel"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
@@ -3708,6 +3710,31 @@ export class ActionExecutor {
     const list = parseRawFeedEvent({ event: "agent.list", agents: result.agents });
     if (list.event !== "agent.list") throw new Error("Managed launch inventory is unavailable");
     return list.agents;
+  }
+
+  /** Run with each complete list, so a switch whose agent never stopped is given up. */
+  public async settleSwitches(): Promise<void> {
+    const { identities, startProcessReader } = this;
+    if (identities === undefined || startProcessReader === undefined || this.settlingSwitches) return;
+    this.settlingSwitches = true;
+    try {
+      await settleAgentSwitches({
+        identities,
+        readBirth: async (pid) => await startProcessReader.readBirth(pid),
+        processExists: (pid) => {
+          try { return process.kill(pid, 0); }
+          catch (error: unknown) {
+            // Only "no such process" proves it gone; a refusal to signal still names a live one.
+            return (error as NodeJS.ErrnoException).code !== "ESRCH";
+          }
+        },
+        nowMs: () => this.wallClock().getTime(),
+      });
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not settle saved switches", error);
+    } finally {
+      this.settlingSwitches = false;
+    }
   }
 
   private async executeAgentSwitch(entry: PendingAction, payload: AgentSwitchActionPayload): Promise<AgentSwitchActionResult> {

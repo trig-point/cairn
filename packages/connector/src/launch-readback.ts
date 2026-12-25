@@ -41,6 +41,12 @@ export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: n
   return bypassLaunchFlags("gemini")?.some(flag => argv.slice(1).includes(flag)) ? "bypass" : "default";
 }
 
+export function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
+  const bypass = argv.includes("--dangerously-skip-permissions") || argv.includes("--permission-mode=bypassPermissions")
+    || argv.some((token, at) => token === "--permission-mode" && argv[at + 1] === "bypassPermissions");
+  return bypass ? "bypass" : "default";
+}
+
 export type ObservedLaunchValues = Readonly<{ model?: string; effort?: AgentEffortLevel }>;
 
 type ReadLaunch = ObservedLaunchValues & Readonly<{ otherFlags?: readonly string[]; profilePinned?: true; homeFolder?: true }>;

@@ -689,3 +689,12 @@ void test("a status Herdr has not read yet keeps the last known turn and the res
     () => undefined, { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], run: new HerdrRun(), counts: { since: new Map() }, nowMs: 0 });
   assert.deepEqual(stamped.attachments, [{ cairnAgentId: CLAUDE_ID, attached: { cwd: "/work/two", working: true, tried: "term-1" } }]);
 });
+
+void test("a listed agent with a saved switch carries what a row may show of it", () => {
+  const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION, terminalId: "term-1",
+    process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } as const;
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved })];
+  const { event } = stampFeedEvent(CLAUDE_LIST, { kind: "ok", records }, "default");
+  assert.ok(event.event === "agent.list");
+  assert.deepEqual(event.agents[0]?.agent_switch, { id: "switch-1", permissionMode: "bypass", state: "waiting" });
+});
