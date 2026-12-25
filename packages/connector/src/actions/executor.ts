@@ -38,7 +38,7 @@ import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLa
   CLAUDE_SHIM_REMOVES, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
-import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading } from "../pane-cli-probe.ts";
+import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading, type PaneShellFamily } from "../pane-cli-probe.ts";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
@@ -5273,18 +5273,7 @@ export class ActionExecutor {
       while (!deadline.expired()) {
         const reading = readPaneCliProbe(family, kind, await readPaneProbeFile(output, "utf8"));
         if (reading !== undefined) {
-          if (reading.kind !== "file") return undefined;
-          // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
-          const program = readingPastLaunchShim(kind, reading, gateway);
-          const { path: executable } = program;
-          const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
-          if (copy === undefined) {
-            onUnread?.();
-            return undefined;
-          }
-          const context = kind === "codex" ? codexPaneContext(program) : undefined;
-          if (kind === "codex" && context === undefined) onUnread?.();
-          return { executable, context, probe: { reading: program, copy, pastShim: program !== reading } };
+          return await this.paneProgram(family, kind, reading, gateway, onUnread);
         }
         await this.waitForLaunchPoll(deadline);
       }
@@ -5296,6 +5285,19 @@ export class ActionExecutor {
       if (directory !== undefined) await rm(directory, { recursive: true, force: true });
     }
     return undefined;
+  }
+
+  private async paneProgram(family: PaneShellFamily, kind: "codex" | "claude", reading: PaneCliReading,
+    gateway: true | undefined, onUnread: (() => void) | undefined) {
+    if (reading.kind !== "file") return undefined;
+    // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
+    const program = readingPastLaunchShim(kind, reading, gateway);
+    const { path: executable } = program;
+    const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
+    const context = kind === "codex" ? codexPaneContext(program) : undefined;
+    if (copy === undefined || (kind === "codex" && context === undefined)) onUnread?.();
+    if (copy === undefined) return undefined;
+    return { executable, context, probe: { reading: program, copy, pastShim: program !== reading } };
   }
 
   private async checkCodexVersion(entry: PendingAction, start: Readonly<{ kind: string; pinned: CheckedCodexLaunch | undefined; paneId: string;
