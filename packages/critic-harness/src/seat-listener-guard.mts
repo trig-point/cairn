@@ -21,9 +21,12 @@ async function main(arguments_: string[]): Promise<number> {
   const port = Number(portText);
   if (!host || !directory || separator !== "--" || !command || !Number.isSafeInteger(port)) return LISTENER_NOT_SENT_EXIT;
   const system = dirname(command);
+  const started = performance.now();
   // A guard that cannot name its own account has nothing to compare the listener with.
   const account = tools ? await tools.windowsProcessUser(system, process.pid, ownerCeilingMs) : process.geteuid?.();
   if (account === undefined) return windows ? LISTENER_UNCONFIRMED_EXIT : LISTENER_NOT_SENT_EXIT;
+  // On Windows naming the account is slow, and it shares one ceiling with the listener check.
+  const remainingMs = windows ? Math.max(1, Math.ceil(ownerCeilingMs - (performance.now() - started))) : ownerCeilingMs;
   const upstream = connect({ host, port, allowHalfOpen: true });
   upstream.pause();
   const connected = await new Promise<boolean>(resolve => {
@@ -40,7 +43,7 @@ async function main(arguments_: string[]): Promise<number> {
   const open = () => !upstream.destroyed && upstream.readyState === "open";
   const confirm = () => localPort === undefined || localPort === port ? Promise.resolve(false)
     : typeof account === "string"
-      ? confirmAcceptedOwner({ host, port, localPort }, account, open, ownerCeilingMs, tools!.windowsOwnerReader(system))
+      ? confirmAcceptedOwner({ host, port, localPort }, account, open, remainingMs, tools!.windowsOwnerReader(system))
       : confirmAcceptedOwner({ host, port, localPort }, account, open, ownerCeilingMs);
   if (!await confirm()) {
     upstream.destroy();
@@ -49,7 +52,7 @@ async function main(arguments_: string[]): Promise<number> {
   let active: Socket | undefined;
   let relayed = false;
   const server = createServer({ allowHalfOpen: true }, (client: Socket) => {
-    // Windows keeps listening so that no other process can take the port; only curl's connection is relayed.
+    // Whoever connects first is relayed; a stranger there gets no key and only ends the seat.
     if (relayed) { client.destroy(); return; }
     relayed = true;
     active = client;

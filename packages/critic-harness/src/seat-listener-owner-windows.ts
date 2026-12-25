@@ -17,12 +17,13 @@ const TASKLIST_COLUMNS = 9;
  */
 export function netstatAcceptedPid(output: string, connection: Connection, self: number): number | null | undefined {
   const host = isIPv4(connection.host) ? connection.host : `[${connection.host}]`;
+  // The state column is translated by Windows, so only the two addresses pick the row.
   const rows = output.split("\n").map(line => line.trim().split(/\s+/u)).filter(columns => columns[0] === "TCP" &&
-    columns[1] === `${host}:${connection.port}` && columns[2] === `${host}:${connection.localPort}` && columns[3] === "ESTABLISHED");
+    columns[1] === `${host}:${connection.port}` && columns[2] === `${host}:${connection.localPort}`);
   if (rows.length === 0) return null;
   const [row] = rows;
-  if (rows.length > 1 || row!.length !== 5 || !/^[1-9]\d*$/u.test(row![4]!)) return undefined;
-  const pid = Number(row![4]);
+  if (rows.length > 1 || row!.length < 5 || !/^[1-9]\d*$/u.test(row!.at(-1)!)) return undefined;
+  const pid = Number(row!.at(-1));
   return pid === self ? undefined : pid;
 }
 
@@ -36,15 +37,15 @@ function csvFields(line: string): string[] | undefined {
   return undefined;
 }
 
-/** The DOMAIN\user that `tasklist /V /FO CSV /NH` gives for `pid`, lower-cased; undefined for any other answer. */
+/** The DOMAIN\user that `tasklist /V /FO CSV /NH` gives for `pid`, as printed; undefined for any other answer. */
 export function tasklistUser(output: string, pid: number): string | undefined {
   const lines = output.split(/\r?\n/u).filter(line => line !== "");
   if (lines.length !== 1) return undefined;
   const fields = csvFields(lines[0]!);
   if (fields?.length !== TASKLIST_COLUMNS || fields[1] !== String(pid)) return undefined;
   const user = fields[6]!;
-  // Only ASCII is folded: the bytes are in the console code page, where folding the rest could merge two names.
-  return /^[^\\]+\\[^\\]+$/u.test(user) ? user.replace(/[A-Z]/gu, letter => letter.toLowerCase()) : undefined;
+  // "?" stands for a character outside the console code page, so two names holding it could be different accounts.
+  return /^[^\\?]+\\[^\\?]+$/u.test(user) ? user : undefined;
 }
 
 function systemTool(directory: string, name: string, args: string[], timeoutMs: number): Promise<string | undefined> {
@@ -76,7 +77,7 @@ export function windowsOwnerReader(directory: string, self = process.pid, run = 
     if (pid === null) return [];
     if (pid === undefined) return undefined;
     const user = await windowsProcessUser(directory, pid, left(), run);
-    // The PID could have been reused between the two listings unless the same row still names it.
+    // The second listing shows that the row still names the PID.
     return user === undefined || await table() !== pid ? undefined : [user];
   };
 }

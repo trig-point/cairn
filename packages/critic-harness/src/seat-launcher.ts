@@ -8,7 +8,7 @@ import type { CriticProviderUrls } from "./core/provider-route.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { servedModelIdentity, type UsageRecord } from "./core/usage.ts";
 import { reviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatRouteUnavailable, windowsCurlDirectory,
+import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatRequestNotSent, SeatRouteUnavailable, windowsCurlDirectory,
   type CredentialProviderRoute, type SeatProviderRoute } from "./seat-transport.ts";
 import { resolveWindowsReviewGit } from "./review-launcher.ts";
 import { discoverSeatTools, externalToolPath, seatToolDependencies, type ReviewSeatTools, type UnavailableSeatTool } from "./seat-tools.ts";
@@ -180,11 +180,12 @@ function artifacts(exitCode: number | null, usage: UsageRecord | null): SeatArti
 
 const routeUnavailableReason = "Seat route unavailable";
 const providerErrorReason = "Seat provider returned an error";
+const notSentReason = "Seat request was not sent";
 const gatewayAnswered = "Gateway answered HTTP ";
 
 /** Whether a seat ended on a provider or gateway error; a rejected request (config_error) is not one. */
 export function isSeatProviderError(status: string, reason: string): boolean {
-  return reason === routeUnavailableReason || reason === providerErrorReason ||
+  return reason === routeUnavailableReason || reason === providerErrorReason || reason === notSentReason ||
     (status === "unavailable" && reason.startsWith(gatewayAnswered));
 }
 
@@ -251,12 +252,15 @@ async function reportingRouteRefusal(
 ): Promise<ReviewSeatResult> {
   let listener: string | undefined;
   let gateway: string | undefined;
+  let notSent = false;
   const answered = (status: number, code: string | undefined) =>
     `${gatewayAnswered}${status} for model ${gatewayModel}${code === undefined ? "" : `: ${code}`}`;
   const result = await review(async (url, init) => {
     gateway = undefined;
+    notSent = false;
     const response = await fetchProvider(url, init).catch((error: unknown) => {
       if (error instanceof SeatListenerUnconfirmed) listener = error.message;
+      else if (error instanceof SeatRequestNotSent) notSent = true;
       if (error instanceof SeatGatewayRejected) gateway = answered(error.status, error.code);
       throw error;
     });
@@ -267,6 +271,7 @@ async function reportingRouteRefusal(
     return response;
   });
   if (listener !== undefined && result.status === "unavailable") return { ...result, reason: listener };
+  if (notSent && result.status === "unavailable") return { ...result, reason: notSentReason };
   return gateway !== undefined && (result.status === "unavailable" || result.status === "config_error")
     ? { ...result, reason: gateway } : result;
 }

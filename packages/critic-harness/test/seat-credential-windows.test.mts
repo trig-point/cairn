@@ -281,11 +281,13 @@ void test("Windows fleet owner hands a gateway seat its key and the seat parses 
 });
 
 void test("Windows gateway seat reads the model list and sends a body over 64 KiB through the guard", hang, async context => {
-  const { baseUrl } = await standInGateway(context, answerAfterBody);
+  const { server, baseUrl } = await standInGateway(context, answerAfterBody);
+  // The product gateway refuses a request that announces "Expect: 100-continue".
+  server.on("checkContinue", (_request, response: ServerResponse) => { response.writeHead(400); response.end(); });
   const { route, endpoint } = gatewayRoute(context, baseUrl);
   assert.deepEqual(await readGatewayModels(route, context.signal, gatewayGate), new Set(["glm-fixture"]));
   const send = openSeatTransport(route, endpoint, context.signal, gatewayGate, () => assert.fail("undrained job"), false, undefined, seatJob());
-  const body = JSON.stringify({ filler: "x".repeat(512 * 1024) });
+  const body = JSON.stringify({ filler: "x".repeat(1024 * 1024) });
   assert.equal((await (await send(endpoint.href, { method: "POST", body })).json() as { bytes: number }).bytes, body.length);
 });
 

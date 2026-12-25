@@ -161,6 +161,7 @@ void test("reads the one netstat row for the accepted end and refuses an ambiguo
   const row = "  TCP    127.0.0.1:4141         127.0.0.1:50000        ESTABLISHED     ";
   for (const [output, pid] of [
     [netstat, 5444],
+    [netstat.replaceAll("ESTABLISHED", "HERGESTELLT"), 5444],
     [netstat.replace("127.0.0.1:50000        ESTABLISHED", "127.0.0.1:50001        ESTABLISHED"), null],
     [`${row}5444\r\n${row}5444\r\n`, undefined],
     [`${row}0\r\n`, undefined],
@@ -172,7 +173,8 @@ void test("reads the one netstat row for the accepted end and refuses an ambiguo
 
 void test("reads only a domain user from one tasklist row for the asked PID", () => {
   for (const [output, pid, user] of [
-    [consoleTask, 5444, "host\\alice"],
+    [consoleTask, 5444, "HOST\\Alice"],
+    [consoleTask.replace("Alice", "Al?ce"), 5444, undefined],
     [sshdTask, 4464, undefined],
     [noTask, 5444, undefined],
     [consoleTask, 5445, undefined],
@@ -186,7 +188,7 @@ void test("reads only a domain user from one tasklist row for the asked PID", ()
 void test("confirms a Windows listener only when the same row names one PID before and after its user is read", async () => {
   const other = netstat.replaceAll("5444", "7000");
   for (const [tables, task, owners] of [
-    [[netstat, netstat], consoleTask, ["host\\alice"]],
+    [[netstat, netstat], consoleTask, ["HOST\\Alice"]],
     [[netstat, other], consoleTask, undefined],
     [[netstat, undefined], consoleTask, undefined],
     [[undefined], consoleTask, undefined],
@@ -196,8 +198,8 @@ void test("confirms a Windows listener only when the same row names one PID befo
     const left: (string | undefined)[] = [...tables];
     const read = windowsOwnerReader("C:\\Windows\\System32", 10,
       (_directory, name) => Promise.resolve(name.startsWith("netstat") ? left.shift() : task));
-    assert.deepEqual(await read(connection, "host\\alice", OWNER_CEILING_MS), owners);
+    assert.deepEqual(await read(connection, "HOST\\Alice", OWNER_CEILING_MS), owners);
   }
   const another = () => Promise.resolve(["host\\mallory"]);
-  assert.equal(await confirmAcceptedOwner(connection, "host\\alice", () => true, OWNER_CEILING_MS, another, () => 0), false);
+  assert.equal(await confirmAcceptedOwner(connection, "HOST\\Alice", () => true, OWNER_CEILING_MS, another, () => 0), false);
 });
