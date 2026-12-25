@@ -202,8 +202,7 @@ export function providerAccountOptions(
  * Endpoint work is offered only by a gateway machine with the Gemini balancer. Key work takes the Gemini store from the
  * gateway and the Claude one from the accounts it was built with, so both share one lock on TeamClaude's file.
  */
-function gatewayOptions(modelGateway: ModelGateway | undefined, config: CairnConfig, onDiagnostic: (message: string) => void) {
-  const { providerAccounts } = providerAccountOptions(config, onDiagnostic);
+function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccounts }: { providerAccounts?: BalancerAccounts }) {
   const providerKeys = { ...modelGateway?.providerKeys, ...(providerAccounts?.claude?.keys === undefined ? {} : { claude: providerAccounts.claude.keys }) };
   return {
     ...(providerAccounts === undefined ? {} : { providerAccounts }),
@@ -814,7 +813,7 @@ export async function buildConnector(
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
-    ...gatewayOptions(modelGateway, config, onDiagnostic),
+    ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic)),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     transcript: {
