@@ -1253,6 +1253,25 @@ void test("records each round's adjudicated verdict and returns it on every row 
   assert.throws(() => read().queryRounds({ roundId: "round-ship" }, timestamp), /invalid round verdict/u);
 });
 
+void test("a round recorded with critical and touches stores them in one order and answers them to the host's read", (context) => {
+  const { options, open, read } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const store: ReviewToolStore = { ...read(), write: (request) => writer.writeWithReceipt({ callerNodeId: "private-node", operationId: "marks" }, request) };
+  const finding = { severity: "high", summary: "Found", locations: [], foundBy: "codex", corroboratedBy: [] };
+  const round = { ...verdictRound("marks", "SHIP"), pr: 7, findings: [
+    { ...finding, id: "a", critical: true, touches: ["data-migration", "security"] }, { ...finding, id: "b", critical: false, touches: [] }, { ...finding, id: "c", assessment: "false_positive" }] };
+  const recorded = dispatchReviewHistoryTool({ name: "review_record", operationId: "marks", arguments: round as unknown as ReviewHistoryOperation["arguments"] }, store, timestamp);
+  assert.ok(recorded.outcome === "tool-result" && recorded.result.isError === undefined, JSON.stringify(recorded));
+  const { payload_json: payload } = read().readRows("review_round").find((row) => row.correlation_id === "marks")!;
+  assert.deepEqual((JSON.parse(payload) as { findings: object[] }).findings.map((stored) => JSON.stringify(stored).split('"assessment":')[1]),
+    ['"unadjudicated","critical":true,"touches":["security","data-migration"]}', '"unadjudicated","critical":false,"touches":[]}', '"false_positive"}']);
+  const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { pullRequests: [{ repository: round.repo, number: 7 }], tickets: [] } }, store, timestamp);
+  assert.ok(reply.outcome === "tool-result");
+  const { pullRequests } = JSON.parse(reply.result.content[0]!.text as string) as { pullRequests: { round: { worst: string; touches: string[] } }[] };
+  assert.deepEqual([pullRequests[0]!.round.worst, pullRequests[0]!.round.touches], ["critical", ["security", "data-migration"]]);
+});
+
 void test("keeps a recorded round verdict when a later record for the same round tries to change it", (context) => {
   const { open, read } = fixture(context);
   const writer = open();
@@ -1910,9 +1929,10 @@ function approachStore(context: TestContext) {
   let operations = 0;
   const record = (check: object, operationId = `approach-${operations += 1}`) => run({ name: "approach_record", operationId,
     arguments: { tickets: ["CAI-1"], runId: "approach-run", round: "R2", complete: true, endedAt: timestamp, seats: [word("codex")], ...check } });
-  const checks = (...tickets: string[]) => (run({ name: "host_reviews", arguments: { pullRequests: [], tickets } }).tickets as
-    { check: { runId: string; result: string; approved: number; asked: number } | null }[]).map(({ check }) => check && [check.runId, check.result, check.approved, check.asked]);
-  return { sql, record, checks };
+  const stored = (...tickets: string[]) => (run({ name: "host_reviews", arguments: { pullRequests: [], tickets } }).tickets as
+    { check: { runId: string; result: string; approved: number; asked: number; requirements?: unknown } | null }[]).map(({ check }) => check);
+  const checks = (...tickets: string[]) => stored(...tickets).map(check => check && [check.runId, check.result, check.approved, check.asked]);
+  return { sql, record, checks, stored };
 }
 
 void test("an approach check is approved only when every asked seat approved in a complete run", (context) => {
@@ -1952,12 +1972,24 @@ void test("one write stores a run for all its tickets, a repeat changes nothing,
   assert.deepEqual(checks("CAI-1", "CAI-3"), [["run-1", "approved", 1, 1], null]);
 });
 
+void test("an approach check keeps each seat's number of requirements, and says when a stored seat has none", (context) => {
+  const { record, stored } = approachStore(context);
+  const withRequirements = (seatId: string, requirements?: unknown) => ({ ...word(seatId, "APPROVE WITH REQUIREMENTS"), requirements });
+  assert.equal(record({ seats: [withRequirements("codex", 3), withRequirements("muse-wonder", "not-numbered"), withRequirements("claude-fable"), word("qwen3.8")] }).status, "recorded");
+  assert.deepEqual(stored("CAI-1").map(check => check?.requirements), [[{ seatId: "codex", count: 3 },
+    { seatId: "muse-wonder", count: "not-numbered" }, { seatId: "claude-fable", count: "not-recorded" }]]);
+  for (const seat of [{ ...word("codex"), requirements: 1 }, { ...word("codex", "REVISE"), requirements: 1 }, { ...noWord("codex", "not-run"), requirements: 1 },
+    withRequirements("codex", 0), withRequirements("codex", 1.5), withRequirements("codex", "not-recorded")]) {
+    assert.equal(record({ runId: "refused", seats: [seat] }).code, "BAD_INPUT", JSON.stringify(seat));
+  }
+});
+
 void test("an approach record outside round two, with text or with a wrong ticket key stores nothing", (context) => {
   const { sql, record } = approachStore(context);
   for (const [check, message] of [
     [{ round: "R1" }, /R1 no seat has read the others' findings/u], [{ round: "R3" }, /R3 chooses between options/u],
     [{ tickets: ["CAI 1"] }, /ticket key such as ABC-12/u], [{ tickets: [] }, /ticket key such as ABC-12/u],
-    [{ seats: [{ ...word("codex"), requirements: "text" }] }, /Unrecognized key/u], [{ seats: [word("codex", "REVISE the plan")] }, /Invalid/u],
+    [{ seats: [{ ...word("codex", "APPROVE WITH REQUIREMENTS"), requirements: "text" }] }, /Invalid/u], [{ seats: [word("codex", "REVISE the plan")] }, /Invalid/u],
     [{ seats: [word("codex"), word("codex")] }, /each asked seat once/u],
   ] as const) {
     const refused = record(check);
