@@ -6,6 +6,7 @@ import { connect, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { text } from "node:stream/consumers";
 
 import { ABORT_FLUSH_MILLISECONDS, createReviewAdapter, RESPONSE_DEADLINES, STOP_MILLISECONDS, STOP_TIMEOUT } from "../src/yo-adapter/adapter.ts";
 import { commandFor, COMPLETION_BODY, REVIEW_TOKEN, tokenSha256, YO_SECRET } from "./fixtures/yo-adapter/adapter-peer.mts";
@@ -13,7 +14,9 @@ import { HANG_CEILING_MS, listen, SteppedClock } from "./fixtures/yo-adapter/tes
 import { readAdapterConfig } from "../src/yo-adapter/adapter-config.ts";
 import { createLoginAlert, serviceLoginAlert } from "../src/yo-adapter/login-alert.ts";
 import { createYoCredential, YO_SECRET_MILLISECONDS } from "../src/yo-adapter/yo-credential.ts";
+import { REQUEST_LIMITS } from "../src/yo-adapter/request-policy.ts";
 
+const PLACES = REQUEST_LIMITS.active;
 const skip = process.platform === "win32" && "The yo adapter runs on macOS";
 const options = { timeout: HANG_CEILING_MS, skip };
 const listing = JSON.stringify({ data: ["glm-5.3", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash", "ember-1", "qwen3.8-2.4t-a95b"].map((id) => ({ id })) });
@@ -39,8 +42,17 @@ void test("the service reads only owner-private config with the fixed yo origin 
   chmodSync(path, 0o644);
   assert.throws(() => readAdapterConfig(path, uid));
   chmodSync(path, 0o600);
-  writeFileSync(path, JSON.stringify({ ...settings, yoOrigin: "http://localhost:4141" }));
-  assert.throws(() => readAdapterConfig(path, uid));
+});
+
+void test("a profile with only the two settings, or with the limits of an older release, starts", { skip }, (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "review-fixture-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "adapter.json");
+  const two = { listenPort: 4242, tokenSha256: tokenSha256.toString("hex") };
+  for (const profile of [two, { ...two, maxActive: 8, maxUnauthenticated: 16, yoOrigin: "http://127.0.0.1:4141" }]) {
+    writeFileSync(path, JSON.stringify(profile), { mode: 0o600 });
+    assert.deepEqual(readAdapterConfig(path, process.getuid!()), { listenPort: 4242, tokenSha256 });
+  }
 });
 
 async function fixture(context: TestContext, credentialRole = "credential", loginAlert?: ReturnType<typeof serviceLoginAlert>) {
@@ -372,19 +384,20 @@ void test("disconnect releases a full slot and stop drains downstream sockets, u
   client.on("error", () => undefined);
   client.write(`GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${REVIEW_TOKEN}\r\n\r\n`);
   await sample.reached("upstream", 1);
-  const remaining = Array.from({ length: 7 }, () => sample.models().catch(() => undefined));
-  await sample.reached("upstream", 8);
-  assert.equal((await sample.models()).status, 503);
+  const remaining = Array.from({ length: PLACES - 1 }, () => sample.models().catch(() => undefined));
+  await sample.reached("upstream", PLACES);
+  const queued = once(sample.adapter.server, "request");
+  const reused = sample.models();
+  await queued;
   const closed = once(sample.upstream[0]!, "close");
   client.resetAndDestroy();
   await closed;
-  const reused = sample.models();
-  await sample.reached("upstream", 9);
+  await sample.reached("upstream", PLACES + 1);
   sample.holdCredential();
-  sample.upstream[8]!.writeHead(401).end();
+  sample.upstream[PLACES]!.writeHead(401).end();
   assert.equal((await reused).status, 503);
   await sample.reached("credential", 2);
-  const sockets = sample.upstream.slice(1, 8).map((res) => once(res, "close"));
+  const sockets = sample.upstream.slice(1, PLACES).map((res) => once(res, "close"));
   const downstream = connect((sample.adapter.server.address() as AddressInfo).port, "127.0.0.1");
   await once(downstream, "connect");
   downstream.on("error", () => undefined);
@@ -465,17 +478,19 @@ for (const deadline of ["flush", "absolute"] as const) {
     const { res, reader } = await openStream(sample);
     const [, downstream] = await accepted as [unknown, ServerResponse];
     if (deadline === "absolute") sample.clock.step(RESPONSE_DEADLINES.absoluteMilliseconds - 1);
-    const remaining = Array.from({ length: 7 }, () => sample.models().catch(() => undefined));
-    await sample.reached("upstream", 8);
+    const remaining = Array.from({ length: PLACES - 1 }, () => sample.models().catch(() => undefined));
+    await sample.reached("upstream", PLACES);
     res.end("event: error\ndata: invalid\n\n");
     await queued;
-    assert.equal((await sample.models()).status, 503);
+    const waiting = once(sample.adapter.server, "request");
+    const reused = sample.models();
+    await waiting;
+    assert.equal(sample.upstream.length, PLACES);
     sample.clock.step(deadline === "absolute" ? 1 : ABORT_FLUSH_MILLISECONDS);
     assert.equal(downstream.destroyed, true, `writer still open at the ${deadline} deadline`);
     await requireAborted(reader);
-    const reused = sample.models();
-    await sample.reached("upstream", 9);
-    sample.upstream[8]!.writeHead(200, { "Content-Type": "application/json" }).end(listing);
+    await sample.reached("upstream", PLACES + 1);
+    sample.upstream[PLACES]!.writeHead(200, { "Content-Type": "application/json" }).end(listing);
     assert.equal((await reused).status, 200);
     await sample.adapter.stop();
     await Promise.all(remaining);
@@ -494,5 +509,108 @@ void test("a refused adapter.json names the failed check and no value from the f
   const digest = tokenSha256.toString("hex");
   assert.equal(refusal(`{"tokenSha256":"${digest}",`), "adapter.json is not valid JSON");
   assert.equal(refusal(JSON.stringify({ listenPort: 4242, tokenSha256: "synthetic-not-a-digest" })), "adapter.json tokenSha256 is not a SHA-256 digest");
-  assert.equal(refusal(JSON.stringify({ listenPort: 4242, tokenSha256: digest, yoOrigin: "synthetic" })), "adapter.json yoOrigin differs from this release");
+  assert.equal(refusal(JSON.stringify({ listenPort: 4242, tokenSha256: digest, synthetic: 1 })), "adapter.json has an unknown field");
+  assert.equal(refusal(JSON.stringify({ listenPort: 4141, tokenSha256: digest })), "adapter.json listenPort is not a usable port");
+});
+
+const completionRequest = (label: string) => {
+  const body = JSON.stringify({ ...COMPLETION_BODY, messages: [{ role: "user", content: label }] });
+  return `POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${REVIEW_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+};
+
+function answerYo(response: ServerResponse) {
+  response.writeHead(200, { "Content-Type": "application/json" }).end('{"choices":[{"message":{"role":"assistant","content":"synthetic"},"finish_reason":"stop"}]}');
+}
+
+async function askedOfYo(response: ServerResponse) {
+  return (JSON.parse(await text(response.req)) as { messages: { content: string }[] }).messages[0]!.content;
+}
+
+/** A caller on its own connection, returned once the adapter has its request. */
+async function call(sample: Awaited<ReturnType<typeof fixture>>, label: string) {
+  const arrived = once(sample.adapter.server, "request");
+  const socket = connect(sample.port, "127.0.0.1");
+  socket.on("error", () => undefined);
+  let reply = "";
+  socket.on("data", (chunk: Buffer) => { reply += chunk.toString(); });
+  const closed = new Promise<string>((resolve) => socket.once("close", () => resolve(reply)));
+  socket.write(completionRequest(label));
+  const [, response] = await arrived as [IncomingMessage, ServerResponse];
+  return { socket, response, closed };
+}
+
+async function fullAdapter(context: TestContext) {
+  const sample = await fixture(context);
+  await sample.adapter.start();
+  const held: Awaited<ReturnType<typeof call>>[] = [];
+  for (let index = 0; index < PLACES; index += 1) held.push(await call(sample, `held ${index}`));
+  await sample.reached("upstream", PLACES);
+  return { sample, held };
+}
+
+void test("requests over the limit are answered later, in the order they came", options, async (context) => {
+  const { sample, held } = await fullAdapter(context);
+  const extra = [await call(sample, "first"), await call(sample, "second"), await call(sample, "third")];
+  assert.equal(sample.upstream.length, PLACES);
+  for (const [index, label] of ["first", "second", "third"].entries()) {
+    answerYo(sample.upstream[index]!);
+    await sample.reached("upstream", PLACES + index + 1);
+    assert.equal(await askedOfYo(sample.upstream[PLACES + index]!), label);
+  }
+  for (const response of sample.upstream.slice(3)) answerYo(response);
+  for (const caller of [...held, ...extra]) assert.match(await caller.closed, /^HTTP\/1\.1 200 /);
+});
+
+void test("five reviewers on each of five machines connect together and none is refused", options, async (context) => {
+  const sample = await fixture(context);
+  await sample.adapter.start();
+  let accepted = 0;
+  sample.adapter.server.on("connection", () => { accepted += 1; });
+  const sockets = Array.from({ length: 25 }, () => connect(sample.port, "127.0.0.1"));
+  while (accepted < sockets.length) await once(sample.adapter.server, "connection");
+  const replies = sockets.map((socket, index) => {
+    let reply = "";
+    socket.on("data", (chunk: Buffer) => { reply += chunk.toString(); });
+    const closed = new Promise<string>((resolve) => socket.once("close", () => resolve(reply)));
+    socket.write(completionRequest(`reviewer ${index}`));
+    return closed;
+  });
+  await sample.reached("upstream", sockets.length);
+  for (const response of sample.upstream) answerYo(response);
+  for (const reply of await Promise.all(replies)) assert.match(reply, /^HTTP\/1\.1 200 /);
+});
+
+void test("a waiting caller that hangs up leaves the line to the next one", options, async (context) => {
+  const { sample } = await fullAdapter(context);
+  const gone = await call(sample, "gone");
+  await call(sample, "next");
+  const left = once(gone.response, "close");
+  gone.socket.resetAndDestroy();
+  await left;
+  answerYo(sample.upstream[0]!);
+  await sample.reached("upstream", PLACES + 1);
+  assert.equal(await askedOfYo(sample.upstream[PLACES]!), "next");
+});
+
+void test("stop ends the waiting requests without sending them to yo", options, async (context) => {
+  const { sample } = await fullAdapter(context);
+  const waiting = [await call(sample, "first"), await call(sample, "second")];
+  await sample.adapter.stop();
+  for (const caller of waiting) assert.equal(await caller.closed, "");
+  assert.equal(sample.upstream.length, PLACES);
+});
+
+void test("a wait as long as a whole exchange ends with a refusal that says the adapter was full", options, async (context) => {
+  const { sample } = await fullAdapter(context);
+  sample.clock.step(1);
+  const waiting = await call(sample, "late");
+  answerYo(sample.upstream[0]!);
+  await sample.reached("upstream", PLACES + 1);
+  const refused = await call(sample, "refused");
+  sample.clock.step(RESPONSE_DEADLINES.absoluteMilliseconds);
+  const reply = await refused.closed;
+  assert.match(reply, /^HTTP\/1\.1 503 /);
+  assert.deepEqual(JSON.parse(reply.split("\r\n\r\n")[1]!), { error: "overloaded", message: "Cairn's yo adapter was full" });
+  assert.equal(sample.upstream.length, PLACES + 1);
+  waiting.socket.destroy();
 });

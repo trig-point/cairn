@@ -336,29 +336,12 @@ seats reach models through `yo`. It runs only on a macOS member whose config set
 
 Before the install, create `.config/cairn/review/adapter.json` in your home folder, owned by you with mode 600.
 No command creates it. `listenPort` must equal `connector.yoAdapter.adapterPort`, and
-`tokenSha256` is the SHA-256 of the review token, in lowercase hex. Keep every other value as shown:
+`tokenSha256` is the SHA-256 of the review token, in lowercase hex:
 
 ```json
 {
   "listenPort": 4152,
-  "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "yoOrigin": "http://127.0.0.1:4141",
-  "requestHeaderBytes": 16384,
-  "requestHeaderFields": 32,
-  "requestHeaderMilliseconds": 5000,
-  "requestBodyMilliseconds": 30000,
-  "requestBodyBytes": 4194304,
-  "maxUnauthenticated": 16,
-  "maxActive": 8,
-  "responseHeaderBytes": 16384,
-  "responseHeaderFields": 128,
-  "responseBytes": 16777216,
-  "eventBytes": 1048576,
-  "responseHeaderMilliseconds": 1200000,
-  "responseIdleMilliseconds": 1200000,
-  "absoluteMilliseconds": 1200000,
-  "secretMilliseconds": 5000,
-  "stopMilliseconds": 5000
+  "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000"
 }
 ```
 

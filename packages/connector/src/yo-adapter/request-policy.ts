@@ -26,7 +26,9 @@ export interface RequestPolicyConfig {
 
 export const REQUEST_LIMITS = {
   headerBytes: 16 * 1024, headerFields: 32, headerMilliseconds: 5_000, bodyMilliseconds: 30_000,
-  bodyBytes: 4 * 1024 * 1024, unauthenticated: 16, active: 8,
+  bodyBytes: 4 * 1024 * 1024,
+  // Five machines with five reviewers each, plus model lists. A burst that fills the line must still get its key checked.
+  unauthenticated: 64, active: 32,
 } as const;
 
 const ALLOWED_HEADERS = new Set([
@@ -88,9 +90,14 @@ function hasBytesBeyondRequest(state: SocketState, bodyLength: number): boolean 
   return extra > 0 && !(extra <= 2 && "\r\n".startsWith(lastBytes));
 }
 
+function refusalBody(kind: Refusal, operatorAlert?: { sent: boolean; reason: string }): string {
+  const message = kind === "busy" ? "Cairn's yo adapter was full" : undefined;
+  return JSON.stringify({ error: REFUSALS[kind][1], message, operatorAlert });
+}
+
 function refusalHead(kind: Refusal): { head: string; body: string } {
-  const [status, code] = REFUSALS[kind];
-  const body = JSON.stringify({ error: code });
+  const [status] = REFUSALS[kind];
+  const body = refusalBody(kind);
   const head = `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n`;
   return { head, body };
 }
@@ -107,7 +114,7 @@ function send(res: ServerResponse, status: number, contentType: string, body: st
 
 function refuse(res: ServerResponse, kind: Refusal, alertFailure?: string): void {
   const operatorAlert = alertFailure === undefined ? undefined : { sent: false, reason: alertFailure };
-  send(res, REFUSALS[kind][0], "application/json", JSON.stringify({ error: REFUSALS[kind][1], operatorAlert }),
+  send(res, REFUSALS[kind][0], "application/json", refusalBody(kind, operatorAlert),
     kind === "gatewayUnavailable" || kind === "yoLoginRequired" ? GATEWAY_UNAVAILABLE_HEADERS : undefined);
 }
 
@@ -149,6 +156,27 @@ export function createRequestPolicyServer(config: RequestPolicyConfig, upstream:
   const states = new WeakMap<Duplex, SocketState>();
   let unauthenticated = 0;
   let active = 0;
+  // Oldest first. A waiting request's body stays unread.
+  const line = new Set<() => void>();
+
+  /** Runs `admit` when a place is free, unless the caller leaves or the wait outlasts a whole exchange. */
+  function waitForPlace(res: ServerResponse, admit: () => void): void {
+    const leave = (): void => {
+      line.delete(take);
+      cancelWait?.();
+      res.off("close", leave);
+    };
+    const take = (): void => {
+      leave();
+      admit();
+    };
+    const cancelWait = config.absoluteMilliseconds === undefined ? undefined : config.clock.after(config.absoluteMilliseconds, () => {
+      leave();
+      refuse(res, "busy");
+    });
+    line.add(take);
+    res.once("close", leave);
+  }
 
   function releaseUnauthenticatedSlot(state: SocketState): void {
     if (state.holdsUnauthenticatedSlot) {
@@ -285,9 +313,12 @@ export function createRequestPolicyServer(config: RequestPolicyConfig, upstream:
       return refuse(res, "unauthorized");
     }
     releaseUnauthenticatedSlot(state);
-    if (active >= REQUEST_LIMITS.active) {
-      return refuse(res, "busy");
-    }
+    const admit = (): void => runExchange(req, res, headers.get("content-length"), isModels);
+    if (active < REQUEST_LIMITS.active) admit();
+    else waitForPlace(res, admit);
+  });
+
+  function runExchange(req: IncomingMessage, res: ServerResponse, length: string | undefined, isModels: boolean): void {
     active += 1;
     const controller = new AbortController();
     const disconnect = () => { if (!res.writableFinished) controller.abort(); };
@@ -298,7 +329,6 @@ export function createRequestPolicyServer(config: RequestPolicyConfig, upstream:
         controller.abort(EXCHANGE_TIMEOUT);
         if (res.headersSent) res.destroy();
       });
-    const length = headers.get("content-length");
     let exchange = Promise.resolve();
     if (!isModels) {
       exchange = answerCompletion(req, res, length, controller.signal);
@@ -318,8 +348,10 @@ export function createRequestPolicyServer(config: RequestPolicyConfig, upstream:
       cancelAbsolute?.();
       res.off("close", disconnect);
       active -= 1;
+      const [next] = line;
+      next?.();
     });
-  });
+  }
 
   return server;
 }
