@@ -25,7 +25,7 @@ import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
-import { tryTakeRunLock } from "@cairn/host-service";
+import { tryTakeRunLock, type RunLock } from "@cairn/host-service";
 
 const FOLDER = "/work/one";
 const FIRST_SEEN = "2026-12-23T12:00:00.000Z";
@@ -81,7 +81,6 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   config = "[session]\nresume_agents_on_restore = false\n",
   check: () => Promise<boolean> = () => Promise.resolve(true)) {
   const root = await mkdtemp(join(tmpdir(), "cairn-sweep-"));
-  context.after(async () => await rm(root, { recursive: true, force: true }));
   const path = join(root, "agent-identities.json");
   const configPath = join(root, "config.toml");
   await writeFile(configPath, config);
@@ -98,9 +97,15 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun(() => new Date(state.wallClock));
   const sessions = new ClaudeSessionStatusReader({ source: fakeSource(state.sessionFiles, new Map([[20, Date.parse(`${PROCESS_STARTED_AGAIN} UTC`)]])) });
+  const locks: RunLock[] = [];
   const sweep = new RestartSweep({
     gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), (path) => Promise.resolve({ path }), check),
-    takeUpgradeLock: async () => { state.takes += 1; return await takeHerdrUpgradeLock(root); },
+    takeUpgradeLock: async () => {
+      state.takes += 1;
+      const lock = await takeHerdrUpgradeLock(root);
+      if (lock !== undefined) locks.push(lock);
+      return lock;
+    },
     herdrSession: "default",
     read: async () => await readAgentIdentities(path),
     write: (decision) => {
@@ -124,6 +129,17 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     run,
     log: (message) => state.lines.push(message),
     ...changes,
+  });
+  // Windows cannot remove a lock file that is still held, and a case may end with a start that never answers.
+  context.after(async () => {
+    sweep.stop();
+    await sweep.idle();
+    await writer.idle();
+    for (const lock of locks) lock.release();
+    const free = await takeHerdrUpgradeLock(root);
+    assert.ok(free, "the case ends with the upgrade lock held");
+    free.release();
+    await rm(root, { recursive: true, force: true });
   });
   // As the connector does: the run is shown the stored records before the list reaches the sweep.
   const send = (panes: readonly ListedPane[], agents: readonly RawAgentSnapshot[] = [], generation = 1) => {
