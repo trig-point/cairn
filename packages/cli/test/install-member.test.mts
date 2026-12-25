@@ -772,14 +772,9 @@ void test("a connector that restarts nothing ends the wait at once and says so",
   assert.ok(fixture.output.some(line => line.startsWith("cairn lane resume worker --kind claude --pane w1:p1 ")), fixture.output.join("\n"));
 });
 
-void test("without the switch on disk, Herdr's own list says who is back", launchdOnly, async context => {
-  const nameless = { pane_id: "w1:p9", terminal_id: "t9", workspace_id: "w1", agent_status: "idle", agent: "claude" } as ReturnType<typeof attachedAgent>;
-  const { fixture, install } = await upgradeUnderAgents(context, agents => [agents[0]!, nameless], () => ({ state: "off" }));
-  const saved = configSchema.parse(await config(fixture));
-  const unnamed = { ...attachedAgent("", "w1:p8", "claude", fixture.paths.home, "44444444-4444-4444-8444-444444444444"), name: undefined as unknown as string };
-  await writeAttachedRecords(saved.fleet.dispatchRosterPath, fixture.context.environment, [attachedAgent("worker", "w1:p1", "claude", fixture.paths.home),
-    attachedAgent("stuck", "w1:p2", "codex", fixture.paths.home, "22222222-2222-4222-8222-222222222222"),
-    attachedAgent("lost", "w1:p7", "claude", fixture.paths.home, "55555555-5555-4555-8555-555555555555"), unnamed]);
+void test("without the switch on disk, the install names the agents Herdr restarts and claims none is back", launchdOnly, async context => {
+  // Herdr lists an agent it saved even where nothing runs in its pane.
+  const { fixture, install } = await upgradeUnderAgents(context, agents => agents, () => ({ state: "off" }));
   const before = await config(fixture);
   delete before.connector!.restartResume;
   await writeFile(fixture.paths.configPath, JSON.stringify(before));
@@ -788,11 +783,9 @@ void test("without the switch on disk, Herdr's own list says who is back", launc
   await rm(herdrConfig, { force: true });
   await writeFile(join(fixture.root, "linked.toml"), "[session]\n");
   await symlink(join(fixture.root, "linked.toml"), herdrConfig);
-  const stderr = installCommandResult(await install()).stderr;
-  assert.match(stderr, /stuck: not back in 300 s$/mu);
-  assert.doesNotMatch(stderr, /worker/u);
-  assert.match(stderr, /claude in agent [^:]+: not back in 300 s$/mu);
-  assert.deepEqual(fixture.output.filter(line => line.startsWith("cairn lane resume")).map(line => line.split(" ")[3]), ["stuck"]);
+  const result = installCommandResult(await install());
+  assert.deepEqual([result.exitCode, result.stderr], [0, ""]);
+  assert.deepEqual(fixture.output.filter(line => / is back\.|^Herdr restarts these|^cairn lane resume/u.test(line)), ["Herdr restarts these itself: worker, stuck. Check them."]);
 });
 
 void test("an upgrade that starts a stopped Herdr waits for the agents the connector has on record", launchdOnly, async context => {
