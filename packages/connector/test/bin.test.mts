@@ -36,6 +36,7 @@ import {
 } from "../src/bin.ts";
 import type { createCodexJudge } from "../src/subscription-judge.ts";
 import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
+import { readAgyAcpHelp } from "../src/gemini-acp-folder.ts";
 import {
   connectorRestartInvocation,
   recordConnectorProcess,
@@ -2503,4 +2504,17 @@ void test("a gateway `agy acp` runs from a settings folder of Cairn's own, and t
   await mkdir(join(settings, "held"), { recursive: true });
   await assert.rejects(open(route), { message: "Cairn could not write agy's gateway settings." });
   assert.deepEqual(started, []);
+});
+
+void test("agy's help counts only when the call ended cleanly", { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-help-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  // Node stands in for agy: the preloaded file prints the help and ends before `acp` is looked up.
+  const help = async (end: string) => {
+    const preload = join(root, "help.cjs");
+    await writeFile(preload, `require("node:fs").writeSync(2, "Usage of acp"); ${end}`);
+    return await readAgyAcpHelp(process.execPath, { ...process.env, NODE_OPTIONS: `--require "${preload.replaceAll("\\", "/")}"` });
+  };
+  assert.equal(await help("process.exit(0);"), "Usage of acp");
+  await assert.rejects(help("process.exit(3);"), { code: 3 });
 });

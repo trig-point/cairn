@@ -11,7 +11,8 @@ const SETTINGS = `${JSON.stringify({ modelProvider: "gemini" })}\n`;
 const KEPT_LOGS = 5;
 const HELP_DEADLINE_MS = 10_000;
 
-export const GEMINI_ACP_FOLDER_ARGUMENT = `--cli_dir_name=${AGY_ACP_FOLDER_NAME}`;
+export const GEMINI_ACP_FOLDER_OPTION = "--cli_dir_name";
+export const GEMINI_ACP_FOLDER_ARGUMENT = `${GEMINI_ACP_FOLDER_OPTION}=${AGY_ACP_FOLDER_NAME}`;
 
 function code(error: unknown): string {
   return (error as NodeJS.ErrnoException).code ?? "unknown";
@@ -60,12 +61,12 @@ export function prepareGeminiAcpFolder(environment: NodeJS.ProcessEnv,
   return true;
 }
 
-/** `agy acp --help`, which an agy that does not know the folder option also prints. */
+/** `agy acp --help`. A run that failed or was cut off rejects even when it printed, because its text says nothing about the options. */
 export async function readAgyAcpHelp(executable: string, environment: NodeJS.ProcessEnv): Promise<string> {
   return await new Promise((resolve, reject) => {
-    execFile(executable, ["acp", "--help"], { env: environment, timeout: HELP_DEADLINE_MS, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(executable, ["acp", "--help"], { env: environment, timeout: HELP_DEADLINE_MS, killSignal: "SIGKILL", windowsHide: true }, (error, stdout, stderr) => {
       const text = `${stdout}${stderr}`;
-      if (text !== "") resolve(text);
+      if (error === null && text !== "") resolve(text);
       else reject(error ?? new Error("agy acp --help printed nothing"));
     });
   });

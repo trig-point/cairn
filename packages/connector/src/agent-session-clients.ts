@@ -5,7 +5,7 @@ import { agentCliExecutableFor } from "@cairn/contract";
 import { readReleaseBuild, type CairnConfig } from "@cairn/contract/config";
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import type { GeminiGatewayLaunchRoute } from "./actions/launch-flags.ts";
-import { GEMINI_ACP_FOLDER_ARGUMENT, prepareGeminiAcpFolder, readAgyAcpHelp } from "./gemini-acp-folder.ts";
+import { GEMINI_ACP_FOLDER_ARGUMENT, GEMINI_ACP_FOLDER_OPTION, prepareGeminiAcpFolder, readAgyAcpHelp } from "./gemini-acp-folder.ts";
 import { GeminiGatewayAcpRefusal } from "./gemini-launch-env.ts";
 import { nativeLaunchTarget } from "./managed-pane-launch.ts";
 import { codexAppServerFromConfig, type CodexAppServer } from "./transcript/codex/app-server.ts";
@@ -60,7 +60,7 @@ async function requireGatewayFolder(executable: string, env: NodeJS.ProcessEnv, 
     onDiagnostic("Gemini gateway: agy's options could not be read", error);
     throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["start-refused"]);
   }
-  if (!help.includes("--cli_dir_name")) throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["agy-option-unsupported"]);
+  if (!help.includes(GEMINI_ACP_FOLDER_OPTION)) throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["agy-option-unsupported"]);
   if (!prepareGeminiAcpFolder(env, onDiagnostic)) throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["agy-settings-unwritten"]);
 }
 
