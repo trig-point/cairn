@@ -1,22 +1,29 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { connect, createServer, type Socket } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { finished } from "node:stream/promises";
 import { confirmAcceptedOwner, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, parseOwnerCeilingMs } from "./seat-listener-owner.ts";
 
 const CONNECT_MS = 10_000;
 
+const windows = process.platform === "win32";
+// Loaded only there, so the POSIX guard starts without the credential modules.
+const tools = windows ? await import("./seat-listener-owner-windows.ts") : undefined;
+
 // Usage: seat-listener-guard <host> <port> <private socket directory> <owner ceiling ms> -- <curl> [args...]
+// On Windows the third argument is the base64url JSON of [header file, receipt identity].
 // Exits 120 when the owner check refuses and 121 when nothing was sent for another reason; otherwise curl's code.
 async function main(arguments_: string[]): Promise<number> {
   const [host, portText, directory, ownerCeilingText, separator, command, ...curlArguments] = arguments_;
   const ownerCeilingMs = parseOwnerCeilingMs(ownerCeilingText);
   if (ownerCeilingMs === undefined) return LISTENER_UNCONFIRMED_EXIT;
   const port = Number(portText);
-  const account = process.geteuid?.();
-  if (!host || !directory || separator !== "--" || !command || !Number.isSafeInteger(port) || account === undefined) {
-    return LISTENER_NOT_SENT_EXIT;
-  }
+  if (!host || !directory || separator !== "--" || !command || !Number.isSafeInteger(port)) return LISTENER_NOT_SENT_EXIT;
+  const system = dirname(command);
+  // A guard that cannot name its own account has nothing to compare the listener with.
+  const account = tools ? await tools.windowsProcessUser(system, process.pid, ownerCeilingMs) : process.geteuid?.();
+  if (account === undefined) return windows ? LISTENER_UNCONFIRMED_EXIT : LISTENER_NOT_SENT_EXIT;
   const upstream = connect({ host, port, allowHalfOpen: true });
   upstream.pause();
   const connected = await new Promise<boolean>(resolve => {
@@ -30,14 +37,23 @@ async function main(arguments_: string[]): Promise<number> {
   upstream.on("error", () => {});
   const localPort = upstream.localPort;
   // A self-connected socket would be confirmed as its own accepted end.
-  if (localPort === undefined || localPort === port ||
-      !await confirmAcceptedOwner({ host, port, localPort }, account, () => !upstream.destroyed && upstream.readyState === "open", ownerCeilingMs)) {
+  const open = () => !upstream.destroyed && upstream.readyState === "open";
+  const confirm = () => localPort === undefined || localPort === port ? Promise.resolve(false)
+    : typeof account === "string"
+      ? confirmAcceptedOwner({ host, port, localPort }, account, open, ownerCeilingMs, tools!.windowsOwnerReader(system))
+      : confirmAcceptedOwner({ host, port, localPort }, account, open, ownerCeilingMs);
+  if (!await confirm()) {
     upstream.destroy();
     return LISTENER_UNCONFIRMED_EXIT;
   }
-  const path = join(directory, "s");
+  let active: Socket | undefined;
+  let relayed = false;
   const server = createServer({ allowHalfOpen: true }, (client: Socket) => {
-    server.close();
+    // Windows keeps listening so that no other process can take the port; only curl's connection is relayed.
+    if (relayed) { client.destroy(); return; }
+    relayed = true;
+    active = client;
+    if (!windows) server.close();
     if (upstream.destroyed) { client.destroy(); return; }
     client.pipe(upstream);
     upstream.pipe(client);
@@ -48,22 +64,35 @@ async function main(arguments_: string[]): Promise<number> {
     // Ending rather than destroying lets curl read response bytes the relay still holds.
     upstream.once("close", () => client.end());
   });
+  const path = windows ? "" : join(directory, "s");
   const listening = await new Promise<boolean>(resolve => {
     server.once("error", () => resolve(false));
-    server.listen(path, () => resolve(true));
+    if (windows) server.listen({ host: "127.0.0.1", port: 0, exclusive: true }, () => resolve(true));
+    else server.listen(path, () => resolve(true));
   });
   if (!listening) { upstream.destroy(); return LISTENER_NOT_SENT_EXIT; }
+  const address = server.address();
+  const route = typeof address === "object" && address ? ["--connect-to", `::127.0.0.1:${address.port}`] : ["--unix-socket", path];
+  // The owner check takes long enough on Windows for the credential to expire, so it is read again here.
+  if (tools) {
+    const [header, identity] = JSON.parse(Buffer.from(directory, "base64url").toString("utf8")) as [string, string];
+    if (!tools.windowsReceiptCurrent(header, identity)) { server.close(); upstream.destroy(); return LISTENER_NOT_SENT_EXIT; }
+  }
   return new Promise(resolve => {
-    const child = spawn(command, [...curlArguments, "--unix-socket", path],
-      { env: {}, stdio: ["inherit", "inherit", "ignore", "inherit"], windowsHide: true });
+    const child = spawn(command, [...curlArguments, ...route],
+      { env: {}, stdio: windows ? ["inherit", "inherit", "ignore"] : ["inherit", "inherit", "ignore", "inherit"], windowsHide: true });
     child.once("error", () => { server.close(); upstream.destroy(); resolve(LISTENER_NOT_SENT_EXIT); });
     // Once curl runs it may have sent the request, so its exit never reads as a guard code.
     child.once("close", code => {
       server.close();
+      active?.destroy();
       upstream.destroy();
       resolve(code === null || code === LISTENER_UNCONFIRMED_EXIT || code === LISTENER_NOT_SENT_EXIT ? 1 : code);
     });
   });
 }
 
-process.exitCode = await main(process.argv.slice(2)).catch(() => LISTENER_NOT_SENT_EXIT);
+const code = await main(process.argv.slice(2)).catch(() => LISTENER_NOT_SENT_EXIT);
+// The Windows job cancels the run when its body write fails, which would hide this exit, so the body is read to its end.
+if (windows) await finished(process.stdin.resume()).catch(() => {});
+process.exitCode = code;

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runWindowsServiceTool } from "@cairn/host-service";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { createCredentialDirectory, credentialOwnerRoot, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
@@ -16,7 +18,8 @@ import { resolveJudgeScorer } from "../src/judge-scorer.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 import { credentialEndpoint, HEADER_NAME, openCredentialHeader, PANEL_HANDOFF_LIFETIME_MS, readCredentialReceipt, RECEIPT_NAME } from "../src/seat-credential.ts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
-import { openSeatTransport, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
+import { windowsReceiptCurrent } from "../src/seat-listener-owner-windows.ts";
+import { openSeatTransport, readGatewayModels, SeatListenerUnconfirmed, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
 // The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
 const scratchBase = process.platform === "win32" ? realpathSync.native(os.tmpdir()) : os.tmpdir();
 
@@ -125,7 +128,6 @@ void test("Windows owner refuses unsupported routes and shell consumers by name"
   for (const [flags, child, reason] of [
     [["--judge-handoff", "--google", baseUrl], undefined, /--judge-handoff is unavailable on Windows/u],
     [["--openrouter", baseUrl], undefined, /--openrouter is unavailable on Windows/u],
-    [["--fleet-gateway", "http://127.0.0.1:4141/v1"], undefined, /--fleet-gateway is unavailable on Windows/u],
     [["--google", baseUrl], "node", /Windows consumer requires an absolute node.exe and JavaScript entry/u],
     [["--google", baseUrl], join(scratchBase, "consumer" + ".cmd"), /Windows consumer requires an absolute node.exe and JavaScript entry/u],
   ] as const) {
@@ -155,7 +157,8 @@ void test("Windows transport requires admission and a validated job target befor
     assert.throws(() => openSeatTransport(route, endpoint, context.signal, admission, undefined, false, undefined, job),
       /requires admission, a deadline and the system curl directory/u);
   }
-  assert.throws(() => openSeatTransport({ ...route, kind: "gateway" }, endpoint, context.signal), /Windows gateway review seats require PR 2/u);
+  assert.throws(() => openSeatTransport({ ...route, kind: "gateway" }, endpoint, context.signal),
+    /requires admission, a deadline and the system curl directory/u);
 });
 
 void test("Windows transport stops its job at the stream's [DONE]", { ...windows, timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
@@ -228,4 +231,109 @@ void test("Windows transport refuses a swapped header before job creation and be
     assert.equal(started, atResume);
     assert.deepEqual(records, atResume ? [42] : [undefined]);
   }
+});
+
+const gatewayToken = "fixture-fleet-token";
+const gatewayGate: SeatProcessGate = async <Result,>(action: (record: (pid: number | undefined) => void) => Result): Promise<Awaited<Result>> =>
+  await action(() => {});
+const seatJob = () => ({ cwd: windowsCurlDirectory(), deadline: Date.now() + readTestTimeout(undefined, "hangCeilingMs") });
+const hang = { ...windows, timeout: readTestTimeout(undefined, "hangCeilingMs") };
+
+async function standInGateway(context: TestContext, answer: (request: IncomingMessage, response: ServerResponse) => void) {
+  const server = createServer(answer);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => { server.closeAllConnections(); server.close(); });
+  return { server, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` };
+}
+
+function answerAfterBody(request: IncomingMessage, response: ServerResponse) {
+  let bytes = 0;
+  request.on("data", (chunk: Buffer) => { bytes += chunk.length; });
+  request.on("end", () => response.end(JSON.stringify({ bytes, authorized: request.headers.authorization === "Bearer " + gatewayToken,
+    data: [{ id: "glm-fixture" }] })));
+}
+
+function gatewayRoute(context: TestContext, baseUrl: string) {
+  const directory = createCredentialDirectory(ownerFiles(context));
+  const header = writeOwnerCredential(directory, "gateway", credentialEndpoint("gateway", baseUrl), gatewayToken);
+  return { directory, header, route: { kind: "gateway" as const, baseUrl, credentialHeaderFile: header },
+    endpoint: credentialEndpoint("gateway", baseUrl) };
+}
+
+void test("Windows fleet owner hands a gateway seat its key and the seat parses a real curl answer", hang, async context => {
+  const { baseUrl } = await standInGateway(context, answerAfterBody);
+  const home = isolatedHome(context);
+  const admission = join(home, ".local", "state", "cairn", "review-admission");
+  mkdirSync(admission, { recursive: true });
+  writeFileSync(join(admission, "fleet-review-token"), gatewayToken + "\r\n");
+  const shim = "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; const account = os.userInfo(); " +
+    "os.userInfo = () => ({ ...account, homedir: " + JSON.stringify(home) + " }); syncBuiltinESMExports();";
+  const transport = pathToFileURL(fileURLToPath(new URL("../src/seat-transport.ts", import.meta.url))).href;
+  const consumer = join(home, "consumer.mjs");
+  writeFileSync(consumer, shim + `
+const { openSeatTransport, providerEndpoint, windowsCurlDirectory } = await import(${JSON.stringify(transport)});
+const route = { kind: "gateway", baseUrl: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, credentialHeaderFile: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+const endpoint = providerEndpoint(route);
+const send = openSeatTransport(route, endpoint, AbortSignal.timeout(60000), async action => await action(() => {}), undefined, false, undefined,
+  { cwd: windowsCurlDirectory(), deadline: Date.now() + 60000 });
+const response = await send(endpoint.href, { method: "POST", body: "{}" });
+console.log(JSON.stringify({ status: response.status, ...await response.json() }));
+`);
+  const result = await runWindowsServiceTool(process.execPath, ["--disable-warning=ExperimentalWarning",
+    "--import", "data:text/javascript," + encodeURIComponent(shim), owner, "--fleet-gateway", baseUrl, "--", process.execPath, consumer],
+  { ...process.env });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const printed = JSON.parse(result.stdout) as { status: number; authorized: boolean; bytes: number };
+  assert.deepEqual([printed.status, printed.authorized, printed.bytes], [200, true, 2]);
+  assert.equal((result.stdout + result.stderr).includes(gatewayToken), false);
+});
+
+void test("Windows gateway seat reads the model list and sends a body over 64 KiB through the guard", hang, async context => {
+  const { baseUrl } = await standInGateway(context, answerAfterBody);
+  const { route, endpoint } = gatewayRoute(context, baseUrl);
+  assert.deepEqual(await readGatewayModels(route, context.signal, gatewayGate), new Set(["glm-fixture"]));
+  const send = openSeatTransport(route, endpoint, context.signal, gatewayGate, () => assert.fail("undrained job"), false, undefined, seatJob());
+  const body = JSON.stringify({ filler: "x".repeat(512 * 1024) });
+  assert.equal((await (await send(endpoint.href, { method: "POST", body })).json() as { bytes: number }).bytes, body.length);
+});
+
+void test("Windows gateway seat keeps an early answer to a large body", hang, async context => {
+  const { baseUrl } = await standInGateway(context, (_request, response) => {
+    response.writeHead(429, { "retry-after": "7" });
+    response.end();
+  });
+  const { route, endpoint } = gatewayRoute(context, baseUrl);
+  const send = openSeatTransport(route, endpoint, context.signal, gatewayGate, () => assert.fail("undrained job"), false, undefined, seatJob());
+  const response = await send(endpoint.href, { method: "POST", body: "x".repeat(4 * 1024 * 1024) });
+  assert.deepEqual([response.status, response.headers.get("retry-after")?.trim()], [429, "7"]);
+});
+
+void test("Windows guard exit codes 120 and 121 reach the seat although its large body was never sent", hang, async context => {
+  let requests = 0;
+  const { server, baseUrl } = await standInGateway(context, () => { requests += 1; });
+  const { route, endpoint, directory } = gatewayRoute(context, baseUrl);
+  const body = "x".repeat(4 * 1024 * 1024);
+  const open = (ownerCeilingMs?: number) => openSeatTransport(route, endpoint, context.signal, gatewayGate,
+    () => assert.fail("undrained job"), false, undefined, seatJob(), { ownerCeilingMs });
+  // One millisecond is too short for the guard to read its own account.
+  await assert.rejects(open(1)(endpoint.href, { method: "POST", body }), SeatListenerUnconfirmed);
+  const send = open();
+  // The guard connects before it checks the owner, so the receipt changes under a running guard.
+  server.once("connection", () => {
+    const path = join(directory, RECEIPT_NAME);
+    const receipt = readCredentialReceipt(directory);
+    writeFileSync(path, JSON.stringify({ ...receipt, expiresAt: receipt.issuedAt + 1 }));
+  });
+  await assert.rejects(send(endpoint.href, { method: "POST", body }), error =>
+    error instanceof SeatRequestNotSent && !(error instanceof SeatListenerUnconfirmed));
+  assert.equal(requests, 0);
+});
+
+void test("Windows credential receipt that expires during the owner check is refused at the launch of curl", windows, context => {
+  const { directory, header } = gatewayRoute(context, "http://127.0.0.1:4141/v1");
+  const receipt = readCredentialReceipt(directory);
+  const identity = JSON.stringify(receipt);
+  assert.equal(windowsReceiptCurrent(header, identity, receipt.expiresAt - 1), true);
+  assert.equal(windowsReceiptCurrent(header, identity, receipt.expiresAt), false);
 });

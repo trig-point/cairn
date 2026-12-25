@@ -8,7 +8,7 @@ import type { CriticProviderUrls } from "./core/provider-route.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { servedModelIdentity, type UsageRecord } from "./core/usage.ts";
 import { reviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatRouteUnavailable, windowsCurlDirectory, windowsGatewayReason,
+import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatRouteUnavailable, windowsCurlDirectory,
   type CredentialProviderRoute, type SeatProviderRoute } from "./seat-transport.ts";
 import { resolveWindowsReviewGit } from "./review-launcher.ts";
 import { discoverSeatTools, externalToolPath, seatToolDependencies, type ReviewSeatTools, type UnavailableSeatTool } from "./seat-tools.ts";
@@ -340,7 +340,6 @@ async function runHarness(
 }
 
 function prepareWindowsApiSeat(input: ReviewSeatLaunch, deadline: number) {
-  if (input.route.kind === "gateway") throw new SeatRouteUnavailable(windowsGatewayReason);
   if (!input.processGate || !input.preparationGate) throw new SeatRouteUnavailable("Windows API review requires admission");
   const cwd = windowsCurlDirectory();
   const gitCommand = input.gitCommand ?? resolveWindowsReviewGit(input.repo);
