@@ -79,7 +79,7 @@ type Facts = Readonly<Record<string, unknown>>;
 type Judged =
   | Readonly<{ kind: "step"; step: StepKind; target: Target; notJudged: readonly NotJudged[] }>
   | Readonly<{ kind: "stop"; type: StopType; group: (typeof BOARD_STOPS)[StopType]["group"]; action: string; facts: Facts; cause: string; notJudged: readonly NotJudged[] }>;
-/** `cause` names a stop by the ticket's issue, without commit, time or machine, so a later one can be told to be the same. */
+/** `cause` names a stop by the ticket's issue, without commit, time or machine, so a later stop can be matched to it. */
 export type BoardAnswer = Judged & Readonly<{ oldestReadMs: number | null }>;
 
 /** A value with the time it was read, null for a live list, or why it could not be read. */

@@ -43,7 +43,7 @@ type Found = Readonly<{ member: Member; entry: Entry }>;
 type Ticket = Readonly<{ issueRef: ExternalRef; ref: string; key: string; planKey: string; keys: readonly string[]; found: Found | undefined }>;
 /** `named` holds the keys of the plan's last accepted read, also when that read no longer counts; null when there may be a plan and none was ever read. */
 type PlanRead = Readonly<{ doubt: string | null; none: boolean; readAt: string | null; named: ReadonlySet<string> | null; tasks: ReadonlyMap<string, PlanTask>; tickets: readonly Readonly<{ issueRef: ExternalRef; planKey: string }>[]; outside: NonNullable<ReturnType<typeof readinessOf>["outside"]> }>;
-/** `mergedMs` is the last merge known of an open ticket's pull requests. */
+/** `mergedMs` is the latest known merge among an open ticket's pull requests. */
 type Work = Pick<BoardInput, "pullRequests" | "delivery"> & Readonly<{ mergedMs: number }>;
 
 /**
