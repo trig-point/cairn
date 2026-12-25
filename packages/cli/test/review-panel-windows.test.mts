@@ -21,6 +21,7 @@ import { openSeatLogins, readSeatLogin } from "../src/review-panel/seat-login.ts
 import { roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { preparationGateFor } from "../src/review-panel/windows-gate.ts";
 import { gitIn } from "./support/backup-sandbox.mts";
+import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 
 const windows = { skip: process.platform !== "win32" };
 
@@ -235,7 +236,7 @@ async function approachSandbox(context: TestContext, asked: () => string | undef
     try { return { places: database.prepare("SELECT phase FROM panels").all().length, scratch: readdirSync(reviewSeatScratchRoot()) }; }
     finally { database.close(); }
   };
-  return { run, left, repository: ["--repo", repo, "--commit", commit] };
+  return { run, left, home, repository: ["--repo", repo, "--commit", commit] };
 }
 
 void test("a Windows approach round stores what its reviewer answered and ends non-zero when nobody answers", windows, async context => {
@@ -284,4 +285,34 @@ void test("the next approach round removes the folder a dead panel left with a r
   chmodSync(view, 0o500);
   assert.equal((await run("approach-after-dead", "qwen3.8", [])).exitCode, 0);
   assert.deepEqual(left(), { places: 0, scratch: [] });
+});
+
+void test("a Windows Codex round without a repository answers when it starts in the home folder", {
+  skip: process.platform !== "win32" || fileSymlinkSkip,
+}, async context => {
+  const { run, home } = await approachSandbox(context, () => undefined);
+  const npm = join(home, "npm"), codex = join(npm, "node_modules", "@openai", "codex");
+  const native = join(codex, "vendor", process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc", "bin");
+  for (const directory of [join(codex, "bin"), native, join(home, ".codex")]) mkdirSync(directory, { recursive: true });
+  writeFileSync(join(native, "codex.exe"), "fixture");
+  writeFileSync(join(home, ".codex", "auth.json"), "fixture");
+  writeFileSync(join(npm, "codex.cmd"), '"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
+  writeFileSync(join(codex, "bin", "codex.js"), `
+    const args = process.argv.slice(2);
+    if (args[0] === "--version") console.log("codex-cli 0.172.0");
+    else if (args.includes("login")) console.log("Logged in using ChatGPT");
+    else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+    else process.stdin.resume().on("end", () => {
+      require("node:fs").writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "APPROVE" }));
+      console.log(JSON.stringify({ type: "turn.completed" }));
+    });
+  `);
+  const prior = [["PATH", process.env.PATH], ["CODEX_HOME", process.env.CODEX_HOME]] as const;
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  });
+  Object.assign(process.env, { PATH: npm, CODEX_HOME: join(home, ".codex") });
+  context.mock.method(process, "cwd", () => home);
+  const round = await run("approach-home", "codex", []);
+  assert.equal(round.exitCode, 0, round.answers.join("\n"));
 });

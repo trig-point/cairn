@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -123,7 +123,10 @@ export async function prepareApproach(options: ApproachOptions, routes: Routes, 
   key: string;
   fingerprint: string;
 }> {
-  const cwd = realpathSync.native(process.cwd());
+  // Without a repository no checkout is read, so an empty folder of our own stands in for one.
+  const empty = join(dirname(root), "no-checkout");
+  if (!options.repository) mkdirSync(empty, { recursive: true, mode: 0o700 });
+  const cwd = realpathSync.native(options.repository ? process.cwd() : empty);
   let repository: ApproachRepository | undefined;
   const excluded = options.repository ? [options.repository.path] : [];
   if (options.repository) {
@@ -239,6 +242,11 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
 const unprovenExit = (drained: boolean, signal: AbortSignal) =>
   drained ? "" : `Review round stopped: ${roundStopReason(signal) ?? "Seat exit unverified"}`;
 
+function unpreparedView(signal: AbortSignal): Error {
+  const stop = roundStopReason(signal);
+  return new Error(`Could not prepare the requested repository commit${stop === undefined ? "" : `: ${stop}`}`);
+}
+
 /** Each seat's admission gate, and the end of the round's start phase once every seat has launched or ended. */
 function approachGates(options: ApproachOptions, admission: ReviewAdmission, signal: AbortSignal,
   unverifiedDrain: (words?: string) => void, refused: (seat: string, error: unknown) => void, deadline: number) {
@@ -314,7 +322,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
       scratch = mkdtempSync(join(separateSeatRoots(prepared.repository.path).tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
       const prepare = gates.preparing(start => admission.launch(runId, signal, start, "preparation"));
       try { view = await createApproachView(prepared.repository, scratch, signal, prepare, noteUnverifiedDrain, prepared.cwd); }
-      catch { throw new Error("Could not prepare the requested repository commit"); }
+      catch { throw unpreparedView(signal); }
     }
     const publishedDir = startRun(root, manifest);
     runDir = publishedDir;

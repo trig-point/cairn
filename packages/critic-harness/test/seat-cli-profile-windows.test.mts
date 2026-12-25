@@ -276,3 +276,12 @@ void test("a Windows approach launcher is the program behind an npm shim", { ski
   }
   assert.deepEqual(paths, [codex, claude]);
 });
+
+void test("a Claude approach reviewer with a repository view keeps the machine's own login folder", context => {
+  const { home, scratch, workspace, repo } = codexProfileFixture(context);
+  const configured = process.env.CLAUDE_CONFIG_DIR;
+  context.after(() => { if (configured !== undefined) process.env.CLAUDE_CONFIG_DIR = configured; });
+  delete process.env.CLAUDE_CONFIG_DIR;
+  const profile = prepareCli("claude", process.execPath, "", repo, home, scratch, workspace, true, join(scratch, "view"));
+  assert.equal(profile.env.CLAUDE_CONFIG_DIR, undefined);
+});

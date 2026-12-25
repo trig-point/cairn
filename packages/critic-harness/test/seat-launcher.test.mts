@@ -3036,7 +3036,7 @@ void test("a local review seat's committed view is bounded by the seat's deadlin
     createApproachView({ path: repo, commit: head }, join(scratch, seat), signal, gate,
       () => assert.fail("Git drain unverified"), repo, undefined, { everyFile });
   assert.equal((await copy("local", true)).commit, head);
-  await assert.rejects(() => copy("approach", false));
+  assert.equal((await copy("approach", false)).commit, head);
   await assert.rejects(() => copy("stopped", true, AbortSignal.abort(new Error("seat deadline"))));
 });
 
