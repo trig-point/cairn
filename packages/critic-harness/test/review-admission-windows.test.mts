@@ -64,7 +64,7 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
         let now = 0;
         const step = mode === "run" ? 40_000 : mode === "launch" || mode === "job" ? 0 : 2_000;
         // Past the start spacing, and never far enough to reach a row's end time.
-        const admission = await ReviewAdmission.open(directory, { boot, now: () => now = Math.min(now + step, 600_000),
+        const admission = await ReviewAdmission.open(directory, { boot, now: () => now = Math.min(now + step, 1_400_000),
           wall: () => 0, inspect: reviewProcessIdentity });
         admission.panelSlots = Number(slots);
         const stderr = process.stderr.write.bind(process.stderr);

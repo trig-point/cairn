@@ -555,6 +555,17 @@ export class ReviewAdmission {
     return "keep";
   }
 
+  /** Whether this calibration member's owner is unaccounted for. */
+  private reconcileMember(panel: Panel, candidate: Candidate | undefined, preserve: string | undefined): boolean {
+    if (panel.settled || panel.step === preserve) return false;
+    const evidence = candidate?.panel.seq === panel.seq ? candidate.evidence : undefined;
+    const disposition = this.calibrationDisposition(panel, evidence);
+    if (disposition === "reclaim") this.database.prepare("DELETE FROM panels WHERE id=?").run(panel.id);
+    if (disposition !== "unknown") return false;
+    if (evidence === "dead") this.setPhase(panel.id, "unresolved");
+    return true;
+  }
+
   private reconcile<TResult>(operation: (unknown: boolean) => TResult, stopExpired = false,
     { candidates, step, stepEvidence } = this.observe()): TResult {
     const removed: string[] = [];
@@ -569,19 +580,10 @@ export class ReviewAdmission {
       const observations = new Map(candidates.map(candidate => [candidate.panel.id, candidate]));
       for (const panel of this.panels()) {
         const candidate = observations.get(panel.id);
-        if (!stepRow(panel)) {
-          if (!candidate?.over || !unchanged(candidate.panel, panel)) continue;
+        if (stepRow(panel)) unknown = this.reconcileMember(panel, candidate, preserve) || unknown;
+        else if (candidate?.over && unchanged(candidate.panel, panel)) {
           this.remove(panel.id);
           if (panel.lock) removed.push(panel.lock);
-          continue;
-        }
-        if (panel.settled || panel.step === preserve) continue;
-        const evidence = candidate?.panel.seq === panel.seq ? candidate.evidence : undefined;
-        const disposition = this.calibrationDisposition(panel, evidence);
-        if (disposition === "reclaim") this.database.prepare("DELETE FROM panels WHERE id=?").run(panel.id);
-        else if (disposition === "unknown") {
-          unknown = true;
-          if (evidence === "dead") this.setPhase(panel.id, "unresolved");
         }
       }
       if (step && (step.phase === "pending" || stopExpired && step.phase === "active") &&
