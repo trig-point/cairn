@@ -577,6 +577,15 @@ const hostAnswering = (page: Page, text: string) => page.evaluate((data) => {
   };
 }, Buffer.from(text).toString("base64"));
 
+/** Gives the page `to` pixels of height as a phone keyboard does, in either of its two forms. */
+async function shrinkPage(page: Page, kind: "visual viewport" | "window", width: number, to: number): Promise<void> {
+  if (kind === "window") await page.setViewportSize({ width, height: to });
+  else await page.evaluate((shown) => {
+    Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
+    window.visualViewport?.dispatchEvent(new Event("resize"));
+  }, to);
+}
+
 /** Opens the keyboard over one page both ways, taps Enter under it, and closes it again. */
 async function assertKeyBarAboveKeyboard(path: string, screenName: string, covered = 420): Promise<void> {
   const screen = LAYOUT_VIEWPORTS.find((candidate) => candidate.name === screenName);
@@ -605,13 +614,7 @@ async function assertKeyBarAboveKeyboard(path: string, screenName: string, cover
     (document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().bottom ?? 0) - edge) <= 1, at);
   const openAndClose = async (kind: "visual viewport" | "window"): Promise<void> => {
     const where = `${path} ${screenName}, ${kind} shrinks`;
-    const shrink = async (to: number) => {
-      if (kind === "window") await page.setViewportSize({ width, height: to });
-      else await page.evaluate((shown) => {
-        Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
-        window.visualViewport?.dispatchEvent(new Event("resize"));
-      }, to);
-    };
+    const shrink = (to: number) => shrinkPage(page, kind, width, to);
     const resizes = (await sentOf(page, "pane.resize")).length;
     const returns = () => page.evaluate(() => window.terminalPage.sent.filter((message) => JSON.stringify(message).includes('"\\r"')).length);
     const sentReturns = await returns();
@@ -693,13 +696,7 @@ async function assertQuestionAboveKeyboard(name: keyof typeof QUESTIONS, kind: "
   const answer = page.locator('[data-walk="agent-answer-composer"]');
   await answer.fill("half an answer");
   const resizes = (await sentOf(page, "pane.resize")).length;
-  const shrink = async (to: number) => {
-    if (kind === "window") await page.setViewportSize({ width, height: to });
-    else await page.evaluate((shown) => {
-      Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
-      window.visualViewport?.dispatchEvent(new Event("resize"));
-    }, to);
-  };
+  const shrink = (to: number) => shrinkPage(page, kind, width, to);
   const keyRow = page.locator("[data-terminal-key-row]");
   const partsBack = async () => {
     await keyRow.waitFor();

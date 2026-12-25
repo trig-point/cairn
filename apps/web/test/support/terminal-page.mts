@@ -76,7 +76,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       ask: (questionId) => {
         const snapshot = createFixtureSnapshot("allLive");
         source.push({ ...snapshot, agents: snapshot.agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`,
-          ...(row.sessionId === "session-invoice-retry" ? { assignment: questionId === null ? "running" as const : "question" as const, questionId } : {}) })) });
+          ...(row.sessionId === "session-invoice-retry" ? { assignment: questionId === null ? "working" as const : "question" as const, questionId } : {}) })) });
       },
       reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
