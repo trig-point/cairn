@@ -49,7 +49,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -63,6 +63,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const diagnostics: unknown[] = [];
   const access: TrackedWorkAccess = {
     store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [], readsTeam: options.readsTeam ?? (() => true),
+    ...(options.readyWaits === undefined ? {} : { readyWaits: options.readyWaits }), mayStart: () => Promise.resolve({ kind: "ready" }),
     get connections() {
       return [...connections].map((connectionId) => ({ connectionId, ...(options.workspaces?.has(connectionId) ? { workspace: options.workspaces.get(connectionId)! } : {}) }));
     },
@@ -89,8 +90,16 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
     assert.equal(sent.length, 1);
     return sent[0]!;
   };
+  const mayStart = async (key: string) => {
+    const sent: Reply[] = [];
+    const route = routes["tracked-work.may-start.get"];
+    if (route.kind !== "handler") return assert.fail("no handler");
+    await route.handle({ type: "tracked-work.may-start.get", requestId: "r1", version: "1", key }, { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    const [reply] = sent;
+    return reply?.type === "tracked-work.may-start.result" ? reply.answer : assert.fail(JSON.stringify(sent));
+  };
   return {
-    path, store, refreshed, refreshedInitiatives, cancelled, diagnostics, close: () => { open = false; },
+    mayStart, path, store, refreshed, refreshedInitiatives, cancelled, diagnostics, close: () => { open = false; },
     register: (body: string, connection?: object) => call("tracked-work.register", body, connection),
     remove: (itemId: string, connection?: object) => call("tracked-work.remove", itemId, connection),
     name: (itemId: string, name: string | null, connection?: object) => call("tracked-work.orchestrator.set", JSON.stringify({ itemId, name }), connection),
@@ -1084,6 +1093,33 @@ void test("a may-start question charges a lane only for the host's own work, and
   answer = { kind: "ready" };
   hold = () => { current = false; };
   assert.deepEqual([await ask(), asked, await ask(), asked], ["unauthorized", 5, "unauthorized", 5]);
+});
+
+void test("a ready may-start answer names the ticket the page's next step puts first, and says nothing when it cannot tell", async (context) => {
+  const lanes: FleetReading = { roster: [], stamping: new Set(["m5"]), notReporting: new Map() };
+  const neverSetUp: FleetReading = { roster: [], stamping: new Set(), notReporting: new Map() };
+  const waiting = (id: string, planKey = id) => ({ issueRef: { connectionId: "linear", externalId: id }, planKey, since: at(0) });
+  const both = [waiting("CAI-1"), waiting("CAI-2")];
+  const ahead = { kind: "ready", first: { ticket: "CAI-1", title: "Store it" } };
+  const plain = { kind: "ready" };
+  const rows = [
+    { name: "another ticket comes first", key: "CAI-2", expected: ahead },
+    { name: "asked by the earlier key the plan still uses", key: "OLD-2", waits: [waiting("CAI-2", "OLD-2")], expected: ahead },
+    { name: "the asked ticket is first", key: "CAI-1", expected: plain },
+    { name: "lanes were never set up", key: "CAI-2", fleet: neverSetUp, expected: plain },
+    { name: "the asked ticket is not among the ready ones", key: "CAI-2", waits: [waiting("CAI-1")], expected: plain },
+    { name: "the next step reads not read", key: "CAI-2", keelSource: source, expected: plain },
+    { name: "the extra step throws", key: "CAI-2", throws: true, expected: plain, logged: ["Tracked work next step before CAI-2 could not be read: broken"] },
+  ];
+  for (const { name, key, waits = both, fleet = lanes, keelSource, throws, expected, logged = [] } of rows) {
+    const { register, store, mayStart, diagnostics } = harness(context, { ...SEEDED, fleet: () => fleet, readyWaits: { answer: () => {
+      if (throws) throw new Error("broken");
+      return { waits, cannotTell: [], switchedOff: [], judged: "yes" };
+    } } });
+    assert.equal(register(registration(keelSource === undefined ? {} : { keelSource })).type, "tracked-work.registered");
+    seed(store, [{ id: "CAI-1", title: "Store it", open: true, minute: 1 }, { id: "CAI-2", title: "Show it", open: true, minute: 2 }]);
+    assert.deepEqual([await mayStart(key), diagnostics], [expected, logged], name);
+  }
 });
 
 void test("CAI-5803: a lane that would pass the operator check is refused registration and removal, and nothing changes", (t) => {

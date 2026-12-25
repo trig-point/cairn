@@ -812,6 +812,10 @@ export const trackedWorkMayStartResultSchema = zod.object({
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "answer": zod.discriminatedUnion("kind", [zod.object({
     "kind": zod.literal("ready"),
+    "first": zod.object({
+      "ticket": zod.string().min(1),
+      "title": zod.string().min(1),
+    }).strip().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("already-started"),
   }).strict(), zod.object({

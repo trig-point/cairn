@@ -1468,7 +1468,8 @@ export const wireMessageTable = {
         kind: "union",
         discriminator: "kind",
         variants: {
-          ready: {},
+          /** `first` is the ticket the page's next step names, when that is not the asked one. */
+          ready: { first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } } },
           "already-started": {},
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */

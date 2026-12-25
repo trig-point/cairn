@@ -842,6 +842,10 @@ export type TrackedWorkMayStartResultMessage = {
   requestId: string;
   answer: ({
     kind: "ready";
+    first?: {
+      ticket: string;
+      title: string;
+    } | undefined;
   } | {
     kind: "already-started";
   } | {
