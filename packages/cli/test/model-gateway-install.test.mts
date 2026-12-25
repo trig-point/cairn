@@ -3256,7 +3256,7 @@ void test("a gateway machine's member install adds Gemini when admitted with it 
   } finally { await fixture.close(); }
 });
 
-const GEMINI_WARNING = "Removing Gemini deletes its Google keys, its Google account and every machine's access to Gemini.";
+const GEMINI_WARNING = "Removing Gemini deletes its Google keys, Google account, paid OpenAI keys and endpoints, and every machine's access to Gemini.";
 const GEMINI_REMOVED = "Removed the Gemini gateway and its keys.";
 
 void test("taking Gemini out removes its container, volume and record entries and says so", async () => withTemporaryDirectory(async (directory) => {
