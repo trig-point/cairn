@@ -46,3 +46,5 @@
 - 2026-12-25 | 10.45 | dependency | other | The calibration harness fails on a perfect machine in most tries, so each machine is proven with real reviews instead.
 - 2026-12-25 | 2.1 | dependency | other | Waits with 10.45 until a proven number turns out wrong.
 - 2026-12-25 | 3.2 | dependency | other | The proof with real reviews needs no harness and no measured record.
+- 2026-12-25 | 10.111 | added | bug | Sixth case of a review place that outlives its review; the piece is rewritten instead of patched.
+- 2026-12-25 | 3.2 | dependency | other | V1 needs one full panel at a time on every machine; it waits until a broken-off panel no longer blocks its machine.
