@@ -288,9 +288,9 @@ function parsePromptSpawnRequest(text: string) {
 }
 
 /** Refuses a start whose lane could never be closed: it has nobody to report to or cannot be reopened. */
-function checkOneShot(kind: string | undefined, { "one-shot": oneShot, managed, standalone }: Readonly<{ "one-shot"?: boolean; managed?: boolean; standalone?: boolean }>): void {
+function checkOneShot(kind: string | undefined, name: string, { "one-shot": oneShot, managed, standalone }: Readonly<{ "one-shot"?: boolean; managed?: boolean; standalone?: boolean }>): void {
   if (oneShot !== true) return;
-  const refusal = oneShotRefusal({ kind, managed, hasParent: standalone !== true });
+  const refusal = oneShotRefusal({ kind, name, managed, hasParent: standalone !== true });
   if (refusal !== undefined) throw new LaneStartRefusal(refusal);
 }
 
@@ -317,7 +317,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     || (values.managed === true && values.ticket === undefined)
     || (values.standalone === true && values.parent !== undefined)) throw new Error("lane-start-usage");
   checkLaneTicket(values.ticket, values.managed === true, values.parent, values.standalone === true);
-  checkOneShot(normalizedKind, values);
+  checkOneShot(normalizedKind, positionals[1]!, values);
   if (normalizedKind === "muse" && values.bypass === true) throw new LaneStartRefusal("Muse does not support bypass");
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
     throw new LaneStartRefusal("lane start needs --model and --effort (pass both, or a --template that sets both)");

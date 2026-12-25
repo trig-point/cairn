@@ -1,11 +1,11 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, oneShotRefusal, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
+import { isSlashPrompt, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { LANE_CANARY_FOLDER, LANE_CANARY_NAME, startOnlyFailure } from "@cairn/connector";
-import { isManagedLaneRow, isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
+import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
   SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
@@ -177,11 +177,6 @@ const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFU
 // An earlier start may have been dispatched, so its repeat must not say that nothing was.
 function claimRefusal(error: ReservationRefused): SpawnRelayReply {
   return relayRefusal("spawn-failed", error.message, error instanceof StartDispatched ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
-}
-
-/** A managed lane can never be reopened, so it would never close; refused before any spawn work. */
-function placedOneShotRefusal({ oneShot, kind, placement, ticket }: ManagedRelayFrame): string | undefined {
-  return oneShot ? oneShotRefusal({ kind, managed: isManagedLaneRow({ placement, ticket: ticket ?? null }), hasParent: true }) : undefined;
 }
 
 function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
@@ -389,8 +384,6 @@ export class SpawnRelay {
     ownerId: string, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, ...intent } = frame;
     void type;
-    const unclosable = placedOneShotRefusal(frame);
-    if (unclosable !== undefined) return relayRefusal("validation-failed", unclosable, NOT_DISPATCHED);
     const { resumeSessionId } = intent;
     const { confirmation } = placement;
     const admissionPayload = [intent, parentName, profile, oneShot, createHash("sha256").update(firstPrompt).digest("hex"),

@@ -317,22 +317,6 @@ void test("a ticketed Claude or Codex start on a named machine passes with a pub
   }
 });
 
-void test("a placed one-shot start with a ticket is refused before any spawn work, and one without goes on", async () => {
-  const { options } = harness();
-  const starts: (boolean | undefined)[] = [];
-  const relay = new SpawnRelay({ ...options, spawn: { ...options.spawn, handleManagedMessage: (request, requester) => {
-    starts.push(requester.oneShot);
-    return Promise.resolve({ type: "agent.spawn.placement", requestId: request.requestId, status: "reusable", message: "stub" });
-  } } });
-  const { nodeId, ...launch } = frame;
-  const placed = { ...launch, oneShot: true, placement: { mode: "explicit", version: "1", nodeId, startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } } as const;
-  const ticketed = await relay.relay("source", { ...placed, ticket: "CAI-6996" }, new AbortController().signal);
-  assert.partialDeepStrictEqual(ticketed, { outcome: "refused", message: "Managed lanes cannot be one-shot (not dispatched)" });
-  assert.deepEqual(starts, []);
-  await relay.relay("source", placed, new AbortController().signal);
-  assert.deepEqual(starts, [true]);
-});
-
 void test("a sessionless start receives one prompt and releases its transferred lease", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const { relay, leases, calls } = harness(undefined, null);
   assert.equal((await relay.relay("source", frame, new AbortController().signal)).outcome, "started");

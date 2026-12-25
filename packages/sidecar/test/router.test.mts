@@ -1737,6 +1737,7 @@ void test("a browser start asks for a one-shot lane only when marked, and one th
   await start({});
   assert.deepEqual(await start({ oneShot: true, parentAgentId: null }), ["One-shot needs a parent", "parentAgentId"]);
   assert.deepEqual(await start({ oneShot: true, kind: "muse" }), ["Muse lanes cannot be one-shot", "oneShot"]);
+  assert.deepEqual(await start({ oneShot: true, name: "review-orch" }), ["Orchestrators cannot be one-shot", "name"]);
   assert.deepEqual(asked, [true, undefined]);
 });
 

@@ -127,7 +127,7 @@ function bypassSubmitRefusal(draft: SpawnDraft, bypass: BypassAvailability): str
 
 function oneShotSubmitRefusal(draft: SpawnDraft): string | null {
   if (draft.oneShot !== true) return null;
-  return oneShotRefusal({ kind: draft.kind, hasParent: draft.parentAgentId !== null }) ?? null;
+  return oneShotRefusal({ kind: draft.kind, name: draft.name.trim(), hasParent: draft.parentAgentId !== null }) ?? null;
 }
 
 const spawnSectionClass = (hasSideColumn: boolean): string => hasSideColumn
@@ -728,10 +728,16 @@ export function SpawnForm({
     confirmBypass: setBypassToConfirm,
   });
 
-  const updateDraft = (fieldName: SpawnDraftField, fieldValue: string | null): void => {
+  /** Every edit goes through here: a confirmation holds the draft as it was, so an edit takes it away. */
+  const editDraft = (change: (currentDraft: SpawnDraft) => SpawnDraft): void => {
     skipStoredDraftWriteRef.current = false;
-    setDraft((currentDraft) => updateSpawnDraft(currentDraft, fieldName, fieldValue));
+    setDraft(change);
     setLocalError(null);
+    setBypassToConfirm(null);
+  };
+
+  const updateDraft = (fieldName: SpawnDraftField, fieldValue: string | null): void => {
+    editDraft((currentDraft) => updateSpawnDraft(currentDraft, fieldName, fieldValue));
   };
 
   const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
@@ -909,19 +915,17 @@ export function SpawnForm({
           isPending={isPending}
           refusal={bypassError(pendingRecord)}
           onChange={(checked) => {
-            setDraft((currentDraft) => ({ ...currentDraft, bypass: checked }));
-            setLocalError(null);
+            editDraft((currentDraft) => ({ ...currentDraft, bypass: checked }));
           }}
         />
 
         <OneShotField
           checked={draft.oneShot === true}
-          refusal={oneShotRefusal({ kind: selectedAgentKind, hasParent: draft.parentAgentId !== null })}
+          refusal={oneShotRefusal({ kind: selectedAgentKind, name: draft.name.trim(), hasParent: draft.parentAgentId !== null })}
           isPending={isPending}
           error={pendingRecord?.status === "failed" && pendingRecord.errorFieldPath === "oneShot" ? pendingRecord.errorMessage ?? null : null}
           onChange={(checked) => {
-            setDraft((currentDraft) => ({ ...currentDraft, oneShot: checked }));
-            setLocalError(null);
+            editDraft((currentDraft) => ({ ...currentDraft, oneShot: checked }));
           }}
         />
 
