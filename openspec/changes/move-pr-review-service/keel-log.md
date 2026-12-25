@@ -42,4 +42,4 @@
 - 2026-12-24 | 10.110 | added | bug | The first full round on the Windows host lost three of nine reviewers to a 5-second version check.
 - 2026-12-24 | 10.43 | dependency | other | The build with #777 is installed; the full round now waits for 10.110.
 - 2026-12-24 | 10.99 | dependency | other | The M1 now runs a release with the Codex judge.
-- 2026-12-25 | 10.79 | dependency | other | The full round on member-b broke off after 18 seconds and holds its place until the machine restarts.
+- 2026-12-25 | 10.79 | dependency | other | The full round on member-b broke off after 18 seconds; the reason must be known before the task is done.
