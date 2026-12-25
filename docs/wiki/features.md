@@ -310,11 +310,12 @@ day and holds nothing. From a terminal, `cairn lane starts list --machine <node>
 ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
 has not ended.
 
-After a reboot or a Herdr restart, Cairn starts the Claude and Codex agents it has been following again, in
-their own panes and with their sessions. An install turns Herdr's own agent restore off for this, keeps the
+After a reboot or a Herdr restart, Cairn starts the Claude, Codex and Gemini agents it has been following
+again, in their own panes and with their sessions. Gemini agents start again on macOS and Linux; on Windows
+they are listed with the command that resumes them. An install turns Herdr's own agent restore off for this, keeps the
 earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
-non-zero with the names of those that are not back. Agents started outside Cairn, and Gemini agents for now,
-come back as a shell.
+non-zero with the names of those that are not back. Agents started outside Cairn come
+back as a shell.
 
 After a Herdr restart, the home page shows, for each machine, the agents that did not come back, each
 with its reason, **Dismiss**, and the command that resumes it where there is one. While a machine is
