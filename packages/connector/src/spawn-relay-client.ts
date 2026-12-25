@@ -111,35 +111,20 @@ export type LocalAgentRestarts = Readonly<
   /** "off" is an answer too: this connector starts nothing after a restart. */
   | { state: "answered"; result: AgentRestartsResult }
   | { state: "waiting" }
-  | { state: "old-connector" }
   | { state: "no-answer"; reason: string }>;
 
-/** The same question, never throwing, for an installer that must tell why it has no list. */
+/** This machine's not-back list with its reasons, asked of its own connector. Never throws. */
 export async function askAgentRestarts(socketPath: string, key: Buffer, signal: AbortSignal): Promise<LocalAgentRestarts> {
   try {
     return await withSpawnRelayConnection(socketPath, key, signal, async (socket): Promise<LocalAgentRestarts> => {
-      const greeted = socket.bytesRead;
       socket.write(`${JSON.stringify({ type: AGENT_RESTARTS_REQUEST })}\n`);
-      let line: string;
-      try {
-        line = await readLocalLine(socket, MAX_AGENT_RESTARTS_REPLY_BYTES, signal);
-      } catch (error) {
-        // A connector that predates the question closes without a byte of reply.
-        if (!signal.aborted && socket.bytesRead === greeted) return { state: "old-connector" };
-        throw error;
-      }
-      const result = parseAgentRestartsResult(JSON.parse(line));
+      const reply: unknown = JSON.parse(await readLocalLine(socket, MAX_AGENT_RESTARTS_REPLY_BYTES, signal));
+      // A connector that could not read its list says why.
+      if (typeof reply === "object" && reply !== null && "error" in reply) return { state: "no-answer", reason: String(reply.error) };
+      const result = parseAgentRestartsResult(reply);
       return result.state === "waiting" ? { state: "waiting" } : { state: "answered", result };
     });
   } catch (error) {
     return { state: "no-answer", reason: error instanceof Error ? error.message : String(error) };
   }
-}
-
-/** This machine's not-back list with its reasons, asked of its own connector. */
-export async function requestAgentRestarts(socketPath: string, key: Buffer, signal: AbortSignal) {
-  return withSpawnRelayConnection(socketPath, key, signal, async socket => {
-    socket.write(`${JSON.stringify({ type: AGENT_RESTARTS_REQUEST })}\n`);
-    return parseAgentRestartsResult(JSON.parse(await readLocalLine(socket, MAX_AGENT_RESTARTS_REPLY_BYTES, signal)));
-  });
 }

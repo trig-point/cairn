@@ -3,7 +3,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 ## Order of work
 
 1. **Finish the Gemini balancer:** 4.45 turns Gemini on in the live gateway, once the operator says yes. 4.43 goes in with it, because the install refuses a codex-lb that the config does not name. 4.46 fits in anywhere.
-2. **Gemini agents on every machine go through the gateway** (operator, Dec 24, 2026; holds Web V1): 4.45, 6.7, then new starts that ask for the gateway (CAI-6976, project "Lanes of every kind on every machine"), 6.9 for Windows, and 4.3 as the proof. Nobody signs in to Google on each machine. A machine whose saved Providers setting is CLI keeps its own login.
+2. **Gemini agents on every machine go through the gateway** (operator, Dec 24, 2026; holds Web V1): 4.45, 6.7, then new starts that ask for the gateway (CAI-6976, project "Lanes of every kind on every machine"), 6.9 for Windows, 4.52 and then 4.3 as the proof. Nobody signs in to Google on each machine. The saved Gemini mode in Providers is one setting for the fleet: CLI starts new lanes on each machine's own login, API starts them on the gateway or refuses.
 3. **Subscription accounts in Settings:** 7.2, 7.24, 7.27 and 7.4, then 7.30, 7.3, 7.31 and 7.5, which start after 9.5. 7.32 follows 7.3, and 7.34 follows 7.32; 7.33 fits in anywhere. 7.36 and 7.37 come before 7.35, and 7.5 follows 7.35.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.4, 9.5 and 9.2.
@@ -68,7 +68,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.3 Gemini agents are proven through the live gateway with the real Antigravity CLI (CAI-5234)
 
-  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and a production upstream API key. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite-preview` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. It proves first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 proved them on the machine's own login. CAI-6976 wires the saved mode in Providers into the route choice. The guide's text on Gemini lanes changes here.
+  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and a production upstream API key. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. It proves first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 proved them on the machine's own login. It runs with API saved for Gemini (4.52). The guide's text on Gemini lanes changes here.
 
 - [x] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
 
@@ -252,9 +252,13 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Fault of 4.47. Docker leaves an empty field out of its answer, and the whole question then failed.
 
-- [ ] 4.51 The gateway serves the model that agy now asks for a conversation's title (CAI-6980)
+- [x] 4.51 The gateway serves the model that agy now asks for a conversation's title (CAI-6980)
 
   agy 1.6.4 asks for `gemini-3.1-flash-lite`. Cairn's port refuses that name, and Google has shut down the preview model it allows instead. The old name stays in the list, because a pool that is already on a machine holds it. Comes before 4.3, whose proof includes the title call.
+
+- [ ] 4.52 OPS (no PR): Gemini is saved as API in Providers, so new Gemini lanes use the gateway (CAI-6985)
+
+  Starts after 4.45 and once CAI-6976 is installed on the Cairn host and every member. A CLI stored before that is no proof of a choice, because saving any provider writes all four values. Claude, Codex and Muse keep their values. Rollback: save CLI for Gemini; conversations that began on the gateway stay on it.
 
 ## 5. Muse lanes
 
@@ -302,7 +306,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [x] 6.6 Launch the Antigravity CLI through the connector (CAI-5233)
 
-  Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. For a gateway start and resume the child gets `GOOGLE_GEMINI_BASE_URL` and a placeholder in `GEMINI_API_KEY`; the connector's local port adds the machine's key. The saved mode in Providers does not choose the route yet: 4.3 wires it in for Gemini, and 3.2 for every provider. Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
+  Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. For a gateway start and resume the child gets `GOOGLE_GEMINI_BASE_URL` and a placeholder in `GEMINI_API_KEY`; the connector's local port adds the machine's key. The saved mode in Providers does not choose the route yet: CAI-6976 wires it in for Gemini, and 3.2 for every provider. Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
 
 - [ ] 6.7 Only Cairn restores an Antigravity pane that ran on the gateway, and a conversation stays on the route it began on (CAI-5996)
 
@@ -567,7 +571,7 @@ Their numbers are not used again.
     { "task": "2.7", "ticket": "CAI-5238", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for shared service tokens to be built.", "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-2695", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": null },
     { "task": "3.2", "ticket": "CAI-4763", "noPr": null, "dependsOn": ["2.1", "2.2", "3.1"], "complexity": "judgment", "gate": null },
-    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "4.45", "4.51", "6.5", "6.6", "6.7", "6.9"], "waitsFor": "New Gemini lanes ask for the gateway (CAI-6976), and Herdr no longer restores agents itself (CAI-5273).", "complexity": "judgment", "gate": null },
+    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "4.45", "4.51", "4.52", "6.5", "6.6", "6.7", "6.9"], "waitsFor": "Herdr no longer restores agents itself (CAI-5273).", "complexity": "judgment", "gate": null },
     { "task": "4.6", "ticket": "CAI-5968", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": null },
     { "task": "4.7", "ticket": "CAI-5977", "noPr": null, "dependsOn": ["4.6"], "complexity": "judgment", "gate": "none" },
     { "task": "4.8", "ticket": "CAI-5973", "noPr": null, "dependsOn": ["4.6", "4.14"], "complexity": "judgment", "gate": "none" },
@@ -613,6 +617,7 @@ Their numbers are not used again.
     { "task": "4.49", "ticket": "CAI-6834", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.50", "ticket": "CAI-6839", "noPr": null, "dependsOn": ["4.47"], "complexity": "standard", "gate": "none" },
     { "task": "4.51", "ticket": "CAI-6980", "noPr": null, "dependsOn": ["4.50"], "complexity": "standard", "gate": "none" },
+    { "task": "4.52", "ticket": "CAI-6985", "noPr": "OPS", "dependsOn": ["4.45"], "waitsFor": "New Gemini lanes follow the saved mode on every machine (CAI-6976 is installed).", "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
