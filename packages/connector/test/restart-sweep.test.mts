@@ -20,10 +20,12 @@ import { IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { ActionExecutor, type ActionControlLink } from "../src/actions/executor.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { fakeSource } from "./fake-claude-session-source.mts";
 import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
+import { readWindowsCommandLines } from "../src/windows-command-lines.ts";
 import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
 import { tryTakeRunLock } from "@cairn/host-service";
@@ -170,6 +172,10 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
 const refusal = (code: LocalResumeRefusal["code"], unwritten = true, routeMissing = false) =>
   () => Promise.reject(new LocalResumeRefusal("refused", code, unwritten, routeMissing));
 
+function front(...pids: number[]) {
+  return { shell_pid: 10, foreground_processes: pids.map((pid) => ({ pid })) };
+}
+
 type Row = Readonly<{
   name: string;
   records?: readonly AgentIdentityRecord[];
@@ -190,7 +196,6 @@ const ROWS: readonly Row[] = [
   { name: "no pane", panes: [], reason: "no pane" },
   { name: "a Gemini", records: [record(1, { agentKind: "gemini" })], reason: "not supported yet" },
   { name: "a pinned Codex", records: [codex({ codexProfileDigest: "a".repeat(64) })], panes: [codexPane()], reason: "pinned profile" },
-  { name: "a Codex on Windows", records: [codex()], panes: [codexPane()], options: { platform: "win32" }, reason: "not started on Windows" },
   {
     name: "a new Codex lists the old session", records: [codex()], panes: [codexPane({ agent: "codex" })], agents: [newCodex],
     options: { processInfo: () => Promise.resolve(newCodexProcess) }, reason: "another session",
@@ -218,6 +223,13 @@ const ROWS: readonly Row[] = [
     options: { commandLines: () => Promise.resolve(["/bin/zsh", `/opt/bin/codex --no-daemon resume ${sessionOf(1)}`]) }, reason: "running elsewhere",
   },
   { name: "a Claude runs outside Herdr", options: { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) }, reason: "running elsewhere" },
+  {
+    name: "a Codex runs through npm's Windows shim outside its pane", records: [codex()], panes: [codexPane()], reason: "running elsewhere",
+    options: {
+      platform: "win32", processInfo: () => Promise.resolve(front(10)),
+      commandLines: () => Promise.resolve([`"C:\\Program Files\\nodejs\\node.exe" C:\\npm\\codex\\bin\\codex.js resume ${sessionOf(1)}`]),
+    },
+  },
   { name: "the process list is unreadable", records: [codex()], panes: [codexPane()], options: { commandLines: () => Promise.resolve(undefined) }, reason: "waiting" },
   { name: "Claude's sessions are unreadable", options: { liveClaudeSessions: () => Promise.resolve(undefined) }, reason: "waiting" },
   { name: "the shell is busy", options: { processInfo: () => Promise.resolve(resumed(sessionOf(9))) }, reason: "waiting" },
@@ -564,8 +576,6 @@ void test("an upgrade that begins between two lists stops every later start", as
   assert.deepEqual(made.state.started, []);
 });
 
-const front = (...pids: number[]) => ({ shell_pid: 10, foreground_processes: pids.map((pid) => ({ pid })) });
-
 void test("on Windows a pane is started in only while its shell alone is in front and has no child", async (context) => {
   const unread: ProcessTableRead = { kind: "failed", reason: "timeout", detail: "slow", durationMs: 0 };
   for (const [info, read, starts, reads] of [
@@ -580,6 +590,20 @@ void test("on Windows a pane is started in only while its shell alone is in fron
     await made.list([pane(1)]);
     assert.deepEqual([made.state.started.length, asked], [starts, reads]);
   }
+});
+
+void test("on Windows a Codex is resumed after a restart", async (context) => {
+  const made = await rig(context, [codex()], { platform: "win32", processInfo: () => Promise.resolve(front(10)) });
+  await made.list([codexPane()]);
+  assert.deepEqual(made.state.started.map((target) => [target.kind, target.sessionId, target.unasked]), [["codex", sessionOf(1), true]]);
+});
+
+void test("the Windows command lines name a running node program's arguments", {
+  skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  // This test file runs in its own node.exe, whose command line names it.
+  const lines = await readWindowsCommandLines(CONNECTOR_TEST_HANG_CEILING_MS, 4 * 1024 * 1024, context.signal);
+  assert.equal(lines?.some((line) => line.includes("restart-sweep.test")), true);
 });
 
 void test("on Windows a busy pane reads the process table once per pause", async (context) => {
@@ -705,6 +729,21 @@ void test("an agent is back when its process names the session in any spelling",
     });
     await made.list([pane(1)], [agent(1)]);
     assert.deepEqual(made.reasons(), [], spelled.join(" "));
+  }
+});
+
+const NPM_CODEX = ["C:\\Program Files\\nodejs\\node.exe", "C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js"];
+
+void test("a Codex on Windows is back when node or codex.exe names the session", async (context) => {
+  for (const [name, program] of [["node.exe", NPM_CODEX], ["codex.exe", ["C:\\Tools\\codex.exe"]]] as const) {
+    let info: unknown = front(10);
+    const made = await rig(context, [codex()], { platform: "win32", processInfo: () => Promise.resolve(info) });
+    await made.list([codexPane()]);
+    assert.equal(made.state.started.length, 1, name);
+    info = { shell_pid: 10, foreground_process_group_id: 20,
+      foreground_processes: [{ pid: 20, name, argv: [...program, "resume", sessionOf(1)] }] };
+    await made.list([codexPane({ agent: "codex" })], [newCodex]);
+    assert.deepEqual(made.reasons(), [], name);
   }
 });
 
@@ -923,7 +962,8 @@ const TEXTS: readonly Text[] = [
   { reason: "not supported yet", records: [record(1, { agentKind: "gemini" })], kind: "gemini", command: true },
   { reason: "waiting for you", records: [codex()], panes: [codexPane()], kind: "codex", command: true,
     answer: () => Promise.reject(new LocalResumeRefusal("refused", "launch-precondition-failed", true, false, false, true)) },
-  { reason: "not started on Windows", records: [codex()], panes: [codexPane()], options: { platform: "win32" }, kind: "codex", command: true },
+  { reason: "waiting for you", records: [codex()], panes: [codexPane()], options: { platform: "win32", processInfo: () => Promise.resolve(front(10)) }, kind: "codex",
+    command: true, answer: () => Promise.reject(new LocalResumeRefusal("refused", "launch-precondition-failed", true, false, false, true)) },
   { reason: "another Codex version", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("codex-version-mismatch") },
   { reason: "no login route", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("codex-signed-out") },
   { reason: "no saved conversation for its folder", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("session-not-found") },

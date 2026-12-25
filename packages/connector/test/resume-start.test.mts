@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { paidConversationsPath } from "../src/paid-conversations.ts";
 import { closeSync, openSync, readFileSync, realpathSync, renameSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, symlink, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -2450,6 +2450,85 @@ for (const [name, verdict, started] of [
   assert.equal(harness.daemon.starts.length, started, harness.diagnostics.join("\n"));
   const args = (harness.daemon.starts[0]?.args ?? []) as string[];
   assert.deepEqual([args.includes("--dangerously-bypass-hook-trust"), args.includes("hooks.state={}")], [false, started === 1]);
+});
+
+const QUOTED_SWITCH_OFF = ["-c", 'hooks.state={"plugin:hooks.json:session_start:0:0"={enabled=false}}'];
+for (const [name, row] of [
+  ["starts a Codex from a PowerShell pane with a native program", { started: 1 }],
+  ["starts a script shim where no flag carries a quote", { program: "codex", started: 1 }],
+  ["starts nothing in a cmd pane", { family: "cmd", started: 0 }],
+  ["starts nothing for a hook that needs review", { verdict: { flags: [], message: "home hook" }, started: 0 }],
+  ["starts nothing through a shim that would strip the switch-off quotes", { program: "codex", flags: QUOTED_SWITCH_OFF, started: 0 }],
+  ["starts a native program with a quoted switch-off", { flags: QUOTED_SWITCH_OFF, started: 1 }],
+  ["starts nothing where the pane's Codex home did not read", { cliHome: "", started: 0 }],
+] as ReadonlyArray<readonly [string, Readonly<{ started: number; program?: string; family?: "cmd"; flags?: readonly string[]; cliHome?: string;
+  verdict?: Readonly<{ flags: readonly string[]; message: string }> }>]>) void test(`on Windows the restart sweep ${name}`, posixLane, async context => {
+  const flags = row.flags ?? SWITCH_OFF;
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "win32",
+    codexHookTrust: () => Promise.resolve(row.verdict ?? { flags, message: "none", reviewNotNeeded: true as const }) });
+  harness.daemon.cwd = harness.directory;
+  const program = join(harness.directory, row.program ?? "codex.exe");
+  await symlink(process.execPath, program);
+  // The fake pane runs no probe, so the pane's reading is given here.
+  context.mock.method(harness.executor as unknown as { checkCodexVersion(): Promise<unknown> }, "checkCodexVersion", () => Promise.resolve({
+    family: row.family ?? "ps", verify: () => Promise.resolve(),
+    reading: { kind: "file", path: program, cwd: harness.directory, home: harness.directory, cliHome: row.cliHome ?? harness.directory,
+      shellPath: harness.directory, sqliteHome: "" },
+  }));
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  const resume = harness.resume({ ...restoreTarget(harness.directory), unasked: true }, 0);
+  if (row.started === 1) await resume;
+  else await assert.rejects(resume, (error: unknown) => error instanceof LocalResumeRefusal && error.asks && error.unwritten);
+  assert.equal(harness.daemon.starts.length, row.started, harness.diagnostics.join("\n"));
+  const args = (harness.daemon.starts[0]?.args ?? []) as string[];
+  assert.deepEqual([args.includes("--dangerously-bypass-hook-trust"), args.includes(flags[1] ?? "")], [false, row.started === 1]);
+});
+
+void test("a hook listing that times out refuses as out of time, and the next resume starts the agent", posixLane, async context => {
+  const verdicts = [{ flags: [], message: "listing timed out", timedOut: true as const },
+    { flags: SWITCH_OFF, message: "none", reviewNotNeeded: true as const }];
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true,
+    codexHookTrust: () => Promise.resolve(verdicts.shift()!) });
+  harness.daemon.cwd = harness.directory;
+  context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+    Promise.resolve({ executable: "/opt/codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } }));
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  const target = { ...restoreTarget(harness.directory), unasked: true as const };
+  await assert.rejects(harness.resume(target, 0),
+    (error: unknown) => error instanceof LocalResumeRefusal && error.code === "budget-expired" && !error.asks && error.unwritten);
+  assert.equal(harness.daemon.starts.length, 0, harness.diagnostics.join("\n"));
+  await harness.resume(target, 0);
+  assert.equal(harness.daemon.starts.length, 1, harness.diagnostics.join("\n"));
+});
+
+for (const [name, shell, code, asks] of [
+  ["tries again a version read that never answers", "powershell.exe", "budget-expired", false],
+  ["leaves to a person a shell whose version can never be read", "bash.exe", "launch-precondition-failed", true],
+] as const) void test(`the restart sweep ${name}`, posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "win32", admitted: true });
+  harness.daemon.cwd = harness.directory;
+  context.mock.method(harness.daemon, "processInfo" as never, (() =>
+    ({ type: "pane_process_info", process_info: { shell_pid: 10, foreground_processes: [{ pid: 10, name: shell }] } })) as never);
+  // The pane takes the probe and never answers it.
+  const request = harness.daemon.request.bind(harness.daemon);
+  context.mock.method(harness.daemon, "request", ((...sent: Parameters<typeof request>) =>
+    sent[1] === "pane.send_input" || sent[1] === "pane.send_keys" ? Promise.resolve({ type: "ok" }) : request(...sent)) as typeof request);
+  // The fake pane holds no real shell to wait for or to bind the probe to.
+  for (const method of ["waitForIdleCodexShell", "readBoundLaunchPane", "verifyPaneCliShell"]) {
+    context.mock.method(harness.executor as never, method as never,
+      (() => Promise.resolve({ pid: 10, name: shell, kind: "ps" })) as never);
+  }
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  let done = false;
+  const refused = assert.rejects(harness.resume({ ...restoreTarget(harness.directory), unasked: true }, 0),
+    (error: unknown) => error instanceof LocalResumeRefusal && error.code === code && error.asks === asks && error.unwritten)
+    .finally(() => { done = true; });
+  while (!done) {
+    await until(() => done || harness.clock.parked(1_000), "the next poll");
+    if (!done) harness.clock.advance(1_000);
+  }
+  await refused;
+  assert.equal(harness.daemon.starts.length, 0, harness.diagnostics.join("\n"));
 });
 
 for (const [name, trusted] of [["starts an agent trusted outside the spawn root", true], ["starts nothing for a folder not trusted", false]] as const) {
