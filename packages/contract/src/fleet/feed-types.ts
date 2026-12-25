@@ -90,7 +90,7 @@ export type RawAgentSnapshot = Readonly<{
   cairn_agent_id_status?: RawCairnAgentIdStatus;
   // Stamped from the agent's launch record; present only for an agent launched in bypass.
   permission_mode?: "bypass";
-  /** The paid key the Claude in this pane bills, read from the pane's open proxy port. */
+  /** The paid key this pane's conversation is recorded on, whether or not its proxy port works. */
   paid_key?: string;
   /** The files that say whether the pane runs on a paid key could not be read. */
   paid_record?: "unreadable";

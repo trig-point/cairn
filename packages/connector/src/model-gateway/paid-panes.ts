@@ -6,6 +6,7 @@ import { paidAccount } from "../paid-conversations.ts";
 import { paidKeyName } from "@cairn/contract";
 import { AGENT_RECORD, settingsFilePane } from "./claude-settings-files.ts";
 
+/** Names a paid key in a lane's settings file, outside `env`, so a restarted connector knows the lane is paid. */
 export const PAID_KEY_SETTING = "cairnPaidKey";
 export const PAID_MARKER_SETTING = "cairnPaidMarker";
 

@@ -22,7 +22,6 @@ import { codexPaidProviderSettings, codexProviderSettings } from "./codex-defaul
 import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
 import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
-/** Names a paid key in a lane's settings file, outside `env`, so a restarted connector reopens the port as it was. */
 /** Just above the hook's own deadline: Claude stops the prompt of a hook it had to end. */
 const PAID_HOOK_TIMEOUT_SECONDS = PAID_HOOK_WAIT_MILLISECONDS / 1000 + 1;
 

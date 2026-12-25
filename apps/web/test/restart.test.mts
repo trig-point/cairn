@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import type { AgentRow } from "../src/shared/fleet/model.ts";
 import test from "node:test";
 import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
 
-import { onPaidKey,
+import { beginSwitch, restartSubjectOf,
   restartDetail,
   restartNotice,
   RestartStateStore,
@@ -82,12 +83,25 @@ void test("a paid agent gets no line that would resume it on the subscriptions",
     fixture.bridge.sendRestart(target, 2, "bypass");
     const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
     fixture.deliver({ type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode: "bypass", outcome, sessionId: SESSION_ID });
-    assert.equal(restartDetail(store.get(target)), "Paid conversation: resume it in Cairn Web", outcome);
+    assert.equal(restartDetail(store.get(target)), outcome === "start-failed" ? "Paid conversation: resume it in Cairn Web"
+      : "If it is not running: resume it in Cairn Web", outcome);
   }
 });
 
 void test("a row's paid key, or its unreadable record, reaches the restart state as paid", () => {
-  assert.deepEqual([onPaidKey({ paidKey: "work" }), onPaidKey({ paidRecord: "unreadable" }), onPaidKey({}), onPaidKey(undefined)], [true, true, false, false]);
+  const said = [{ paidKey: "work" }, { paidRecord: "unreadable" as const }, {}].map((mark) => {
+    const store = new RestartStateStore();
+    const fixture = bridgeFixture(store);
+    fixture.hello(PROTOCOL_VERSION_MIN);
+    const row = { machine: target.nodeId, id: target.agentId, occurrenceId: target.occurrenceId, sessionId: SESSION_ID, agentKind: "claude",
+      name: "scratch-lane", ...mark } as unknown as AgentRow;
+    beginSwitch(store, target, "bypass", restartSubjectOf(row), { nodeId: target.nodeId, sessionId: SESSION_ID });
+    fixture.bridge.sendRestart(target, 2, "bypass");
+    const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
+    fixture.deliver({ type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode: "bypass", outcome: "start-failed", sessionId: SESSION_ID });
+    return restartDetail(store.get(target));
+  });
+  assert.deepEqual(said, ["Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Cairn Web", `Resume by hand: claude --resume ${SESSION_ID}`]);
 });
 
 void test("a stop not confirmed says only that, and tells how to resume if the agent is gone", () => {

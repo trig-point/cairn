@@ -853,6 +853,33 @@ void test("a paid key removed during the wrap-up refuses the switch before the s
   assert.equal(errorOf(answer!).message, "Paid key work is not in Settings.");
 });
 
+void test("a paid record that becomes unreadable during the wrap-up stops nothing", async () => {
+  const target = world({ snapshot: agent({ agent_status: "working", paid_key: "work" }), paidKeyRefusalFor: () => Promise.resolve(undefined) });
+  let answer: ServerMessage | undefined;
+  void target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+  await until(() => hasWrite(target.port, "prompt"), "the wrap-up prompt");
+  target.feed.apply(agent({ agent_status: "done", state_change_seq: 12, paid_record: "unreadable" }));
+  target.feed.roster();
+  await new Promise((resolve) => setImmediate(resolve));
+  target.feed.roster();
+  await until(() => answer !== undefined || target.port.writes().length > 1, "the refusal or the exit text");
+  assert.deepEqual(target.port.writes().map((call) => call.write), ["prompt"]);
+  assert.equal(errorOf(answer!).message, "Paid record unreadable.");
+});
+
+void test("an agent that takes up work while its key is looked up is not stopped", async () => {
+  let asked = 0;
+  const target: ReturnType<typeof world> = world({ snapshot: agent({ paid_key: "work" }), paidKeyRefusalFor: () => {
+    if (++asked === 2) target.feed.apply(agent({ agent_status: "working", state_change_seq: 11, paid_key: "work" }));
+    return Promise.resolve(undefined);
+  } });
+  let answer: ServerMessage | undefined;
+  void target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+  await until(() => answer !== undefined || target.port.writes().length > 0, "the refusal or the exit text");
+  assert.deepEqual([asked, target.port.writes()], [2, []]);
+  assert.equal(errorOf(answer!).message, "The agent is working again.");
+});
+
 void test("a paid switch that could not relaunch is raised as paid", async () => {
   const failed: FailedSwitch[] = [];
   const target = world({ snapshot: agent({ paid_key: "work" }), paidKeyRefusalFor: () => Promise.resolve(undefined), onStartFailed: (entry) => failed.push(entry) });

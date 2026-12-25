@@ -725,6 +725,10 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     pane_id: "w9:p1", workspace_id: "paid-workspace", paid_key: "work" }]));
   await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.paidKey === "work"), "the paid row");
   assert.deepEqual(await paidAgents("one-paid"), { kind: "paid-agents", agents: [{ machine: LANE_NODE_ID, agent: "paid-lane", paidKey: "work" }] });
+  world.control.send(agentList("idle", [{ terminal_id: "paid-terminal", agent_status: "idle", agent: "claude", name: "paid-lane",
+    pane_id: "w9:p1", workspace_id: "paid-workspace", paid_record: "unreadable" }]));
+  await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.paidRecord === "unreadable"), "the unreadable row");
+  assert.deepEqual(await paidAgents("one-unreadable"), { kind: "paid-agents", agents: [{ machine: LANE_NODE_ID, agent: "paid-lane", paidRecord: "unreadable" }] });
   const id = randomUUID();
   const posted = await exchange(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
     operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });

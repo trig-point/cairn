@@ -637,6 +637,9 @@ export class AgentRestartHandler {
         if (prior === undefined || current === undefined || !sameProcess(prior, current)
           || this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#unavailable(message) };
       }
+      // The last look, with no lookup between it and the first key of the stop.
+      const changed = this.#changedSinceAccepted(target);
+      if (changed !== undefined) return { kind: "reply", reply: changed };
       watch.arm(this.#schedule, this.#options.stopWaitMs);
       const typed = await this.#effect(admission, "exit-text",
         effect => this.#options.port.sendText(message.nodeId, target.caller, record.paneId, EXIT_COMMAND, effect));
@@ -937,6 +940,16 @@ export class AgentRestartHandler {
   }
 
   /** The agent's current record while it is still the same launch of the same conversation. */
+  /** The agent as it is now: a paid record or key that changed, or work taken up, stops nothing. */
+  #changedSinceAccepted(target: Switch): ServerMessage | undefined {
+    const latest = this.#stillTheAgent(target);
+    if (latest === undefined) return this.#gone(target.message);
+    if (latest.paid_record !== undefined) return this.#unavailable(target.message, "Paid record unreadable.");
+    if (latest.paid_key !== target.snapshot.paid_key) return this.#unavailable(target.message, "Paid key changed.");
+    // Gemini's rest is read from its screen, which the draft check has just done.
+    return target.kind === "gemini" || isResting(latest) ? undefined : this.#unavailable(target.message, "The agent is working again.");
+  }
+
   #stillTheAgent(target: Switch): RawAgentSnapshot | undefined {
     const record = this.#options.feed.lookupKillTarget(target.message.nodeId, target.message.agentId);
     if (record?.sessionId !== target.sessionId || record.occurrenceId !== target.record.occurrenceId) {
