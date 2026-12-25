@@ -117,7 +117,7 @@ void test("approach preserves the verdict formats for all three rounds", () => {
   assert.equal(approachVerdict("CHOICE: A\nWHY: First.\nCHOICE: B\nWHY: Second.", "R3"), undefined);
 });
 
-void test("approach counts the numbered requirements of the last list before the verdict", () => {
+void test("approach stores a requirement count only for one list numbered from 1", () => {
   const list = (...numbers: number[]) => numbers.map(number => `Requirement ${number}: Name the owner.`).join("\n");
   const cases: [string, string, number | "not-numbered"][] = [
     ["three", list(1, 2, 3), 3],
@@ -128,7 +128,9 @@ void test("approach counts the numbered requirements of the last list before the
     ["no start at 1", list(2, 3), "not-numbered"],
     ["none", "1. Name the owner.", "not-numbered"],
     ["named inside a line", "See Requirement 1: below.", "not-numbered"],
-    ["given again after a follow-up", `${list(1, 2, 3)}\n\n${list(1, 2)}`, 2],
+    ["given again after a follow-up", `${list(1, 2, 3)}\n\n${list(1, 2)}`, "not-numbered"],
+    ["restarted in a second group", list(1, 2, 1), "not-numbered"],
+    ["one decorated line", `${list(1)}\n**Requirement 2:** Name the limit.\n- > ### Requirement 3: Name the test.`, 3],
     ["given only before a follow-up", `${list(1, 2)}\n\nDone.`, 2],
   ];
   for (const [name, body, expected] of cases) assert.equal(approachRequirements(`${body}\nAPPROVE WITH REQUIREMENTS\n`), expected, name);

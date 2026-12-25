@@ -52,12 +52,12 @@ export function approachVerdict(answer: string, round: ApproachRound): string | 
   return undefined;
 }
 
-/** How many requirements the last numbered list before the verdict gives: a follow-up's answer is joined to the first. */
+/** A number only for one list, 1 to n: a count that is too low would pass a ticket that lacks requirements. */
 export function approachRequirements(answer: string): number | "not-numbered" {
+  // Markdown marks before the word are skipped, so a decorated line cannot drop out of the count.
   const numbers = answer.trim().split(/\r?\n/u).slice(0, -1)
-    .flatMap(line => /^Requirement (\d+):/u.exec(line.trim())?.slice(1).map(Number) ?? []);
-  const list = numbers.slice(numbers.lastIndexOf(1));
-  return list.length > 0 && list.every((number, index) => number === index + 1) ? list.length : "not-numbered";
+    .flatMap(line => /^[^\p{L}]*Requirement\s+(\d+)/iu.exec(line)?.slice(1).map(Number) ?? []);
+  return numbers.length > 0 && numbers.every((number, index) => number === index + 1) ? numbers.length : "not-numbered";
 }
 
 type LauncherFingerprint = { path: string; digest: string };
