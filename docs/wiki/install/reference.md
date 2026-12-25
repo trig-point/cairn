@@ -586,6 +586,11 @@ before upgrading. The restore also reverts the operator asks (and the rulings, i
 backup, so anything added since is gone. Run `cairn tracked-work restore <that folder> --if-unchanged` to
 refuse the restore when the asks, the rulings or your tracked projects changed after the backup.
 
+A release that stores a plan's `next` list adds it on its first read of that plan, with no store migration. An older
+release then fails every project's page and summary with `Could not read tracked work` until you restore the backup
+taken before the upgrade. The restore also reverts the operator asks (and the rulings, if the backup has them), and
+`--if-unchanged` refuses it when something was added since.
+
 ## Uninstall details
 
 [Uninstall](day-two.md#uninstall) previews what it will remove before making changes.
