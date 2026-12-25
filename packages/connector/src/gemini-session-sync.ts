@@ -125,6 +125,18 @@ export class GeminiSessionSync {
     this.options.refresh();
   }
 
+  private holdNothing(terminalId: string, state: PaneState): void {
+    // After a conversation was read it counts at once, and the pane is read on: agy can be about to take its lock.
+    if (state.emptyLeft === 0 && this.held.get(terminalId) !== null) {
+      state.emptyLeft = EMPTY_READINGS;
+      this.hold(terminalId, null);
+      return;
+    }
+    state.emptyLeft = Math.max(0, state.emptyLeft - 1);
+    if (state.emptyLeft === 0) this.hold(terminalId, null);
+    else if (this.held.get(terminalId) !== null) this.held.delete(terminalId);
+  }
+
   /** A new daemon numbers its panes and terminals afresh. */
   public reset(): void {
     this.epoch += 1;
@@ -244,9 +256,7 @@ export class GeminiSessionSync {
       return false;
     }
     if (lock === "none") {
-      state.emptyLeft = Math.max(0, state.emptyLeft - 1);
-      if (state.emptyLeft === 0) this.hold(pane.terminalId, null);
-      else this.held.delete(pane.terminalId);
+      this.holdNothing(pane.terminalId, state);
       return false;
     }
     state.emptyLeft = 0;

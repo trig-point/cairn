@@ -262,3 +262,19 @@ void test("an agy in front that holds no conversation is told apart from one not
   }
   assert.deepEqual(told, [undefined, undefined, undefined, undefined, null]);
 });
+
+void test("an agy resumed by hand after a quit is read again when its first reading holds nothing", async () => {
+  const { state, sync, list } = pane();
+  await list();
+  state.inFront = false;
+  sync.statusChanged("w1:p1");
+  await list();
+  Object.assign(state, { inFront: true, held: "none" });
+  sync.statusChanged("w1:p1");
+  await list();
+  assert.equal(sync.heldNow().get("term-1"), null);
+  // The lock appears, and nothing else happens in the pane.
+  state.held = { conversation: FIRST };
+  await list();
+  assert.equal(sync.heldNow().get("term-1"), FIRST);
+});
