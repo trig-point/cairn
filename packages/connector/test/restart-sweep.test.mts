@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { RESTART_UNFINISHED_REASONS } from "@cairn/contract";
 import { parseConnectorFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -929,6 +930,17 @@ for (const row of TEXTS) {
     }]);
   });
 }
+
+void test("the reasons the page reads again on are the words the sweep sends", async (context) => {
+  assert.deepEqual(RESTART_UNFINISHED_REASONS, ["restarting", "waiting"]);
+  const starting = await rig(context, [record(1)]);
+  starting.state.answer = () => new Promise(() => undefined);
+  starting.send([pane(1)]);
+  await starting.sweep.idle();
+  const held = await rig(context, [record(1)], { ready: () => false });
+  await held.list([pane(1)]);
+  assert.deepEqual([...starting.reasons(), ...held.reasons()], RESTART_UNFINISHED_REASONS);
+});
 
 void test("waiting for Herdr and an empty list are different answers, and the first-seen time outlasts a lost host link", async (context) => {
   const made = await rig(context, [record(1)]);

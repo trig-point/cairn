@@ -35,6 +35,9 @@ export {
   DROPPED_FLAG_PATTERN,
   DROPPED_FLAGS_MAX,
   OTHER_ARGUMENTS_ENTRY,
+  RESTART_UNFINISHED_REASONS,
+  RESTARTING_REASON,
+  WAITING_REASON,
   type AgentRestartOutcome,
 } from "./agent-restart.ts";
 export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-operation-id.ts";
