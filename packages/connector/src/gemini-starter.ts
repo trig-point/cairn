@@ -1,0 +1,81 @@
+import { spawn } from "node:child_process";
+import { link, readFile, rename } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { childEnvironment } from "./child-environment.ts";
+import { writeFileDurably } from "./durable-write.ts";
+import type { GeminiStarterRecord } from "./gemini-agent-proof.ts";
+import { argvDigest } from "./managed-pane-launch.ts";
+
+/** What the connector leaves for the starter in `<id>.args.json`. It holds values, so no error may quote it. */
+export type GeminiStarterArguments = Readonly<{
+  executable: string;
+  args: readonly string[];
+  set: Readonly<Record<string, string>>;
+  unset: readonly string[];
+}>;
+
+const ARGUMENTS_SUFFIX = ".args.json";
+
+/**
+ * Whoever links the arguments file to its one `.taken` name owns it: the starter or a cancel. A rename
+ * can't decide this, because Windows lets two renames of one file to two names both succeed.
+ */
+export async function takeGeminiArguments(argumentsFile: string): Promise<boolean> {
+  try {
+    await link(argumentsFile, `${argumentsFile.slice(0, -ARGUMENTS_SUFFIX.length)}.taken`);
+    return true;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "EEXIST" || code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * Runs in the pane as agy's parent. It takes its arguments file first, so a cancelled or used file
+ * can't run again, and resolves with agy's exit code.
+ */
+export async function runGeminiStarter(argumentsFile: string, environment: NodeJS.ProcessEnv = process.env,
+  report: (message: string) => void = message => { process.stderr.write(`${message}\n`); }): Promise<number> {
+  const refuse = (message: string, error?: unknown) => {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    report(code === undefined ? message : `${message} (${code})`);
+    return 1;
+  };
+  if (!argumentsFile.endsWith(ARGUMENTS_SUFFIX)) return refuse("Cairn: this is not a Gemini arguments file.");
+  const stem = argumentsFile.slice(0, -ARGUMENTS_SUFFIX.length);
+  const claim = `${stem}.claim-${process.pid}`;
+  // Ctrl+C and Ctrl+Break reach every process of the console: agy answers them, and this parent stays.
+  const stay = () => {};
+  process.on("SIGINT", stay).on("SIGBREAK", stay);
+  try {
+    try {
+      if (!await takeGeminiArguments(argumentsFile)) return refuse("Cairn: this Gemini launch was already used or cancelled.");
+      await rename(argumentsFile, claim);
+    } catch (error) { return refuse("Cairn: the Gemini arguments file could not be taken.", error); }
+    let request: GeminiStarterArguments;
+    try { request = JSON.parse(await readFile(claim, "utf8")) as GeminiStarterArguments; }
+    // A parse error quotes the text it failed on, so only its code is reported.
+    catch (error) { return refuse("Cairn: the Gemini arguments file could not be read.", error); }
+    const clockBeforeStartMs = Date.now();
+    return await new Promise<number>(resolve => {
+      const child = spawn(request.executable, request.args, {
+        env: childEnvironment(environment, request.set, request.unset), stdio: "inherit", windowsHide: true,
+      });
+      child.once("spawn", () => {
+        const record: GeminiStarterRecord = { processId: child.pid!, clockBeforeStartMs, clockAfterStartMs: Date.now(),
+          argvDigest: argvDigest([request.executable, ...request.args]) };
+        const written = writeFileDurably(`${stem}.record.json`, JSON.stringify(record), 0o600);
+        // agy runs on; without a record the connector never counts it as proven.
+        if (!written.written) report("Cairn: the record of this Gemini launch could not be written.");
+      });
+      child.once("error", error => { resolve(refuse("Cairn: agy could not be run.", error)); });
+      child.once("exit", code => { resolve(code ?? 1); });
+    });
+  } finally { process.off("SIGINT", stay).off("SIGBREAK", stay); }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  process.exitCode = await runGeminiStarter(process.argv[2] ?? "");
+}

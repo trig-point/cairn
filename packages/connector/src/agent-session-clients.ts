@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { agentCliExecutableFor } from "@cairn/contract";
 import { readReleaseBuild, type CairnConfig } from "@cairn/contract/config";
 import { AGY_PATH_KEY } from "@cairn/host-service";
+import { childEnvironment } from "./child-environment.ts";
 import type { GeminiGatewayLaunchRoute } from "./actions/launch-flags.ts";
 import { GeminiGatewayAcpRefusal } from "./gemini-launch-env.ts";
 import { nativeLaunchTarget } from "./managed-pane-launch.ts";
@@ -67,8 +68,7 @@ export async function createGeminiAcpClient(
     if (refusal !== undefined) throw new GeminiGatewayAcpRefusal(refusal);
     executablePath = target.executable;
   }
-  const env = route === undefined ? environment : { ...environment, ...route.childEnv.set };
-  for (const name of route?.childEnv.unset ?? []) delete env[name];
+  const env = route === undefined ? environment : childEnvironment(environment, route.childEnv.set, route.childEnv.unset);
   const clientVersion = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic);
   return new MuseServeClient({
     executablePath,
