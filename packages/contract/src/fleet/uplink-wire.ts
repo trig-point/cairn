@@ -463,7 +463,7 @@ export const UPLINK_REFUSAL_CODES = [
   "codex-version-mismatch",
   // A resume of a conversation already running in a pane, refused before any daemon call.
   "session-live",
-  // A resume of a conversation this machine does not hold for that folder.
+  // A resume of a conversation this machine does not hold; only Claude's may be filed under another folder.
   "session-not-found",
   // A Codex resume into a new pane with no model given or saved, refused before Codex launches.
   "resume-model-unknown",
@@ -1172,6 +1172,8 @@ export type AgentCommandProof = Readonly<{ state: "done"; entryId: string }>
 type AgentSessionsListActionPayload = Readonly<{
   kind: SessionListKind;
   workingDirectory: string;
+  /** Claude only: ask whether this one conversation can be resumed, instead of for the list. */
+  sessionId?: string;
 }>;
 
 export type CancelActionPayload = Readonly<{
@@ -1462,11 +1464,17 @@ type SessionListEntry = Readonly<{
  * Newest first. olderCount counts conversations found beyond entries; complete is false when a
  * bound stopped the scan, so olderCount is then a lower bound. No path ever leaves the machine.
  */
+export const CONVERSATION_CHECKS = ["held", "not-held", "unreadable", "saved-twice", "profile-unverified"] as const;
+
+export type ConversationCheck = (typeof CONVERSATION_CHECKS)[number];
+
 export type AgentSessionsListActionResult = Readonly<{
   entries: readonly SessionListEntry[];
   olderCount: number;
   complete: boolean;
   unreadable: number;
+  /** The answer to a payload's sessionId; the entries are then empty. */
+  conversation?: ConversationCheck;
 }>;
 
 export type DirectoryResolveActionResult = Readonly<{
@@ -3129,9 +3137,12 @@ function parseDirectoryResolvePayload(value: unknown): DirectoryResolveActionPay
 
 function parseAgentSessionsListPayload(value: unknown): AgentSessionsListActionPayload {
   const payload = asRecord(value, "Uplink agent.sessions.list payload");
+  const kind = oneOf(payload, "kind", SESSION_LIST_KINDS, "Uplink agent.sessions.list payload");
+  if (payload.sessionId !== undefined && kind !== "claude") throw new UplinkWireError("Uplink agent.sessions.list payload takes a sessionId only for claude");
   return {
-    kind: oneOf(payload, "kind", SESSION_LIST_KINDS, "Uplink agent.sessions.list payload"),
+    kind,
     workingDirectory: requiredString(payload, "workingDirectory"),
+    ...(payload.sessionId === undefined ? {} : { sessionId: requiredString(payload, "sessionId") }),
   };
 }
 
@@ -3452,6 +3463,7 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
     olderCount: requiredNonNegativeInteger(result, "olderCount"),
     complete: requiredBoolean(result, "complete"),
     unreadable: requiredNonNegativeInteger(result, "unreadable"),
+    ...(result.conversation === undefined ? {} : { conversation: oneOf(result, "conversation", CONVERSATION_CHECKS, context) }),
   };
 }
 

@@ -592,7 +592,7 @@ for (const kind of ["claude", "codex"] as const) void test(`FleetConnector re-pr
 void test("a Gemini key action is offered only over TLS or loopback and with transport debug off", async (context) => {
   const before = process.env.NODE_DEBUG;
   context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
-  const providerKeys = { list: () => Promise.reject(new Error("unused")), add: () => Promise.reject(new Error("unused")) };
+  const providerKeys = { gemini: { list: () => Promise.reject(new Error("unused")), add: () => Promise.reject(new Error("unused")) } };
   for (const [uplinkUrl, debug, offered] of [
     ["wss://host.example/connector", "", true], ["ws://127.0.0.1:1/connector", "", true], ["ws://host.example/connector", "", false],
     ["ws://10.0.0.2:1/connector", "", false], ["wss://host.example/connector", "stream", false],
@@ -615,8 +615,8 @@ void test("after a reconnect that no longer offers the key action, a key request
   const before = process.env.NODE_DEBUG;
   context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
   let listed = 0;
-  const providerKeys = { list: () => { listed += 1; return Promise.resolve({ status: "available" as const, fingerprints: [] }); },
-    add: () => Promise.reject(new Error("unused")) };
+  const providerKeys = { gemini: { list: () => { listed += 1; return Promise.resolve({ status: "available" as const, fingerprints: [] }); },
+    add: () => Promise.reject(new Error("unused")) } };
   const first = fakeSocket();
   const second = fakeSocket();
   const sockets = [first, second];
@@ -652,5 +652,51 @@ void test("after a reconnect that no longer offers the key action, a key request
     assert.equal(listed, 1);
     assert.equal(replied(second, "unoffered-request"), false);
     assert.equal(diagnostics.filter((line) => line === "connector ignored a key request on a link that did not offer the action").length, 1);
+  } finally { await connector.stop(); }
+});
+
+void test("a paid key goes to the Claude store with its name, and never to the Gemini one", async () => {
+  const taken: unknown[] = [];
+  const refuse = () => Promise.reject(new Error("unused"));
+  const providerKeys = {
+    gemini: { list: refuse, add: refuse },
+    claude: { list: refuse, add: (key: string, _signal: AbortSignal, name?: string) => { taken.push([key, name]); return Promise.resolve({ status: "unconfirmed" as const }); } },
+  };
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+    undefined, undefined, undefined, { providerKeys });
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    socket.receive(JSON.stringify({ type: "connector.action.request", requestId: "paid-add", nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
+      fence: 0, daemonGeneration: 1, action: "balancer.providerKeys",
+      payload: { balancer: "claude", op: "add", name: "work", key: ["sk", "ant", "made", "up", "paid"].join("-") } }));
+    assert.ok(await waitUntil(() => socket.sent.some((text) => text.includes("paid-add")), CONNECTOR_TEST_HANG_CEILING_MS), "the add was not answered");
+    assert.deepEqual(taken, [[["sk", "ant", "made", "up", "paid"].join("-"), "work"]]);
+  } finally { await connector.stop(); }
+});
+
+void test("a key of another provider reaches neither store", async () => {
+  const refuse = () => Promise.reject(new Error("unused"));
+  let added = 0;
+  const store = { list: refuse, add: () => { added += 1; return Promise.resolve({ status: "unconfirmed" as const }); } };
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+    undefined, undefined, undefined, { providerKeys: { gemini: store, claude: store } });
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    const payloads = [{ balancer: "gemini", op: "add", key: ["sk", "ant", "made", "up", "0123456789"].join("-") },
+      { balancer: "claude", op: "add", name: "work", key: "made-up-google-value-0123" }];
+    for (const [index, payload] of payloads.entries()) {
+      socket.receive(JSON.stringify({ type: "connector.action.request", requestId: `wrong-${String(index)}`, nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
+        fence: 0, daemonGeneration: 1, action: "balancer.providerKeys", payload }));
+    }
+    for (const reason of ["not-google-key", "not-anthropic-key"]) {
+      assert.ok(await waitUntil(() => socket.sent.some((text) => text.includes(reason)), CONNECTOR_TEST_HANG_CEILING_MS), reason);
+    }
+    assert.equal(added, 0);
   } finally { await connector.stop(); }
 });

@@ -185,6 +185,7 @@ import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS, type ShutdownTim
 import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
 import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
 import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
+import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { ReportPrompts } from "./router/report-prompts.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
@@ -1753,6 +1754,8 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   seedRepositories(repositories, trackedWork.access?.store());
+  const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
+    onError: (error) => diagnostics(error) });
   const lookupsStopping = new AbortController();
   const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };
   const githubLookups = { reader: github, allows: (repository: string) => allowsRepository(repository, repositorySources),
@@ -2048,6 +2051,7 @@ async function composeStartedSidecar(
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
         consumer.freezeTurnCheckpoint();
+        stopReviewStamps();
         laneFinishedNotices.close();
         reviewLine?.close();
         startupAsks.current?.close();

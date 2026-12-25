@@ -10,7 +10,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, LaunchRoutes, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
 import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
@@ -59,7 +59,14 @@ export type RestartScreenRead =
   | Readonly<{ kind: "failed"; reason: string }>;
 
 /** Whether the machine holds the conversation for the folder; unknown when its list cannot say. */
-export type ConversationHeld = "held" | "not-held" | "unknown";
+export type ConversationHeld = ConversationCheck | "unknown";
+
+const CONVERSATION_REFUSALS = {
+  "not-held": "no-conversation",
+  unreadable: "conversation-unreadable",
+  "saved-twice": "conversation-saved-twice",
+  "profile-unverified": "profile-pinned",
+} as const satisfies Readonly<Record<Exclude<ConversationCheck, "held">, AgentRestartOutcome>>;
 
 /** What is left of the start wait, and the least of it a start may still be sent with. */
 export type RestartStartLimits = Readonly<{ leftMs: number; minimumMs: number }>;
@@ -417,8 +424,8 @@ export class AgentRestartHandler {
   async #run(target: Switch, admission: RestartAdmission | undefined, progress: Progress): Promise<ServerMessage> {
     const { message, sessionId } = target;
     const held = await this.#options.port.holdsConversation(message.nodeId, target.kind, target.workingDirectory, sessionId);
-    if (held === "not-held") {
-      return this.#result(message, "no-conversation");
+    if (held !== "held" && held !== "unknown") {
+      return this.#result(message, CONVERSATION_REFUSALS[held]);
     }
     // Read while the old session still runs: a long transcript takes seconds. It wins over a later model change.
     const settings = target.kind === "claude" ? await this.#options.port.readSettings?.(message.nodeId,

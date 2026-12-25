@@ -114,3 +114,10 @@ void test("the overview nests lanes under the director's orchestrator", () => {
     [["v1-fleet-orch", ["build-lane"]]]);
   assert.equal(overviewCardAnchor(rows, row("build-lane")), director?.childGroups?.[0]?.anchor);
 });
+
+void test("a lane in review counts as idle, and one on a stopped feed as unknown", () => {
+  assert.deepEqual(
+    [laneStatus(row("in-review", { reviewPullRequest: 798 })), laneStatus(row("stopped", { reviewPullRequest: 798, feed: "dropped" }))],
+    ["idle", "unknown"],
+  );
+});

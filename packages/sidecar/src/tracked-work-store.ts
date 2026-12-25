@@ -638,6 +638,13 @@ export class TrackedWorkStore {
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
   }
 
+  /** Changes with every stored confirmed membership read, and tells that without parsing the snapshot. */
+  public confirmedMembershipSequence(project: ExternalRef): number | undefined {
+    const sequence = this.#database.prepare("SELECT confirmed_sequence FROM observations WHERE role = 'membership' AND connection_id = ? AND external_id = ?")
+      .get(project.connectionId, project.externalId)?.["confirmed_sequence"];
+    return typeof sequence === "number" ? sequence : undefined;
+  }
+
   /** Every scope row of one subject, newest sequence first, so an earlier scope stays readable as last known evidence. */
   public listObservations<Role extends EvidenceRole>(role: Role, subject: ExternalRef): readonly StoredObservation<Role>[] {
     return this.#database.prepare(`SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?

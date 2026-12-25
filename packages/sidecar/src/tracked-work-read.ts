@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
+import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { externalRefSchema, keelSourceSchema, registrationSchema, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
@@ -23,7 +23,7 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 import type { TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, type SliceDraft } from "./tracked-work-page.ts";
 import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { HOST_START_MS } from "./tracked-work-status.ts";
@@ -48,6 +48,8 @@ export type TrackedWorkAccess = Readonly<{
   linearUpdatesPaused?: () => readonly string[];
   /** False when the connection is gone, or its team list is read and lacks this team key. */
   readsTeam?: (connectionId: string, teamKey: string) => boolean;
+  /** The ready tickets whose pull requests are read. Absent where nothing refreshes. */
+  readyTickets?: () => ReadonlySet<string>;
   /** Absent on a host that never watches lanes. */
   readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence) => ReadyWaitsAnswer }> | undefined;
   mayStart?: MayStart;
@@ -247,6 +249,29 @@ export const REFUSAL_LOG_WINDOW_MS = 60_000;
 const OPERATOR: TrackedActor = { kind: "operator" };
 type DirectorOperation = TrackedWorkDirectorRequestMessage["operation"];
 type DirectorResult = TrackedWorkDirectorResultMessage["result"];
+type ReadyAnswer = Extract<MayStartAnswer, { kind: "ready" }>;
+const EVERY_PROJECT: TrackedWorkPageRequest = { directors: { scope: "all" }, project: null };
+
+/**
+ * The next step of the first project whose waiting tickets hold `key`, when it is another ticket. Undefined also when
+ * the page's sources cannot tell.
+ */
+function firstBefore(key: string, input: PageInput): ReadyAnswer["first"] {
+  const asked = ticketIndex(input.items)(key);
+  // An earlier key is no member's identifier now, but the plan can still name the waiting ticket by it.
+  const isAsked = ({ issueRef, planKey }: ReadyWaitsAnswer["waits"][number]) => (asked === undefined ? planKey.toUpperCase() === key.toUpperCase() : refKey(issueRef) === refKey(asked));
+  for (const { item } of input.items) {
+    const wait = input.readyWaits?.get(item.itemId)?.waits.find(isAsked);
+    if (wait === undefined) continue;
+    const { selection } = buildTrackedWorkSummary({ ...input, request: { ...EVERY_PROJECT, project: item.itemId } });
+    const next = selection.kind === "project" ? selection.detail.nextStep : null;
+    if (next === null || next === undefined || refKey(next.issueRef) === refKey(wait.issueRef)) return undefined;
+    const title = input.items.flatMap(({ evidence }) => confirmedMembers(evidence) ?? []).find(({ issueRef }) => refKey(issueRef) === refKey(next.issueRef))?.title;
+    return title ? { ticket: next.identifier, title } : undefined;
+  }
+  return undefined;
+}
+
 type DirectorErrorCode = Extract<DirectorResult, { kind: "error" }>["code"];
 const refuseDirector = (code: DirectorErrorCode): DirectorResult => ({ kind: "error", code });
 
@@ -317,9 +342,23 @@ export function createTrackedWorkDispositions(
     if (!mayRead(context)) return denied(requestId);
     if (overLaneBudget(context)) return tooSoon(requestId);
     if (access?.mayStart === undefined) return unavailable(requestId, access);
-    const answer = await access.mayStart(key, meterFor(context));
+    const meter = meterFor(context);
+    const answer = await access.mayStart(key, meter);
     if (!mayRead(context)) return denied(requestId);
-    return answer === "busy" ? tooSoon(requestId) : { type: "tracked-work.may-start.result", requestId, answer };
+    if (answer === "busy") return tooSoon(requestId);
+    return { type: "tracked-work.may-start.result", requestId, answer: answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer };
+  }
+
+  /** A `ready` answer, with the ticket the page's next step names when that is not the asked one. */
+  function withFirst(key: string, ready: ReadyAnswer, meter: Meter, context: RouterHandlerContext): ReadyAnswer {
+    try {
+      const store = access?.store();
+      const first = store === undefined ? undefined : meter(() => firstBefore(key, pageInput(store, EVERY_PROJECT, context)));
+      return first === undefined ? ready : { ...ready, first };
+    } catch (error) {
+      diagnostics(`Tracked work next step before ${key} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      return ready;
+    }
   }
 
   /** Charges a lane for the time `work` holds the host; an operator is not charged. */
@@ -384,30 +423,35 @@ export function createTrackedWorkDispositions(
     }
   }
 
+  /** What the page builds from, read in one synchronous pass over the store. */
+  function pageInput(store: TrackedWorkStore, request: TrackedWorkPageRequest, context: RouterHandlerContext): PageInput {
+    const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
+    const loaded = new Map(items.map(({ item, evidence }) => [item.itemId, evidence]));
+    const evidenceOf = (item: TrackedItem): ItemEvidence => loaded.get(item.itemId) ?? loadItemEvidence(store, item);
+    const reading = readFleet();
+    const fleet = reading ?? NO_FLEET;
+    const issueOf = ticketIndex(items);
+    const asks = readAsks(context, issueOf);
+    return {
+      request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
+      claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
+      linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
+      lostAttempts: store.lostAttempts(),
+      outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
+      ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
+      readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
+        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
+      pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
+      hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
+      startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
+      ...asks === undefined ? {} : { asks },
+    };
+  }
+
   /** The full page, or the summary without completed history. A selected project whose body is over the limit is sent without it. */
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
     return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => {
-      const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
-      const loaded = new Map(items.map(({ item, evidence }) => [item.itemId, evidence]));
-      const evidenceOf = (item: TrackedItem): ItemEvidence => loaded.get(item.itemId) ?? loadItemEvidence(store, item);
-      const reading = readFleet();
-      const fleet = reading ?? NO_FLEET;
-      const issueOf = ticketIndex(items);
-      const asks = readAsks(context, issueOf);
-      const input = {
-        request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
-        claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
-        linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
-        lostAttempts: store.lostAttempts(),
-        outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
-        ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
-        readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
-          : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
-        pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
-        hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
-        startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
-        ...asks === undefined ? {} : { asks },
-      };
+      const input = pageInput(store, request, context);
       const page = summary ? buildTrackedWorkSummary(input) : buildTrackedWorkPage(input);
       const encode = (value: unknown): PageCodecResult<Reply> => {
         const encoded = summary ? encodeTrackedWorkSummary(value) : encodeTrackedWorkPage(value);
