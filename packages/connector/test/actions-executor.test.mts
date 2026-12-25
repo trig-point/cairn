@@ -4066,7 +4066,7 @@ void test("a launch whose daemon call fails before the line is written releases 
   });
   const released: string[] = [];
   const world = actionWorld(client, {
-    launchRoute: (_kind, paneId) => ({ accepted: true, flags: ["--settings", `/state/${paneId}.json`], release: () => released.push(paneId) }),
+    launchRoute: (_account, _kind, paneId) => ({ accepted: true, flags: ["--settings", `/state/${paneId}.json`], release: () => released.push(paneId) }),
   });
 
   world.executor.receive(
@@ -4100,7 +4100,7 @@ void test("a start the daemon refuses with no effect releases the route; a start
   const diagnostics: string[] = [];
   const world = actionWorld(client, {
     diagnostics,
-    launchRoute: (_kind, paneId) => ({
+    launchRoute: (_account, _kind, paneId) => ({
       accepted: true,
       flags: ["--settings", `/state/${paneId}.json`],
       release: () => outcomes.push(`released ${paneId}`),
@@ -4130,7 +4130,7 @@ void test("a second start refused on an occupied pane leaves the running Claude 
     const client = new FakeDaemonClient();
     client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } } });
     client.enqueue("agent.start", { error: new HerdrDaemonResponseError("agent_pane_busy", "pane busy") });
-    const world = actionWorld(client, { launchRoute: async (kind, paneId) => await route.launchArgs(null, kind as "claude", paneId) });
+    const world = actionWorld(client, { launchRoute: async (_account, kind, paneId) => await route.launchArgs(null, kind as "claude", paneId) });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "first", kind: "claude", args: [] }, "first"), world.link);
     await until(() => replies(world.link).some((reply) => reply.requestId === "first"));
     assert.equal(replies(world.link).find((reply) => reply.requestId === "first")?.outcome, "ok");
