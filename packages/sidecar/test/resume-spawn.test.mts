@@ -94,6 +94,18 @@ void test("a conversation the machine cannot find is one short line, and the emp
   });
 });
 
+void test("a paid conversation resumed with no key named is refused by the key's name, and its pane is closed", async () => {
+  const harness = await identityHarness({ sessionFind: () => true, paidSessions: { [ENDED_SESSION]: "work" } });
+  try {
+    const response = await handlerFor(harness).handleClientMessage(spawnMessage("claude", "older", ENDED_SESSION), REQUESTER);
+    assert.match(errorText(response), /This conversation runs on paid key work\./u);
+    assert.ok(harness.world.methods.includes("pane.close"), harness.world.methods.join(" "));
+    assert.deepEqual(harness.world.startArgs, []);
+  } finally {
+    await harness.stop();
+  }
+});
+
 void test("resuming the conversation of an agent Cairn started brings back its Cairn agent ID", async () => {
   await withHarness(() => true, async (harness) => {
     const handler = handlerFor(harness);

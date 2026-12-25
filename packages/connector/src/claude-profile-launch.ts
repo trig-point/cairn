@@ -18,8 +18,8 @@ import { claudeLaunchPolicy } from "./claude-profile-policy.ts";
 import { CLAUDE_DISCOVERY_ENV, claudeBlockingSettings, claudeDiscoveryFlags, hookCommand, probeClaudeBlockingRegistration } from "./claude-profile-probe.ts";
 import { readPrivateClaudeProfileFile, writeClaudeProfileFile } from "./claude-profile-selection.ts";
 import { LaunchRouteTable } from "./launch-routes.ts";
-import { launchArgsWith, PAID_ROUTE_REFUSAL } from "./model-gateway/index.ts";
-import { paidAccount, paidConversationsPath } from "./paid-conversations.ts";
+import { launchArgsWith } from "./model-gateway/index.ts";
+import { paidConversationsPath, paidStartAccount } from "./paid-conversations.ts";
 import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { gatewayRouteDirectories, GatewayLaunchRoute, PROFILE_LAUNCH_FOLDER } from "./model-gateway/launch-route.ts";
 import { probeBalancerPort, probeRelayStream } from "./model-gateway/probe.ts";
@@ -91,7 +91,7 @@ export async function prepareMemberClaudeResume(
       if (readClaudeProfileSession(connector.paths.stateRoot, credential.nodeId, sessionId) !== undefined) {
         throw new Error("Claude session pin changed.");
       }
-      if (paidAccount(paidConversationsPath(connector.paths.stateRoot), sessionId) !== null) throw new Error(PAID_ROUTE_REFUSAL);
+      paidStartAccount(paidConversationsPath(connector.paths.stateRoot), sessionId, undefined);
       signal.throwIfAborted();
       onStarting?.();
       return startInteractive(executable, ["--resume", sessionId,
@@ -176,7 +176,8 @@ export async function prepareMemberClaudeProfile(
     ownedGateway: gateway !== undefined,
     route: (paneId, settings) => follower.launchRoute((account, kind, pane, wait, cwd) =>
       launchArgsWith(account, table, gateway, kind, pane, wait, files, claudeHome, cwd, undefined, settings)
-    )(target.resume === undefined ? null : paidAccount(paidConversationsPath(stateRoot), target.resume.sessionId),
+    // Nobody names a key for a pinned resume, so a paid conversation is refused.
+    )(paidStartAccount(paidConversationsPath(stateRoot), target.resume?.sessionId, undefined),
       "claude", paneId, ROUTE_CHECK_MS, target.cwd),
   });
 }

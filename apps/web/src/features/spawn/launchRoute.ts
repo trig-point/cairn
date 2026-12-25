@@ -157,12 +157,13 @@ export function offeredLaunchRoute(offer: SpawnRouteOffer, machineFeed: MachineF
   const preview = launchRouteView(offer.kind, machineFeed?.feed === "live" ? machineFeed : undefined);
   const matches = preview?.routeState === "cli-login" && offer.route.label === "Own login"
     || preview?.routeState === "configured" && offer.route.label === preview.route.value;
-  if (matches) return preview;
-  return {
+  const view: LaunchRouteView = matches ? preview : {
     routeState: "unknown",
     route: { value: offer.route.label, detail: `Route offered by ${offer.nodeId}.` },
     billing: { value: "Unknown", detail: "Billing was not reported for the offered route." },
     apiKey: preview?.apiKey ?? null,
     refusal: null,
   };
+  return offer.paidKey === undefined ? view
+    : { ...view, billing: { value: `Paid key: ${offer.paidKey}`, detail: "Bills to this key in Settings." } };
 }

@@ -7,7 +7,7 @@ import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, START_REFUSAL_CAUSES, type ConnectorHelloAckFrame, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, isStartRefusalCause, type ConnectorHelloAckFrame, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -26,7 +26,7 @@ import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, gi
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
-import { paidAccount, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
+import { PaidStartRefusal, paidStartAccount, recordedPaidKey, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
 import type { CodexSessionRoute } from "../codex-paid-session.ts";
 import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
@@ -522,7 +522,7 @@ export type ProcessTablePort = Readonly<{
 
 type PendingAction = {
   /** A Codex resume with no paid record, until its file has been looked at. */
-  codexSession?: { sessionId: string; listUnreadable: boolean };
+  codexSession?: { sessionId: string };
   /** A resume replaces it once, to add the saved model and effort. */
   request: ConnectorActionRequestFrame;
   readonly link: ActionControlLink;
@@ -1689,7 +1689,7 @@ export class ActionExecutor {
       if (kind !== "claude") return result;
       const listed = result.entries.map((session) => {
         try {
-          const paidKey = paidAccount(this.paidConversationsPath, session.sessionId);
+          const paidKey = recordedPaidKey(this.paidConversationsPath, session.sessionId);
           return paidKey === null ? session : { ...session, paidKey };
         } catch (error: unknown) {
           this.onDiagnostic(`paid record unreadable for ${session.sessionId}`, error);
@@ -4085,7 +4085,6 @@ export class ActionExecutor {
       throw new ActionRefusalError("not-authorized", "Attempt pane changed");
     }
     const account = this.noteStartAccount(entry, request.payload);
-    this.requirePaidAgent(request.requestId, account);
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
@@ -4183,59 +4182,51 @@ export class ActionExecutor {
 
   /** The paid key of this start; a Codex resume with none is noted, so that its file is looked at. */
   private noteStartAccount(entry: PendingAction, payload: AgentStartActionPayload): LaunchAccount {
-    const listed = this.startAccount(payload);
-    if (payload.kind === "codex" && payload.resumeSessionId !== undefined && !listed) {
-      entry.codexSession = { sessionId: payload.resumeSessionId, listUnreadable: listed === undefined };
+    const account = this.startAccount(entry.request.requestId, payload);
+    if (payload.kind === "codex" && payload.resumeSessionId !== undefined && account === null) {
+      entry.codexSession = { sessionId: payload.resumeSessionId };
     }
-    if (listed) entry.paidKey = listed;
-    return listed ?? null;
+    if (account !== null) entry.paidKey = account;
+    return account;
   }
 
-  /**
-   * A resume in a pane has no person choosing a key, so it bills one only where the agent that ran in
-   * this pane was last started on that key. A record of the conversation alone is no proof.
-   */
-  private requirePaidAgent(requestId: string, account: LaunchAccount): void {
+  private startAccount(requestId: string,
+    { kind, resumeSessionId, paidKey, relayed, expectedRoute }: AgentStartActionPayload): LaunchAccount {
+    const resumed = resumeSessionId !== undefined;
+    if (!resumed && relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
+    if (resumed && paidKey !== undefined && kind !== "claude" && kind !== "codex") {
+      throw startRefusal("This conversation does not run on that paid key.");
+    }
     const local = this.localResumes.get(requestId);
-    if (local === undefined || account === null || local.ranHere === true && local.settings?.paidKey === account) return;
-    local.paidRefused = true;
-    throw startRefusal(PAID_NOT_THIS_AGENT);
-  }
-
-  /** Undefined is a Codex resume whose list can't be read: its session file then decides. */
-  private startAccount({ kind, resumeSessionId, paidKey, relayed, expectedRoute }: AgentStartActionPayload): LaunchAccount | undefined {
-    const unrouted = kind === "codex" && paidKey !== undefined && expectedRoute === undefined;
-    if (resumeSessionId === undefined) {
-      if (relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
-      if (unrouted) throw startRefusal(PAID_START_UNROUTED);
-      return paidKey ?? null;
-    }
-    let listed: LaunchAccount;
+    // A resume Cairn makes by itself has no person choosing: it names the key of this agent's own last launch.
+    const named = local === undefined ? paidKey : local.ranHere === true ? local.settings?.paidKey : undefined;
+    let account: LaunchAccount;
     try {
-      listed = paidAccount(this.paidConversationsPath, resumeSessionId);
+      account = paidStartAccount(this.paidConversationsPath, resumeSessionId, named);
     } catch (error: unknown) {
-      this.onDiagnostic(`paid record unreadable for ${resumeSessionId}`, error);
-      if (kind === "codex" && paidKey === undefined && this.codexSessionRoute !== undefined) return undefined;
-      throw startRefusal(PAID_RECORD_UNREADABLE);
+      if (!(error instanceof PaidStartRefusal)) throw error;
+      if (error.recorded === undefined) this.onDiagnostic(`paid record unreadable for ${resumeSessionId ?? ""}`, error);
+      else if (local !== undefined) {
+        local.paidRefused = true;
+        throw startRefusal(PAID_NOT_THIS_AGENT);
+      } else if (relayed === true && error.recorded !== null) throw startRefusal("Resume it in Cairn Web");
+      throw startRefusal(error.refusal);
     }
-    const paidKind = kind === "claude" || kind === "codex";
-    const refusal = paidKey !== undefined && (!paidKind || paidKey !== listed) ? "This conversation does not run on that paid key."
-      : relayed === true && listed !== null ? "Resume it in Cairn Web" : undefined;
-    if (refusal !== undefined) throw startRefusal(refusal);
-    if (unrouted) throw startRefusal(PAID_START_UNROUTED);
-    return paidKind ? listed : null;
+    if (resumed && relayed === true && account !== null) throw startRefusal("Resume it in Cairn Web");
+    if (kind === "codex" && paidKey !== undefined && expectedRoute === undefined) throw startRefusal(PAID_START_UNROUTED);
+    return account;
   }
 
   /**
    * Before the first write of a Codex resume with no paid record. Refused when the file says it ran on a
-   * paid key, or when neither the list nor the file can be read. Runs once, with the first home given.
+   * paid key. Runs once, with the first home given.
    */
   private async checkCodexSession(entry: PendingAction, codexHome: string | undefined): Promise<void> {
     const session = entry.codexSession;
     if (session === undefined || this.codexSessionRoute === undefined) return;
     delete entry.codexSession;
     const route = await this.codexSessionRoute(session.sessionId, entry.abort.signal, codexHome);
-    if (route === "ordinary" || route === "unreadable" && !session.listUnreadable) return;
+    if (route === "ordinary" || route === "unreadable") return;
     const local = this.localResumes.get(entry.request.requestId);
     if (local !== undefined) local.paidRefused = true;
     throw startRefusal(route === "paid" ? "This Codex session ran on a paid key that has no record."
@@ -7396,7 +7387,7 @@ export class ActionExecutor {
     }
     const reason = codeOnlyRefusalReason(code);
     if (request.action !== "agent.start") return reason;
-    const fixedCause = START_REFUSAL_CAUSES.find(candidate => candidate === detail);
+    const fixedCause = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
     const cause = fixedCause ?? (code === "daemon-refused" ? "Herdr refused the launch."
       : code === "gateway-unreachable" ? GATEWAY_UNAVAILABLE_CAUSE : reason.code);
     const startReason = { ...reason, cause };
@@ -7633,14 +7624,15 @@ function resumeNotice(local: LocalResumeAttempt): LocalResumeNotice | undefined 
 
 /**
  * A conversation's record can outlive its agent, and another agent can open the conversation. So the
- * record must still be attached, in its launch terminal and this pane, with no later launch there.
+ * record must still be attached, in its launch terminal and this pane, with no later launch there, and
+ * with its own process read, or nothing says the key was that process's.
  */
 function ranInPane(record: AgentIdentityRecord, stored: AgentIdentityStoreRead | undefined, paneId: string,
   herdrSession: string | undefined): boolean {
   if (stored?.kind !== "ok") return false;
   const { attached, launchedAtMs, launchTerminalId, lastBoundTerminalId = launchTerminalId } = record;
   const pane = (other: AgentIdentityRecord) => other.lastBoundPaneId ?? other.launchPaneId;
-  return record.herdrSession === herdrSession && attached !== undefined && launchedAtMs !== undefined
+  return record.herdrSession === herdrSession && record.launchProcess !== undefined && attached !== undefined && launchedAtMs !== undefined
     && launchTerminalId !== undefined && lastBoundTerminalId === launchTerminalId && pane(record) === paneId
     && stored.records.every((other) => other.cairnAgentId === record.cairnAgentId || other.herdrSession !== herdrSession
       || other.launchPaneId !== paneId && pane(other) !== paneId

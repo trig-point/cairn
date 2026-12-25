@@ -75,6 +75,9 @@ export interface SpawnFormProps {
   readonly onSaveTemplate?: ((template: SavedLaneTemplate) => void) | undefined;
   /** The paid Claude keys in Settings; empty where the page cannot read them. */
   readonly paidKeys?: readonly string[] | undefined;
+  readonly paidKeysUnread?: string | null | undefined;
+  /** Called once Claude is the chosen agent, the only one the keys are read for. */
+  readonly onClaudeChosen?: (() => void) | undefined;
 }
 
 function fieldError(record: SpawnRecord | undefined, fieldName: SpawnDraftField): string | null {
@@ -645,6 +648,8 @@ export function SpawnForm({
   onDiscard,
   onSaveTemplate,
   paidKeys = [],
+  paidKeysUnread = null,
+  onClaudeChosen,
 }: SpawnFormProps): React.JSX.Element {
   const [draft, setDraft] = useState<SpawnDraft>(() => ({
     ...emptySpawnDraft,
@@ -695,6 +700,9 @@ export function SpawnForm({
   const routeView = launchRouteView(selectedAgentKind, selectedMachineOption?.feed, draft.resumeSessionId);
   const routeRefusal = routeView?.refusal ?? null;
   const resumed = useResumedSession(draft);
+  useEffect(() => {
+    if (selectedAgentKind === "claude") onClaudeChosen?.();
+  }, [selectedAgentKind, onClaudeChosen]);
   const savedSession = resumed.saved;
   const readingSavedChoice = savedChoiceReading(resumed.state, machineListsSessions(selectedMachineOption?.feed),
     { kind: selectedAgentKind, resumeSessionId: draft.resumeSessionId });
@@ -889,7 +897,7 @@ export function SpawnForm({
           onClear={() => updateDraft("resume", null)}
         />
         {selectedAgentKind !== "claude" ? null : (
-          <PaidKeyField paidKeys={paidKeys} chosen={draft.paidKey} resuming={draft.resumeSessionId !== undefined}
+          <PaidKeyField paidKeys={paidKeys} unread={paidKeysUnread} chosen={draft.paidKey} resuming={draft.resumeSessionId !== undefined}
             saved={savedSession} disabled={isPending} onChange={(name) => updateDraft("paidKey", name)} />
         )}
 

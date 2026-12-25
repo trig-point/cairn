@@ -296,6 +296,8 @@ const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
       'export { createRoot } from "react-dom/client";',
       'export { SpawnForm } from "/src/features/spawn/components/SpawnForm.tsx";',
       'export { Filled } from "/src/features/spawn/components/SpawnForm.stories.tsx";',
+      'export { DirectoryProvider, DirectoryListingStore } from "/src/features/spawn/directory.ts";',
+      'export { PastConversationsStore } from "/src/features/spawn/pastConversations.ts";',
     ].join("\n"),
   },
   {

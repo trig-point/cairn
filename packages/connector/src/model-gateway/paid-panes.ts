@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import { errorText } from "../durable-write.ts";
-import { paidAccount } from "../paid-conversations.ts";
+import { recordedPaidKey } from "../paid-conversations.ts";
 import { paidKeyName } from "@cairn/contract";
 import { AGENT_RECORD, settingsFilePane } from "./claude-settings-files.ts";
 
@@ -40,7 +40,8 @@ export class PaidPaneReader {
     const paid = this.read(event.agents);
     return { ...event, agents: event.agents.map((agent, index) => {
       const mark = paid[index];
-      if (mark === undefined) return agent;
+      // What the identities already found off its key keeps no key here.
+      if (mark === undefined || agent.paid_record !== undefined) return agent;
       return typeof mark === "string" ? { ...agent, paid_record: mark } : { ...agent, paid_key: mark.key };
     }) };
   }
@@ -98,7 +99,7 @@ export class PaidPaneReader {
     const session = agent.agent_session;
     if (agent.agent !== "claude" || session?.kind !== "id" || recorded !== "unknown" && !recorded.has(session.value)) return undefined;
     try {
-      return paidAccount(this.#conversations, session.value) === null ? undefined : "unmatched";
+      return recordedPaidKey(this.#conversations, session.value) === null ? undefined : "unmatched";
     } catch (error: unknown) {
       this.#report("a paid conversation's record could not be read", error);
       return "unreadable";
@@ -134,7 +135,7 @@ export class PaidPaneReader {
     // The record alone says so: the paid hook removes the marker when it cannot read it.
     if (agent.agent_session?.kind !== "id") return undefined;
     try {
-      return paidAccount(this.#conversations, agent.agent_session.value) === paid.key ? { key: paid.key } : undefined;
+      return recordedPaidKey(this.#conversations, agent.agent_session.value) === paid.key ? { key: paid.key } : undefined;
     } catch (error: unknown) {
       this.#report("a paid conversation's record could not be read", error);
       return "unreadable";

@@ -55,6 +55,8 @@ export type AgentIdentityRecord = Readonly<{
   launchSettings?: SavedLaunchSettings;
   /** The launch's own process, written once from the first reading that shows its launch session. */
   launchProcess?: ProcessIdentity;
+  /** This launch was on a paid key, and its process or its agent has since left the terminal. */
+  paidKeyLeft?: true;
   /** When this launch was sent: the bound on its session's changes until the process is read. */
   launchedAtMs?: number;
   /** Present only for a bypass launch; the feed marks the agent from it. */
@@ -121,7 +123,10 @@ export type IdentityHintUpdate = Readonly<{
   lastName?: string;
 }>;
 
-export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate;
+/** Another process is in a paid launch's terminal, so the record names its key no longer. */
+export type PaidKeyLeftUpdate = Readonly<{ cairnAgentId: string; paidKeyLeft: Readonly<{ launchId: string | undefined }> }>;
+
+export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate | PaidKeyLeftUpdate;
 
 /** What one complete list changes, worked out from the records read under the store's lock. */
 export type IdentityDecision = (records: readonly AgentIdentityRecord[]) => readonly IdentityUpdate[];
@@ -247,6 +252,7 @@ export async function registerAgentIdentity(
         ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
           ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
         ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
+        ...(sameLaunch && record.paidKeyLeft ? { paidKeyLeft: true as const } : {}),
       });
       registered = { ...refreshed, cairnAgentId };
       records.set(cairnAgentId, refreshed);
@@ -286,7 +292,7 @@ export type RelaunchIdentityOutcome =
   | Readonly<{ kind: "changed" }>
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
-const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "launchedAtMs", "permissionMode", "launchSettings", "githubRepoVerified"] as const;
+const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "launchedAtMs", "paidKeyLeft", "permissionMode", "launchSettings", "githubRepoVerified"] as const;
 
 function replaceLaunchFields(record: StoredRecord, launch: LaunchFields): StoredRecord {
   const kept = Object.fromEntries(Object.entries(record).filter(([key]) => !(LAUNCH_FIELD_NAMES as readonly string[]).includes(key)));
@@ -302,6 +308,7 @@ function launchFieldsOf(record: StoredRecord): LaunchFields {
     ...(record.launchSettings === undefined ? {} : { launchSettings: record.launchSettings }),
     ...(record.launchProcess === undefined ? {} : { launchProcess: record.launchProcess }),
     ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }),
+    ...(record.paidKeyLeft === undefined ? {} : { paidKeyLeft: record.paidKeyLeft }),
     ...(record.permissionMode === undefined ? {} : { permissionMode: record.permissionMode }),
     ...(record.githubRepoVerified === undefined ? {} : { githubRepoVerified: record.githubRepoVerified }),
   };
@@ -412,6 +419,11 @@ export async function rewriteIdentityHints(
   }, () => undefined);
 }
 
+function withoutPaidKey(record: StoredRecord): StoredRecord {
+  const { paidKey, ...settings } = record.launchSettings ?? {};
+  return paidKey === undefined ? record : { ...record, launchSettings: settings as SavedLaunchSettings, paidKeyLeft: true };
+}
+
 /** A launch process is written once, and not to a record that was relaunched since it was read. */
 function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRecord | undefined {
   if ("launchProcess" in update) {
@@ -426,8 +438,10 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
     const unmarked = { ...current };
     delete (unmarked as { attached?: AttachedMark }).attached;
     // The agent left, so its paid key ends with it: what opens the conversation next is another run.
-    const { paidKey, ...settings } = current.launchSettings ?? {};
-    return paidKey === undefined ? unmarked : { ...unmarked, launchSettings: settings as SavedLaunchSettings };
+    return withoutPaidKey(unmarked);
+  }
+  if ("paidKeyLeft" in update) {
+    return current.launchId === update.paidKeyLeft.launchId ? withoutPaidKey(current) : undefined;
   }
   return {
     ...current,
@@ -627,6 +641,7 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     ...storedLaunchSettings(value, value.agentKind),
     ...(launchProcess === undefined ? {} : { launchProcess }),
     ...storedLaunchedAt(value),
+    ...(value.paidKeyLeft === true ? { paidKeyLeft: true as const } : {}),
     ...(value.permissionMode === undefined ? {} : { permissionMode: "bypass" as const }),
     ...sessionFields,
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),

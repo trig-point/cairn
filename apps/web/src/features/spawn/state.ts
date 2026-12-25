@@ -477,10 +477,13 @@ function newStartPaidKey(draft: SpawnDraft): Pick<SpawnDraft, "paidKey"> {
   return draft.resumeSessionId !== undefined || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey };
 }
 
-/** A resume names its saved key, so the host checks that key and asks for no subscription. */
+/**
+ * A resume names the key saved in its row, so the host checks that key and asks for no subscription.
+ * With no row the person's choice stands, and the host refuses one that is not the conversation's.
+ */
 export function withSavedPaidKey(draft: SpawnDraft, saved: Readonly<{ paidKey?: string | undefined }> | undefined): SpawnDraft {
-  if (draft.resumeSessionId === undefined) return draft;
-  return saved?.paidKey === undefined ? draftWithoutPaidKey(draft) : { ...draft, paidKey: saved.paidKey };
+  if (draft.resumeSessionId === undefined || saved === undefined) return draft;
+  return saved.paidKey === undefined ? draftWithoutPaidKey(draft) : { ...draft, paidKey: saved.paidKey };
 }
 
 function draftWithoutResume(draft: SpawnDraft): SpawnDraft {

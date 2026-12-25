@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { paidAccount, paidConversationsPath, writePaidHook } from "../src/paid-conversations.ts";
+import { recordedPaidKey, paidConversationsPath, writePaidHook } from "../src/paid-conversations.ts";
 import { Worker } from "node:worker_threads";
 import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
@@ -1810,7 +1810,7 @@ void test("the paid hook marks the pane only for a session on record, and stops 
     const row = `${sessionId} ${event} ${source} ${name}`;
     const ran = await run(sessionId, event, source, name);
     assert.deepEqual([ran.code, ran.said, ran.blocked], [0, said, said !== ""], row);
-    assert.deepEqual([paidAccount(folder, sessionId), existsSync(marker)], [recorded, marked], row);
+    assert.deepEqual([recordedPaidKey(folder, sessionId), existsSync(marker)], [recorded, marked], row);
   }
   const blocked = join(paths.root, "a-file");
   writeFileSync(blocked, "");

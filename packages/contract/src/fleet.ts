@@ -118,6 +118,8 @@ export {
   CONNECTOR_PROTOCOL_VERSION,
   MCP_LIST_REFUSAL_CAUSES,
   START_REFUSAL_CAUSES,
+  isStartRefusalCause,
+  paidConversationCause,
   GEMINI_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,

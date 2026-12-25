@@ -427,6 +427,20 @@ async function relaunchPayload(snapshot: RawAgentSnapshot, others: readonly RawA
   return start?.write === "start" ? start.payload : assert.fail("no relaunch payload");
 }
 
+void test("a switch of a paid agent names its key in the relaunch", async () => {
+  const snapshot = agent({ paid_key: "work" });
+  const target = world({ snapshot, paidKeyRefusalFor: () => Promise.resolve(undefined) });
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  const start = target.port.calls.find((call) => call.write === "start");
+  assert.equal(start?.write === "start" ? start.payload.paidKey : undefined, "work");
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply({ ...snapshot, permission_mode: "bypass", state_change_seq: 14 }, "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+});
+
 const ABSENT = "absent";
 
 void test("a relaunch's role on the wire follows the evidence: a found role, null only for a checked absence, and nothing otherwise", async (context) => {

@@ -901,6 +901,8 @@ export class AgentRestartHandler {
       cairnAgentId: snapshot.cairn_agent_id ?? this.#mintAgentId(),
       ...(message.permissionMode === "bypass" ? { permissionMode: "bypass" as const } : {}),
       resumeSessionId: target.sessionId,
+      // The connector uses a recorded paid key only where the request names it.
+      ...(snapshot.paid_key === undefined ? {} : { paidKey: snapshot.paid_key }),
     };
   }
 

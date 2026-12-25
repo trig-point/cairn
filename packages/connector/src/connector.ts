@@ -2323,7 +2323,7 @@ export class FleetConnector {
     // A queued list puts its counts there itself, when it is applied.
     if (!queue) this.goneCounts.since = stamped.goneSince ?? this.goneCounts.since;
     // One batch, so hints, marks and launch processes land in one store write.
-    const updates = [...(processes === undefined ? [] : stamped.launchProcesses), ...(queue && stamped.decide ? [stamped.decide] : [])];
+    const updates = [...(processes === undefined ? [] : [...stamped.launchProcesses, ...stamped.paidKeysLeft]), ...(queue && stamped.decide ? [stamped.decide] : [])];
     if (updates.length > 0) {
       identities.hintWriter.write(updates);
     }

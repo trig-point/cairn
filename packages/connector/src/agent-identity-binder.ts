@@ -8,6 +8,7 @@ import type {
   IdentityDecision,
   IdentityHintUpdate,
   LaunchProcessUpdate,
+  PaidKeyLeftUpdate,
   ProcessIdentity,
   ProviderTuple,
   SessionRotation,
@@ -181,6 +182,27 @@ function launchRepository(
 ): Pick<RawAgentSnapshot, "github_repo"> {
   const [launch, ...others] = heldLaunches(agent, records, readings);
   return launch?.githubRepo === undefined || launch.githubRepoVerified !== true || others.length > 0 ? {} : { github_repo: launch.githubRepo };
+}
+
+/**
+ * The paid launches whose terminal holds another agent process than the one Cairn launched: only that one
+ * names the key. An unread process changes nothing here.
+ */
+function paidProcessesGone(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+  readings: ProcessReadings,
+  herdrSession: string,
+): readonly Readonly<{ record: AgentIdentityRecord; agent: RawAgentSnapshot }>[] {
+  return records.flatMap((record) => {
+    const { launchProcess } = record;
+    if (launchProcess === undefined || record.launchSettings?.paidKey === undefined && record.paidKeyLeft !== true
+      || !hasReadableLaunch(record, herdrSession)) return [];
+    const agent = agents.find((candidate) => candidate.terminal_id === record.launchTerminalId
+      && supportedAgentKindFor(candidate.agent) === record.agentKind);
+    const reading = agent === undefined ? undefined : currentReading(agent, readings);
+    return agent === undefined || reading === undefined || sameProcess(launchProcess, reading.process) ? [] : [{ record, agent }];
+  });
 }
 
 /** Each unrecorded launch's process, from a reading taken while its terminal listed the launch's own session. */
@@ -435,6 +457,7 @@ export function stampFeedEvent(
   event: RawFeedEvent;
   hints: readonly IdentityHintUpdate[];
   launchProcesses: readonly LaunchProcessUpdate[];
+  paidKeysLeft: readonly PaidKeyLeftUpdate[];
   sessionRotations: readonly SessionRotation[];
   attachments: readonly (AttachmentUpdate | IdentityHintUpdate)[];
   /** The hints and marks again, for the records and gone counts as they are when written. Puts the new counts in the view. */
@@ -443,7 +466,7 @@ export function stampFeedEvent(
   goneSince?: GoneSince;
 }> {
   if (event.event !== "agent.list") {
-    return { event, hints: [], launchProcesses: [], sessionRotations: [], attachments: [] };
+    return { event, hints: [], launchProcesses: [], paidKeysLeft: [], sessionRotations: [], attachments: [] };
   }
   if (store.kind === "unreadable") {
     return {
@@ -453,6 +476,7 @@ export function stampFeedEvent(
       },
       hints: [],
       launchProcesses: [],
+      paidKeysLeft: [],
       sessionRotations: [],
       attachments: [],
     };
@@ -464,6 +488,7 @@ export function stampFeedEvent(
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
   const { hints, attachment } = recordChanges(agents, records, view, readings);
+  const unpaid = paidProcessesGone(event.agents, records, readings, herdrSession);
   return {
     event: {
       ...event,
@@ -472,8 +497,11 @@ export function stampFeedEvent(
         const restoredName = entry.cairnAgentId === null || agent.name?.trim()
           ? undefined
           : recordsById.get(entry.cairnAgentId)?.lastName;
+        // Another process on a paid launch's conversation: its row says so and offers no key to resume on.
+        const offKey = unpaid.some((gone) => gone.agent === event.agents[index] && sameListedTuple(agent, gone.record.tuple));
+        const { paid_key, ...listed } = agent;
         return {
-          ...agent,
+          ...(offKey ? { ...listed, paid_record: "unmatched" as const } : { ...listed, ...(paid_key === undefined ? {} : { paid_key }) }),
           cairn_agent_id: entry.cairnAgentId,
           cairn_agent_id_status: entry.status,
           ...(restoredName?.trim() ? { restored_name: restoredName } : {}),
@@ -490,6 +518,8 @@ export function stampFeedEvent(
       return [...changes.hints, ...changes.attachment?.updates ?? []];
     },
     launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession),
+    paidKeysLeft: unpaid.flatMap(({ record }) => record.launchSettings?.paidKey === undefined ? []
+      : [{ cairnAgentId: record.cairnAgentId, paidKeyLeft: { launchId: record.launchId } }]),
     sessionRotations: sessionRotations(agents, records, readings),
     attachments: attachment?.updates ?? [],
     ...(attachment === undefined ? {} : { goneSince: attachment.goneSince }),

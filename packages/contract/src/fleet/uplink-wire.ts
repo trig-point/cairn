@@ -600,7 +600,10 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
 ] as const);
 
-export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number];
+/** The one cause with a name in it: the paid key a resume has to be given. */
+export const paidConversationCause = (name: string) => `This conversation runs on paid key ${name}.` as const;
+
+export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause>;
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
@@ -618,8 +621,8 @@ export function isRefusalLastFolder(folder: string): boolean {
   return folder.length >= 1 && folder.length <= 1_024 && !/\p{Cc}/u.test(folder);
 }
 
-function isStartRefusalCause(cause: string): cause is StartRefusalCause {
-  return allowedStartRefusalCauses.has(cause);
+export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
+  return allowedStartRefusalCauses.has(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause);
 }
 
 type StartAttemptActionPayload = Readonly<{ attemptId: string; revoke: boolean }>;
