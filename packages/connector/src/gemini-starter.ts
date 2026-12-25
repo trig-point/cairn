@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { link, readFile, rename } from "node:fs/promises";
+import { link, readFile, rename, truncate } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { childEnvironment } from "./child-environment.ts";
@@ -46,19 +46,24 @@ export async function runGeminiStarter(argumentsFile: string, environment: NodeJ
   if (!argumentsFile.endsWith(ARGUMENTS_SUFFIX)) return refuse("Cairn: this is not a Gemini arguments file.");
   const stem = argumentsFile.slice(0, -ARGUMENTS_SUFFIX.length);
   const claim = `${stem}.claim-${process.pid}`;
+  try {
+    if (!await takeGeminiArguments(argumentsFile)) return refuse("Cairn: this Gemini launch was already used or cancelled.");
+    await rename(argumentsFile, claim);
+  } catch (error) { return refuse("Cairn: the Gemini arguments file could not be taken.", error); }
+  let request: GeminiStarterArguments;
+  try {
+    const text = await readFile(claim, "utf8");
+    // Emptied, not removed: the values leave both of the file's names while agy runs.
+    await truncate(claim).catch((error: unknown) => { refuse("Cairn: the Gemini arguments file could not be emptied.", error); });
+    request = JSON.parse(text) as GeminiStarterArguments;
+  }
+  // A parse error quotes the text it failed on, so only its code is reported.
+  catch (error) { return refuse("Cairn: the Gemini arguments file could not be read.", error); }
+  const clockBeforeStartMs = Date.now();
   // Ctrl+C and Ctrl+Break reach every process of the console: agy answers them, and this parent stays.
   const stay = () => {};
   process.on("SIGINT", stay).on("SIGBREAK", stay);
   try {
-    try {
-      if (!await takeGeminiArguments(argumentsFile)) return refuse("Cairn: this Gemini launch was already used or cancelled.");
-      await rename(argumentsFile, claim);
-    } catch (error) { return refuse("Cairn: the Gemini arguments file could not be taken.", error); }
-    let request: GeminiStarterArguments;
-    try { request = JSON.parse(await readFile(claim, "utf8")) as GeminiStarterArguments; }
-    // A parse error quotes the text it failed on, so only its code is reported.
-    catch (error) { return refuse("Cairn: the Gemini arguments file could not be read.", error); }
-    const clockBeforeStartMs = Date.now();
     return await new Promise<number>(resolve => {
       const child = spawn(request.executable, request.args, {
         env: childEnvironment(environment, request.set, request.unset), stdio: "inherit", windowsHide: true,
@@ -73,7 +78,8 @@ export async function runGeminiStarter(argumentsFile: string, environment: NodeJ
       child.once("error", error => { resolve(refuse("Cairn: agy could not be run.", error)); });
       child.once("exit", code => { resolve(code ?? 1); });
     });
-  } finally { process.off("SIGINT", stay).off("SIGBREAK", stay); }
+  } catch (error) { return refuse("Cairn: agy could not be run.", error); }
+  finally { process.off("SIGINT", stay).off("SIGBREAK", stay); }
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

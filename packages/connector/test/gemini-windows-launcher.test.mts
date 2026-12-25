@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, utimes } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { isMarkedGeminiAgent } from "../src/gemini-agent-proof.ts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import { runGeminiStarter } from "../src/gemini-starter.ts";
@@ -38,10 +39,12 @@ void test("cancel and the starter compete for one file, and exactly one wins", b
     raced = prepare();
     const [exit, won] = await Promise.all([runGeminiStarter(raced.marker.script, process.env, silent), raced.disarm()]);
     assert.equal(won, exit === 1);
+    assert.equal(existsSync(raced.marker.record!), !won);
   }
   await cancelled.finish(undefined, () => true);
+  const left = await readdir(root);
   await raced.finish(undefined, () => false);
-  assert.ok((await readdir(root)).some(name => name.endsWith(".record.json")));
+  assert.deepEqual(await readdir(root), left);
   assert.ok(!(await readdir(root)).some(name => name.startsWith(cancelled.marker.script.slice(root.length + 1, -".args.json".length))));
 });
 
@@ -59,7 +62,7 @@ void test("the proof accepts the record the starter wrote, and reads a missing o
   assert.equal(await prove(record.processId, record.clockBeforeStartMs), true);
 });
 
-void test("only unclaimed inputs older than the limit expire", bounded, async context => {
+void test("expiry leaves launches younger than the limit", bounded, async context => {
   const { root, prepare } = await fixture(context);
   const [old, fresh, claimed] = [prepare(), prepare(), prepare()];
   await runGeminiStarter(claimed.marker.script, process.env, silent);
@@ -69,6 +72,101 @@ void test("only unclaimed inputs older than the limit expire", bounded, async co
   await expireGeminiLaunches(root, 60_000, nowMs);
   assert.deepEqual((await readdir(root)).sort(), kept);
   assert.equal(await fresh.armed(), true);
+});
+
+const STARTER_PID = 111_111, AGENT_PID = 222_222;
+
+/** A launch as a killed starter leaves it: its claim names `STARTER_PID` and its record `AGENT_PID`. */
+async function claimedLaunch(root: string, launcher: ReturnType<Awaited<ReturnType<typeof fixture>>["prepare"]>) {
+  await runGeminiStarter(launcher.marker.script, process.env, silent);
+  const stem = launcher.marker.script.slice(0, -".args.json".length);
+  await rename(`${stem}.claim-${process.pid}`, `${stem}.claim-${STARTER_PID}`);
+  await writeFile(launcher.marker.record!, JSON.stringify({ processId: AGENT_PID }));
+  return stem.slice(root.length + 1);
+}
+
+/** Replaces the liveness check: a pid in `running` runs, any other has ended. */
+function processes(context: TestContext, running: Set<number>, code = "ESRCH") {
+  context.mock.method(process, "kill", (pid: number) => {
+    if (running.has(pid)) return true;
+    throw Object.assign(new Error("not running"), { code });
+  });
+}
+
+const launchFiles = async (root: string, id: string) => (await readdir(root)).filter(name => name.includes(id));
+
+async function age(root: string, nowMs: number) {
+  for (const name of await readdir(root)) await utimes(join(root, name), new Date(nowMs - 120_000), new Date(nowMs - 120_000));
+}
+
+void test("finish on a claimed launch keeps its files until the recorded agy has ended too", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const launcher = prepare();
+  const id = await claimedLaunch(root, launcher);
+  const running = new Set([AGENT_PID]);
+  processes(context, running);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let exited = false;
+  await launcher.finish(undefined, () => true, assert.ifError, () => { exited = true; });
+  assert.equal(exited, false);
+  assert.ok((await launchFiles(root, id)).includes(`${id}.record.json`));
+  running.clear();
+  context.mock.timers.tick(60_000);
+  while ((await launchFiles(root, id)).length > 0) await new Promise(setImmediate);
+  assert.equal(exited, true);
+});
+
+void test("expiry removes all of an old launch's files once neither process runs, and nothing else", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const [ended, agentRuns, halfTaken, unreadable] = [prepare(), prepare(), prepare(), prepare()];
+  const [endedId, runningId] = [await claimedLaunch(root, ended), await claimedLaunch(root, agentRuns)];
+  await writeFile(ended.marker.record!, JSON.stringify({ processId: AGENT_PID + 1 }));
+  // A starter that died between the link and the rename, and a temporary file of the arguments' write.
+  const halfId = halfTaken.marker.script.slice(root.length + 1, -".args.json".length);
+  await link(halfTaken.marker.script, join(root, `${halfId}.taken`));
+  await writeFile(join(root, `.${halfId}.args.json.${halfId}.tmp`), "");
+  const unreadableId = await claimedLaunch(root, unreadable);
+  await writeFile(unreadable.marker.record!, "{");
+  await writeFile(join(root, "notes.txt"), "");
+  processes(context, new Set([AGENT_PID]));
+  const nowMs = Date.now();
+  await age(root, nowMs);
+  await expireGeminiLaunches(root, 180_000, nowMs, assert.ifError);
+  assert.ok((await launchFiles(root, unreadableId)).length > 0);
+  await expireGeminiLaunches(root, 60_000, nowMs, assert.ifError);
+  for (const id of [endedId, halfId, unreadableId]) assert.deepEqual(await launchFiles(root, id), []);
+  assert.ok((await launchFiles(root, runningId)).length > 0);
+  assert.ok((await readdir(root)).includes("notes.txt"));
+});
+
+void test("expiry goes on past a name it can't remove, and keeps a launch whose process can't be checked", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const [stuck, other] = [prepare(), prepare()];
+  const stuckId = stuck.marker.script.slice(root.length + 1, -".args.json".length);
+  await mkdir(join(root, `${stuckId}.folder`));
+  const nowMs = Date.now();
+  await age(root, nowMs);
+  const errors: unknown[] = [];
+  await expireGeminiLaunches(root, 60_000, nowMs, error => errors.push(error));
+  assert.equal(errors.length, 1);
+  assert.equal(existsSync(other.marker.script), false);
+  const claimed = prepare();
+  const claimedId = await claimedLaunch(root, claimed);
+  let code = "EINVAL";
+  context.mock.method(process, "kill", () => { throw Object.assign(new Error("no answer"), { code }); });
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let onExit = () => {};
+  const exited = new Promise<void>(resolve => { onExit = resolve; });
+  errors.length = 0;
+  await claimed.finish(undefined, () => true, error => errors.push(error), onExit);
+  assert.ok(errors.length > 0);
+  await age(root, nowMs);
+  await expireGeminiLaunches(root, 60_000, nowMs, () => {});
+  assert.ok((await launchFiles(root, claimedId)).length > 0);
+  // finish treated it as running, so it looks again.
+  code = "ESRCH";
+  context.mock.timers.tick(60_000);
+  await exited;
 });
 
 void test("the typed line quotes paths for the pane's shell, and cmd refuses what it can't quote", bounded, async context => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdir, rename, rm, stat } from "node:fs/promises";
+import { readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { quotePowerShell } from "@cairn/host-service";
@@ -10,6 +10,8 @@ import { argvDigest, type PreparedManagedLauncher } from "./managed-pane-launch.
 import type { WindowsPrivacy } from "./model-gateway/windows-privacy.ts";
 
 const EXIT_POLL_MS = 60_000;
+/** A file is a launch's by the UUID that starts its name, after a dot for a temporary file. */
+const LAUNCH_FILE = /^\.?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/iu;
 
 /** The one owner-only folder for every file of a Windows Gemini launch; files lie flat in it and inherit its access list. */
 export async function protectGeminiLaunchRoot(stateRoot: string,
@@ -45,38 +47,78 @@ async function cancel(argumentsFile: string, cancelled: string): Promise<boolean
   return true;
 }
 
-async function claimingProcess(root: string, id: string): Promise<number | undefined> {
-  const prefix = `${id}.claim-`;
-  const claim = (await readdir(root)).find(name => name.startsWith(prefix));
-  const pid = Number(claim?.slice(prefix.length));
-  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+function processId(value: unknown): number | undefined {
+  return typeof value === "number" && value > 0 && value === (value | 0) ? value : undefined;
 }
 
-function isRunning(pid: number): boolean {
+function claimName(names: readonly string[], id: string): string | undefined {
+  return names.find(name => name.startsWith(`${id}.claim-`));
+}
+
+function claimPid(id: string, claim: string | undefined): number | undefined {
+  return processId(Number(claim?.slice(`${id}.claim-`.length)));
+}
+
+function isRunning(pid: number, onError?: (error: unknown) => void): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
+    // Only "no such process" says it ended; anything else must not remove a live launch's files.
     const { code } = error as NodeJS.ErrnoException;
     if (code === "ESRCH") return false;
-    if (code === "EPERM") return true;
+    if (code !== "EPERM") onError?.(error);
+    return true;
+  }
+}
+
+/** agy's ID from the starter's record: null without a record, undefined when the record holds none. */
+async function recordedPid(root: string, id: string): Promise<number | null | undefined> {
+  try {
+    const record = JSON.parse(await readFile(join(root, `${id}.record.json`), "utf8")) as { processId?: unknown } | null;
+    return processId(record?.processId);
+  } catch (error) {
+    if (isMissing(error)) return null;
+    if (error instanceof SyntaxError) return undefined;
     throw error;
   }
 }
 
-async function removeLaunchFiles(root: string, id: string): Promise<void> {
-  const names = (await readdir(root)).filter(name => name.startsWith(`${id}.`));
-  await Promise.all(names.map(name => rm(join(root, name), { force: true })));
+/** "unknown" is an ID or a record that can't be read; "unseen" is a launch with no process to look for. */
+async function launchState(root: string, id: string, agentPid: number | undefined,
+  onError?: (error: unknown) => void): Promise<"running" | "ended" | "unknown" | "unseen"> {
+  const claim = claimName(await readdir(root), id);
+  const starterPid = claimPid(id, claim);
+  const pids = [agentPid, starterPid].filter(pid => pid !== undefined);
+  if (pids.some(pid => isRunning(pid, onError))) return "running";
+  // Read after the starter is seen gone, so a record it wrote last is not missed.
+  const recorded = await recordedPid(root, id);
+  if (typeof recorded === "number" && isRunning(recorded, onError)) return "running";
+  if (recorded === undefined || (claim !== undefined && starterPid === undefined)) return "unknown";
+  return pids.length > 0 || recorded !== null ? "ended" : "unseen";
 }
 
-/** Removes this launch's own files, and nothing of agy's, once every process named has ended. */
-async function removeAfterExit(root: string, id: string, pids: readonly number[],
+async function removeLaunchFiles(root: string, id: string): Promise<void> {
+  const remove = (name: string) => rm(join(root, name), { force: true });
+  const argumentsName = `${id}.args.json`;
+  // First, so that no starter finds it once its `.taken` name is gone.
+  await remove(argumentsName);
+  const names = (await readdir(root)).filter(name => LAUNCH_FILE.exec(name)?.[1] === id);
+  const failed = (await Promise.allSettled(names.map(remove))).find(result => result.status === "rejected");
+  if (failed !== undefined) throw failed.reason;
+}
+
+/** Removes this launch's own files, and nothing of agy's, once its processes are seen to have ended. */
+async function removeAfterExit(root: string, id: string, agentPid: number | undefined,
   onError?: (error: unknown) => void, onExit?: () => void): Promise<void> {
-  if (pids.some(isRunning)) {
-    setTimeout(() => { void removeAfterExit(root, id, pids, onError, onExit); }, EXIT_POLL_MS).unref();
-    return;
-  }
   try {
+    const state = await launchState(root, id, agentPid, onError);
+    if (state === "running") {
+      setTimeout(() => { void removeAfterExit(root, id, agentPid, onError, onExit); }, EXIT_POLL_MS).unref();
+      return;
+    }
+    // Otherwise nothing shows that the launch is over, and its files are left to the expiry.
+    if (state !== "ended") return;
     onExit?.();
     await removeLaunchFiles(root, id);
   } catch (error) { onError?.(error); }
@@ -107,7 +149,7 @@ export function prepareGeminiWindowsLauncher(launch: GeminiWindowsLaunch): Prepa
   if (!written.written) throw new Error(written.error);
   let disarming: Promise<boolean> | undefined;
   const disarm = () => disarming ??= cancel(argumentsFile, cancelled);
-  const ownerPid = () => claimingProcess(root, id);
+  const ownerPid = async () => claimPid(id, claimName(await readdir(root), id));
   return {
     kind: "gemini",
     marker: { link: executable, script: argumentsFile, argvDigest: argvDigest([executable, ...args]), childEnv,
@@ -120,25 +162,33 @@ export function prepareGeminiWindowsLauncher(launch: GeminiWindowsLaunch): Prepa
       const disarmed = await disarm();
       if (!settle?.(disarmed)) return;
       if (disarmed) return await removeLaunchFiles(root, id);
-      const pids = [pid, await ownerPid()].filter(found => found !== undefined);
-      // With no process to watch, the files stay: nothing shows that the launch is over.
-      if (pids.length > 0) await removeAfterExit(root, id, pids, onRetirementError, onExit);
+      await removeAfterExit(root, id, pid, onRetirementError, onExit);
     },
   };
 }
 
-/** Removes inputs nobody claimed within `maxAgeMs`. Claimed launches stay until their processes are seen to end. */
-export async function expireGeminiLaunches(root: string, maxAgeMs: number, nowMs: number): Promise<void> {
+/**
+ * Removes every file of each launch that has not changed for `maxAgeMs` and has no running starter or
+ * recorded agy. An ID or record that can't be read counts as running only until that age.
+ */
+export async function expireGeminiLaunches(root: string, maxAgeMs: number, nowMs: number,
+  onError?: (error: unknown) => void): Promise<void> {
+  const launches = new Map<string, string[]>();
   for (const name of await readdir(root)) {
-    const id = /^(.+)\.(?:args\.json|cancelled)$/u.exec(name)?.[1];
-    if (id === undefined) continue;
-    const path = join(root, name);
-    const modifiedAtMs = await stat(path).then(entry => entry.mtimeMs, error => {
-      if (isMissing(error)) return undefined;
-      throw error;
-    });
-    if (modifiedAtMs === undefined || nowMs - modifiedAtMs <= maxAgeMs) continue;
-    // Cancelled before it is removed, so a starter running now either wins the file or gets nothing.
-    if (name.endsWith(".cancelled") || await cancel(path, join(root, `${id}.cancelled`))) await removeLaunchFiles(root, id);
+    const id = LAUNCH_FILE.exec(name)?.[1];
+    if (id !== undefined) launches.set(id, [...launches.get(id) ?? [], name]);
+  }
+  for (const [id, names] of launches) {
+    try {
+      const modified = await Promise.all(names.map(name => stat(join(root, name)).then(entry => entry.mtimeMs, error => {
+        // Renamed or removed since the listing: the launch just changed, so the next sweep takes it.
+        if (isMissing(error)) return Infinity;
+        throw error;
+      })));
+      if (nowMs - Math.max(...modified) <= maxAgeMs || await launchState(root, id, undefined, onError) === "running") continue;
+      // Taken before it is removed, so a starter running now either wins the file or gets nothing.
+      await takeGeminiArguments(join(root, `${id}.args.json`));
+      await removeLaunchFiles(root, id);
+    } catch (error) { onError?.(error); }
   }
 }

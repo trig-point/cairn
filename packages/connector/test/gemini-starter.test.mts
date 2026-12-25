@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { readdirSync } from "node:fs";
+import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -34,6 +35,18 @@ void test("the starter gives the child its variables, passes its exit code on an
   assert.ok(before <= Number(record.clockBeforeStartMs) && Number(record.clockBeforeStartMs) <= Number(record.clockAfterStartMs));
   assert.deepEqual((await readdir(root)).sort(), [`a.claim-${process.pid}`, "a.record.json", "a.taken"]);
   assert.deepEqual(reports, []);
+  // Both names are one file, and neither keeps the values.
+  for (const name of [`a.claim-${process.pid}`, "a.taken"]) assert.equal((await stat(join(root, name))).size, 0);
+});
+
+void test("an arguments file that can't be emptied is reported without a value, and agy still runs", bounded, async context => {
+  const { path, reports, run } = await launchFile(context,
+    { executable: process.execPath, args: ["-e", ""], set: { KEY: SECRET }, unset: [] });
+  await chmod(path, 0o400);
+  assert.equal(await run(), 0);
+  assert.equal(reports.length, 1);
+  assert.match(reports[0]!, /could not be emptied/u);
+  assert.ok(!reports[0]!.includes(SECRET));
 });
 
 void test("a used arguments file does not run again", bounded, async context => {
@@ -46,7 +59,9 @@ void test("a used arguments file does not run again", bounded, async context => 
 });
 
 void test("a missing agy and an unreadable file are refused without printing a value", bounded, async context => {
-  for (const body of [{ executable: join(tmpdir(), "no-such-agy"), args: [], set: { KEY: SECRET }, unset: [] }, SECRET]) {
+  for (const body of [{ executable: join(tmpdir(), "no-such-agy"), args: [], set: { KEY: SECRET }, unset: [] },
+    // Node refuses a NUL at once, with the value in its message.
+    { executable: process.execPath, args: [], set: { KEY: `${SECRET}\0` }, unset: [] }, SECRET]) {
     const { root, reports, run } = await launchFile(context, body);
     assert.equal(await run(), 1);
     assert.equal(reports.length, 1);
@@ -55,12 +70,18 @@ void test("a missing agy and an unreadable file are refused without printing a v
   }
 });
 
-void test("the starter holds Ctrl+C and Ctrl+Break only while it runs", bounded, async context => {
+void test("the starter holds Ctrl+C and Ctrl+Break only from just before agy starts until it ends", bounded, async context => {
   const count = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGBREAK")];
   const before = count();
-  const { run } = await launchFile(context, { executable: process.execPath, args: ["-e", ""], set: {}, unset: [] });
-  const running = run();
-  assert.deepEqual(count(), before.map(listeners => listeners + 1));
-  await running;
+  const { root, run } = await launchFile(context, { executable: process.execPath, args: ["-e", ""], set: {}, unset: [] });
+  const added: [string | symbol, boolean][] = [];
+  const watch = (event: string | symbol) => {
+    if (event === "SIGINT" || event === "SIGBREAK") added.push([event, readdirSync(root).includes(`a.claim-${process.pid}`)]);
+  };
+  process.on("newListener", watch);
+  context.after(() => { process.off("newListener", watch); });
+  await run();
+  // Not before the file is taken: until then Ctrl+C ends the starter.
+  assert.deepEqual(added, [["SIGINT", true], ["SIGBREAK", true]]);
   assert.deepEqual(count(), before);
 });
