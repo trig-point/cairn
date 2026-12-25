@@ -604,6 +604,7 @@ const actionCapabilitiesField = {
       "agent.parent.set",
       "agent.ticket.set",
       "agent.sessions.list",
+      "agent.sessions.tokens",
       "agent.restarts",
       "agent.settings.read",
       "agent.command.proof",
