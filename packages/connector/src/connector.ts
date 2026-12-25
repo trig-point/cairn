@@ -1861,7 +1861,7 @@ export class FleetConnector {
         return { terminalId: pane.terminal_id, workspaceId: pane.workspace_id, session: geminiSessionOf(pane.agent_session),
           pid, startedAtMs, info };
       },
-      readHeld: (pids) => readHeldConversations(pids, { geminiHome, onDiagnostic: this.onDiagnostic }),
+      readHeld: (pids, onDiagnostic) => readHeldConversations(pids, { geminiHome, onDiagnostic }),
       saved: savedGeminiConversations(geminiHome, this.onDiagnostic),
       record: (pane, conversation) =>
         recordGeminiRoute(this.startAttempts, daemon.readSocketIdentity?.(), pane, conversation, readGeminiGatewayMark),

@@ -25,6 +25,7 @@ import { settle, waitUntil } from "./support/settle.mts";
 import { readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
 import { ActionExecutor } from "../src/actions/executor.ts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import { recordGeminiRoute } from "../src/gemini-session-sync.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 
@@ -788,4 +789,17 @@ void test("the connector records a moved pane's conversation on its lane, and re
   assert.equal(attempts.geminiConversationRoute(cleared, "w3:p3"), "gateway");
   assert.equal(await record(moved, ownLogin), false);
   assert.equal(attempts.geminiConversationRoute(ownLogin, "w3:p3"), "own-login");
+
+  // A conversation /clear made on the own sign-in has no start receipt, and must stay the own one.
+  const ownCleared = "5a1e0c77-2b4d-4f6a-9c3e-8d5b7f0a1c92";
+  const ownAgy = { ...moved, terminalId: "term-own", info: {} };
+  assert.equal(await recordGeminiRoute(attempts, "daemon", ownAgy, ownCleared, () => Promise.resolve(false)), true);
+  assert.equal(await record(moved, ownCleared), false);
+  assert.equal(attempts.geminiConversationRoute(ownCleared, "w1:p1"), "own-login");
+
+  const sighted = "c4b90d12-7e35-4a88-b1f6-0d2e9a47c5b3";
+  attempts.recordUnclearGeminiConversation(sighted, true);
+  assert.equal(await record(moved, sighted), false);
+  assert.equal(attempts.rememberOwnGeminiConversation(sighted), false);
+  assert.equal(attempts.geminiConversationRoute(sighted, "w1:p1"), "unrecorded");
 });

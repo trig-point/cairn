@@ -16,7 +16,7 @@ function pane() {
   const state = {
     listed: FIRST as string | undefined, held: { conversation: FIRST } as HeldConversation, saved: true, routed: true,
     takes: true, startedAtMs: 1, folder: 1, restartAfterRead: false, summaries: 1, lockReadThrows: false,
-    busy: false, inFront: true, looks: 0,
+    busy: false, inFront: true, looks: 0, diagnoses: 0,
   };
   const calls: string[] = [];
   const rows = new Map<string, string>();
@@ -48,7 +48,7 @@ function pane() {
     },
     folderStamp: () => String(state.folder),
     summariesStamp: () => String(state.summaries),
-    onDiagnostic: () => {},
+    onDiagnostic: () => { state.diagnoses += 1; },
   });
   const list = async () => {
     calls.length = 0;
@@ -61,7 +61,8 @@ function pane() {
 
 void test("a cleared agent's conversation is recorded on its route before Herdr hears of it", async () => {
   const { sync, list, cleared } = pane();
-  assert.deepEqual(await list(), ["read"]);
+  // The listed conversation has its route remembered too.
+  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
   assert.equal(sync.proven("term-1", FIRST), true);
   cleared();
   assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
@@ -134,7 +135,7 @@ void test("no lock, a failed reading, a changed process and an unrouted agy repo
 
 void test("a route that cannot be recorded without the daemon's identity is an error, so it is tried again", async () => {
   const pane = { paneId: "w1:p1", terminalId: "term-1", workspaceId: "w1", session: FIRST, pid: 11, startedAtMs: 1, info: {} };
-  const attempts = { geminiTerminalLane: () => undefined, recordGeminiGatewayConversation: () => true };
+  const attempts = { geminiTerminalLane: () => undefined, recordGeminiGatewayConversation: () => true, rememberOwnGeminiConversation: () => true };
   const mark = (gateway: boolean | undefined) => () => Promise.resolve(gateway);
   await assert.rejects(recordGeminiRoute(attempts, undefined, pane, SECOND, mark(false)), /identity/u);
   assert.equal(await recordGeminiRoute(attempts, "daemon", pane, SECOND, mark(false)), true);
@@ -158,7 +159,7 @@ void test("a new daemon generation drops the lock proofs and pane states", async
   await list();
   sync.reset();
   assert.equal(sync.proven("term-1", FIRST), false);
-  assert.deepEqual(await list(), ["read"]);
+  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
 });
 
 void test("a pane listed as agy with no agy in front stops being looked at", async () => {
@@ -204,6 +205,25 @@ void test("a row goes when the agy is back in the listed conversation", async ()
   assert.deepEqual([...rows], []);
 });
 
+void test("a lock proof is dropped when the pane has no agy in front", async () => {
+  const { state, sync, list } = pane();
+  await list();
+  state.inFront = false;
+  sync.statusChanged("w1:p1");
+  await list();
+  assert.equal(sync.proven("term-1", FIRST), false);
+});
+
+void test("a lock reading that keeps failing is diagnosed once", async () => {
+  const { state, list, cleared } = pane();
+  await list();
+  cleared();
+  state.lockReadThrows = true;
+  await list();
+  await list();
+  assert.equal(state.diagnoses, 1);
+});
+
 void test("a report Herdr ignored is sent again on the next list", async () => {
   const { state, list, cleared } = pane();
   await list();
@@ -214,13 +234,13 @@ void test("a report Herdr ignored is sent again on the next list", async () => {
   assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
 });
 
-void test("a conversation is saved once agy's database holds a step for it, and an unreadable database says not saved once", async () => {
+void test("a conversation is saved once agy's database holds a step for it, and an unreadable database is diagnosed once", async () => {
   const geminiHome = await mkdtemp(join(tmpdir(), "gemini-saved-"));
   const diagnoses: string[] = [];
   const saved = savedGeminiConversations(geminiHome, (message) => { diagnoses.push(message); });
   try {
-    assert.equal(saved()?.size, 0);
-    assert.equal(saved()?.size, 0);
+    assert.equal(saved(), undefined, "a database that is not there was not read");
+    assert.equal(saved(), undefined);
     assert.equal(diagnoses.length, 1);
     const database = new DatabaseSync(join(geminiHome, "conversation_summaries.db"));
     database.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
