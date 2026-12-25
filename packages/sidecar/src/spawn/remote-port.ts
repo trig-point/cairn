@@ -275,7 +275,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
                 deadline: Deadline.after(canaryStartBudget(requester, this.#callDeadlineMs), this.#clock), mutation: true, onSent: () => { sent = true; },
                 beforeDispatch: () => {
                   requester.checkPlacement?.();
-                  this.requireManagedRoute(nodeId, requester.expectedRoute);
+                  this.requireManagedRoute(nodeId, requester);
                   const record = requester.launchRecord;
                   const target = this.#launchTracking?.target(nodeId);
                   if (target === null || (target?.management && (store === undefined || record === undefined))) {
@@ -448,7 +448,12 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     return result.result;
   }
 
-  private requireManagedRoute(nodeId: string, expected: SpawnRequester["expectedRoute"]): void {
+  private requireManagedRoute(nodeId: string, { expectedRoute: expected, paidKey }: SpawnRequester): void {
+    // A paid route is not among those the machine reports, so its machine compares it.
+    if (paidKey !== undefined) {
+      if (expected !== undefined) return;
+      throw new SpawnAdapterFailure("A paid start needs its launch route", { agentPresent: false, dispatch: "not dispatched" });
+    }
     if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {
       const line = expected.route.label === "Gemini gateway" ? GEMINI_GATEWAY_REFUSALS["route-changed"] : "Launch route changed";
       throw new SpawnAdapterFailure(line, { agentPresent: false, dispatch: "not dispatched" });
@@ -462,7 +467,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     requester: SpawnRequester,
   ): Promise<StartedAgent> {
     const entry = this.requireEntry(nodeId, pane, requester);
-    this.requireManagedRoute(nodeId, requester.expectedRoute);
+    this.requireManagedRoute(nodeId, requester);
     entry.lifecycle = "starting";
     const forbiddenOccurrences = new Set<string>();
     const candidates: RawRecordObservation[] = [];
@@ -500,6 +505,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           ...agentStartPayload(entry, options),
           ...laneTicketField(requester, nodeId, this.#protocolFor?.(nodeId) ?? 0),
           ...expectedRouteField(requester.expectedRoute?.route),
+          ...(requester.paidKey === undefined ? {} : { paidKey: requester.paidKey }),
           ...expectedRepositoryField(requester, nodeId, this.#protocolFor?.(nodeId)),
           ...(requester.reservation === undefined ? {} : { attempt: { id: requester.reservation.id, terminalId: entry.terminalId } }),
         },
@@ -509,7 +515,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         requester,
         () => {
           requester.checkPlacement?.();
-          this.requireManagedRoute(nodeId, requester.expectedRoute);
+          this.requireManagedRoute(nodeId, requester);
           requester.reservation?.beforeStart(options);
           launch?.arm(options.cairnAgentId);
         },

@@ -607,6 +607,7 @@ const actionCapabilitiesField = {
       "agent.sessions.tokens",
       "agent.restarts",
       "agent.settings.read",
+      "agent.paid-model.read",
       "agent.command.proof",
       "gateway.key.issue",
       "gateway.key.store",

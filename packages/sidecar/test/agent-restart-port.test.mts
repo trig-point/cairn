@@ -280,3 +280,22 @@ void test("a machine that does not offer the settings read is sent none", async 
   assert.equal(await target.port.readSettings(NODE_ID, { kind: "claude", sessionId: SESSION_ID }), undefined);
   assert.equal(target.sentFrames.length, 0);
 });
+
+void test("the paid model question passes on its machine's answer, and is unreadable when the machine gives none", async () => {
+  const question = { name: "work", model: "gpt-5.5" };
+  const old = world({ capabilities: ["pane.input"] });
+  assert.deepEqual(await old.port.readPaidModel(NODE_ID, question), { answer: "unreadable" });
+  assert.equal(old.sentFrames.length, 0);
+
+  const target = world({ capabilities: ["agent.paid-model.read"] });
+  const served = { answer: "served", route: { label: "paid-work", revision: "a".repeat(64) } };
+  const rows = [[{ outcome: "ok", result: served }, served], [{ outcome: "ok", result: { answer: "not-served" } }, { answer: "not-served" }],
+    [{ outcome: "refused", reason: { code: "busy" } }, { answer: "unreadable" }]] as const;
+  for (const [index, [reply, expected]] of rows.entries()) {
+    const read = target.port.readPaidModel(NODE_ID, question);
+    const frame = await nextFrame(target, index + 1);
+    assert.deepEqual([frame.action, frame.payload], ["agent.paid-model.read", question]);
+    target.reply(frame, reply);
+    assert.deepEqual(await read, expected);
+  }
+});

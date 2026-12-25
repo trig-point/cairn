@@ -1674,6 +1674,19 @@ void test("a gateway Gemini start whose route changed says so in the table's sen
   assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
 });
 
+void test("a paid start skips the machine's route comparison and sends its key and route, and without a route it makes no pane", async () => {
+  const route = { label: "paid-work", revision: "a".repeat(64) };
+  const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => ({ label: "Cairn gateway", revision: "b".repeat(64) }) });
+  const unrouted: SpawnRequester = { ...SPAWN_REQUESTER, paidKey: "work" };
+  await assert.rejects(harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, unrouted), { message: /A paid start needs its launch route/u });
+  assert.deepEqual(harness.dispatcher.actions, []);
+  const requester: SpawnRequester = { ...unrouted, expectedRoute: { kind: "codex", route } };
+  const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "paid"));
+  await harness.port.startAgent(SPAWN_NODE_ID, created, startOptions(), requester);
+  assert.partialDeepStrictEqual(harness.dispatcher.payloads[1], { paidKey: "work", expectedRoute: route });
+});
+
 const CLOSING_SESSION = "0d64dda8-17ab-4b62-85d7-726fb7ad7261";
 
 /** The real auto-close over the real store, told of one DONE; the feed, the pane close and the parent's prompt are the far side. */

@@ -148,6 +148,8 @@ export {
   type AgentRestartsResult,
   type AgentSettingsReadActionPayload,
   type AgentSettingsReadResult,
+  type AgentPaidModelReadActionPayload,
+  type AgentPaidModelReadResult,
   type AgentCommandProof,
   type AgentSessionsListActionResult,
   type AgentSessionsTokensActionResult,
