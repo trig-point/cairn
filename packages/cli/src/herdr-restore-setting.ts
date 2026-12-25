@@ -34,7 +34,7 @@ export function herdrConfigWithRestoreOff(text: string): string | undefined {
     try {
       if (isDeepStrictEqual(parse(edited, TOML_READ), wanted)) return edited;
     } catch (error) {
-      // An edit that no longer parses is one that does not fit this file.
+      // An edit that no longer parses does not fit this file.
       if (!(error instanceof TomlError)) throw error;
     }
   }
