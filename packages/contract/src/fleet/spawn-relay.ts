@@ -32,7 +32,7 @@ const DELIVERY_REASON_CODES = ["brief-in-composer", "start-not-observed"] as con
 export type SpawnStartupReason = typeof STARTUP_REASON_CODES[number];
 /** Startup screens only a person can answer. A new pane shows a shell prompt before the agent draws, so shell-prompt is not one. */
 export const SPAWN_PERSON_GATE_REASONS = ["hooks-review", "folder-trust", "custom-api-key", "codex-sign-in", "claude-login", "claude-theme-selection", "claude-onboarding", "claude-welcome"] as const satisfies readonly SpawnStartupReason[];
-const payloadSchema = agentSpawnSchema.omit({ type: true, requestId: true, parentNodeId: true, parentAgentId: true, setupCheck: true }).extend({
+const payloadSchema = agentSpawnSchema.omit({ type: true, requestId: true, parentNodeId: true, parentAgentId: true, setupCheck: true, paidKey: true }).extend({
   startOnly: schema.never().optional(),
   kind: schema.enum(["claude", "codex"]),
   parentName: identifier.optional(),

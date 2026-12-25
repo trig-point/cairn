@@ -122,6 +122,8 @@ export type RestartHandlerOptions = Readonly<{
   resumeFor: (nodeId: string) => boolean;
   bypassFor: (nodeId: string) => "allowed" | "not-allowed" | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  /** Why a relaunch on that paid key is refused; without it, every paid switch is. */
+  paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
   holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
   launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
   requireLaunchSlot?: (nodeId: string) => void;
@@ -328,6 +330,10 @@ export class AgentRestartHandler {
     this.#inFlight.add(flightKey);
     const progress: Progress = { enterSent: false, stopSeen: false, relaunchSent: false };
     try {
+      // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
+      if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, "Paid record unreadable.");
+      const refusal = await this.#paidRowRefusal(target);
+      if (refusal !== undefined) return this.#unavailable(message, refusal);
       return this.#noteStartFailure(target, await this.#run(target, admission, progress));
     } catch (error) {
       this.#options.onDiagnostic?.(error);
@@ -338,11 +344,12 @@ export class AgentRestartHandler {
     }
   }
 
-  #noteStartFailure({ message, record, sessionId, workingDirectory, name, kind }: Switch, reply: ServerMessage): ServerMessage {
+  #noteStartFailure({ message, record, snapshot, sessionId, workingDirectory, name, kind }: Switch, reply: ServerMessage): ServerMessage {
     if (reply.type === "agent.restart.result" && reply.outcome === "start-failed") {
       this.#options.onStartFailed?.({ nodeId: message.nodeId, paneId: record.paneId, terminalId: message.agentId,
         occurrenceId: message.occurrenceId, cwd: workingDirectory, name, kind, sessionId,
-        permissionMode: message.permissionMode, reason: reply.startCode ?? "unknown" });
+        permissionMode: message.permissionMode, reason: reply.startCode ?? "unknown",
+        ...(snapshot.paid_key === undefined ? {} : { paid: true as const }) });
     }
     return reply;
   }
@@ -353,6 +360,19 @@ export class AgentRestartHandler {
     if (progress.stopSeen) return this.#result(message, "start-failed", { sessionId, startCode: "internal" });
     if (progress.enterSent) return this.#result(message, "stop-timeout", { sessionId });
     return errorMessage(message.requestId, "internal", "Restart evidence unavailable");
+  }
+
+  async #paidRowRefusal({ message, snapshot }: Switch): Promise<string | undefined> {
+    if (snapshot.paid_key === undefined) return undefined;
+    if (this.#options.paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
+    return await this.#options.paidKeyRefusalFor(message.nodeId, snapshot.paid_key);
+  }
+
+  // A paid conversation needs its key, which is asked for before the stop, and no subscription.
+  #routeRefusal(nodeId: string, snapshot: RawAgentSnapshot, kind: RestartableKind): string | undefined {
+    if (snapshot.gemini_route === "gateway") return GEMINI_GATEWAY_REFUSAL;
+    const paid = snapshot.paid_key !== undefined || snapshot.paid_record !== undefined;
+    return paid ? undefined : this.#options.accountRefusalFor(nodeId, kind);
   }
 
   #prepare(message: AgentRestartMessage, ownerId: string, operatorCurrent: () => boolean): Readonly<{ kind: "ready"; target: Switch }> | Extract<PhaseEnd, { kind: "reply" }> {
@@ -403,8 +423,7 @@ export class AgentRestartHandler {
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
-    const routeRefusal = (snapshot.gemini_route === "gateway" ? GEMINI_GATEWAY_REFUSAL : undefined)
-      ?? this.#options.accountRefusalFor(message.nodeId, kind);
+    const routeRefusal = this.#routeRefusal(message.nodeId, snapshot, kind);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
     return {
       kind: "ready",
@@ -461,6 +480,9 @@ export class AgentRestartHandler {
             return this.#unavailable(message);
           }
         }
+        // Asked again after the wrap-up: a row removed meanwhile would stop an agent that cannot come back.
+        const removed = await this.#paidRowRefusal(target);
+        if (removed !== undefined) return this.#unavailable(message, removed);
         releaseHold = this.#options.holdManagedRestart?.(message.nodeId, message.occurrenceId);
         const stopped = await this.#stop(target, watch, admission, prior, progress);
         if (stopped.kind === "reply") return stopped.reply;
@@ -616,6 +638,9 @@ export class AgentRestartHandler {
         if (prior === undefined || current === undefined || !sameProcess(prior, current)
           || this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#unavailable(message) };
       }
+      // The last look, with no lookup between it and the first key of the stop.
+      const changed = this.#changedSinceAccepted(target);
+      if (changed !== undefined) return { kind: "reply", reply: changed };
       watch.arm(this.#schedule, this.#options.stopWaitMs);
       const typed = await this.#effect(admission, "exit-text",
         effect => this.#options.port.sendText(message.nodeId, target.caller, record.paneId, EXIT_COMMAND, effect));
@@ -916,6 +941,16 @@ export class AgentRestartHandler {
   }
 
   /** The agent's current record while it is still the same launch of the same conversation. */
+  /** The agent as it is now: a paid record or key that changed, or work taken up, stops nothing. */
+  #changedSinceAccepted(target: Switch): ServerMessage | undefined {
+    const latest = this.#stillTheAgent(target);
+    if (latest === undefined) return this.#gone(target.message);
+    if (latest.paid_record !== undefined) return this.#unavailable(target.message, "Paid record unreadable.");
+    if (latest.paid_key !== target.snapshot.paid_key) return this.#unavailable(target.message, "Paid key changed.");
+    // Gemini's rest is read from its screen, which the draft check has just done.
+    return target.kind === "gemini" || isResting(latest) ? undefined : this.#unavailable(target.message, "The agent is working again.");
+  }
+
   #stillTheAgent(target: Switch): RawAgentSnapshot | undefined {
     const record = this.#options.feed.lookupKillTarget(target.message.nodeId, target.message.agentId);
     if (record?.sessionId !== target.sessionId || record.occurrenceId !== target.record.occurrenceId) {

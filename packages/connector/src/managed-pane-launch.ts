@@ -43,6 +43,8 @@ export function readyRow(agents: readonly RawAgentSnapshot[], expected: ReadyExp
 
 /** Retires a retained launcher directory once its exact process has exited. */
 export function retireLauncherAfterExit(link: string, pid: number, onError?: (error: unknown) => void): void {
+  // A link outside a marker folder is a real program, as agy is on Windows, and its folder stays.
+  if (!basename(dirname(link)).startsWith("cairn-agent-")) return;
   removeLinkAfterExit(dirname(link), pid, true, onError);
 }
 
@@ -257,7 +259,7 @@ export async function prepareManagedLauncher(...[kind, executable, paneId, args,
         return disarming === undefined && await stat(owner).then(() => false, missing);
       },
       async finish(pid?: number, settle?: (fenced: boolean) => boolean, onRetirementError?: (error: unknown) => void,
-        onExit?: () => void) {
+        onExit?: (ran?: boolean) => void) {
         const disarmed = await disarm();
         const settled = settle?.(disarmed) ?? durableRoot === undefined;
         await rm(scriptHome, { recursive: true, force: true });

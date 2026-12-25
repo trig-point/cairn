@@ -4,7 +4,7 @@ import { decodeBoundPayload, encodeBudgetPayload, type BoundFrame, type Frame, t
 import { ownerTranscript, parseServerHello } from "./windows-atomic-hello.ts";
 import { ownerProof, verifyOwnerProof } from "./windows-atomic-proof.ts";
 import { launchPayload, requestPayload, targetLaunchPayload, type AtomicTarget } from "./windows-atomic-request.ts";
-import { atomicResult, createCloser, type AtomicObservations, type AtomicReceiptFacts, type AtomicResult, type AtomicTerminal } from "./windows-atomic-result.ts";
+import { atomicResult, createCloser, refuseStart, type AtomicObservations, type AtomicReceiptFacts, type AtomicResult, type AtomicTerminal } from "./windows-atomic-result.ts";
 import { decodeStaged, type StagedDirectory } from "./windows-atomic-staged.ts";
 import { ATOMIC_TERMINAL_STATUS, readAtomicTerminal, terminalAck } from "./windows-atomic-terminal.ts";
 
@@ -19,6 +19,8 @@ export type AtomicClientTransport = Readonly<{
   stderr: Readable;
   /** Settles when the direct guardian child has exited. */
   guardianExit: Promise<number | null>;
+  /** Settles only on the guardian's real exit event. */
+  guardianExited: Promise<void>;
   killGuardian(): void;
   now(): number;
   /** Calls `expire` once the clock reaches `until`, unless the returned cancel runs first. */
@@ -35,7 +37,7 @@ export type AtomicSessionOptions = Readonly<{
   origin?: number;
 }> & (
   | Readonly<{ source: string; wholeScriptBudgetMs?: number; target?: never; beforeResume?: never }>
-  | Readonly<{ target: AtomicTarget; beforeResume(identity: AtomicLaunchIdentity, process: AtomicOutput & { readonly signal: AbortSignal }): void | Promise<void>; source?: never; wholeScriptBudgetMs?: never }>
+  | Readonly<{ target: AtomicTarget; beforeResume(identity: AtomicLaunchIdentity, process: AtomicLaunchProcess): void | Promise<void>; source?: never; wholeScriptBudgetMs?: never }>
 );
 
 /** The suspended worker the guardian verified, and the native cutoff in force when it published this. */
@@ -47,6 +49,7 @@ export type AtomicLaunchIdentity = Readonly<{
 }>;
 
 type AtomicOutput = Readonly<{ stdout: Readable; stderr: Readable }>;
+type AtomicLaunchProcess = AtomicOutput & Readonly<{ signal: AbortSignal; guardian: Readonly<{ pid: number; exited: Promise<void> }> }>;
 
 export type AtomicSession = AtomicOutput & Readonly<{
   worker: AtomicWorker;
@@ -199,7 +202,7 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
   let faultText: string | undefined;
   let outstanding: number | undefined;
   let lastId = 0;
-  let inputEnded = false, cancelSent = false, sessionEnded = false, hardBoundHit = false;
+  let inputEnded = false, cancelSent = false, sessionEnded = false, hardBoundHit = false, terminalVerified = false;
   let pending: Readonly<{ id: number; resolve(): void; reject(error: Error): void }> | undefined;
   const abandon = (text: string): void => {
     const waiting = pending;
@@ -273,6 +276,7 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
         const parsed = readAtomicTerminal(terminalFrame);
         if (cutoffWithin(parsed.cleanupUntil, { startedAt: window.nativeOrigin, maxCleanupUntil: window.maxCleanupUntil }) === undefined) throw new Error("cleanup cutoff is outside the run window");
         terminal = { status: parsed.status, workerExit: parsed.workerExit, filesRemoved: parsed.status !== ATOMIC_TERMINAL_STATUS.unconfirmed, folderRemoved: parsed.folderRemoved };
+        terminalVerified = true;
         transport.stdout.resume();
         transport.stderr.resume();
         drained = (await within(Promise.all([stdoutEnded, stderrEnded])))?.every(Boolean) === true;
@@ -350,12 +354,17 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
     const controller = new AbortController();
     const interrupted = Promise.race([bootstrapExpired.promise, finished]).then(() => false as const);
     try {
-      await waitForLaunchStep(() => record(launchIdentity, { signal: controller.signal, stdout: transport.stdout, stderr: transport.stderr }), interrupted);
+      await waitForLaunchStep(() => record(launchIdentity, {
+        signal: controller.signal, stdout: transport.stdout, stderr: transport.stderr,
+        guardian: { pid: opened.guardianPid, exited: transport.guardianExited },
+      }), interrupted);
       if (transport.now() >= bounds.armedUntil || !live()) throw new AtomicOpenError("launch");
       permitSent = true;
       send("permit", ready.payload);
-      await waitForLaunchStep(() => resumed.promise, interrupted);
-      if (transport.now() >= bounds.armedUntil || !live()) throw new AtomicOpenError("launch");
+      await Promise.race([resumed.promise, interrupted]);
+      // A resumed program may have ended before this runs; with a verified terminal that is an ordinary end.
+      const ended = terminalVerified && !hardBoundHit;
+      if (!permitAcknowledged || !ended && (transport.now() >= bounds.armedUntil || !live())) throw new AtomicOpenError("launch");
     } catch (error) {
       controller.abort();
       if (!cancelSent && !sessionEnded && !hardBoundHit) {
@@ -364,8 +373,7 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
       }
       const stopWaiting = transport.after(Math.min(bounds.localHardUntil, transport.now() + budget.graceMs), kill);
       try {
-        await closer.close(error instanceof Error ? error : new AtomicOpenError("launch"));
-        throw new AtomicOpenError("launch");
+        await refuseStart(finished, error instanceof Error ? error : new AtomicOpenError("launch"));
       } finally { stopWaiting(); }
     } finally {
       cancelBootstrap();

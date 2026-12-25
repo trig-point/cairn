@@ -1,4 +1,4 @@
-import type { AgentPermissionMode, SupportedAgentKind } from "@cairn/contract";
+import type { AgentPermissionMode } from "@cairn/contract";
 import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import {
   createContext,
@@ -13,14 +13,13 @@ import {
 
 import { useLeaseKeepalive, useLeaseTransport, type LeaseKey, type LeaseTransportContextValue } from "../../lease/index.ts";
 import { renameLeaseStep } from "../../rename/index.ts";
-import {
+import { beginSwitch,
   restartDetail,
   restartInFlight,
   restartNotice,
   RestartStateStore,
   type RestartRecord,
-  type RestartTarget,
-} from "../state.ts";
+  type RestartTarget, type RestartSubject } from "../state.ts";
 
 export interface RestartTransportContextValue {
   readonly store: RestartStateStore;
@@ -137,15 +136,6 @@ export function useRestartTransport(): RestartTransportContextValue {
 }
 
 /** The agent a switch names: its launch and its session, which picks the lease. */
-export interface RestartSubject {
-  readonly machine: string;
-  readonly id: string;
-  readonly occurrenceId?: string | undefined;
-  readonly sessionId: string | null;
-  readonly agentKind?: SupportedAgentKind | undefined;
-  readonly name: string;
-}
-
 export interface AgentRestartControl {
   readonly record: RestartRecord | undefined;
   readonly notice: string | null;
@@ -196,7 +186,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   }, [agentId, leaseTransport, machine, occurrenceId, record?.status, sessionId, store]);
 
   const submit = useCallback((permissionMode: AgentPermissionMode): void => {
-    if (target === undefined || leaseKey === undefined) {
+    if (subject === undefined || target === undefined || leaseKey === undefined) {
       return;
     }
     if (!restartTransport.restartAvailable()) {
@@ -204,8 +194,8 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
       store.fail(target, "not-connected");
       return;
     }
-    store.begin(target, permissionMode, agentKind, agentName, leaseKey);
-  }, [agentKind, agentName, leaseKey, restartTransport, store, target]);
+    beginSwitch(store, target, permissionMode, subject, leaseKey);
+  }, [agentKind, agentName, leaseKey, restartTransport, store, subject, target]);
 
   const reset = useCallback((): void => {
     if (target !== undefined && !restartInFlight(record)) {
