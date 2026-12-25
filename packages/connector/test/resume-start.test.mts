@@ -1941,10 +1941,15 @@ void test("a resume given a mode starts in it instead of the recorded one, and b
 });
 
 void test("a resume that names no folder runs in the pane's", async (context) => {
-  const harness = await paneWithRecord(context, { gatewayMember: "configured", allowBypass: true }, paneSettings);
+  const trusted: string[] = [];
+  const harness = await paneWithRecord(context, { gatewayMember: "configured", allowBypass: true,
+    seedTrust: ({ workingDirectory }) => { trusted.push(workingDirectory); return Promise.resolve("already-trusted" as const); } }, paneSettings);
+  // The test's machine is Linux, so the pane's folder is written as Linux would, on Windows too.
+  harness.daemon.cwd = join(harness.directory, "pane").replace(/^[A-Za-z]:/u, "").replaceAll("\\", "/");
+  await mkdir(harness.daemon.cwd);
   await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude",
     paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION }, 0);
-  assert.equal(harness.daemon.starts.length, 1, harness.diagnostics.join("\n"));
+  assert.deepEqual([harness.daemon.starts.length, trusted], [1, [harness.daemon.cwd]], harness.diagnostics.join("\n"));
 });
 
 /** Changes the stored record after the resume read it for its settings, before the launch writes it. */

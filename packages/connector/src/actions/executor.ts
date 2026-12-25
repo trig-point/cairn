@@ -4151,12 +4151,11 @@ export class ActionExecutor {
   /** The folder a resume runs in when its command names none: the one the pane's shell is in. */
   private async paneFolder(paneId: string): Promise<string> {
     const generation = this.currentLaunchConnection?.()?.generation;
-    if (generation !== undefined) {
-      const reply = await this.client.request(this.nodeId, "pane.get", { pane_id: paneId }, "pane_info",
-        { expectedGeneration: generation, deadline: Deadline.after(PANE_FOLDER_MILLISECONDS, this.clock) });
-      const cwd = asOptionalRecord(reply.pane)?.cwd;
-      if (typeof cwd === "string" && (this.platform === "win32" ? win32 : posix).isAbsolute(cwd)) return cwd;
-    }
+    if (generation === undefined) throw new LocalResumeRefusal("Session resume refused: the pane could not be read.", "not-authorized", true);
+    const reply = await this.client.request(this.nodeId, "pane.get", { pane_id: paneId }, "pane_info",
+      { expectedGeneration: generation, deadline: Deadline.after(PANE_FOLDER_MILLISECONDS, this.clock) });
+    const cwd = asOptionalRecord(reply.pane)?.cwd;
+    if (typeof cwd === "string" && (this.platform === "win32" ? win32 : posix).isAbsolute(cwd)) return cwd;
     throw new LocalResumeRefusal("Session resume refused: the pane has no folder.", "not-authorized", true);
   }
 

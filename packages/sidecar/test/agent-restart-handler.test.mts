@@ -1728,8 +1728,11 @@ void test("a switch that could not start the agent raises one ask with the resum
   context.after(() => { asks.close(); rmSync(directory, { recursive: true, force: true }); });
   const errors: string[] = [];
   let listener: FeedMessageListener | undefined;
-  const watch = () => new FailedSwitchAsks({ feed: { subscribe: (next) => { listener = next; return () => undefined; } }, asks,
-    rootFolder: () => Promise.resolve("/work"), owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
+  let roster: unknown[] = [];
+  let reading = (): Promise<string> => Promise.resolve("/work");
+  const getRoster = () => roster as ReturnType<ConstructorParameters<typeof FailedSwitchAsks>[0]["feed"]["getRoster"]>;
+  const watch = () => new FailedSwitchAsks({ feed: { getRoster, subscribe: (next) => { listener = next; return () => undefined; } }, asks,
+    rootFolder: () => reading(), owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
   const failed = { nodeId: NODE_ID, paneId: PANE, terminalId: TERMINAL, occurrenceId: "occurrence-1", cwd: "/work/scratch",
     name: "scratch-lane", kind: "claude", sessionId: SESSION_ID, permissionMode: "bypass", reason: "unsupported" } as const;
   const listed = (occurrenceId: string, sessionId = SESSION_ID) => listener!({ nodeId: NODE_ID,
@@ -1760,11 +1763,18 @@ void test("a switch that could not start the agent raises one ask with the resum
     [1, 1, false, false, 1, []]);
   // The earlier failures stay in the history, each as an entry of its own.
   assert.deepEqual(stored().map((ask) => ask.status).sort(), ["open", "withdrawn", "withdrawn"]);
+  // Listed again while the root folder is read: that listing withdrew nothing, so nothing is posted.
+  const before = stored().length;
+  reading = () => { roster = [{ nodeId: NODE_ID, message: { type: "agent.state", sessionId: SESSION_ID, occurrenceId: "occurrence-3" } }]; return Promise.resolve("/work"); };
+  await restarted.post({ ...failed, occurrenceId: "occurrence-2" });
+  assert.equal(stored().length, before);
+  roster = [];
+  reading = () => Promise.resolve("/work");
   // Back on another machine is back too.
   listener!({ nodeId: OTHER_NODE, message: { type: "agent.state", nodeId: OTHER_NODE, occurrenceId: "elsewhere", sessionId: SESSION_ID } } as unknown as Parameters<FeedMessageListener>[0]);
   assert.deepEqual(open(), []);
   // A withdrawal that fails does not stop the new ask, and a name that is not a name builds no command.
-  const stuck = new FailedSwitchAsks({ feed: { subscribe: () => () => undefined }, rootFolder: () => Promise.resolve(undefined),
+  const stuck = new FailedSwitchAsks({ feed: { getRoster, subscribe: () => () => undefined }, rootFolder: () => Promise.resolve(undefined),
     asks: { openAskIds: () => asks.openAskIds(), postCommandAsk: (post) => asks.postCommandAsk(post), withdrawCommandAsk: () => { throw new Error("disk full"); } },
     owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
   await stuck.post(failed);

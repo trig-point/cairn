@@ -11,7 +11,7 @@ export type FailedSwitch = Readonly<{
 }>;
 
 type Options = Readonly<{
-  feed: Pick<FeedConsumer, "subscribe">;
+  feed: Pick<FeedConsumer, "subscribe" | "getRoster">;
   asks: Readonly<{
     postCommandAsk: (post: CommandAskPost) => string | undefined;
     openAskIds: () => readonly string[];
@@ -52,6 +52,8 @@ export class FailedSwitchAsks {
       this.options.onError(new Error("Restart ask folder unread", { cause: error }));
       return undefined;
     });
+    // A listing during the read above withdraws nothing, and an ask must never name an agent that runs again.
+    if (this.options.feed.getRoster().some(({ message }) => message.sessionId === sessionId && message.occurrenceId !== failed.occurrenceId)) return;
     const prefix = sessionPrefix(sessionId);
     // A new ID for each failure: an ask keeps its runs, and an old result must not show on a new one.
     const id = prefix + randomUUID().slice(-12);
