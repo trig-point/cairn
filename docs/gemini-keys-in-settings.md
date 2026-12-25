@@ -7,7 +7,7 @@ Settings, Providers, has a Gemini keys row. It adds a Google API key to the gate
 Paste the key into Google API key and press Add key. The page reads "Added" once the gateway lists it.
 
 - The list shows each key as a fingerprint, the same one `cairn model-gateway usage gemini` prints. It never shows the key.
-- A Google account does not serve the `gemini-3.1-flash-lite` models.
+- A Google account does not serve `gemini-3.1-flash-lite-preview`.
 - "Already added" means the gateway holds this key.
 - "Remove the Google account first" means a Google account is signed in on the gateway. A key and an account are never held together.
 - An account serves `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-helium` and `gemini-3.8-flash`, not the `gemini-3.1-flash-lite` models.

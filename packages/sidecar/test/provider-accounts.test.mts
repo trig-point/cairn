@@ -310,4 +310,9 @@ void test("the host sends a Google sign-in only to a connector that can take it,
     await dispatch({ balancer: "gemini", op: "remove", handle: "h".repeat(43) }, () => true);
     assert.equal(sent, 2);
   }
+  const away = createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never, usage: undefined, debugEnabled: () => true, onAccountsAdded: () => undefined,
+    authority: () => assert.fail("nothing is sent"), uplink: () => ({ actionCapabilitiesFor: () => [] }),
+  });
+  assert.deepEqual(await away(steps[0], () => true), { status: "unavailable", reason: "unreachable" });
 });

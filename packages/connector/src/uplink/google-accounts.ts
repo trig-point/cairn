@@ -110,7 +110,8 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
   /** A failed cancel leaves the old link to expire, so it does not block the new one. */
   async function cancel({ manage }: Step, state: string): Promise<void> {
     try {
-      await manage({ method: "DELETE", path: `/oauth/session?${new URLSearchParams({ state }).toString()}` });
+      const reply = await manage({ method: "DELETE", path: `/oauth/session?${new URLSearchParams({ state }).toString()}` });
+      if (reply.status !== 200) onDiagnostic(`provider accounts: gemini cancel refused (HTTP ${reply.status})`);
     } catch (error) {
       onDiagnostic(`provider accounts: gemini cancel failed (${error instanceof Error ? error.name : "unknown"})`);
     }
@@ -150,12 +151,12 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
     return unconfirmed;
   }
 
-  /** "Done" only when a fresh list shows an active account that is new or changed since the start. */
+  /** "Done" only when one account is new or changed since the link was made, it is active, and it is the one asked for. */
   async function judged(current: Step, held: Attempt): Promise<ProviderAccountsResult> {
-    const changed = (await accounts(current)).filter((account) => account.state === "active" && held.before.get(account.name) !== account.stamp
-      && (held.target === undefined || account.name === held.target));
-    // Two changes at once can't say which one this sign-in made.
-    return changed.length === 1 ? { status: "done", handle: handleOf(changed[0]!.name) } : unconfirmed;
+    // Counted before any filter: two changes at once can't say which one this sign-in made.
+    const changed = (await accounts(current)).filter((account) => held.before.get(account.name) !== account.stamp);
+    const one = changed.length === 1 ? changed[0]! : undefined;
+    return one?.state === "active" && (held.target === undefined || one.name === held.target) ? { status: "done", handle: handleOf(one.name) } : unconfirmed;
   }
 
   /** The paste has left this machine, so every unclear end from here is "Not confirmed". */
@@ -244,6 +245,8 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
     signIn: (request, signal) => alone(async () => {
       // With debug output on, Node prints what is sent, and the paste holds the code.
       if (transportDebugEnabled()) return unavailable("unsafe-link");
+      // Answered before the balancer is opened, so a stopped one can't turn a sent paste into a failed read.
+      if (request.op === "sign-in-code" && sent === request.attemptId) return unconfirmed;
       return await run(request.op, signal, (current) => request.op === "sign-in-code" ? paste(current, request)
         : start(current, request.op === "sign-in" ? request.handle : undefined));
     }),

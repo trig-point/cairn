@@ -23,7 +23,7 @@ function parsed(body: string, message: string): unknown {
 
 function stateOf(entry: Record<string, unknown>): GoogleAccountState {
   const message = typeof entry.status_message === "string" ? entry.status_message : "";
-  if (entry.tos_appeal_url !== undefined || entry.tos_appeal_url_text !== undefined || message.includes("TOS_VIOLATION")) return "refused";
+  if ((entry.tos_appeal_url ?? "") !== "" || (entry.tos_appeal_url_text ?? "") !== "" || message.includes("TOS_VIOLATION")) return "refused";
   if (entry.requires_sign_in === true) return "sign-in-required";
   if (entry.disabled === true) return "off";
   // A quota pause leaves the account signed in and not blocked.
