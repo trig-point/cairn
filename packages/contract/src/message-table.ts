@@ -920,6 +920,8 @@ const spawnedFields = {
     values: ["seeded", "already-trusted", "outside-spawn-root", "not-applicable", "failed"],
     optional: true,
   },
+  // Gemini only: the route the lane was really started on.
+  route: { kind: "enum", values: ["gateway", "own-login"], optional: true },
   occurrenceId: occurrenceIdField,
   // The Cairn agent ID minted for this spawn, carried at once whatever the record outcome;
   // agent.state carries it only once a complete list binds it (CAI-2034).

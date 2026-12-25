@@ -13,8 +13,9 @@ export const providerKey = z.string().regex(/^[!-~]{16,1024}$/u);
 const providerPrefix = /^sk(?<anthropic>-ant)?-/u;
 
 /** A key for another provider is refused before it is stored. */
-export function otherProvidersKey(balancer: "gemini" | "claude", key: string): "not-google-key" | "not-anthropic-key" | undefined {
+export function otherProvidersKey(balancer: "gemini" | "claude" | "codex", key: string): "not-google-key" | "not-anthropic-key" | "not-openai-key" | undefined {
   const match = providerPrefix.exec(key);
+  if (balancer === "codex") return match === null || match.groups?.anthropic !== undefined ? "not-openai-key" : undefined;
   if (balancer === "claude") return match?.groups?.anthropic === undefined ? "not-anthropic-key" : undefined;
   return match === null ? undefined : "not-google-key";
 }
@@ -22,10 +23,10 @@ export function otherProvidersKey(balancer: "gemini" | "claude", key: string): "
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);
 const reason = z.enum([
   "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
-  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "google-account",
+  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "not-openai-key", "google-account",
 ]);
 
-/** A paid key's row in TeamClaude is this and the operator's name for it, so no account row can pass as one. */
+/** A paid key's TeamClaude row, or its model prefix in the Gemini balancer: this and the operator's name. No account row passes as one. */
 export const PAID_KEY_PREFIX = "paid-";
 export const paidKeyName = z.string().regex(/^[a-z0-9-]{1,32}$/u);
 
@@ -33,6 +34,10 @@ export const providerKeysRequestSchema = z.union([
   z.strictObject({ balancer: z.enum(["gemini", "claude"]), op: z.literal("list") }),
   z.strictObject({ balancer: z.literal("gemini"), op: z.literal("add"), key: providerKey }),
   z.strictObject({ balancer: z.literal("claude"), op: z.literal("add"), name: paidKeyName, key: providerKey }),
+  // Codex's paid key is kept in the Gemini balancer, which lists and removes it here by name.
+  z.strictObject({ balancer: z.literal("codex"), op: z.literal("list") }),
+  z.strictObject({ balancer: z.literal("codex"), op: z.literal("add"), name: paidKeyName, key: providerKey }),
+  z.strictObject({ balancer: z.literal("codex"), op: z.literal("remove"), name: paidKeyName }),
 ]);
 export const providerKeysResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("available"), fingerprints: z.array(fingerprint).max(200) }),
@@ -40,6 +45,9 @@ export const providerKeysResultSchema = z.discriminatedUnion("status", [
   // Only a list read after the write says a key was added.
   z.strictObject({ status: z.literal("added"), fingerprint }),
   z.strictObject({ status: z.literal("unconfirmed") }),
+  z.strictObject({ status: z.literal("paid"), names: z.array(paidKeyName).max(200) }),
+  // Only a list read after the write says a paid key is gone.
+  z.strictObject({ status: z.literal("removed") }),
 ]);
 
 export type ProviderKeysRequest = z.infer<typeof providerKeysRequestSchema>;
@@ -62,6 +70,7 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
   "not-google-key": "This is not a Google key",
   "not-anthropic-key": "This is not an Anthropic key",
   "google-account": "Remove the Google account first",
+  "not-openai-key": "This is not an OpenAI key",
 };
 
 /** Sends no Authorization header: the route takes only a Cloudflare Access operator. */

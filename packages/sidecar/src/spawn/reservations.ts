@@ -414,7 +414,8 @@ export class LaneReservations {
     if (!managed || existing === undefined) this.requireStorage();
     if (!managed && this.policy === undefined && existing === undefined) {
       this.checkUnmanagedStartWithoutPolicy(request.nodeId);
-      if (requester.ticket === undefined && requester.oneShot !== true) return undefined;
+      // A Gemini start is confirmed and read back through its reservation; one needs a caller identity.
+      if (requester.ticket === undefined && requester.oneShot !== true && (kind !== "gemini" || requester.admissionOwner === undefined)) return undefined;
     }
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);
@@ -1656,7 +1657,7 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
     role: live.role ?? fields.role, agentKind: live.agentKind, parentAgentId: ungrouped ? null : fields.parentAgentId,
     ...(ungrouped ? {} : { parentRef }),
     ...(result.groupingStatus === "standalone" ? {} : { groupingStatus: result.groupingStatus }),
-    groupingReason: result.groupingReason, trustSeeded: result.trustSeeded,
+    groupingReason: result.groupingReason, trustSeeded: result.trustSeeded, route: result.route,
     ...(result.model === undefined ? {} : { model: result.model }),
     ...(result.effort === undefined ? {} : { effort: result.effort }),
     ...(cairnAgentId === undefined || identity === undefined ? {} : { cairnAgentId, cairnAgentIdStatus: identity }),

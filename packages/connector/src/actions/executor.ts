@@ -7,7 +7,7 @@ import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_REFUSALS, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, START_REFUSAL_CAUSES, type ConnectorHelloAckFrame, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -458,6 +458,8 @@ export type ActionExecutorOptions = Readonly<{
   }> | undefined;
   /** True only on a machine known to run agents on its own logins. */
   ownSignIn?: (() => boolean) | undefined;
+  /** The fleet's saved Gemini mode, from the last hello acknowledgement. */
+  geminiMode?: (() => ConnectorHelloAckFrame["geminiMode"]) | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
 }>;
@@ -927,6 +929,7 @@ export class ActionExecutor {
   private pendingManagedCreates = 0;
   private readonly launchRoute: ActionExecutorOptions["launchRoute"];
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
+  private readonly geminiMode: ActionExecutorOptions["geminiMode"];
   private readonly identities: ActionExecutorOptions["identities"];
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
@@ -1020,6 +1023,7 @@ export class ActionExecutor {
     this.corpusMcpFlags = options.corpusMcpFlags;
     this.launchRoute = options.launchRoute;
     this.ownSignIn = options.ownSignIn;
+    this.geminiMode = options.geminiMode;
     this.agentCliPresence = options.agentCliPresence;
     this.probeAgentCliPresence = options.probeAgentCliPresence;
     this.probeAgentSignedOut = options.probeAgentSignedOut;
@@ -1541,9 +1545,10 @@ export class ActionExecutor {
     const store = stores[request.balancer];
     if (store === undefined) return { status: "unavailable", reason: "not-configured" };
     if (request.op === "list") return await store.list(signal);
+    if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
     const wrong = otherProvidersKey(request.balancer, request.key);
     if (wrong !== undefined) return { status: "unavailable", reason: wrong };
-    return await store.add(request.key, signal, request.balancer === "claude" ? request.name : undefined);
+    return await store.add(request.key, signal, "name" in request ? request.name : undefined);
   }
 
   private async executeBalancerAccounts(
@@ -3345,7 +3350,7 @@ export class ActionExecutor {
         if (entry.fallbackBusy === undefined) this.recordStartRefusal(entry, attempts, attemptId, create, error);
         throw error;
       });
-      if ("sessionId" in result) attempts.settleStart(attemptId, result);
+      settleFinalStart(attempts, attemptId, result);
       return result;
     } finally {
       releaseLaunch?.();
@@ -3358,13 +3363,23 @@ export class ActionExecutor {
   /** Settles the refusal and the claims of an attempt a gateway start made for itself. */
   private async executeWithoutHostAttempt<Result>(entry: PendingAction, run: () => Promise<Result>): Promise<Result> {
     try {
-      return await run();
-    } catch (error: unknown) {
-      this.recordMadeStartRefusal(entry, error);
-      throw error;
+      const result = await run().catch(error => {
+        this.recordMadeStartRefusal(entry, error);
+        throw error;
+      });
+      this.recordMadeStartResult(entry, result);
+      return result;
     } finally {
       entry.madeStart?.release();
     }
+  }
+
+  /** The agent runs, so a changed link or fence cannot refuse it now, and a failed write only loses the record. */
+  private recordMadeStartResult(entry: PendingAction, result: unknown): void {
+    const made = entry.madeStart;
+    if (made?.bound !== true || this.startAttempts === undefined) return;
+    try { settleFinalStart(this.startAttempts, made.id, result); }
+    catch (error: unknown) { this.onDiagnostic("Could not record the started agent", error); }
   }
 
   /** A failure to record never replaces the error that caused it. */
@@ -3983,6 +3998,7 @@ export class ActionExecutor {
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
+    requireGatewayModel(asksGateway, launchFlags.flags);
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
@@ -4058,7 +4074,11 @@ export class ActionExecutor {
     folder: string | undefined): boolean {
     if (payload.kind !== "gemini") return false;
     const requested = payload.expectedRoute?.label === "Gemini gateway";
-    if (payload.resumeSessionId === undefined) return requested;
+    if (payload.resumeSessionId === undefined) {
+      const mode = this.geminiMode?.();
+      if (mode === "unreadable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["mode-unreadable"]);
+      return requested || mode === "api";
+    }
     const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId, folder);
     if (conversation === "unreadable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversations-unreadable"]);
     if (conversation === "unrecorded") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversation-unrecorded"]);
@@ -4682,6 +4702,7 @@ export class ActionExecutor {
       ...resumedLaunchReply(request.payload),
       ...identity.result,
       ...repositoryField(repo),
+      ...startedRouteField(request.payload.kind, route),
     };
     if (request.payload.attempt !== undefined) {
       this.startAttempts!.settleStart(request.payload.attempt.id, startResult);
@@ -5407,14 +5428,14 @@ export class ActionExecutor {
       const onError = (error: unknown) => this.onDiagnostic("Managed launch claim retirement failed", error);
       if (onlyOurs && sent && store !== undefined) {
         // No host reads this attempt back, so its end is settled here, now or when the process exits.
-        const ended = () => {
-          try { store.settleEndedLaunch(requestId); }
+        const ended = (ran: boolean) => {
+          try { store.settleEndedLaunch(requestId, ran); }
           catch (error) { onError(error); }
         };
         await launcher.finish(pid, fenced => {
-          if (fenced) ended();
+          if (fenced) ended(false);
           return true;
-        }, onError, ended);
+        }, onError, () => ended(true));
       } else {
         await launcher.finish(pid, !launcher.durable || store === undefined || attemptId === undefined ? undefined : fenced =>
           !sent || (fenced && store.settleFencedLaunch(requestId, attemptId, launcher.marker))
@@ -7217,6 +7238,26 @@ function resumedModelAndEffort(kind: ResumeTarget["kind"],
 }
 
 /** A gemini name can carry its effort: it is split off only where the effort starts apart from the name. */
+/** The receipt is saved again with what was learned after the launch, so a replay says what the reply said. */
+function settleFinalStart(attempts: StartAttempts, attemptId: string, result: unknown): void {
+  if (typeof result === "object" && result !== null && "sessionId" in result) attempts.settleStart(attemptId, result as AgentStartActionResult);
+}
+
+function startedRouteField(kind: string, route: Extract<LaunchRouteOutcome, { accepted: true }>): Pick<AgentStartActionResult, "route"> {
+  if (kind !== "gemini") return {};
+  return { route: route.childEnv === undefined ? "own-login" : "gateway" };
+}
+
+/** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
+function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): void {
+  const named = flags.indexOf("--model");
+  if (!asksGateway || named === -1) return;
+  const model = flags[named + 1];
+  const served: readonly (string | undefined)[] = GEMINI_GATEWAY_MODELS;
+  if (served.includes(model) || served.includes(parseGeminiModelAndEffort(model).model)) return;
+  throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["model-not-served"]);
+}
+
 function resumedGeminiLaunch(sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>, model: string | undefined,
   savedEffort: AgentEffortLevel | undefined): { model?: string; effort?: AgentEffortLevel } {
   const named = parseGeminiModelAndEffort(model);

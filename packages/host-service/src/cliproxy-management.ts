@@ -16,6 +16,7 @@ export const CLIPROXY_GEMINI_POOL_PATH = "/config/api-keys/gemini";
 export const CLIPROXY_CLIENT_KEYS_PATH = "/config/access/api-keys";
 export const CLIPROXY_PROVIDERS_PATH = "/config/api-keys";
 export const CLIPROXY_ENDPOINTS_PATH = "/config/api-keys/openai-compatibility";
+export const CLIPROXY_CODEX_KEYS_PATH = "/config/api-keys/codex";
 export const CLIPROXY_FORCE_PREFIX_PATH = "/config/routing/force-model-prefix";
 export const CLIPROXY_GOOGLE_ACCOUNTS_PATH = "/credentials";
 export const CLIPROXY_OAUTH_CONFIG_PATH = "/config/oauth";
@@ -62,7 +63,8 @@ type ManagementRequest =
   | Readonly<{ method: "GET"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH | "/config.yaml" | "/observability/usage/api-keys" | typeof CLIPROXY_GOOGLE_ACCOUNTS_PATH
     | typeof CLIPROXY_OAUTH_CONFIG_PATH | `/oauth/auth-url?${string}` | `/oauth/status?${string}` | typeof CLIPROXY_PROVIDERS_PATH | typeof CLIPROXY_FORCE_PREFIX_PATH }>
   | Readonly<{ method: "PUT"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH
-    | typeof CLIPROXY_ENDPOINTS_PATH | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_OAUTH_CONFIG_PATH; ifMatch: string; body: unknown }>
+    | typeof CLIPROXY_ENDPOINTS_PATH | typeof CLIPROXY_CODEX_KEYS_PATH
+    | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_OAUTH_CONFIG_PATH; ifMatch: string; body: unknown }>
   | Readonly<{ method: "POST"; path: "/oauth/callback"; body: unknown }>
   | Readonly<{ method: "DELETE"; path: `/oauth/session?${string}` | `/credentials?${string}` }>;
 
