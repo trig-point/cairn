@@ -3,7 +3,8 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:pa
 import type { ToolSchema } from "./core/tool-schema.ts";
 import { createToolRuntime } from "./core/tool-runtime.ts";
 import { connectCorpus } from "./seat-corpus.ts";
-import { FILE_READ_CAP, GREP_OUTPUT_CAP, readPage, runRepoTool, within } from "./seat-repo-tools.ts";
+import { createRepoReader } from "./seat-repo-reader.ts";
+import { FILE_READ_CAP, GREP_OUTPUT_CAP, within } from "./seat-repo-tools.ts";
 import { createSemanticSearch, isNodeScript, semanticSnapshotAvailable, type ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 
 export interface ReviewSeatTools {
@@ -162,18 +163,20 @@ export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, 
   inSeatSession = false) {
   const home = { HOME: discovery.env.HOME ?? cwd, USERPROFILE: discovery.env.USERPROFILE ?? cwd };
   const semantic = createSemanticSearch(discovery.semantic, scratchRoot, discovery.env, signal, inSeatSession);
+  const reader = createRepoReader(signal);
   return {
-    closeSemantic: semantic.close,
+    closeSemantic: async () => {
+      try { await reader.close(); }
+      finally { await semantic.close(); }
+    },
     buildTools: (_repo: string, evalMode: boolean) => seatToolList(discovery, evalMode),
     buildToolRuntime: (repo: string, evalMode: boolean) => createToolRuntime(repo, {
       createCairn() {
         if (!discovery.corpus) throw new Error("Corpus server unavailable");
         return connectCorpus(discovery.corpus.server, { cwd, env: { ...discovery.corpus.env, ...home }, signal, inSeatSession });
       },
-      runRepoTool: (root, name, args) => {
-        if (name === "read_file" && discovery.pagedReads) return readPage(root, args, signal);
-        return name === "semantic_search" ? semantic.run(root, args) : runRepoTool(root, name, args, signal);
-      },
+      runRepoTool: (root, name, args) => name === "semantic_search" ? semantic.run(root, args)
+        : reader.run(root, name, args, name === "read_file" && discovery.pagedReads === true),
       grepOutputCap: GREP_OUTPUT_CAP,
       fileReadCap: FILE_READ_CAP,
     }, evalMode),

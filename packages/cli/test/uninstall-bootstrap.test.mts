@@ -5,7 +5,6 @@ import { join, sep } from "node:path";
 import { recordReceipt } from "@cairn/contract/install-receipt";
 import { EMPTY_USER_PATH, runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { GH_HELPER_KEYS, HELPER_RECORD, applyBootstrap, planBootstrap, gitGlobalConfig, type GitGlobalConfig, type UserPath } from "../src/uninstall-bootstrap.ts";
-import { GH_HELPER_KEYS as BOOTSTRAP_HELPER_KEYS, helperRecordPath } from "../../../scripts/bootstrap-tools.mts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { sandbox, scratchHome, uninstallContext, fakeGit, uninstall, put, windowsServices, entryAt } from "./support/uninstall-fixture.mts";
 
@@ -84,10 +83,10 @@ void test("CAI-3160: uninstall restores the Git credential helpers the bootstrap
 
 void test("CAI-3160 smoke: real git restores a recorded credential helper in an isolated home", async () => sandbox(async (fixture) => {
   const git = gitGlobalConfig(fixture.context.environment);
-  const [github, gist] = BOOTSTRAP_HELPER_KEYS;
+  const [github, gist] = GH_HELPER_KEYS;
   await git.replace(github, ["", GH_HELPER]);
   assert.deepEqual(await git.read(github), ["", GH_HELPER]);
-  await put(helperRecordPath(join(fixture.paths.home, ".local", "share", "cairn", "tools")), JSON.stringify({ version: 1, before: { [github]: ["store"] }, after: { [github]: ["", GH_HELPER] } }));
+  await put(join(fixture.paths.home, ".local", "share", "cairn", HELPER_RECORD), JSON.stringify({ version: 1, before: { [github]: ["store"] }, after: { [github]: ["", GH_HELPER] } }));
   assert.equal(await uninstall(fixture, { git }), 0, fixture.output.join("\n"));
   assert.deepEqual([await git.read(github), await git.read(gist)], [["store"], []]);
   assert.match(await readFile(join(fixture.paths.home, ".gitconfig"), "utf8"), /helper = store/u);

@@ -38,10 +38,10 @@ const accepted: LaunchRouteOutcome = { accepted: true, flags: [] };
 const launcher = (follower: FleetGatewayFollower) => {
   const calls: string[] = [];
   const directories: Array<string | undefined> = [];
-  const launch = follower.launchRoute((kind, _paneId, _waitMs, workingDirectory) => {
+  const launch = follower.launchRoute((_account, kind, _paneId, _waitMs, workingDirectory) => {
     calls.push(kind); directories.push(workingDirectory); return accepted;
   });
-  return { calls, directories, launch: async (kind = "claude", workingDirectory?: string) => await launch(kind, "pane-1", 1_000, workingDirectory) };
+  return { calls, directories, launch: async (kind = "claude", workingDirectory?: string) => await launch(null, kind, "pane-1", 1_000, workingDirectory) };
 };
 const refusalOf = (outcome: LaunchRouteOutcome) => outcome.accepted ? undefined : { code: outcome.code, reason: outcome.reason };
 
@@ -60,7 +60,7 @@ void test("a Gemini fleet refuses a gateway start on a member with no Gemini rou
   const follower = follow(directory, memberRoute, { now });
   follower.acknowledged(fleet);
   const { launch, calls } = launcher(follower);
-  assert.deepEqual(refusalOf(await follower.launchRoute(() => accepted)("gemini", "pane-1", 1_000, undefined, false, true)),
+  assert.deepEqual(refusalOf(await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000, undefined, false, true)),
     // Test contract corrected because: a Gemini gateway refusal is one short sentence from one table.
     { code: "gateway-unreachable", reason: "Gateway route missing." });
   assert.deepEqual(await launch("gemini"), accepted);
@@ -98,7 +98,7 @@ void test("each fleet reason for refusing a Gemini gateway start has its own cau
   const cause = async (member: Route | undefined, fleet: Fleet) => {
     const follower = follow(directory, member);
     follower.acknowledged(fleet);
-    const outcome = await follower.launchRoute(() => accepted)("gemini", "pane-1", 1_000, undefined, false, true);
+    const outcome = await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000, undefined, false, true);
     return outcome.accepted ? "accepted" : outcome.startCause;
   };
   await writeRecord(recordPath, gatewayFleet("gateway-a"));
@@ -401,4 +401,23 @@ void test("the reported Gemini route is what a new start does under the saved mo
   assert.deepEqual(reported("api", undefined), unusable("route-missing"));
   assert.deepEqual(reported("api", route, "win32"), unusable("gemini-marked-platform-unsupported"));
   assert.deepEqual(reported("unreadable", route), unusable("mode-unreadable"));
+}));
+
+void test("a paid Codex start needs the Gemini balancer and nothing of Codex's own route", () => scratch(async directory => {
+  const bare = { ...clientRoute(join(directory, "ca.pem")), gemini: { port: 18317 } };
+  const withoutCodex = { ...bare, codex: undefined } as unknown as Route;
+  const served = { ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] } as const;
+  await writeRecord(fleetModeRecordPath(directory), gatewayFleet("gateway-a"));
+  writeGatewayCaFile(join(directory, "ca.pem"), { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+  const start = async (member: Route | undefined, fleet: Fleet, account: string | null = "work") => {
+    const follower = follow(directory, member, { now: () => CA_A_EXPIRED - 2_000 });
+    follower.acknowledged(fleet);
+    return (await follower.launchRoute(() => accepted)(account, "codex", "pane-1", 1_000)).accepted;
+  };
+  assert.equal(await start(withoutCodex, served), true);
+  assert.equal(await start(withoutCodex, served, null), false, "an ordinary Codex start still needs its own route");
+  assert.equal(await start(bare, { ...served, balancers: ["claude", "codex"] }), false);
+  assert.equal(await start(clientRoute(join(directory, "ca.pem")), served), false);
+  assert.equal(await start(undefined, served), false);
+  assert.equal(await start(undefined, { mode: "own-logins" }), false);
 }));

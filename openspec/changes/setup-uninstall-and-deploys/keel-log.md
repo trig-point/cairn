@@ -64,3 +64,6 @@
 - 2026-12-25 | 8.9 | added | split | Taken out of 8.2, which was larger than one pull request
 - 2026-12-25 | 8.10 | added | review | The approach check found that the guides offer an old build
 - 2026-12-25 | 8.10 | removed | other | Now 3.25 of public-open-source-cutover: the cutover ends only when the guides offer the newest release
+- 2026-12-25 | 3.11 | added | bug | Both testers of the guides read the Cloudflare lines as what uninstall deletes
+- 2026-12-25 | 3.12 | added | bug | The guide test on Windows looked at what the paste step leaves
+- 2026-12-25 | 7.22 | added | bug | One red run on windows-latest; it waits for a second one

@@ -66,7 +66,7 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
   ["profile-unverified", "pinned profile"],
   ["claude-signed-out", "no login route"],
   ["claude-never-opened", "no login route"],
-  ["session-not-found", "no saved conversation"],
+  ["session-not-found", "no saved conversation for its folder"],
   ["session-live", "another session"],
   ["codex-version-mismatch", "another Codex version"],
   ["codex-signed-out", "no login route"],
@@ -74,7 +74,7 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
 
 /** The reasons for which `cairn lane resume` is not refused by the checks behind them. */
 const BY_HAND: ReadonlySet<RestartReason> = new Set([
-  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you", "not started on Windows",
+  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you",
 ]);
 
 /** What this connection of Herdr has done about one record, in the terminal it was done in. */
@@ -336,6 +336,7 @@ export class RestartSweep {
 
   /** The gate forgets its answer when told of a generation, so it is told of each one only once. */
   private async restoreOff(generation: number): Promise<boolean> {
+    const epoch = this.epoch;
     if (this.gateGeneration !== generation) {
       this.gateGeneration = generation;
       this.gateAskAfter = 0;
@@ -343,6 +344,8 @@ export class RestartSweep {
     }
     if (this.options.now() < this.gateAskAfter) return false;
     const refusal = await this.options.gate.verify();
+    // A reset during the check already forgot the answer.
+    if (epoch !== this.epoch) return false;
     if (refusal !== undefined) {
       this.gateAskAfter = this.options.now() + GATE_RETRY_MS;
       if (refusal !== this.gateRefusal) this.options.log(`restart sweep: nothing restarts: ${refusal}${this.options.gate.detail && ` (${this.options.gate.detail})`}`);
@@ -456,7 +459,6 @@ export class RestartSweep {
     const { agentKind } = record;
     if (agentKind !== "claude" && agentKind !== "codex") return reason("not supported yet");
     if (agentKind === "codex" && record.codexProfileDigest !== undefined) return reason("pinned profile");
-    if (agentKind === "codex" && this.options.platform === "win32") return reason("not started on Windows");
     // The record's own launch terminal means someone started it here; a refused start puts the old one back.
     if (record.attached?.tried === pane.terminalId || record.launchTerminalId === pane.terminalId) return reason("started but not seen");
     if (!await this.options.folderExists(record.attached!.cwd)) return reason("folder gone");
@@ -535,8 +537,8 @@ export class RestartSweep {
   private async runningElsewhere({ agentKind, tuple }: AgentIdentityRecord): Promise<boolean | undefined> {
     if (agentKind === "claude") return (await this.options.liveClaudeSessions())?.has(tuple.value);
     return (await this.options.commandLines())?.some((line) => {
-      const words = line.split(/\s+/u);
-      return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/u.test(word));
+      const words = line.split(/\s+/u).map((word) => word.replace(/^["']|["']$/gu, ""));
+      return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/iu.test(word));
     });
   }
 
@@ -551,6 +553,7 @@ export class RestartSweep {
       await this.markTried(cairnAgentId, undefined, terminalId);
       return { terminalId, phase: "refused", reason: "waiting for you" };
     }
+    if (error.paid) return { terminalId, phase: "refused", reason: "paid key" };
     if (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code)) {
       const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";
       return { terminalId, phase: "refused", reason };

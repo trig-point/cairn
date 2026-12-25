@@ -32,6 +32,47 @@ const RECEIPT_SESSION = "COALESCE(json_extract(result, '$.result.sessionId'), js
 /** A receipt can name one conversation in each field, and both stay recorded. */
 const RECEIPT_HOLDS = "? IN (json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
 
+export type GeminiListedLane = Readonly<{ paneId: string; terminalId: string; conversation?: string }>;
+
+function unclearGeminiIn(database: DatabaseSync, sessionId: string): "unrouted" | "unread" | undefined {
+  const row = database.prepare("SELECT unrouted FROM gemini_unclear WHERE session = ?").get(sessionId);
+  return row === undefined ? undefined : row.unrouted === 1 ? "unrouted" : "unread";
+}
+
+function gatewayConversationIn(database: DatabaseSync, sessionId: string): boolean {
+  return database.prepare(`
+    SELECT 1 FROM start_receipts
+    WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_HOLDS}
+    UNION ALL SELECT 1 FROM gemini_conversations WHERE session = ? LIMIT 1
+  `).get(sessionId, sessionId) !== undefined;
+}
+
+/**
+ * The route a conversation was first seen on, the one answer to "which route". An unrouted sighting
+ * comes first: such a conversation has no route that can be trusted.
+ */
+function rememberedRouteIn(database: DatabaseSync, sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {
+  if (unclearGeminiIn(database, sessionId) === "unrouted") return "unrouted";
+  if (gatewayConversationIn(database, sessionId)) return "gateway";
+  const own = database.prepare(`
+    SELECT 1 FROM gemini_own WHERE session = ?
+    UNION ALL SELECT 1 FROM start_attempts JOIN start_receipts USING (id)
+    WHERE started = 1 AND refusal IS NULL AND ${RECEIPT_HOLDS} LIMIT 1
+  `).get(sessionId, sessionId);
+  return own === undefined ? undefined : "own-login";
+}
+
+function gatewayPaneIn(database: DatabaseSync, paneId: string, terminalId?: string): boolean {
+  return database.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} AND json_extract(result, '$.terminalReleased') IS NOT 1
+    AND terminal = COALESCE(?, terminal) LIMIT 1`).get(paneId, terminalId ?? null) !== undefined;
+}
+
+/** A listed conversation is decided by its records alone; only a lane listing none is judged by its terminal. */
+export function readGeminiGatewayLane(database: DatabaseSync, { paneId, terminalId, conversation }: GeminiListedLane): boolean {
+  return conversation === undefined ? gatewayPaneIn(database, paneId, terminalId)
+    : unclearGeminiIn(database, conversation) !== "unrouted" && gatewayConversationIn(database, conversation);
+}
+
 /** The verified Cairn agent ID is kept beside the public receipt, so its launches can be read in order. */
 export type AttemptReceipt = StartResultReceipt & Readonly<{ cairnAgentId?: string; daemonIdentity?: string }>;
 type ProvisionalStartReceipt = AttemptReceipt & Readonly<{ launch?: LaunchEvidence }>;
@@ -114,6 +155,9 @@ export class StartAttempts {
         ) STRICT;
         CREATE TABLE IF NOT EXISTS gemini_conversations (
           session TEXT NOT NULL, start TEXT NOT NULL, PRIMARY KEY (session, start)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS gemini_own (
+          session TEXT PRIMARY KEY NOT NULL
         ) STRICT;
         CREATE TABLE IF NOT EXISTS gemini_unclear (
           session TEXT PRIMARY KEY NOT NULL, unrouted INTEGER NOT NULL CHECK (unrouted IN (0, 1))
@@ -489,26 +533,45 @@ export class StartAttempts {
       currentDaemon: row.currentDaemon === 1 };
   }
 
+  /** The gateway lane this terminal was started by, wherever the pane has moved to since. */
+  public geminiTerminalLane(terminalId: string, daemonIdentity: string): Pick<GeminiGatewayLane, "id" | "marker"> | undefined {
+    const row = this.existingDatabase()?.prepare(`
+      SELECT attempts.id, CASE WHEN length(CAST(result AS BLOB)) <= 65536 THEN result END AS result
+      FROM start_attempts AS attempts JOIN start_receipts USING (id)
+      LEFT JOIN launch_settlements ON attempt = attempts.id
+      WHERE terminal = ? AND started = 1 AND refusal IS NULL
+        AND (outcome IS NULL OR outcome = 'ready') AND json_type(result, '$.launch.childEnv') = 'object'
+        AND COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) = ?
+        AND json_extract(result, '$.terminalReleased') IS NOT 1
+      ORDER BY attempts.rowid DESC LIMIT 1
+    `).get(terminalId, daemonIdentity);
+    if (row === undefined) return undefined;
+    const receipt = (typeof row.result === "string" ? JSON.parse(row.result) : undefined) as ProvisionalStartReceipt | undefined;
+    if (typeof row.id !== "string" || receipt?.launch?.childEnv === undefined) throw new Error("Unreadable Gemini gateway receipt");
+    return { id: row.id, marker: receipt.launch };
+  }
+
   public hasGeminiGatewayLane(paneId: string): boolean {
-    return this.existingDatabase()?.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} AND json_extract(result, '$.terminalReleased') IS NOT 1 LIMIT 1`).get(paneId) !== undefined;
+    const database = this.existingDatabase();
+    return database !== undefined && gatewayPaneIn(database, paneId);
+  }
+
+  public runsOnGeminiGateway(lane: GeminiListedLane): boolean {
+    const database = this.existingDatabase();
+    return database !== undefined && readGeminiGatewayLane(database, lane);
   }
 
   /** Reads every pane and needs no socket identity, so a conversation is found wherever it began. Throws on an unreadable store. */
   public geminiGatewayConversation(sessionId: string): boolean {
-    return this.existingDatabase()?.prepare(`
-      SELECT 1 FROM start_receipts
-      WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_HOLDS}
-      UNION ALL SELECT 1 FROM gemini_conversations WHERE session = ? LIMIT 1
-    `).get(sessionId, sessionId) !== undefined;
+    const database = this.existingDatabase();
+    return database !== undefined && gatewayConversationIn(database, sessionId);
   }
 
   /** Never decided by terminal, which changes on upgrade and is released by own-login starts. */
   public geminiConversationRoute(sessionId: string, paneId: string, folder?: string): "gateway" | "own-login" | "unrecorded" {
-    const unclear = this.unclearGeminiConversation(sessionId);
-    if (unclear === "unrouted") return "unrecorded";
-    if (this.geminiGatewayConversation(sessionId)) return "gateway";
-    if (this.startedConversation(sessionId)) return "own-login";
-    if (unclear === "unread") return "unrecorded";
+    const known = this.rememberedGeminiRoute(sessionId);
+    if (known !== undefined) return known === "unrouted" ? "unrecorded" : known;
+    if (this.unclearGeminiConversation(sessionId) === "unread") return "unrecorded";
     const asked = folder === undefined ? undefined : folderKey(folder);
     return this.unsavedGatewayStarts().some(start => start.pane === paneId
       || (asked !== undefined && typeof start.folder === "string" && folderKey(start.folder) === asked))
@@ -517,7 +580,7 @@ export class StartAttempts {
 
   /** False for a recorded conversation, which gets its answer whatever folder is asked from. */
   public geminiFolderDecides(sessionId: string): boolean {
-    return this.unclearGeminiConversation(sessionId) === undefined && !this.geminiGatewayConversation(sessionId) && !this.startedConversation(sessionId)
+    return this.unclearGeminiConversation(sessionId) === undefined && this.rememberedGeminiRoute(sessionId) === undefined
       && this.unsavedGatewayStarts().some(start => typeof start.folder === "string");
   }
 
@@ -532,11 +595,18 @@ export class StartAttempts {
     `).all() ?? [];
   }
 
-  private startedConversation(sessionId: string): boolean {
-    return this.existingDatabase()?.prepare(`
-      SELECT 1 FROM start_attempts JOIN start_receipts USING (id)
-      WHERE started = 1 AND refusal IS NULL AND ${RECEIPT_HOLDS} LIMIT 1
-    `).get(sessionId) !== undefined;
+  public rememberedGeminiRoute(sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {
+    const database = this.existingDatabase();
+    return database === undefined ? undefined : rememberedRouteIn(database, sessionId);
+  }
+
+  /** For an agy shown not to be a gateway one. A conversation first seen on the gateway stays there. */
+  public rememberOwnGeminiConversation(sessionId: string): boolean {
+    const known = this.rememberedGeminiRoute(sessionId);
+    if (known !== undefined) return known !== "unrouted";
+    this.open().prepare("INSERT OR IGNORE INTO gemini_own (session) VALUES (?)").run(sessionId);
+    this.open().prepare("DELETE FROM gemini_unclear WHERE session = ? AND unrouted = 0").run(sessionId);
+    return true;
   }
 
   /** True once an own-login start has taken this terminal back from its latest gateway lane. */
@@ -558,9 +628,10 @@ export class StartAttempts {
     `).run(target.workspaceId, target.paneId, target.terminalId);
   }
 
-  /** False for a conversation begun on the own sign-in, which never becomes a gateway one. */
+  /** False for a conversation first seen on the own sign-in, or unrouted: neither becomes a gateway one. */
   public recordGeminiGatewayConversation(id: string, sessionId: string): boolean {
-    if (!this.geminiGatewayConversation(sessionId) && this.startedConversation(sessionId)) return false;
+    const known = this.rememberedGeminiRoute(sessionId);
+    if (known !== undefined && known !== "gateway") return false;
     if (!this.geminiLaneHolds(id, sessionId)) {
       this.writeReceipt(database => {
         this.bindGeminiGatewaySession(id, sessionId);
@@ -575,7 +646,8 @@ export class StartAttempts {
 
   /** An unrouted sighting stays; one left by a failed read lasts until the lane is verified. */
   public recordUnclearGeminiConversation(sessionId: string, unrouted: boolean): void {
-    if (this.geminiGatewayConversation(sessionId) || this.startedConversation(sessionId)) return;
+    const known = this.rememberedGeminiRoute(sessionId);
+    if (known !== undefined && known !== "unrouted") return;
     this.open().prepare(`
       INSERT INTO gemini_unclear (session, unrouted) VALUES (?, ?)
       ON CONFLICT(session) DO UPDATE SET unrouted = max(unrouted, excluded.unrouted)
@@ -583,8 +655,8 @@ export class StartAttempts {
   }
 
   private unclearGeminiConversation(sessionId: string): "unrouted" | "unread" | undefined {
-    const row = this.existingDatabase()?.prepare("SELECT unrouted FROM gemini_unclear WHERE session = ?").get(sessionId);
-    return row === undefined ? undefined : row.unrouted === 1 ? "unrouted" : "unread";
+    const database = this.existingDatabase();
+    return database === undefined ? undefined : unclearGeminiIn(database, sessionId);
   }
 
   /** The ticket of this gateway conversation's lane whose counting launch is latest; never an older lane's. */

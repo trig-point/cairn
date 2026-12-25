@@ -194,8 +194,8 @@ void test("Gemini usage distinguishes zero counters from missing counters and an
 
   fixture.responses.set(POOL, { status: 200, etag: ETAG, body: "[]" });
   assert.equal(await fixture.run(), 0);
-  assert.deepEqual(fixture.stdout, ["No Gemini keys in the pool."]);
-  assert.deepEqual(fixture.requests, [POOL]);
+  assert.deepEqual(fixture.stdout, ["No Gemini accounts or keys."]);
+  assert.deepEqual(fixture.requests, [POOL, CREDENTIALS]);
 });
 
 void test("Gemini usage refuses transport tracing before reading credentials", async context => {
@@ -284,10 +284,33 @@ void test("Gemini usage preserves unavailable status and treats omitted or empty
     assert.deepEqual(fixture.stderr, []);
   }
   fixture.responses.set(CREDENTIALS, { status: 503, body: fixture.upstream });
-  assert.equal(await fixture.run(), 0);
+  assert.equal(await fixture.run(), 1);
   assert.equal(fixture.stdout.length, 2);
-  assert.deepEqual(fixture.stderr, ["Credential status read failed (http-server-error)."]);
+  assert.deepEqual(fixture.stderr, ["Accounts and key states not read (http-server-error)."]);
   fixture.verifyCanaries();
+});
+
+void test("Gemini usage lists each Google account with its own state line", async context => {
+  const fixture = await gateway(context);
+  fixture.responses.set(POOL, { status: 200, etag: ETAG, body: "[]" });
+  const account = { provider: "antigravity", status: "active", disabled: false, requires_sign_in: false, quota_blocked: false,
+    name: "made-up-file", email: "made-up-address" };
+  fixture.responses.set(CREDENTIALS, { status: 200, body: JSON.stringify({ files: [
+    { ...account, ...capturedUsage },
+    { ...account, quota_blocked: true, next_retry_after: "2999-01-01T00:00:00Z", success: "many" },
+    { ...account, quota_blocked: true, next_retry_after: "2000-01-01T00:00:00Z" },
+    { ...account, quota_blocked: true, requires_sign_in: true },
+    { ...account, quota_blocked: true, tos_appeal_url: "made-up-appeal" },
+    { ...account, requires_sign_in: undefined },
+  ] }) });
+  assert.equal(await fixture.run(), 0);
+  assert.equal(fixture.stdout[1],
+    "Google account 1  2 succeeded, 0 failed (last 20 ten-minute buckets: 2 succeeded, 0 failed)");
+  assert.equal(fixture.stdout[3], "Google account 2  No usage reading");
+  assert.deepEqual(fixture.stdout.filter(line => line.startsWith("  Status")), [
+    "Active", "Paused by its quota until 2999-01-01T00:00:00.000Z", "Active", "Needs a new sign-in", "Blocked by Google", "State unknown",
+  ].map(state => `  Status: ${state}.`));
+  assert.doesNotMatch(fixture.stdout.join("\n"), /made-up/u);
 });
 
 const capturedUsage = {

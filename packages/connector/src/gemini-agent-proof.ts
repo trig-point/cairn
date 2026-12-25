@@ -13,7 +13,7 @@ import type { ProcessTableRow } from "./process-table-rows.ts";
  * What the Windows starter writes about the agy child it started, as JSON at the marker's `record`
  * path, in a folder only this user can use. The two clock readings are taken around the start.
  */
-type GeminiStarterRecord = Readonly<{
+export type GeminiStarterRecord = Readonly<{
   processId: number;
   argvDigest: string;
   clockBeforeStartMs: number;
@@ -35,7 +35,7 @@ export type GeminiAgentProofPorts = Readonly<{
   bounds?: ProcessReadBounds | undefined;
 }>;
 
-/** Whether this process is the Gemini agent of this marker; undefined when its environment could not be read. */
+/** Whether this process is the Gemini agent of this marker; undefined when that can't be read, or isn't written yet. */
 export async function isMarkedGeminiAgent(marker: LaunchMarker & Readonly<{ childEnv: GeminiChildEnvironment }>,
   agent: ProcessIdentity, ports: GeminiAgentProofPorts): Promise<boolean | undefined> {
   if (ports.platform === "win32") return await matchesStarterRecord(marker, agent, ports);
@@ -44,7 +44,7 @@ export async function isMarkedGeminiAgent(marker: LaunchMarker & Readonly<{ chil
 }
 
 /** Windows never reads another process's environment: the starter's record stands in for it. */
-async function matchesStarterRecord(marker: LaunchMarker, agent: ProcessIdentity, ports: GeminiAgentProofPorts): Promise<boolean> {
+async function matchesStarterRecord(marker: LaunchMarker, agent: ProcessIdentity, ports: GeminiAgentProofPorts): Promise<boolean | undefined> {
   const path = marker.record;
   if (path === undefined) return false;
   try {
@@ -62,6 +62,8 @@ async function matchesStarterRecord(marker: LaunchMarker, agent: ProcessIdentity
     const written = writeFileDurablyExclusive(firstRead, String(agent.startedAtMs), 0o600);
     return written.written || await readFile(firstRead, "utf8") === String(agent.startedAtMs);
   } catch (error) {
+    // The starter writes it just after agy appears, so a missing record means "not yet".
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     ports.onDiagnostic("The Gemini starter record could not be read", error);
     return false;
   }

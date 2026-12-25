@@ -576,7 +576,7 @@ The line SHALL say how many of the pull requests it could measure, and why the o
 
 ### Requirement: The board shows what the reviews of merged pull requests took
 
-The second line above the projects SHALL be the review tokens of the pull requests that merged in the last seven days, the same pull requests that the opening to merge number takes as merged. It SHALL give three medians and never one sum: new input, cached input and output. New input SHALL be the stored input without its cached part, and SHALL be unknown for a seat run without a stored pool. Every finished review round of the pull request SHALL count, also one from before the window, and a round that a later record replaced SHALL count once. When a median rests on a pull request with an unknown run, the line SHALL say "at least" once, before the three medians, and the JSON SHALL mark each of them. The line SHALL say on how many of the pull requests it rests, and its detail SHALL give why the others are left out, how many more have no known merge because their repository gives no access or because they are not read, how many of the seat runs were counted, how many rounds of the window in those repositories name no pull request, and what is never counted: the judge, Claude's cache writes, seats without a meter, and builds. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values.
+The second line above the projects SHALL be the review tokens of the pull requests that merged in the last seven days, the same pull requests that the opening to merge number takes as merged. It SHALL give three medians and never one sum: new input, cached input and output. New input SHALL be the stored input without its cached part, and SHALL be unknown for a seat run without a stored pool. Every finished review round of the pull request SHALL count, also one from before the window, and a round that a later record replaced SHALL count once. When a median rests on a pull request with an unknown run, the line SHALL say "at least" once, before the three medians, and the JSON SHALL mark each of them. The line SHALL say on how many of the pull requests it rests, and its detail SHALL give why the others are left out, how many more have no known merge because their repository gives no access or because they are not read, how many of the seat runs were counted, how many rounds of the window in those repositories name no pull request, and what is never counted: the judge, Claude's cache writes, and seats without a meter. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values.
 
 The host SHALL ask the review store for them in requests of their own, at most 200 pull requests each and one at a time, and SHALL store the answer apart from the last rounds of the open pull requests, whose read SHALL NOT fail, wait or lose its answer because of this one. It SHALL read the whole window again every hour, and at the next five-minute check when a merged pull request has no answer or a part of the last read failed, also when no pull request is open. Opening the page SHALL send no request to the review store or to GitHub.
 
@@ -602,6 +602,34 @@ The host SHALL ask the review store for them in requests of their own, at most 2
 - **WHEN** fewer than ten merged pull requests have all three counts
 - **THEN** the line says that there are too few to tell and gives no median
 - **AND** before the review store was ever asked, the board shows no such line
+
+### Requirement: The board shows what the build sessions of merged pull requests took
+
+The third line above the projects SHALL be the build tokens of the same merged pull requests: the tokens that agent sessions used while they held the pull request's ticket, up to the merge. It SHALL follow the rules of the review line: three medians and never one sum, at least ten counted pull requests, and "at least" when a counted pull request has a session that is not counted in full. Review and build tokens SHALL never be added up. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values, and the list of merged pull requests SHALL give the build counts of each one beside its review counts.
+
+A pull request SHALL count only when it is the one pull request of its ticket, leaving out those closed without a merge, and no second ticket links it. A link read that is missing or old, and a linked pull request whose state was never read, SHALL be a doubt and never mean that there is no other pull request or no second ticket. What is not counted SHALL be named with its reason and never read 0: for a pull request, several tickets, several pull requests, links not read, no known merge time, no session, no counts, or not read; for a session, a kind without a reader, a file that is missing, unreadable or without use, not reached in time, a machine that is off or needs an update, no session reported, seen only once, a part not read, or time on an unknown ticket. The detail SHALL say that Codex sub-agents and codex exec runs are not counted.
+
+The host SHALL ask the machines on a timer of its own and never when the page opens, with one request to a machine at a time, and SHALL store the answers. The reads of the reviews and of the open pull requests SHALL go on when this one fails or gets no answer. An answer SHALL be final when it is counted in full and was asked for at least one hour after the session's last time on the ticket; when that last time moves, the session SHALL be asked about again. Every other session SHALL be asked about again while its pull request is in the window, at most once an hour, and a failed ask SHALL keep the last good answer and name the failure. After a request without an answer, the rest of that machine's sessions SHALL wait for the next five-minute check.
+
+#### Scenario: A session worked on two tickets, or went on after the merge
+
+- **WHEN** a session held another ticket for a time, or still held this one after its pull request merged
+- **THEN** only its times on this ticket before the merge are asked for, as spans in time order that do not overlap
+
+#### Scenario: A session was moved to another machine
+
+- **WHEN** the session table has rows of one session on two machines
+- **THEN** each machine is asked for its own times, no time is asked for twice, and the session counts once
+
+#### Scenario: A machine is off and comes back
+
+- **WHEN** a session's machine is not connected, and connects again while the pull request is in the window
+- **THEN** the session is named as on a machine that is off, and the next five-minute check asks for it
+
+#### Scenario: A ticket has no session
+
+- **WHEN** no row of the session table names the ticket before the merge
+- **THEN** the pull request is left out as one with no session known
 
 ### Requirement: The host keeps each open pull request's last review round
 
@@ -750,6 +778,10 @@ The host SHALL read after a membership read and after the read of review rounds 
 
 For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used. The host SHALL gather the facts from its own stored reads, the current agent lists, its table of sessions and tickets, and its record of open lane starts, and SHALL hand over a fact that is missing, old or could not be read as exactly that, also when an earlier read of it succeeded.
 
+A read of a ticket's links, or of a pull request's status, checks or review, SHALL count as unknown when it is older than a lane's last work on the ticket, and the answer SHALL name which read is missing. The ticket's own read SHALL be compared with the merge of its pull requests instead; the reads of its approach check and requirements are compared with neither. An open ticket that was last read before one of its pull requests merged SHALL be unknown until its next good read, which decides, also when someone opened the ticket again; a merge without a recorded time SHALL count as late as the read that saw it. "No pull request" SHALL need a read of the ticket's links after a lane's last work on it, and a step on a pull request SHALL need its commit, checks and review read after that work. A lane's last work is the time its state last changed, or the end of its session when the lane is gone; a lane whose time is not known SHALL leave these reads unknown. A merge is final and needs no later read, so a finished ticket whose pull request is known to be merged SHALL keep that answer when a lane worked after the read; one whose read found no merge SHALL be unknown until a read after that work. Two open pull requests SHALL count as two only when both reads are current. When the reads of a closed pull request are in doubt and its ticket has no lane and is not started, a hold in the plan, a blocker or a missing place in the plan SHALL be named first; if no plan names the ticket, no later read will come, and the answer SHALL be the stop for a closed pull request.
+
+A lane start that is still being sent SHALL count as work on the ticket, with its own mark in the answer, and SHALL be told apart from a start that nobody confirmed, which is a stop. A finished ticket whose pull requests are in doubt and will not be read again, because it was cancelled or is in no tracked project, SHALL be named apart from one that a later read will answer. The cause of a stop SHALL name the ticket by its issue reference and pull requests in a fixed order, so that a new ticket key or another order of the links gives the same cause.
+
 A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
 
 When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds or builds; for a finished ticket, before cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
@@ -779,6 +811,72 @@ When a machine that is not connected last had a lane of the ticket that was not 
 
 - **WHEN** a ticket is ready and a machine's list of lanes is missing
 - **THEN** the answer is a stop that says the lanes were not read, never a step that starts a build
+
+#### Scenario: A pull request merged and its ticket was not read since
+
+- **WHEN** a started ticket's pull request merged after the ticket was last read
+- **THEN** the answer is the stop "tickets not read", never "started without work"
+- **AND** after the next good read, the ticket's state there decides
+
+#### Scenario: A lane worked after the last read
+
+- **WHEN** a lane went idle or ended after the last read of an open ticket's links, or of its pull request's status or review
+- **THEN** the answer is a stop that names the read that is missing, until that read comes in after the lane's last work
+
+#### Scenario: A lane worked a little after its merge
+
+- **WHEN** a finished ticket's pull request is known to be merged, and its lane went idle after that read
+- **THEN** the answer is clean up, not "merge not read"
+
+#### Scenario: One of two open pull requests was read too early
+
+- **WHEN** a ticket has two open pull requests, no lane works, and one of them was last read before a lane's last work
+- **THEN** the answer is the stop "pull requests not read", not "two pull requests"
+
+#### Scenario: A ticket goes back to the backlog after its pull request was closed
+
+- **WHEN** a lane worked after the last read of a closed pull request, the lane ended, and the ticket is not started and waits for another task of the plan
+- **THEN** the answer is the stop that names that task, not "pull requests not read"
+
+#### Scenario: A lane start is on its way
+
+- **WHEN** a start for the ticket is still being sent
+- **THEN** the answer is nothing to do, marked with the start
+
+#### Scenario: A cancelled ticket still has old pull request reads
+
+- **WHEN** a cancelled ticket's pull requests were last read too long ago
+- **THEN** it is named among the finished tickets that nobody reads again, not among those that a later read will answer
+
+### Requirement: The board's next steps have a record that survives a restart
+
+The tracked work store SHALL keep one entry each time a ticket's next step or stop changes. An entry SHALL hold the issue, the ticket's key at that time, the tracked projects that held the ticket, the whole answer as first given, the version of the rules, the number of the board setting, and when the answer was first seen. A step SHALL be the same while its target is the same, and a stop while its type and its cause are the same. A doubt about a whole project SHALL be one entry for the project. The record SHALL start, send and merge nothing.
+
+An entry SHALL end when it is no longer the answer. A stop SHALL be cleared only when the caller says that its condition is gone, and SHALL never be cleared because it ended. A stop that comes back without having been cleared SHALL name the first entry with its cause.
+
+One pass SHALL be one write of the ended, cleared and new entries and the recorded time. A busy store or a bad value SHALL write nothing. The recorded time SHALL be kept for each project as intervals, so a gap is never taken for a time in which nothing happened.
+
+After a restart the store SHALL give the entries that have not ended, the stops that ended without being cleared, and the causes that were cleared. An entry that cannot be read SHALL be named, SHALL never count as cleared and SHALL hide no other entry. Ended entries and old intervals SHALL be deleted after 90 days by the next pass, including one over no project. An entry that has not ended SHALL stay, along with every ended entry with the same cause, so a cleared cause stays known while its stop is open. Removing a project from the board SHALL delete no entry. A backup SHALL hold the record, and a restore that refuses changed stores SHALL leave the record out of that comparison.
+
+#### Scenario: A stop goes away and comes back
+
+- **WHEN** a stop ends, nobody says that its condition is gone, and the same stop is seen again after a restart
+- **THEN** a new entry begins that names the first one, and the first one is still not cleared
+
+#### Scenario: The host was off for an hour
+
+- **WHEN** a pass does not go on from the project's last one
+- **THEN** a new interval begins, and the hour between the two reads as not recorded
+
+#### Scenario: One entry is damaged
+
+- **WHEN** a stored entry cannot be read
+- **THEN** the store names it beside the entries it could read, and its cause is not among the cleared ones
+
+#### Scenario: The operator undoes an update
+
+- **WHEN** only the record was written since the backup and the operator restores it with `--if-unchanged`
+- **THEN** the restore goes ahead and puts back the record of the backup
 
 ### Requirement: Agent delivery uses the store-first channel
 

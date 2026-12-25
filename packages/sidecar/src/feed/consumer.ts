@@ -2536,6 +2536,7 @@ export function sameAgentState(
     && previousMessage.cairnAgentIdStatus === currentMessage.cairnAgentIdStatus
     && previousMessage.permissionMode === currentMessage.permissionMode
     && previousMessage.livePermissionMode === currentMessage.livePermissionMode
+    && previousMessage.geminiRoute === currentMessage.geminiRoute
     && ticketReading(previousMessage) === ticketReading(currentMessage)
     && JSON.stringify(previousMessage.slashCommands) === JSON.stringify(currentMessage.slashCommands)
     && previousMessage.replaces?.occurrenceId === currentMessage.replaces?.occurrenceId

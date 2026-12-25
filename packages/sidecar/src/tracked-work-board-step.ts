@@ -73,36 +73,43 @@ type NotJudged = (typeof BOARD_STEPS)[StepKind][number] | "unconfirmed-start-or-
 /** These come back in normal work, so a second one is no sign that the first was not cleared. */
 const RETURNING_STOPS: ReadonlySet<StopType> = new Set(["lane-asks", "lane-blocked", "operator-question", "round-needs-operator", "step-needs-operator"]);
 type Lane = Readonly<{ node: string; name: string }>;
-type Target = Readonly<{ ticket: string; pullRequest?: string; commit?: string; round?: number; lane?: Lane; run?: string; checks?: "failed" }>;
+/** `start` marks a lane start that is on its way. */
+type Target = Readonly<{ ticket: string; start?: "sending"; pullRequest?: string; commit?: string; round?: number; lane?: Lane; run?: string; checks?: "failed" }>;
 type Facts = Readonly<Record<string, unknown>>;
 type Judged =
   | Readonly<{ kind: "step"; step: StepKind; target: Target; notJudged: readonly NotJudged[] }>
   | Readonly<{ kind: "stop"; type: StopType; group: (typeof BOARD_STOPS)[StopType]["group"]; action: string; facts: Facts; cause: string; notJudged: readonly NotJudged[] }>;
-/** `cause` names a stop without commit, time or machine, so a later one can be told to be the same. */
+/** `cause` names a stop by the ticket's issue, without commit, time or machine, so a later stop can be matched to it. */
 export type BoardAnswer = Judged & Readonly<{ oldestReadMs: number | null }>;
 
 /** A value with the time it was read, null for a live list, or why it could not be read. */
 export type Read<Value, Doubt = string> = Readonly<{ value: Value; readAt: string | null }> | Readonly<{ doubt: Doubt }>;
 export type PlanTask = Readonly<{ task: string; ticketClass: TicketClass | null; noPr: boolean; hold: Readonly<{ task: string; ticket: string | null }> | Readonly<{ event: string }> | "not-read" | null }>;
-type PullRequest = Readonly<{ id: string; head: string; draft: boolean; checks: StoredSnapshot<"pr-status">["checks"]; readAt: string; review: Read<ReviewRound | null, "not-read" | "failed" | "too-old"> }>;
+type PullRequest = Readonly<{ id: string; head: string; draft: boolean; checks: StoredSnapshot<"pr-status">["checks"]; readAt: string; review: Read<ReviewRound | null, "not-read" | "failed" | "too-old" | "older-than-work"> }>;
 
 /** One ticket's facts. "not-recorded" is no answer: an open start may lack its ticket, and nobody looked for the requirements. */
 export type BoardInput = Readonly<{
   now: number;
+  /** The issue's reference, which stays when the ticket gets a new key. */
+  issue: string;
   key: string;
   ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; urgent: boolean; blockedBy: readonly string[] }>>;
   /** Every plan task that names the ticket; null when no plan does and its project has none. */
   plan: Read<readonly PlanTask[] | null>;
-  unconfirmed: "none" | "held" | "not-recorded";
+  /** "sending" is a start on its way, "held" one that nobody confirmed. */
+  unconfirmed: "none" | "sending" | "held" | "not-recorded";
   /**
    * `state` is the raw one, and `onRun` says that the lane waits for a run. `lastSeenOn` names the machines that are not
    * connected and last had a lane of this ticket that was not seen to end; `silent` names all others not connected.
    */
   lanes: Readonly<{ seen: readonly (Lane & Readonly<{ state: AgentStateMessage["state"]; onRun: boolean }>)[]; doubt: LaneDoubt | null; lastSeenOn: readonly string[]; silent: readonly string[] }>;
   questions: Read<readonly string[]>;
-  /** `closed` is a pull request closed unmerged with no other in its place. Checks read too long ago arrive as "unknown", never as "passed". */
-  pullRequests: Readonly<{ open: readonly PullRequest[]; closed: string | null; doubt: PullRequestDoubt | null; readAt: string | null }>;
-  /** Read only for a finished ticket. */
+  /**
+   * `closed` is a pull request closed unmerged with no other in its place. Checks read too long ago arrive as "unknown", never as "passed".
+   * The two "older-than-work" doubts name the read that is older than a lane's last work on the ticket.
+   */
+  pullRequests: Readonly<{ open: readonly PullRequest[]; closed: string | null; doubt: PullRequestDoubt | "links-older-than-work" | "pull-request-older-than-work" | null; readAt: string | null }>;
+  /** Read only for a finished ticket. The doubt "no-longer-read" says that no later read will come. */
   delivery: Read<Readonly<{ open: readonly string[]; merged: string | null }>>;
   approach: Read<ApproachCheck | null>;
   requirements: Readonly<{ run: string; inTicket: boolean }> | "not-recorded";
@@ -122,7 +129,7 @@ function roundGap({ result, worst, touches }: ReviewRound): StopType | null {
 
 /** The one next step or the one stop of a ticket. Pure: it reads no store and no clock, and starts nothing. */
 export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnswer {
-  const { key, lanes, pullRequests } = input;
+  const { issue, key, lanes, pullRequests } = input;
   const readTimes: number[] = [];
   const used = (readAt: string | null): void => { if (readAt !== null) readTimes.push(Date.parse(readAt)); };
   const judged = judge();
@@ -130,7 +137,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
 
   /** `known` names the cause; `seen` holds what may differ when the same stop comes back. */
   function stop(type: StopType, known: Facts = {}, seen: Facts = {}, notJudged: readonly NotJudged[] = []): Judged {
-    const cause = JSON.stringify([key, type, known]);
+    const cause = JSON.stringify([issue, type, known]);
     const { group, action, unread } = BOARD_STOPS[type];
     if (group !== "waits" && !unread && !RETURNING_STOPS.has(type) && settings.clearedCauses.has(cause)) {
       return { kind: "stop", type: "same-stop-again", ...groupAndAction("same-stop-again"), facts: { ...known, ...seen, stop: type }, cause, notJudged };
@@ -157,16 +164,23 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const unclear = whoHasIt();
     if (unclear !== null) return unclear;
     const [lane] = lanes.seen;
-    if (lane !== undefined && works(lane)) return step("nothing-to-do", { lane: laneRef(lane) });
+    const busy = atWork();
+    if (busy !== null) return busy;
     used(pullRequests.readAt);
     const [open] = pullRequests.open;
     if (open !== undefined) return pullRequests.doubt === null ? openPullRequest(open, lane) : pullRequestsUnread();
     const started = ticket.value.category === "started";
     if ((lane !== undefined || started) && pullRequests.doubt !== null) return pullRequestsUnread();
-    if (pullRequests.closed !== null) return stop("pull-request-closed", { pullRequest: pullRequests.closed });
+    if (pullRequests.closed !== null && pullRequests.doubt === null) return pullRequestClosed(pullRequests.closed);
     if (lane !== undefined) return stop("lane-without-pull-request", {}, { lane: laneRef(lane) });
     if (started) return stop("started-without-work", {}, { machines: lanes.silent });
     return notStarted(ticket.value, plan.value);
+  }
+
+  function atWork(): Judged | null {
+    const [lane] = lanes.seen;
+    if (lane !== undefined && works(lane)) return step("nothing-to-do", { lane: laneRef(lane) });
+    return input.unconfirmed === "sending" ? step("nothing-to-do", { start: "sending" }) : null;
   }
 
   /** The stops that hold for every ticket: a start in doubt, two of something, a question, or a lane nobody can judge. */
@@ -175,7 +189,8 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     if (input.unconfirmed === "held") return stop("start-not-confirmed");
     if (lanes.seen.length > 1) return stop("two-lanes", {}, { lanes: lanes.seen.map(laneRef) });
     if (lanes.seen.length === 0 && lanes.lastSeenOn.length > 0) return stop("lane-not-visible", {}, { machines: lanes.lastSeenOn });
-    if (pullRequests.open.length > 1) {
+    // With a read in doubt, one of the two may be closed or merged by now.
+    if (pullRequests.open.length > 1 && pullRequests.doubt === null) {
       for (const { readAt } of [pullRequests, ...pullRequests.open]) used(readAt);
       return stop("two-pull-requests", { pullRequests: pullRequests.open.map(({ id }) => id) });
     }
@@ -196,10 +211,11 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     used(delivery.readAt);
     if (delivery.value.open.length > 0) return stop("open-after-finish", { pullRequests: delivery.value.open });
     const [lane] = lanes.seen;
-    if (lane === undefined && lanes.doubt === null && lanes.lastSeenOn.length === 0 && input.unconfirmed !== "held") return step("nothing-to-do");
+    if (lane === undefined && lanes.doubt === null && lanes.lastSeenOn.length === 0 && input.unconfirmed !== "held") return atWork() ?? step("nothing-to-do");
     const unclear = whoHasIt();
     if (unclear !== null) return unclear;
-    if (works(lane!)) return step("nothing-to-do", { lane: laneRef(lane!) });
+    const busy = atWork();
+    if (busy !== null) return busy;
     const { merged } = delivery.value;
     return merged === null ? stop("finished-without-merge", {}, { lane: laneRef(lane!) }) : step("clean-up", { lane: laneRef(lane!), pullRequest: merged });
   }
@@ -208,17 +224,21 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     return stop("pull-requests-not-read", {}, { doubt: pullRequests.doubt });
   }
 
+  function pullRequestClosed(pullRequest: string): Judged {
+    return stop("pull-request-closed", { pullRequest });
+  }
+
   function openPullRequest(pullRequest: PullRequest, lane: Lane | undefined): Judged {
     const { id, head, draft, review } = pullRequest;
     used(pullRequest.readAt);
-    if ("value" in review) used(review.readAt);
-    const round = "doubt" in review ? null : review.value;
+    if ("doubt" in review) return stop(review.doubt === "not-read" || review.doubt === "failed" ? "review-not-read" : "review-too-old", { pullRequest: id }, review);
+    used(review.readAt);
+    const round = review.value;
     const sendBack = (): Judged => sendToLane("findings-without-lane", pullRequest, lane, { round: round!.number });
     if (draft) {
       if (round?.result !== "HOLD" || round.commit !== head || roundGap(round) !== null || !needsFix(round)) return stop("draft", { pullRequest: id }, { head });
       return sendBack();
     }
-    if ("doubt" in review) return stop(review.doubt === "too-old" ? "review-too-old" : "review-not-read", { pullRequest: id }, review);
     if (round === null) return startRound(pullRequest, 1);
     const { number, result, worst, touches, commit } = round;
     const about = { pullRequest: id, round: number, result, worst, touches };
@@ -261,7 +281,8 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const byHand = tasks?.find(({ noPr }) => noPr);
     if (byHand !== undefined) return stop("no-pull-request-task", { task: byHand.task });
     if (category === "triage") return stop("not-covered", { category });
-    if (pullRequests.doubt !== null) return pullRequestsUnread();
+    // Only a planned ticket has its pull requests read again before it is started, so without a task the last read of a closed one stands.
+    if (pullRequests.doubt !== null) return pullRequests.closed !== null && !tasks?.length ? pullRequestClosed(pullRequests.closed) : pullRequestsUnread();
     if (classLabels === null) return stop("class-not-read");
     const planned = (tasks ?? []).flatMap(({ ticketClass }) => ticketClass ?? []);
     if (classLabels.length + planned.length === 0) return stop("no-class");
