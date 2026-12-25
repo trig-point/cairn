@@ -2,13 +2,14 @@ import { createHmac, randomBytes } from "node:crypto";
 import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
 import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type GeminiGatewayRefusalReason, type ManagedRoute } from "@cairn/contract/fleet";
+import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PAID_KEY_PREFIX, paidKeyName, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
-import { PAID_HOOK_WAIT_MILLISECONDS, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
+import { PAID_HOOK_WAIT_MILLISECONDS, paidAccount, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
 import { hookCommand } from "../claude-profile-probe.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
@@ -132,6 +133,8 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   private windowsKeyVerdict: Readonly<{ identity: string; private: boolean }> | undefined;
   private windowsKeyCheck: Promise<void> | undefined;
   private readonly reopening: Promise<void>[] = [];
+  /** The paid ports this process holds open, by settings file name. */
+  private readonly openPaid = new Map<string, PaidPort>();
   private codexIngress: Promise<LaneIngress> | undefined;
   private geminiIngress: Promise<LaneIngress> | undefined;
   private claudeIngress: Promise<LaneIngress> | undefined;
@@ -168,6 +171,29 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const key = this.readKey(this.gatewayOptions.clientKeyPath);
     if (key.kind === "read") await this.windowsKeyIsPrivate(key.identity);
     await Promise.all(this.reopening.splice(0));
+  }
+
+  /** A listed Claude is marked as paid while its pane's port is open and its session is on record for that key. */
+  protected override marked(event: RawFeedEvent): RawFeedEvent {
+    if (event.event !== "agent.list") return event;
+    return { ...event, agents: event.agents.map((agent) => {
+      const paidKey = agent.agent === "claude" && agent.agent_session?.kind === "id"
+        ? this.paidKeyOf(agent.pane_id, agent.agent_session.value) : undefined;
+      return paidKey === undefined ? agent : { ...agent, paid_key: paidKey };
+    }) };
+  }
+
+  private paidKeyOf(paneId: string, sessionId: string): string | undefined {
+    try {
+      for (const [name, pane] of this.filePanes()) {
+        const paid = pane === paneId ? this.openPaid.get(name) : undefined;
+        if (paid !== undefined && existsSync(paid.marker)
+          && paidAccount(this.gatewayOptions.paidConversationsPath, sessionId) === paid.key) return paid.key;
+      }
+    } catch (error: unknown) {
+      this.gatewayOptions.onDiagnostic?.(`model gateway: a paid lane's mark could not be read (${error instanceof Error ? error.message : String(error)})`);
+    }
+    return undefined;
   }
 
   public override recover(): void {
@@ -209,11 +235,13 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     let ingress: LaneIngress | undefined;
     let removed = false;
     this.reopening.push(this.openIngress(upstreamPort, port, undefined, paid).then((opened) => {
-      if (removed) opened.close();
-      else ingress = opened;
+      if (removed) return opened.close();
+      ingress = opened;
+      if (paid !== undefined) this.openPaid.set(basename(path), paid);
     }, () => this.gatewayOptions.onDiagnostic?.("model gateway: a running Claude lane's proxy port could not be reopened")));
     return (gone) => {
       removed = true;
+      this.openPaid.delete(basename(path));
       ingress?.close();
       if (gone === true) removeMarker(paid);
     };
@@ -262,6 +290,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     let name: string | undefined;
     try {
       name = this.writeSettingsFile(paneId, settings, (gone) => {
+        this.openPaid.delete(file);
         ingress.close();
         if (gone === true) removeMarker(paid);
       }, file);
@@ -269,6 +298,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       if (name === undefined) ingress.close();
     }
     if (name === undefined) return refuse("route-target-invalid");
+    if (paid !== undefined) this.openPaid.set(name, paid);
     const outcome = await this.settingsOutcome(name, profileSettings === undefined ? undefined : settings);
     if (outcome === undefined) return refuse("route-target-unreadable");
     return { ...outcome, ...routeField(key.key), ...(paid === undefined ? {} : { resumesRecorded: () => leaveMarker(paid.marker) }) };

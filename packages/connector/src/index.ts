@@ -293,3 +293,4 @@ export { prepareWindowsLaneEnvironment } from "./windows-lane-environment.ts";
 export { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 
 export { requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
+export { paidAccount, paidConversationsPath } from "./paid-conversations.ts";

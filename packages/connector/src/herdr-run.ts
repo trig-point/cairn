@@ -8,7 +8,7 @@ export type RestartReason =
   | typeof RESTARTING_REASON | typeof WAITING_REASON | "no pane" | "folder gone" | "another folder" | "another session"
   | "held by two panes" | "no name or settings recorded" | "bypass not allowed" | "no login route"
   | "pinned profile" | "started but not seen" | "not supported yet" | "no saved conversation for its folder"
-  | "running elsewhere" | "waiting for you" | "not started on Windows" | "another Codex version" | "start refused";
+  | "running elsewhere" | "waiting for you" | "not started on Windows" | "another Codex version" | "paid key" | "start refused";
 
 /** No reason until a pass has looked at it. */
 export type MissingAgent = Readonly<{ reason?: RestartReason }>;
