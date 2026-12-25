@@ -364,3 +364,33 @@ void test("tracked-work prints a Blocked project's reason, its need-you count an
 void test("CAI-5428: the orchestrator state table holds exactly these words", () => {
   assert.deepEqual(ORCHESTRATOR_STATES, { ambiguous: "more than one running", unknown: "status unknown", "not-running": "not running" });
 });
+
+// Purpose: show says why a ticket is next, or why none is, in the page's words.
+void test("tracked-work show prints why the next step is next, or why none is", SOCKET, async context => {
+  const page = trackedWorkSamplePage("tracker");
+  if (page.selection.kind !== "project" || page.selection.detail.nextStep === null) return assert.fail("no sample project");
+  const { detail } = page.selection;
+  const { nextStep } = page.selection.detail;
+  const summaryOf = (more: Partial<SummaryDetail>) => {
+    const encoded = encodeTrackedWorkSummary({ ...page, selection: { kind: "project", detail: { ...detail, ...more, notes: [], keelNotes: { notInKeel: 0 },
+      completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } } } });
+    return encoded.ok ? encoded.value : assert.fail(encoded.detail);
+  };
+  const cases: readonly [Partial<SummaryDetail>, string][] = [
+    [{ nextStep: { ...nextStep, why: "listed" } }, `Next: ${nextStep.identifier} (first in the plan's list)`],
+    [{ nextStep: { ...nextStep, why: 1 } }, `Next: ${nextStep.identifier} (1 task waits behind it)`],
+    [{ nextStep: { ...nextStep, why: 0 } }, `Next: ${nextStep.identifier} (next in the plan)`],
+    [{ nextStep: null, noNextStep: { state: "not-read" } }, "Next step: not read"],
+    [{ nextStep: null, noNextStep: { state: "nothing-ready", task: "6.51", after: [], event: "three green nights" } }, "Nothing ready: 6.51 waits for: three green nights"],
+  ];
+  const secret = randomBytes(32).toString("base64url");
+  const replies = cases.map(([more]) => summaryOf(more));
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: replies.shift()! }] });
+  context.after(plane.close);
+  const show = await member(context, plane.endpoint.url, secret);
+  for (const [, line] of cases) {
+    const shown = await show("show", page.rail[0]!.itemId);
+    assert.deepEqual(shown.out.filter(out => /^(?:Next|Nothing)/u.test(out)), [line], shown.err.join("\n"));
+  }
+});

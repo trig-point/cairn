@@ -82,3 +82,14 @@ export async function herdrRestoreKept(paths: HerdrSettingPaths): Promise<boolea
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
   return await herdrConfigFile(backup) !== undefined && isKeptHerdrBackup(await readHerdrConfig(backup) ?? "");
 }
+
+/** Whether the line edit can turn the restore off on this machine; false leaves the whole switch unwritten. */
+export async function herdrRestoreCanBeOff(paths: HerdrSettingPaths): Promise<boolean> {
+  try {
+    const read = await readNativeRestore(paths);
+    return read.native !== undefined && herdrConfigWithRestoreOff(read.native.original ?? "") !== undefined;
+  } catch (error) {
+    if (error instanceof TomlError || error instanceof Error && error.message === "Invalid Herdr session config") return false;
+    throw error;
+  }
+}
