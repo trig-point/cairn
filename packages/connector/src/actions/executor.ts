@@ -4243,9 +4243,9 @@ export class ActionExecutor {
       "pane_process_info", undefined, { readOnly: true })).process_info);
     if (this.platform === "win32") {
       // Herdr lists the shell alone while its command runs, and agy sits below the starter: any child keeps the terminal.
-      const shell = windowsPaneShell(info);
-      return shell !== undefined && this.processTable !== undefined
-        && windowsShellState(await this.readTable(entry, this.processTable), shell.pid).kind === "idle";
+      const shellPid = info?.shell_pid;
+      return typeof shellPid === "number" && this.processTable !== undefined
+        && windowsShellState(await this.readTable(entry, this.processTable), shellPid).kind === "idle";
     }
     if (foregroundShellVerdict(info) !== "qualified" || this.processTable === undefined) return false;
     const table = await this.readTable(entry, this.processTable);
