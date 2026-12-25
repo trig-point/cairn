@@ -567,7 +567,6 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "A paid Codex agent needs its launch route.",
   "This paid key does not serve that model.", "The paid key's model list could not be read.",
   "This Codex session ran on a paid key that has no record.",
-  "This Codex session's file was not found or cannot be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",

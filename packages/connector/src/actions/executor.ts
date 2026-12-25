@@ -4229,8 +4229,7 @@ export class ActionExecutor {
     if (route === "ordinary" || route === "unreadable") return;
     const local = this.localResumes.get(entry.request.requestId);
     if (local !== undefined) local.paidRefused = true;
-    throw startRefusal(route === "paid" ? "This Codex session ran on a paid key that has no record."
-      : "This Codex session's file was not found or cannot be read.");
+    throw startRefusal("This Codex session ran on a paid key that has no record.");
   }
 
   /** For a paid Codex start: the model under the key's prefix, and the record a new agent needs before its pane. */

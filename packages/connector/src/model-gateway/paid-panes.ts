@@ -40,7 +40,8 @@ export type PaidPaneReaderOptions = Readonly<{
 export class PaidPaneReader {
   readonly #options: PaidPaneReaderOptions;
   readonly #readings = new Map<string, Reading>();
-  readonly #pending = new Set<string>();
+  /** The read in flight for each terminal; dropped with the reading, so a late answer sets nothing. */
+  readonly #pending = new Map<string, symbol>();
   readonly #said = new Set<string>();
 
   public constructor(options: PaidPaneReaderOptions) {
@@ -61,8 +62,10 @@ export class PaidPaneReader {
       if (mark === undefined) return agent;
       return typeof mark === "string" ? { ...agent, paid_record: mark } : { ...agent, paid_key: mark.key };
     });
-    for (const terminalId of this.#readings.keys()) {
-      if (!listed.has(terminalId)) this.#readings.delete(terminalId);
+    for (const terminalId of [...this.#readings.keys(), ...this.#pending.keys()]) {
+      if (listed.has(terminalId)) continue;
+      this.#readings.delete(terminalId);
+      this.#pending.delete(terminalId);
     }
     return { ...event, agents };
   }
@@ -116,15 +119,19 @@ export class PaidPaneReader {
   #read(agent: RawAgentSnapshot, session: string): void {
     const { terminal_id: terminalId, pane_id: paneId, agent: kind } = agent;
     if (this.#pending.has(terminalId)) return;
-    this.#pending.add(terminalId);
+    const asked = Symbol();
+    this.#pending.set(terminalId, asked);
     void this.#options.readProcessInfo(paneId).then((info) => {
+      if (this.#pending.get(terminalId) !== asked) return;
       const key = this.#startedOn(kind, info);
       if (key === undefined) this.#readings.delete(terminalId);
       else this.#readings.set(terminalId, { paneId, session, key });
     }).catch((error: unknown) => {
-      this.#readings.delete(terminalId);
+      if (this.#pending.get(terminalId) === asked) this.#readings.delete(terminalId);
       this.#report("a paid conversation's process could not be read", error);
-    }).finally(() => this.#pending.delete(terminalId));
+    }).finally(() => {
+      if (this.#pending.get(terminalId) === asked) this.#pending.delete(terminalId);
+    });
   }
 
   /** Undefined where no process, or nothing about it, can be read. */
