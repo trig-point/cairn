@@ -16,7 +16,7 @@ import { SpawnRelay } from "./spawn-relay.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
-import { createGatewayAccountRefusal } from "./gateway-accounts.ts";
+import { createGatewayAccountRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
 import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
 import { createJoinAdmitter } from "./connector-uplink/join-admission.ts";
 import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
@@ -73,7 +73,9 @@ import {
   claudeSessionStatusReaderFor,
   claudeTranscriptReaderFromConfig,
   createPaneReaders,
+  paidPaneReader,
   stampAgentReadings,
+  type PaidPaneReader,
   type AgentReadings,
   machineLoadSampler,
   pushCheckSampler,
@@ -275,6 +277,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #identities: Readonly<{ cache: AgentIdentityCache; herdrSession: string }> | undefined;
   readonly #sessionStatus: ClaudeSessionStatusReader | undefined;
   readonly #laneTickets: LaneTicketReader | undefined;
+  readonly #paidPanes: PaidPaneReader | undefined;
   readonly #activeRuns: ActiveRunReader | undefined;
   readonly #paneReaders: PaneReaders | undefined;
   readonly #diagnostics: (message: unknown) => void;
@@ -299,6 +302,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     this.#paneReaders = options.paneReaders;
     this.#laneTickets = options.connectorStateRoot === undefined ? undefined
       : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
+    this.#paidPanes = options.connectorStateRoot === undefined ? undefined
+      : paidPaneReader(options.connectorStateRoot, (message) => options.diagnostics(message));
     this.nodeId = options.source.nodeId;
     if (options.source.heartbeatIntervalMs === undefined) {
       throw new Error("Local metadata feed source requires a heartbeat interval");
@@ -356,6 +361,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
       identities: { apply: (event) => stampGeminiRoute(this.#stamp(event), this.#laneTickets,
         (message, error) => this.#diagnostics(error ?? message)) },
       laneTickets: { apply: (event) => this.#stampTickets(event) },
+      paidPanes: this.#paidPanes,
       dispatchRoster: this.#roster ?? {
         apply: (event) => mergeDispatchRoster(event, new Map(), this.nodeId, (message) => this.#diagnostics(message)),
       },
@@ -987,6 +993,18 @@ async function composeStartedSidecar(
   // One reading behind both the refused start and Fleet Health.
   const hasNoAccount = (provider: "claude" | "codex") => providerUsage.hasNoAccount(provider, config.modelRelay?.gatewayNodeId);
   const accountRefusalFor = createGatewayAccountRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId), hasNoAccount });
+  const providerAccountsDispatch = createProviderAccountsDispatch({
+    relay: config.modelRelay,
+    usage: config.sidecar.providerUsage?.codex,
+    authority: () => machineAuthority,
+    uplink: () => uplink,
+    // The Gemini balancer has no usage reading to drop.
+    onAccountsAdded: (balancer) => { if (balancer !== "gemini") providerUsage.discard(balancer); },
+  });
+  const paidKeyRefusalFor = createPaidKeyRefusal({
+    launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId),
+    listAccounts: () => providerAccountsDispatch({ balancer: "claude", op: "list" }, () => true),
+  });
   const loadAllowsStart: NonNullable<ReservationPolicy["loadAllowsStart"]> = (nodeId) => {
     if (nodeId === hostNodeId) return laneLoadAllowsStart(lastHostLoad, performance.now(), loadFreshness);
     const generation = admittedGeneration(nodeId);
@@ -1546,6 +1564,7 @@ async function composeStartedSidecar(
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     accountRefusalFor,
+    paidKeyRefusalFor,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
     launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
     ...composeRestartLaunches(reservations, launchTarget),
@@ -1565,6 +1584,7 @@ async function composeStartedSidecar(
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     accountRefusalFor,
+    paidKeyRefusalFor,
     reservations,
     launchTarget,
     bulkMoves,
@@ -1866,6 +1886,9 @@ async function composeStartedSidecar(
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
         directedCrews: () => asks.readDirectedCrews(),
+        paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
+          paidKey === undefined && paidRecord === undefined ? []
+            : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: "unreadable" as const } : { paidKey }) }]),
         diagnostics, fleet: readLanes,
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
@@ -2004,14 +2027,7 @@ async function composeStartedSidecar(
       laneTemplatesPath: options.laneTemplatesPath,
       providerSettingsPaths: announcedProviderSettings(options.providerSettingsPaths, () => uplink?.restateHelloAcks()),
       providerAccounts: {
-        dispatch: createProviderAccountsDispatch({
-          relay: config.modelRelay,
-          usage: config.sidecar.providerUsage?.codex,
-          authority: () => machineAuthority,
-          uplink: () => uplink,
-          // The Gemini balancer has no usage reading to drop.
-          onAccountsAdded: (balancer) => { if (balancer !== "gemini") providerUsage.discard(balancer); },
-        }),
+        dispatch: providerAccountsDispatch,
         onDiagnostic: diagnostics,
       },
       providerEndpoints: {
@@ -2657,6 +2673,7 @@ function composedSpawnHandler(options: Readonly<{
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  paidKeyRefusalFor: (nodeId: string, name: string) => Promise<string | undefined>;
   config: CairnConfig;
   consumer: FeedConsumer;
   readParentRoles: () => ReadonlyMap<string, AgentRole>;
@@ -2761,6 +2778,7 @@ function composedSpawnHandler(options: Readonly<{
       return isManagedKind(kind) || kind === "gemini" ? routes?.[kind] : undefined;
     },
     accountRefusalFor: options.accountRefusalFor,
+    paidKeyRefusalFor: options.paidKeyRefusalFor,
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(options.senderIdentity, options.diagnostics),
