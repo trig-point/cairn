@@ -424,11 +424,11 @@ function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly Ag
   return { hints: hintUpdates(agents, records, stamps), attachment };
 }
 
-/** Stamps every agent of a complete list; any other event passes through unchanged. */
 function switchStamp(record: AgentIdentityRecord | undefined): Pick<RawAgentSnapshot, "agent_switch"> {
   return record?.switch === undefined ? {} : { agent_switch: shownSwitch(record.switch) };
 }
 
+/** Stamps every agent of a complete list; any other event passes through unchanged. */
 export function stampFeedEvent(
   event: RawFeedEvent,
   store: AgentIdentityStoreRead,
