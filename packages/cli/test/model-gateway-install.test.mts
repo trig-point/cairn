@@ -5029,7 +5029,7 @@ void test("a rerun on a gateway with only a paid key, or only the placeholder, l
         resources: [{ kind: "container", name: gateway.name, image: gateway.image, volume: gateway.volume, ports: [3456], containerId: gateway.containerId, created: true }] } };
       const refused = await installModelGateway({ adapter, record, balancers: ["claude"], stateDirectory: directory, platform: "darwin",
         rerunCommand: "unused", persist: () => Promise.resolve(), print: () => undefined });
-      assert.equal(refused, undefined, name);
+      assert.equal(refused, name === "cairn-placeholder" ? "TeamClaude login incomplete." : undefined, name);
       assert.equal(gateway.running, true, name);
       assert.equal(adapter.calls.some(call => call.argumentsList[0] === "stop" || call.argumentsList[1] === "stop"), false, name);
     });
