@@ -493,7 +493,6 @@ export const MCP_LIST_REFUSAL_CAUSES = {
 
 export const GIT_IDENTITY_UNSET_CAUSE = 'Git identity unset. Run git config --global user.name "Your Name" and git config --global user.email "Your Email".';
 export const GIT_LONG_PATHS_OFF_CAUSE = "Git long paths off. Run git config --global core.longpaths true.";
-const GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE = "Gemini gateway needs a managed start attempt";
 
 export const EXPECTED_REPOSITORY_REFUSALS = {
   otherRepository: "This folder holds another repository.",
@@ -508,6 +507,7 @@ const GEMINI_UNEXPLAINED_REFUSAL = "Gemini gateway start refused.";
 /** Every reason a Gemini gateway start or resume can be refused for, as the one sentence a person reads. */
 export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "route-missing": "Gateway route missing.",
+  "mode-unreadable": "Provider mode cannot be read.",
   "route-mismatch": "Gateway route does not match fleet mode.",
   "record-pending": "Fleet mode change pending.",
   "record-unreadable": "Fleet mode record unreadable.",
@@ -537,7 +537,6 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "resume-unavailable": "Gemini gateway resume unavailable",
   "acp-unavailable": "Gemini gateway ACP unavailable",
   "route-changed": "Gemini gateway route changed",
-  "attempt-required": GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
   "receipt-unavailable": "Gemini gateway launch receipt unavailable",
   "marked-launch-unavailable": "Gemini gateway marked launch unavailable",
   "agy-unavailable": "Gemini gateway agy executable unavailable",
@@ -1449,6 +1448,8 @@ export type AgentStartActionResult = Readonly<{
   identityReason?: AgentIdentityUnrecordedReason;
   /** Present exactly when identity is kept: the resumed conversation's existing Cairn agent ID. */
   cairnAgentId?: string;
+  /** Present on a Gemini start or resume: the route it was really launched on. */
+  route?: "gateway" | "own-login";
 }>;
 
 export type PaneOccupancyActionResult = Readonly<{
@@ -1999,6 +2000,8 @@ export type ConnectorHelloAckFrame = Readonly<{
   incarnation?: string;
   /** The fleet's model gateway choice. Absent means the host did not say, never own logins. */
   modelGateway?: FleetModelGateway;
+  /** The saved Providers mode for Gemini; absent from a host that has no Providers settings. */
+  geminiMode?: FleetGeminiMode;
   /** The host config's corpus.canonicalNodeId; absent when the host has no corpus (CAI-2771). */
   canonicalCorpusNodeId?: string;
 }>;
@@ -2010,6 +2013,8 @@ export type ConnectorHelloAckFrame = Readonly<{
 type FleetModelGateway =
   | Readonly<{ mode: "own-logins" }>
   | Readonly<{ mode: "gateway"; relayUrl: string; gatewayNodeId: string; claudeCa?: string; balancersUnavailable?: true; balancers?: readonly ModelBalancerId[] }>;
+
+export type FleetGeminiMode = "cli" | "api" | "unreadable";
 
 export type MemberLaunchVersions = Readonly<{ fence: number; claudeVersion: string; codexVersion: string }>;
 
@@ -3995,6 +4000,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     fence: requiredNonNegativeInteger(record, "fence"),
     ...(record.incarnation === undefined ? {} : { incarnation: requiredString(record, "incarnation") }),
     ...(modelGateway === undefined ? {} : { modelGateway }),
+    ...geminiModeField(record),
     ...(canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId }),
   };
 }
@@ -4194,6 +4200,7 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
   }
   const keptId = keptCairnAgentIdOf(result, identity);
   return {
+    ...startRouteField(result),
     agentId: requiredString(result, "agentId"),
     sessionId,
     paneId: requiredString(result, "paneId"),
@@ -5571,6 +5578,22 @@ function directorRoleField(record: Record<string, unknown>): { directorRole?: tr
 
 function geminiKindField(record: Record<string, unknown>): { geminiKind?: true } {
   return record.geminiKind === true ? { geminiKind: true } : {};
+}
+
+/** A mode this build cannot read must refuse a start, never pass for the default. */
+function geminiModeField(record: Record<string, unknown>): { geminiMode?: FleetGeminiMode } {
+  const mode = record.geminiMode;
+  if (mode === undefined) return {};
+  return { geminiMode: mode === "cli" || mode === "api" ? mode : "unreadable" };
+}
+
+function startRouteField(result: Record<string, unknown>): Pick<AgentStartActionResult, "route"> {
+  const route = result.route;
+  if (route === undefined) return {};
+  if (route !== "gateway" && route !== "own-login") {
+    throw new UplinkWireError("Uplink agent.start result field route is not known");
+  }
+  return { route };
 }
 
 function startLaunchProofField(record: Record<string, unknown>): { startLaunchProof?: true } {

@@ -22,7 +22,7 @@ import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalListActionResult } from "@cairn/contract/fleet";
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
-import { PROFILE_BINDING_LIMIT, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
+import { PROFILE_BINDING_LIMIT, readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
 import { LaneTicketReader } from "../src/lane-tickets.ts";
 import { DatabaseSync } from "node:sqlite";
 import { writeGitRelayConfig } from "../src/github-lane-environment.ts";
@@ -283,6 +283,10 @@ type ActionWorld = Readonly<{
   setCurrentLink(link: ActionControlLink | undefined): void;
 }>;
 
+function geminiModeOption(geminiMode: ActionExecutorOptions["geminiMode"]): Pick<ActionExecutorOptions, "geminiMode"> {
+  return geminiMode === undefined ? {} : { geminiMode };
+}
+
 function actionWorld(
   client: FakeDaemonClient,
   options: Readonly<{
@@ -306,6 +310,7 @@ function actionWorld(
     omitAgentPresence?: boolean;
     isAdmittedLink?: ActionExecutorOptions["isAdmittedLink"];
     launchRoute?: ActionExecutorOptions["launchRoute"];
+    geminiMode?: ActionExecutorOptions["geminiMode"];
     wallClock?: ActionExecutorOptions["wallClock"];
     launchClock?: Pick<ActionExecutorOptions, "readLaunchProcessClockMs" | "hasGeminiChildEnvironment">;
     workspaceEnvironment?: ActionExecutorOptions["workspaceEnvironment"];
@@ -368,6 +373,7 @@ function actionWorld(
     probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    ...geminiModeOption(options.geminiMode),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
     ...options.launchClock,
@@ -4515,6 +4521,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
   const attempt = { id: "attempt", terminalId: "term-a" };
   const cases = [
     { label: "route missing", result: own, payload: { expectedRoute: managedRoute }, cause: "Gateway route missing." },
+    { label: "unserved model", result: current, payload: { attempt, model: "gemini-2.5-pro", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
     { label: "unadmitted link", result: current, payload: { attempt }, admitted: false, cause: "Gemini gateway marked launch unavailable" },
     { label: "win32", result: current, payload: { attempt }, platform: "win32" as const, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
@@ -4552,6 +4559,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
   await until(() => replies(world.link).length > 0);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
   assert.deepEqual(client.calls.map(({ method, params }) => [method, params.kind]), [["agent.start", "agy"]]);
+  assert.equal((replies(world.link)[0] as { result?: { route?: string } }).result?.route, "own-login");
 });
 
 void test("a local Gemini gateway resume verifies the marked child and checks the pane and route at the write", {
@@ -4894,6 +4902,9 @@ void test("a Gemini resume journals an unconfirmed launch and clears a disarmed 
     // A launcher that may still run stays journaled, as for any managed start.
     const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
     try {
+      // Only a launcher seen ending after it ran is marked; one fenced before it ran made no conversation.
+      assert.equal(database.prepare("SELECT json_extract(result, '$.launch.ran') AS ran FROM start_receipts ORDER BY rowid DESC LIMIT 1").get()?.ran,
+        result === "exited" ? 1 : null, result);
       assert.equal(database.prepare("SELECT count(*) AS rows FROM unresolved_launches").get()?.rows,
         result === "live" ? 1 : 0, result);
     } finally { database.close(); }
@@ -4984,7 +4995,7 @@ void test("shutdown drains a pending Gemini resume and a journal read failure ca
 const EARLIER_AGENT_ID = "11111111-1111-4111-8111-111111111111";
 
 /** A gemini pane whose conversation has an earlier gateway lane, with the identity store on. */
-async function endedGatewayLane(context: TestContext) {
+async function endedGatewayLane(context: TestContext, overrides: Partial<Parameters<typeof actionWorld>[1]> = {}) {
   const { target, pane, options, cwd } = geminiResumeFixture(context);
   const store = new StartAttempts(cwd, NODE_ID);
   context.after(() => store.close());
@@ -5018,11 +5029,13 @@ async function endedGatewayLane(context: TestContext) {
       : { process_info: shellAloneProcessInfo() }),
   });
   const world = actionWorld(client, { ...options, startAttempts: store, unroutedGemini, identities,
+    rosterMutation: { clearParent: () => Promise.resolve(), setParent: () => Promise.resolve() } as unknown as ActionRosterMutation,
     launchRoute: () => ({ accepted: true, flags: ["--no-server", "--settings", settings],
       managedRoute: { label: "Gemini gateway", revision: "fixture" }, childEnv, verify: () => Promise.resolve(undefined) }),
     sessionLister: { list: () => assert.fail(), find: () => Promise.resolve(true) },
     githubLane: { processTable: { platform: "linux", identityPlatform: "linux", maxBufferBytes: 1024,
       read: () => Promise.resolve({ kind: "ok", rows: [{ kind: "valid", pid: 4242, parentPid: 1, basename: "bash" }] }) } as never },
+    ...overrides,
   });
   context.mock.method(process, "kill", () => true);
   let ownerPid = 5150;
@@ -5063,13 +5076,13 @@ async function endedGatewayLane(context: TestContext) {
       `).get();
     } finally { database.close(); }
   };
-  return { target, pane, store, world, lane, launchesAs, reopen, newest };
+  return { cwd, target, pane, store, world, lane, launchesAs, reopen, newest };
 }
 
 void test("a gateway start without a host attempt records a full one and reuses its ended terminal", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async context => {
-  const { target, pane, world, lane, launchesAs, reopen, newest } = await endedGatewayLane(context);
+  const { cwd, target, pane, world, lane, launchesAs, reopen, newest } = await endedGatewayLane(context);
   lane("earlier", "CAI-7", true);
   for (const phase of ["local resume", "reopen"] as const) {
     launchesAs();
@@ -5077,10 +5090,31 @@ void test("a gateway start without a host attempt records a full one and reuses 
     else assert.equal((await reopen("reopen"))?.outcome, "ok", JSON.stringify(replies(world.link)));
     const row = await newest();
     assert.ok(row !== undefined && row.id !== "earlier", phase);
-    if (phase === "reopen") assert.equal(row.id, "reopen");
+    if (phase === "reopen") {
+      assert.equal(row.id, "reopen");
+      // A replay answers from this receipt, so it holds what the reply said.
+      const reply = replies(world.link).at(-1) as { result?: unknown };
+      const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
+      const saved = database.prepare("SELECT json_extract(result, '$.result') AS saved FROM start_receipts WHERE id = 'reopen'").get();
+      database.close();
+      assert.deepEqual(JSON.parse(String(saved?.saved)), JSON.parse(JSON.stringify(reply.result)));
+    }
     assert.deepEqual({ ...row, id: "" }, { id: "", workspace: pane.workspace_id, pane: pane.pane_id, terminal: pane.terminal_id,
       started: 1, ticket: "CAI-7", session: target.sessionId, gateway: 1 }, phase);
   }
+});
+
+void test("a link replaced after the launch leaves a running start a success", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  let admitted = true;
+  const { lane, launchesAs, reopen } = await endedGatewayLane(context, {
+    isAdmittedLink: () => admitted,
+    rosterMutation: { clearParent: () => { admitted = false; return Promise.resolve(); } } as unknown as ActionRosterMutation,
+  });
+  lane("earlier", "CAI-7", true);
+  launchesAs();
+  assert.equal((await reopen("reopen"))?.outcome, "ok");
 });
 
 void test("a resume that names no ticket takes the newest earlier launch's, as it reads then", {
@@ -5863,6 +5897,84 @@ void test("a Claude account change reaches the Claude port and not codex-lb", as
   world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "remove", handle: "a".repeat(43) }, "claude-remove"), world.link);
   await until(() => replies(world.link).length > 0, context.signal);
   assert.deepEqual(asked, ["remove"]);
+});
+
+void test("the saved Gemini mode picks a new start's route and leaves a conversation on its own", async () => {
+  const gatewayAsked: (boolean | undefined)[] = [];
+  const resumed = "22222222-2222-4222-8222-222222222222";
+  const rows = [
+    { mode: "api", asked: true }, { mode: "cli", asked: false }, { mode: undefined, asked: false },
+    { mode: "api", asked: false, resumeSessionId: resumed },
+    { mode: "unreadable", asked: undefined, cause: "Provider mode cannot be read." },
+  ] as const;
+  for (const [index, row] of rows.entries()) {
+    const client = new FakeDaemonClient();
+    client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", workspace_id: "work-a" } } });
+    const before = gatewayAsked.length;
+    const world = actionWorld(client, {
+      geminiMode: () => row.mode,
+      startAttempts: { geminiConversationRoute: () => "own-login", geminiFolderDecides: () => false, hasGeminiGatewayLane: () => false } as unknown as StartAttempts,
+      launchRoute: (_kind, _paneId, _waitMs, _folder, _managed, requireGateway) => {
+        gatewayAsked.push(requireGateway);
+        return { accepted: false, reason: "route stop" };
+      },
+      githubLane: { supportsStartRefusalCause: () => true },
+    });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "gemini", args: [],
+      ...("resumeSessionId" in row ? { resumeSessionId: row.resumeSessionId } : {}) }, `mode-${index}`), world.link);
+    await until(() => replies(world.link).length > 0);
+    assert.deepEqual(gatewayAsked.slice(before), row.asked === undefined ? [] : [row.asked], String(index));
+    if ("cause" in row) assert.equal((refusalReason(world.link) as { cause?: string } | undefined)?.cause, row.cause);
+  }
+});
+
+void test("a restart ends the launches only this connector settles, unless their process still runs", context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-own-launch-"));
+  const first = new StartAttempts(root, NODE_ID);
+  const rows = [
+    { name: "never ran", owner: undefined, own: true, ticket: "CAI-7" },
+    { name: "unreadable", owner: null, own: true, ticket: undefined },
+    { name: "link in the root", owner: undefined, own: true, ticket: undefined },
+    { name: "fenced", owner: "fenced:claim\n", own: true, ticket: "CAI-7" },
+    { name: "exited", owner: "999999999\n", own: true, ticket: "CAI-7" },
+    { name: "running", owner: `${process.pid}\n`, own: true, ticket: undefined },
+    { name: "host attempt", owner: "999999999\n", own: false, ticket: undefined },
+  ].map((row, index) => ({ ...row, agent: randomUUID(), pane: `pane-${index}b`,
+    ran: row.name === "exited" || row.name === "running" || row.name === "host attempt" || row.name === "unreadable" || row.name === "link in the root",
+    folder: row.name === "link in the root" ? first.launcherRoot : join(first.launcherRoot, `cairn-agent-${randomUUID()}`) }));
+  const launch = (row: typeof rows[number], id: string, pane: string, ready: boolean) => {
+    const request = row.own ? id : `request-${id}`;
+    first.consumeCreate(id, DAEMON_GENERATION);
+    first.bind(id, DAEMON_GENERATION, { paneId: pane, workspaceId: "work-a", terminalId: "term-a" });
+    first.journalLaunch(request, DAEMON_GENERATION, pane, "lane", () => first.consumeStart(id, DAEMON_GENERATION, pane, "term-a",
+      { result: { paneId: pane, agentId: "term-a", sessionId: null }, cairnAgentId: row.agent,
+        launch: { link: join(row.folder, "agy"), childEnv: {} } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]), id);
+    if (ready) first.settleLaunch(request, "ready");
+  };
+  for (const [index, row] of rows.entries()) {
+    launch(row, `earlier-${index}`, `pane-${index}a`, true);
+    first.recordTicket(`earlier-${index}`, "CAI-7");
+    mkdirSync(row.folder, { recursive: true });
+    // A directory where the claim goes can be neither written nor read.
+    if (row.owner === null) mkdirSync(join(row.folder, "pid"));
+    else if (row.owner !== undefined) writeFileSync(join(row.folder, "pid"), row.owner);
+    launch(row, `later-${index}`, `pane-${index}b`, false);
+  }
+  first.close();
+  const reported: string[] = [];
+  const restarted = new StartAttempts(root, NODE_ID, undefined, message => reported.push(message));
+  context.after(() => { restarted.close(); rmSync(root, { recursive: true, force: true }); });
+  restarted.sourceHold();
+  const database = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
+  const tickets = readLaneTickets(database, rows.map(row => row.agent));
+  database.close();
+  for (const row of rows) {
+    assert.equal(tickets.get(row.agent), row.ticket, row.name);
+    assert.equal(existsSync(row.folder), row.ticket === undefined, row.name);
+    // Only a launch that never ran can have made no conversation.
+    assert.equal(restarted.geminiConversationRoute("unknown-conversation", row.pane), row.ran ? "unrecorded" : "own-login", row.name);
+  }
+  assert.deepEqual(reported, ["An unfinished launch could not be ended at start."]);
 });
 
 void test("a Gemini start passes its trusted folder in the launch's own settings file", {
