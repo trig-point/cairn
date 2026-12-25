@@ -6,6 +6,7 @@ import { OperatorAskIndicator } from "../components/OperatorAskIndicator.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { useHasAgentsViewTarget } from "../layout/agentsView.tsx";
 import {
+  AgentsNotBack,
   applyFeeds,
   dropUnreachable,
   FleetCount,
@@ -119,6 +120,7 @@ export function HomePage(): React.JSX.Element {
         onSelect={navigateToAgent}
       />
       <StuckStarts machines={snapshot.feeds} />
+      <AgentsNotBack machines={snapshot.feeds} agents={snapshot.agents} />
     </>
   );
   const onPreSessionSelect = preSessionNavigator((target) => void navigate(target));

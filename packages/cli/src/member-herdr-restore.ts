@@ -1,7 +1,7 @@
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
+import { isValidAgentName, RESTART_UNFINISHED_REASONS, supportedAgentKindFor } from "@cairn/contract";
 import { parseExistingConfig, resolveDispatchRosterPath, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { AgentNotBack, RawAgentSnapshot } from "@cairn/contract/fleet";
@@ -37,7 +37,7 @@ export class MemberHerdrConfigRecoveryError extends Error {}
 /** An agent Cairn brings back, from the connector's own record of it. */
 type Expected = Readonly<{ cairnAgentId: string; paneId: string; kind: string; name: string | undefined; label: string; cwd: string; sessionId: string }>;
 /** Reasons that mean the connector is still at work, so only the end of the wait makes them an answer. */
-const STILL_GOING = new Set(["restarting", "waiting", "started but not seen"]);
+const STILL_GOING = new Set([...RESTART_UNFINISHED_REASONS, "started but not seen"]);
 
 async function checkHerdrDirectory(paths: RestorePaths): Promise<void> {
   const problems: string[] = [];

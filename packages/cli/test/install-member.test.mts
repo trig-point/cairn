@@ -825,6 +825,18 @@ void test("a member uninstall puts Herdr's restore setting back", launchdOnly, a
   assert.equal(await readFile(herdrConfig, "utf8"), original);
 }));
 
+void test("an uninstall that keeps the config keeps Herdr's restore off with it", launchdOnly, async () => sandbox(async fixture => {
+  await admitted(fixture);
+  const herdrConfig = join(fixture.paths.herdr, "config.toml");
+  await writeFile(herdrConfig, "[session]\nresume_agents_on_restore = true\n");
+  await rm(`${herdrConfig}.cairn-member-restore.json`, { force: true });
+  assert.equal((await runMemberInstall(rerun, fixture.context)).status, "written");
+  const context = memberUninstallContext(fixture);
+  await runUninstallCommand(["--yes"], { ...context, manager: { ...context.manager!, remove: () => Promise.reject(new Error("busy")) } });
+  await stat(fixture.paths.configPath);
+  assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
+}));
+
 void test("member upgrade of stopped Herdr starts it with the restore already off", launchdOnly, async () => sandbox(async fixture => {
   await admitted(fixture);
   const herdrConfig = join(fixture.paths.herdr, "config.toml");

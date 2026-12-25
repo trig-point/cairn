@@ -29,10 +29,10 @@ export async function restartSwitchWritten(configPath: string): Promise<boolean 
 }
 
 /** A failed put-back prints its cause and the manual fix, and the uninstall or rollback goes on. */
-async function putKeptBack(paths: HerdrSettingPaths, context: SwitchContext, wanted: () => Promise<boolean>): Promise<void> {
+async function putKeptBack(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
   try {
     // Only a kept value is this switch's to put back; an open upgrade's backup stays for its own recovery.
-    if (await herdrRestoreKept(paths) && await wanted()) await putHerdrRestoreBack(paths, context.platform, context.writeOperations);
+    if (await herdrRestoreKept(paths)) await putHerdrRestoreBack(paths, context.platform, context.writeOperations);
   } catch (error) {
     const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
     // A parser quotes the file under its first line.
@@ -42,14 +42,20 @@ async function putKeptBack(paths: HerdrSettingPaths, context: SwitchContext, wan
 }
 
 export async function returnHerdrRestore(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
-  await putKeptBack(paths, context, () => Promise.resolve(true));
+  await putKeptBack(paths, context);
 }
 
 /** Makes Herdr's setting agree with the config that the next connector start reads. */
 export async function settleRestartPair(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
-  if (await restartSwitchWritten(paths.configPath) !== true) {
-    // An unreadable config changes nothing, and only a kept value is ever put back.
-    await putKeptBack(paths, context, async () => await restartSwitchWritten(paths.configPath) === false);
+  const written = await restartSwitchWritten(paths.configPath);
+  if (written instanceof Error) {
+    // Nothing changes: which side the pair is on is unknown.
+    const backup = await herdrRestoreKept(paths).catch(() => false) ? `; the earlier value is in ${join(paths.herdr, HERDR_CONFIG_BACKUP)}` : "";
+    context.print?.(`Herdr's restore setting was left as it is: ${paths.configPath} cannot be read (${written.name}). Fix that file, or set resume_agents_on_restore in ${join(paths.herdr, "config.toml")} by hand${backup}.`);
+    return;
+  }
+  if (!written) {
+    await returnHerdrRestore(paths, context);
     return;
   }
   const outcome = await keepHerdrRestoreOff(paths, context.platform, context.writeOperations);
