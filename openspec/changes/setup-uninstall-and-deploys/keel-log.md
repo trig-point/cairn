@@ -59,3 +59,4 @@
 - 2026-12-24 | 2.22 | added | operator | One Update button, asked for after a host update left four machines out of date
 - 2026-12-25 | 2.23 | added | split | 2.22 was larger than one pull request: the machine reports its system first, then the button
 - 2026-12-25 | 2.22 | dependency | split | The button needs the machine to report its system first
+- 2026-12-25 | 8.8 | added | split | The old build entries go only after a fleet update has run on the new place
