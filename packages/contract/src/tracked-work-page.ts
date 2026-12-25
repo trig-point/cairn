@@ -1,3 +1,4 @@
+import type { NextWhy } from "./keel-plan.ts";
 import { z as zod } from "zod";
 import { LINEAR_VAULT_MAX_ROWS, linearConnectionNameSchema } from "./linear-connections.ts";
 import {
@@ -114,7 +115,7 @@ const readyTicketSchema = zod.union([
 export type ReadyTicket = zod.output<typeof readyTicketSchema>;
 
 /** Why the next step is next, in the words the page and the command share. */
-export const nextStepText = (why: "listed" | number): string =>
+export const nextStepText = (why: NextWhy): string =>
   why === "listed" ? "first in the plan's list" : why === 0 ? "next in the plan" : why === 1 ? "1 task waits behind it" : `${why} tasks wait behind it`;
 
 export const noNextStepText = (none: NonNullable<ProjectDetail["noNextStep"]>): string => none.state === "not-read" ? "not read"

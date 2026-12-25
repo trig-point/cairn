@@ -60,6 +60,21 @@ const KNOWN_STATES: ReadonlySet<PageTask["state"]> = new Set(["done", "in-flight
 /** The next step of a project with a plan. It never names a ticket it could not check. */
 export function planNextStep({ current, keel, next, answer, readyTickets, memberOf, held }: NextInput): Pick<ProjectDetail, "nextStep" | "noNextStep"> {
   if (!current || keel === null || (answer !== undefined && answer.judged !== "yes")) return NOT_READ;
+  const { steps, unjudged } = candidatesOf(keel, answer, readyTickets, memberOf);
+  const tasks = keel.tasks.map(({ task, dependsOn, complexity, state }) => ({ task, dependsOn, complexity, finished: state === "done" }));
+  const [first] = orderReadyTasks(tasks, new Set([...steps.keys(), ...unjudged]), next);
+  if (first !== undefined) return unjudged.has(first.task) ? NOT_READ : { nextStep: { ...steps.get(first.task)!, why: first.why } };
+  if (keel.tasks.some(({ state }) => !KNOWN_STATES.has(state))) return NOT_READ;
+  const taken = new Set(held.map(refKey));
+  const waiting = keel.tasks.find(({ state, ticket }) => {
+    const member = ticket ? memberOf(ticket.identifier) : undefined;
+    return state === "waiting" && (member === undefined || !taken.has(refKey(member.issueRef)));
+  });
+  return waiting === undefined ? { nextStep: null } : { nextStep: null, noNextStep: { state: "nothing-ready", ...waitOf(waiting, keel.tasks) } };
+}
+
+/** The ready tickets by task, and the tasks whose ticket could not be judged. */
+function candidatesOf(keel: NonNullable<ProjectDetail["keel"]>, answer: NextInput["answer"], readyTickets: NextInput["readyTickets"], memberOf: NextInput["memberOf"]) {
   const steps = new Map<string, Step>();
   const unjudged = new Set<string>();
   if (answer === undefined) {
@@ -73,16 +88,7 @@ export function planNextStep({ current, keel, next, answer, readyTickets, member
     if ("since" in row) steps.set(row.task, { issueRef: row.issueRef, identifier: row.identifier });
     else unjudged.add(row.task);
   }
-  const tasks = keel.tasks.map(({ task, dependsOn, complexity, state }) => ({ task, dependsOn, complexity, finished: state === "done" }));
-  const [first] = orderReadyTasks(tasks, new Set([...steps.keys(), ...unjudged]), next);
-  if (first !== undefined) return unjudged.has(first.task) ? NOT_READ : { nextStep: { ...steps.get(first.task)!, why: first.why } };
-  if (keel.tasks.some(({ state }) => !KNOWN_STATES.has(state))) return NOT_READ;
-  const taken = new Set(held.map(refKey));
-  const waiting = keel.tasks.find(({ state, ticket }) => {
-    const member = ticket ? memberOf(ticket.identifier) : undefined;
-    return state === "waiting" && (member === undefined || !taken.has(refKey(member.issueRef)));
-  });
-  return waiting === undefined ? { nextStep: null } : { nextStep: null, noNextStep: { state: "nothing-ready", ...waitOf(waiting, keel.tasks) } };
+  return { steps, unjudged };
 }
 
 /** Its open earlier tasks, the nearest ones first; only with none, its outside event. */

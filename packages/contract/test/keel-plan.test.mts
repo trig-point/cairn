@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { orderReadyTasks, planKeel, type KeelMember } from "../src/keel-plan.ts";
-import { earlierTasks, splitWaves } from "../src/keel.ts";
+import { planKeel, type KeelMember } from "../src/keel-plan.ts";
+import { earlierTasks, orderReadyTasks, splitWaves } from "../src/keel.ts";
 
 const task = (id: string, dependsOn: readonly string[] = [], ticket: string | null = null, checked = false) => ({ task: id, checked, ticket, dependsOn });
 const graph = [
