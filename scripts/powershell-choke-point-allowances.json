@@ -3015,7 +3015,7 @@
     },
     "packages/cli/src/setup-member-gateway-key.ts": {
       "count": 3,
-      "reason": "readAdmissionSnapshot in memberGatewayKeyAccepted; readProtectedText in memberGatewayKeyAccepted (2)"
+      "reason": "readAdmissionSnapshot in read; readProtectedText in read (2)"
     },
     "packages/cli/src/setup-member-runtime.ts": {
       "count": 42,
