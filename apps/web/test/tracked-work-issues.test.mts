@@ -73,11 +73,11 @@ void test("each chip opens its verified target and stays plain without one", () 
 
 void test("a started ticket's row shows one line for each open pull request's last review round", () => {
   const detail = selected(webV1WorstCasePage);
-  const base = { prRef: { connectionId: "github", externalId: "trig-point/cairn#12" }, name: "trig-point/cairn#12", url: "https://github.com/trig-point/cairn/pull/12", draft: false, checks: "none" } as const;
+  const base = { prRef: { connectionId: "github", externalId: "trig-point/cairn#12" }, name: "trig-point/cairn#12", url: "https://example.test/pull/12", draft: false, checks: "none" } as const;
   const pulls = [{ ...base, state: "open", shortName: "#12", reviewRound: "Round 2: SHIP" }, { ...base, state: "merged", prRef: { connectionId: "github", externalId: "trig-point/cairn#13" } }] as const;
   const members = detail.members!.map((member) => (member.identifier === "CAI-2024" ? { ...member, pullRequests: [...pulls] } : member));
   const lines = [...row(render({ ...detail, members }), "CAI-2024").matchAll(/class="tracked-issues__review[^"]*" title="([^"]*)"><a [^>]*href="([^"]*)"/gu)];
-  assert.deepEqual(lines.map(([, text, href]) => [text, href]), [["#12 Round 2: SHIP", "https://github.com/trig-point/cairn/pull/12"]]);
+  assert.deepEqual(lines.map(([, text, href]) => [text, href]), [["#12 Round 2: SHIP", "https://example.test/pull/12"]]);
   assert.doesNotMatch(row(render(detail), "CAI-2024"), /tracked-issues__review/u);
 });
 

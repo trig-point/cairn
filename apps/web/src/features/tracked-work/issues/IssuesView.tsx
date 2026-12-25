@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { ProjectDetail } from "@cairn/contract/tracked-work-page";
+import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-page";
 
 import { MAP_STYLE } from "../../../shared/keel-map/mapStyle.ts";
 import { GroupBox, GroupLanes } from "../../fleet/index.ts";
