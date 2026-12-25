@@ -507,7 +507,7 @@ void test("open PRs rank ahead of closed PRs at the started member's row cap", (
 
 const HEAD = "a".repeat(40);
 const reviewsScope = { role: "reviews" } as const;
-const lastRound = (number: number, commit = HEAD) => ({ repository: "trig-point/cairn", number: 1, round: { number, result: "SHIP" as const, commit, at: iso(0) } });
+const lastRound = (number: number, commit = HEAD) => ({ repository: "trig-point/cairn", number: 1, round: { number, result: "SHIP" as const, commit, at: iso(0), worst: "none" as const, touches: [] } });
 const reviews = (...pullRequests: StoredSnapshot<"reviews">["pullRequests"]) => row(reviewsScope, { pullRequests, tickets: [] });
 const lastReadFailed = (stored: StoredObservation<"reviews">): StoredObservation<"reviews"> => ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure: "offline" } });
 const prRef = ref("trig-point/cairn#1", "github");

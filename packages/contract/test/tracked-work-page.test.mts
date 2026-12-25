@@ -237,7 +237,7 @@ void test("CAI-5519: a page the size of the real 1,190-ticket Web V1 project enc
 
 void test("the words for a pull request's last review round, for each state of the read and each judged commit", () => {
   const round = (judged: "current-commit" | "other-commit" | "current-commit-unknown", number = 2, result: "SHIP" | "HOLD" | "not-recorded" = "SHIP") =>
-    ({ state: "round", judged, round: { number, result, commit: "a".repeat(40), at: "2026-12-06T10:00:00.000Z" } }) as const;
+    ({ state: "round", judged, round: { number, result, commit: "a".repeat(40), at: "2026-12-06T10:00:00.000Z", worst: "none", touches: [] as [] } }) as const;
   const failed = (review: ReturnType<typeof round> | { state: "none" } | null) =>
     ({ state: "failed", failure: "offline", lastGood: review === null ? null : { review, ageMs: 600_000 } }) as const;
   const cases: readonly (readonly [PullRequestReview, string])[] = [
