@@ -12,7 +12,7 @@ import { test, type TestContext } from "node:test";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
-import { launchArgsWith } from "./support/subscription-launch.mts";
+import { launchArgsWith, SubscriptionRoute as GatewayLaunchRoute } from "./support/subscription-launch.mts";
 import { launchArgsWith as launchArgsBilling, launchRoutesWith, PAID_ROUTE_REFUSAL, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
 import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
@@ -20,7 +20,7 @@ import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
 import { GatewayStreamPool } from "../src/model-gateway/gateway-pool.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
-import { GatewayLaunchRoute, openReviewClaudeRoute, openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
+import { openReviewClaudeRoute, openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import type { WindowsPrivacy } from "../src/model-gateway/windows-privacy.ts";
@@ -255,7 +255,7 @@ void test("Claude lanes use the default renderer whatever the user's settings sa
     writeFileSync(join(paths.root, "settings.json"), JSON.stringify({ tui: preference.user }));
     writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify({ tui: preference.shared }));
     writeFileSync(join(project, ".claude", "settings.local.json"), JSON.stringify({ tui: preference.local }));
-    const outcome = await route.launchArgs(null, "claude", "w1:p1", project);
+    const outcome = await route.launchArgs("claude", "w1:p1", project);
     const settings = JSON.parse(readFileSync(flagsOf(outcome)[1] ?? "", "utf8")) as { tui?: unknown };
     assert.equal(settings.tui, preference.expected);
     for (const workingDirectory of [project, undefined]) {
@@ -270,7 +270,7 @@ void test("Claude lanes use the default renderer whatever the user's settings sa
 
 void test("the Claude gateway settings supply a public bearer placeholder without a local vendor login", posixOnly, async (context) => {
   const paths = scratch(context);
-  const outcome = await routeFor(paths).launchArgs(null, "claude", "w1:p1");
+  const outcome = await routeFor(paths).launchArgs("claude", "w1:p1");
   const settingsFile = flagsOf(outcome)[1] ?? "";
   const settings = JSON.parse(readFileSync(settingsFile, "utf8")) as { env: Record<string, unknown> };
   assert.equal(settings.env["ANTHROPIC_AUTH_TOKEN"], "cairn-gateway-placeholder");
@@ -283,7 +283,7 @@ void test("the Claude gateway settings supply a public bearer placeholder withou
 
 void test("the Claude route is a per-agent settings file carrying the shim's proxy variables, the CA and the loopback bypass", posixOnly, async (context) => {
   const paths = scratch(context);
-  const flags = flagsOf(await routeFor(paths).launchArgs(null, "claude", "w1:p1"));
+  const flags = flagsOf(await routeFor(paths).launchArgs("claude", "w1:p1"));
   assert.equal(flags.length, 2);
   assert.equal(flags[0], "--settings");
   const settingsFile = flags[1] ?? "";
@@ -311,7 +311,7 @@ void test("the Claude route is a per-agent settings file carrying the shim's pro
   });
   assert.equal(statSync(settingsFile).mode & 0o777, 0o600);
   assert.equal(statSync(paths.routeDirectory).mode & 0o777, 0o700);
-  const other = flagsOf(await routeFor(paths).launchArgs(null, "claude", "w1:p2"))[1];
+  const other = flagsOf(await routeFor(paths).launchArgs("claude", "w1:p2"))[1];
   assert.notEqual(other, settingsFile);
 });
 
@@ -392,7 +392,7 @@ void test("a CONNECT that reaches upstream without the connector's authenticatio
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
   context.after(() => upstream.close());
-  const outcome = await routeFor(paths, { claude: (upstream.address() as AddressInfo).port }).launchArgs(null, "claude", "w1:p1");
+  const outcome = await routeFor(paths, { claude: (upstream.address() as AddressInfo).port }).launchArgs("claude", "w1:p1");
   context.after(() => { if (outcome.accepted) outcome.release?.(); });
   const ingress = Number(new URL(settingsEnv(flagsOf(outcome))["HTTPS_PROXY"] ?? "").port);
   const forged = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\nProxy-Authorization: Bearer forged-by-lane\r\n\r\n";
@@ -523,7 +523,7 @@ void test("the Codex port adds the connector's key to each request, drops the la
   const upstream = await recordingUpstream(context);
   const route = routeFor(paths, { codex: upstream.port });
   context.after(() => route.stop());
-  const lane = codexPort(flagsOf(await route.launchArgs(null, "codex", "w1:p1")));
+  const lane = codexPort(flagsOf(await route.launchArgs("codex", "w1:p1")));
   const post = `POST ${CODEX_PATH}/responses HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer forged-by-lane\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello`;
   assert.match(await exchange(lane, post), /^HTTP\/1\.1 200 /u);
   const head = upstream.heads[0] ?? "";
@@ -556,11 +556,11 @@ void test("a restarted connector reopens the Codex port a running lane already h
     ports: { codex: 18455 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory, codexIngressPortPath: portPath,
   });
   const first = routeAt();
-  const before = codexPort(flagsOf(await first.launchArgs(null, "codex", "w1:p1")));
+  const before = codexPort(flagsOf(await first.launchArgs("codex", "w1:p1")));
   first.stop();
   const second = routeAt();
   context.after(() => second.stop());
-  assert.equal(codexPort(flagsOf(await second.launchArgs(null, "codex", "w1:p1"))), before);
+  assert.equal(codexPort(flagsOf(await second.launchArgs("codex", "w1:p1"))), before);
 });
 
 void test("a missing, shared, linked or malformed key refuses the route", posixOnly, async () => {
@@ -570,7 +570,7 @@ void test("a missing, shared, linked or malformed key refuses the route", posixO
     assert.deepEqual(route.report("codex"), { route: "configured", label: "model gateway" });
     chmodSync(paths.keyPath, 0o640);
     assert.deepEqual(route.report("codex"), { route: "unusable", reason: "gateway-key-unsafe" });
-    const refusal = await route.launchArgs(null, "claude", "w1:p1");
+    const refusal = await route.launchArgs("claude", "w1:p1");
     assert.deepEqual(refusal, { accepted: false, reason: "the claude launch route is unusable: gateway-key-unsafe" });
     assert.equal(existsSync(paths.routeDirectory), false);
     chmodSync(paths.keyPath, 0o600);
@@ -595,13 +595,13 @@ void test("a second start on an occupied pane leaves the running agent's setting
   const paths = scratch();
   try {
     const route = routeFor(paths);
-    const first = await route.launchArgs(null, "claude", "w1:p1");
+    const first = await route.launchArgs("claude", "w1:p1");
     const firstFile = flagsOf(first)[1] ?? "";
     const firstSettings = readFileSync(firstFile, "utf8");
     if (first.accepted) first.settle?.();
     route.observe({ event: "agent.list", agents: [agentIn("w1:p1")] });
     writeFileSync(paths.keyPath, "clk-gateway-key-rotated-0002\n", { mode: 0o600 });
-    const second = await route.launchArgs(null, "claude", "w1:p1");
+    const second = await route.launchArgs("claude", "w1:p1");
     const secondFile = flagsOf(second)[1] ?? "";
     assert.notEqual(secondFile, firstFile);
     assert.equal(readFileSync(firstFile, "utf8"), firstSettings, "the running agent's file is untouched");
@@ -621,8 +621,8 @@ void test("a missing TeamClaude CA refuses the Claude route and leaves Codex ser
     rmSync(paths.caPath);
     const route = routeFor(paths);
     assert.deepEqual(route.report("claude"), { route: "unusable", reason: "route-target-missing" });
-    assert.equal((await route.launchArgs(null, "claude", "w1:p1")).accepted, false);
-    assert.equal((await route.launchArgs(null, "codex", "w1:p1")).accepted, true);
+    assert.equal((await route.launchArgs("claude", "w1:p1")).accepted, false);
+    assert.equal((await route.launchArgs("codex", "w1:p1")).accepted, true);
   } finally {
     rmSync(paths.root, { recursive: true, force: true });
   }
@@ -717,7 +717,7 @@ void test("a settings file is removed when its pane closes, or by the second lis
   try {
     let nowMs = 1_000_000;
     const route = routeFor(paths, undefined, undefined, () => nowMs);
-    const started = [await route.launchArgs(null, "claude", "w1:p1"), await route.launchArgs(null, "claude", "w1:p2")];
+    const started = [await route.launchArgs("claude", "w1:p1"), await route.launchArgs("claude", "w1:p2")];
     const [closing = "", leaving = ""] = started.map((outcome) => flagsOf(outcome)[1] ?? "");
     for (const outcome of started) if (outcome.accepted) outcome.settle?.();
     route.observe({ event: "pane.closed", data: { pane_id: "w1:p1", workspace_id: "w1" } });
@@ -801,9 +801,9 @@ void test("a restarted connector takes over the settings files it finds, and an 
   const paths = scratch();
   try {
     const before = routeFor(paths);
-    const running = flagsOf(await before.launchArgs(null, "claude", "w1:p1"))[1] ?? "";
-    const orphaned = flagsOf(await before.launchArgs(null, "claude", "w1:p2"))[1] ?? "";
-    const recent = flagsOf(await before.launchArgs(null, "claude", "w1:p3"))[1] ?? "";
+    const running = flagsOf(await before.launchArgs("claude", "w1:p1"))[1] ?? "";
+    const orphaned = flagsOf(await before.launchArgs("claude", "w1:p2"))[1] ?? "";
+    const recent = flagsOf(await before.launchArgs("claude", "w1:p3"))[1] ?? "";
     const aged = new Date(Date.now() - 2 * READ_GRACE_MS);
     for (const file of [running, orphaned]) utimesSync(file, aged, aged);
     writeFileSync(join(paths.routeDirectory, "claude-leftover.json"), "{}");
@@ -897,7 +897,7 @@ void test("a released route removes its settings file, and a gateway stop closes
   const upstreamPort = (upstream.address() as AddressInfo).port;
   try {
     const route = routeFor(paths);
-    const released = await route.launchArgs(null, "claude", "w1:p1");
+    const released = await route.launchArgs("claude", "w1:p1");
     assert.equal(released.accepted, true);
     const releasedFile = released.accepted ? released.flags[1] ?? "" : "";
     if (released.accepted) released.release?.();
@@ -942,7 +942,7 @@ void test("a route directory replaced by a link is refused rather than written t
     chmodSync(elsewhere, 0o755);
     mkdirSync(dirname(paths.routeDirectory), { recursive: true });
     symlinkSync(elsewhere, paths.routeDirectory);
-    const refusal = await routeFor(paths).launchArgs(null, "claude", "w1:p1");
+    const refusal = await routeFor(paths).launchArgs("claude", "w1:p1");
     assert.deepEqual(refusal, { accepted: false, reason: "the claude launch route is unusable: route-target-unreadable" });
     assert.deepEqual(readdirSync(elsewhere), []);
     assert.equal(statSync(elsewhere).mode & 0o777, 0o755);
@@ -981,8 +981,8 @@ void test("on Windows a key file whose ACL lets another account in refuses both 
   const route = windowsRoute(paths, fakePrivacy({ file: false, directory: true }, calls));
   await route.prepare();
   assert.deepEqual(route.report("codex"), { route: "unusable", reason: "gateway-key-unsafe" });
-  assert.deepEqual(await route.launchArgs(null, "codex", "w1:p1"), { accepted: false, reason: "the codex launch route is unusable: gateway-key-unsafe" });
-  assert.deepEqual(await route.launchArgs(null, "claude", "w1:p1"), { accepted: false, reason: "the claude launch route is unusable: gateway-key-unsafe" });
+  assert.deepEqual(await route.launchArgs("codex", "w1:p1"), { accepted: false, reason: "the codex launch route is unusable: gateway-key-unsafe" });
+  assert.deepEqual(await route.launchArgs("claude", "w1:p1"), { accepted: false, reason: "the claude launch route is unusable: gateway-key-unsafe" });
   assert.deepEqual(calls.files, [paths.keyPath]);
   assert.deepEqual(calls.directories, []);
 });
@@ -990,20 +990,20 @@ void test("on Windows a key file whose ACL lets another account in refuses both 
 void test("on Windows the Claude route is written only into a directory made private, and refused when that fails", async (context) => {
   const paths = scratch(context);
   const failing: PrivacyCalls = { files: [], directories: [] };
-  const refused = await windowsRoute(paths, fakePrivacy({ file: true, directory: false }, failing)).launchArgs(null, "claude", "w1:p1");
+  const refused = await windowsRoute(paths, fakePrivacy({ file: true, directory: false }, failing)).launchArgs("claude", "w1:p1");
   assert.deepEqual(refused, { accepted: false, reason: "the claude launch route is unusable: route-target-unreadable" });
   assert.equal(existsSync(paths.routeDirectory), false);
 
   const calls: PrivacyCalls = { files: [], directories: [] };
   const route = windowsRoute(paths, fakePrivacy({ file: true, directory: true }, calls));
-  const flags = flagsOf(await route.launchArgs(null, "claude", "w1:p1"));
+  const flags = flagsOf(await route.launchArgs("claude", "w1:p1"));
   const settings = JSON.parse(readFileSync(flags[1] ?? "", "utf8")) as { env: Record<string, unknown> };
   assert.equal(settings.env["ANTHROPIC_AUTH_TOKEN"], "cairn-gateway-placeholder");
   assert.equal(Object.hasOwn(settings.env, "IS_DEMO"), false);
-  assert.equal((await route.launchArgs(null, "claude", "w1:p2")).accepted, true);
+  assert.equal((await route.launchArgs("claude", "w1:p2")).accepted, true);
   assert.deepEqual(calls.directories, [paths.routeDirectory]);
   rmSync(paths.routeDirectory, { recursive: true });
-  assert.equal((await route.launchArgs(null, "claude", "w1:p3")).accepted, true);
+  assert.equal((await route.launchArgs("claude", "w1:p3")).accepted, true);
   assert.deepEqual(calls.directories, [paths.routeDirectory, paths.routeDirectory]);
 });
 
@@ -1057,12 +1057,12 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   const route = new GatewayLaunchRoute({ ...options, geminiRestoreGate: restore });
   context.after(() => route.stop());
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "route-target-unreadable" });
-  assert.equal((await route.launchArgs(null, "gemini", "pane")).accepted, false);
+  assert.equal((await route.launchArgs("gemini", "pane")).accepted, false);
   assert.equal(existsSync(join(dirname(paths.routeDirectory), "agy-gateway-settings.json")), false);
   await route.startGeminiIngress();
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "herdr-config-unverified" });
   restore.generationChanged(7);
-  const launch = await route.launchArgs(null, "gemini", "pane");
+  const launch = await route.launchArgs("gemini", "pane");
   assert.ok(launch.accepted && launch.childEnv !== undefined);
   assert.deepEqual(launch.childEnv, {
     set: { GOOGLE_GEMINI_BASE_URL: route.geminiBaseUrl, GEMINI_API_KEY: "cairn-gateway-placeholder",
@@ -1093,7 +1093,7 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   } });
   await windows.prepare();
   assert.deepEqual(windows.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
-  assert.deepEqual(await windows.launchArgs(null, "gemini", "pane"),
+  assert.deepEqual(await windows.launchArgs("gemini", "pane"),
     { accepted: false, reason: "the gemini launch route is unusable: gemini-marked-platform-unsupported" });
 });
 
@@ -1158,7 +1158,7 @@ void test("on Windows the gateway route refuses a pinned Claude launch whose set
   const route = windowsRoute(paths, privacy);
   await route.prepare();
   context.after(() => route.stop());
-  assert.deepEqual(await route.launchArgs(null, "claude", "w1:p1", undefined, {}),
+  assert.deepEqual(await route.launchArgs("claude", "w1:p1", undefined, {}),
     { accepted: false, reason: "the claude launch route is unusable: route-target-unreadable" });
   assert.equal(settingsChecks, 1);
   assert.deepEqual(readdirSync(paths.routeDirectory), []);
