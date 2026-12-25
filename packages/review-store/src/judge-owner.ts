@@ -21,6 +21,13 @@ export const accountDefinition = `CREATE TABLE ${accountTable} (
   account TEXT NOT NULL
 ) STRICT, WITHOUT ROWID`;
 
+export const choiceTable = "review_judge_choice";
+export const choiceDefinition = `CREATE TABLE ${choiceTable} (
+  judge_run_id TEXT PRIMARY KEY,
+  claude_room INTEGER,
+  codex_room INTEGER
+) STRICT, WITHOUT ROWID`;
+
 export const judgeRefusal = (code: string, message: string) => ({ ok: false as const, code, message });
 
 export function hostJudgeClock(): JudgeClock {
@@ -46,6 +53,9 @@ export const ownerTableExists = (database: DatabaseSync): boolean =>
 
 export const accountTableExists = (database: DatabaseSync): boolean =>
   exactTableExists(database, accountTable, accountDefinition, "Judge account table is incompatible");
+
+export const choiceTableExists = (database: DatabaseSync): boolean =>
+  exactTableExists(database, choiceTable, choiceDefinition, "Judge choice table is incompatible");
 
 export function checkJudgeOwner(database: DatabaseSync, callerNodeId: string, owner: JudgeOwner,
   clock: JudgeClock): JudgePreflightReply | ReturnType<typeof judgeRefusal> {

@@ -33,7 +33,8 @@ import { runModelGatewayLoginCommand } from "./commands.ts";
 import { runModelGatewayUpdateCommand } from "./model-gateway-update.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
-import { LANE_START_USAGE, runLaneStartCommand } from "./lane-start.ts";
+import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
+import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
 import { LANE_CANARY_USAGE } from "./lane-canary.ts";
@@ -71,6 +72,7 @@ const USAGE = [
   LANE_STARTS_USAGE,
   LANE_CANARY_USAGE,
   "  cairn agent report",
+  AGENT_COMMAND_USAGE,
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,
@@ -403,6 +405,10 @@ async function runCli(): Promise<number> {
       ?? (laneArgs[0] === "direct" ? runLaneDirectCommand(laneArgs.slice(1), options) : undefined)
       ?? runLaneStartCommand(laneArgs, { ...options, heartbeat: true });
   }
+  if (argumentList[0] === "agent" && argumentList[1] === "command") return runAgentCommand(argumentList.slice(2), {
+    progress: bindInstallProgress(), signal: commandContext.signal, environment: process.env,
+    print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
+  });
   if (argumentList[0] === "profile") return runProfileCommand(argumentList.slice(1), {
     progress: bindInstallProgress(), heartbeat: true, signal: commandContext.signal,
     environment: process.env, print: line => { process.stdout.write(`${line}\n`); },

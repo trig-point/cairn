@@ -313,8 +313,8 @@ export type FleetConnectorOptions = Readonly<{
   reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
   corpusReader?: CorpusReaderPort;
   reviewHistory?: ReviewHistoryRoute | undefined;
-  subscriptionJudge?: ReturnType<typeof import("./subscription-judge.ts").createSubscriptionJudge>;
-  /** Lets a machine with no judge check that an earlier judge's reservation has ended. */
+  subscriptionJudge?: import("./subscription-judge.ts").SubscriptionScorer;
+  /** Says whether an earlier judge's reservation has ended, with or without a judge on this machine. */
   judgeReservationSettled?: (judgeRunId: string) => Promise<boolean>;
   paidJudge?: import("./paid-judge.ts").PaidJudge;
   corpusWriteResults?: RoutedWriteResults;
@@ -1362,9 +1362,9 @@ export class FleetConnector {
         const recovered = await recoverSubscriptionJudgeRound(request.arguments, callHistory, {
           ...options,
           onJudge: identity => { tier = subscriptionJudgeTier(identity); },
+          ...(this.options.judgeReservationSettled === undefined ? {} : { settled: this.options.judgeReservationSettled }),
           ...(scorer === undefined || !window.tagged ? {
             refuseUnclaimed: () => { throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine"); },
-            ...(this.options.judgeReservationSettled === undefined ? {} : { settled: this.options.judgeReservationSettled }),
           } : { admission: scorer(signal, window.budget) }),
         });
         return recovered === undefined || tier === undefined ? recovered : { ...recovered, tier };

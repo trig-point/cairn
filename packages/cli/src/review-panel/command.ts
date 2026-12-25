@@ -9,7 +9,7 @@ import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
-  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatLaunchRecord, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
@@ -522,7 +522,7 @@ export function panelPreparationGate(admission: Pick<ReviewAdmission, "launch">,
 
 function settleWindowsGate(gate: SeatProcessGate, failure: string): SeatProcessGate {
   return async <TResult>(
-    start: (record: (pid: number | undefined) => void) => TResult,
+    start: (record: SeatLaunchRecord) => TResult,
   ): Promise<Awaited<TResult>> => {
     const result = await gate(async record => {
       try { return { ok: true as const, value: await start(record) }; }
@@ -549,11 +549,11 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
     let admitted = false;
     return admission.launch(runId, signal, record => {
       admitted = true;
-      return action(pid => {
-        try { record(pid); }
+      return action(Object.assign((pid: number | undefined, holder?: string | null) => {
+        try { record(pid, holder); }
         catch (error) { refuse(error); throw error; }
         if (pid !== undefined) started();
-      });
+      }, { ended: record.ended }));
     }, "seat", seat).catch(error => {
       if (!admitted) refuse(error);
       throw error;

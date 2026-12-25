@@ -7,5 +7,11 @@ export const AGENT_COMMANDS = {
 
 export type AgentCommandName = keyof typeof AGENT_COMMANDS;
 
+/** How long a caller waits for the answer: longer than the host's proof wait, so the host's answer arrives. */
+export const AGENT_COMMAND_REQUEST_MILLISECONDS = 90_000;
+
 /** Claude Code writes nothing until a reconnect ends, and it allows a server this long to start (MCP_TIMEOUT). */
 export const CLAUDE_MCP_START_TIMEOUT_MILLISECONDS = 30_000;
+
+/** The occurrence a repeat names when the caller's agent list no longer shows the agent. */
+export const AGENT_COMMAND_NOT_LISTED = "not-listed";

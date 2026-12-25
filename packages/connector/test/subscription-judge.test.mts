@@ -5,11 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { provisionReviewAdmission } from "@cairn/critic-harness";
+import { USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
+import type { UsageProviderState, UsageSnapshot } from "@cairn/contract/fleet";
 import { codexJudgeIdentity, nativeJudgeIdentity } from "@cairn/critic-harness/judge-execution";
+import type { SubscriptionJudgeAdmission } from "@cairn/review-store/judge-round";
 import { reviewJudge } from "../src/bin.ts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewCodexRoute, type ReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
-import { createClaudeJudge, judgeRouteLimitMs, createCodexJudge, withJudgeRoute, type OpenCodexJudgeRoute } from "../src/subscription-judge.ts";
+import { createChoosingJudge, createClaudeJudge, judgeRoomFloor, judgeRouteLimitMs, createCodexJudge, withJudgeRoute, type OpenCodexJudgeRoute } from "../src/subscription-judge.ts";
 
 const posix = { skip: process.platform === "win32" };
 const gateway = { flags: ["-c", "stand-in"] } as const;
@@ -157,6 +160,8 @@ void test("the Claude judge on the pool opens its route inside the permit and cl
   assert.ok(lines.some(line => line.includes("seat checks failed")), lines.join("\n"));
 });
 
+const unread = () => assert.fail("Building a judge reads no usage");
+
 void test("each judge setting builds its own judge, and the pooled Claude judge claims as the Sonnet judge", context => {
   const paths = { command: "/unused", registryPath: "/unused" };
   const service = {} as Parameters<typeof createClaudeJudge>[1];
@@ -165,10 +170,97 @@ void test("each judge setting builds its own judge, and the pooled Claude judge 
   for (const [judges, identity] of [[{ claudeJudge: paths }, nativeJudgeIdentity], [{ codexJudge: paths }, codexJudgeIdentity],
     [{ subscriptionJudge: { ...paths, profile: "/unused" } }, nativeJudgeIdentity]] as const) {
     const { subscriptionJudge } = reviewJudge(opener("codex"), opener("claude"),
-      { dataHostNodeId: "host", ...judges }, service, () => {});
+      { dataHostNodeId: "host", ...judges }, service, () => {}, unread);
     assert.equal(subscriptionJudge!.account, undefined);
-    assert.deepEqual(subscriptionJudge!(context.signal, {} as Parameters<NonNullable<typeof subscriptionJudge>>[1]).identity, identity);
+    const admission = subscriptionJudge!(context.signal, {} as Parameters<NonNullable<typeof subscriptionJudge>>[1]);
+    assert.deepEqual("identity" in admission && admission.identity, identity);
   }
-  assert.deepEqual(reviewJudge(opener("codex"), opener("claude"), { dataHostNodeId: "host" }, service, () => {}), {});
+  const both = reviewJudge(opener("codex"), opener("claude"), { dataHostNodeId: "host", claudeJudge: paths, codexJudge: paths },
+    service, () => {}, unread).subscriptionJudge!(context.signal, {} as Parameters<ReturnType<typeof createChoosingJudge>>[1]);
+  assert.deepEqual("judges" in both && both.judges.map(judge => judge.identity), [nativeJudgeIdentity, codexJudgeIdentity]);
+  assert.deepEqual(reviewJudge(opener("codex"), opener("claude"), { dataHostNodeId: "host" }, service, () => {}, unread), {});
   assert.deepEqual(opened, []);
+});
+
+type Used = number | Partial<{ state: "active" | "refused"; five: number; weekly: number; stale: boolean }>;
+const label = "Private Account Label";
+function provider(...accounts: Used[]): UsageProviderState {
+  const observedAt = "2026-01-01T00:00:00.000Z";
+  return { status: "fresh", observedAt, accounts: accounts.map(used => {
+    const { state = "active", five = 0, weekly = 0, stale = false } = typeof used === "number" ? { five: used } : used;
+    const window = (percentUsed: number) => ({ status: "available" as const, percentUsed, resetAt: null, measuredAt: null, stale });
+    return { provider: "claude" as const, displayLabel: label, observedAt, accountState: state,
+      fiveHour: window(five), weekly: window(weekly) };
+  }) };
+}
+const unmeasured: UsageProviderState = { status: "unconfigured" };
+
+function chooser(context: { signal: AbortSignal }, read: (signal: AbortSignal) => Promise<UsageSnapshot>) {
+  const lines: string[] = [];
+  let expire = () => {};
+  let limit = 0;
+  const stand = (identity: SubscriptionJudgeAdmission["identity"]) => () => ({ identity, withSeat: () => assert.fail("No seat here") });
+  const scorer = createChoosingJudge(stand(nativeJudgeIdentity), stand(codexJudgeIdentity), read, {
+    diagnostic: line => lines.push(line),
+    schedule: (milliseconds, callback) => { limit = milliseconds; expire = callback; return () => {}; },
+  });
+  const choose = (signal = context.signal) => {
+    const admission = scorer(signal, {} as Parameters<typeof scorer>[1]);
+    assert.ok("choose" in admission);
+    return admission.choose();
+  };
+  return { choose, lines, expire: () => expire(), limit: () => limit };
+}
+
+const reading = (claude: UsageProviderState, codex: UsageProviderState) => () => Promise.resolve(
+  { providers: { claude, codex } } as UsageSnapshot);
+
+void test("a new round takes the judge whose best account has the most room", async context => {
+  for (const [name, claude, codex, expected, choice] of [
+    ["the larger room", provider(60), provider(20), codexJudgeIdentity, { claude: 40, codex: 80 }],
+    ["exactly the floor", provider(100 - judgeRoomFloor), provider(101 - judgeRoomFloor), nativeJudgeIdentity,
+      { claude: judgeRoomFloor, codex: judgeRoomFloor - 1 }],
+    ["a tie", provider(20), provider(20), nativeJudgeIdentity, { claude: 80, codex: 80 }],
+    ["a fraction used", provider(44), provider(0.56), codexJudgeIdentity, { claude: 56, codex: 99 }],
+    ["rounded before compared", provider(20.4), provider(19.6), nativeJudgeIdentity, { claude: 80, codex: 80 }],
+    ["the fuller window", provider({ five: 1, weekly: 90 }), provider(50), codexJudgeIdentity, { claude: 10, codex: 50 }],
+    ["the best account", provider(95, 30), provider(50), nativeJudgeIdentity, { claude: 70, codex: 50 }],
+    ["an account that is not active", provider({ state: "refused" }, 90), provider(50), codexJudgeIdentity, { claude: 10, codex: 50 }],
+    ["a stale window", provider({ stale: true }), provider(50), codexJudgeIdentity, { claude: null, codex: 50 }],
+    ["only Claude measured", provider(90), unmeasured, nativeJudgeIdentity, { claude: 100 - 90, codex: null }],
+  ] as const) {
+    const chosen = await chooser(context, reading(claude, codex)).choose();
+    assert.deepEqual([chosen.judge.identity, chosen.choice], [expected, choice], name);
+  }
+});
+
+void test("a round with no judge to take says what each had, in fixed words", async context => {
+  const under = 100 - judgeRoomFloor + 1;
+  const secret = "token-value in a credential file of the account owner";
+  for (const [name, read, message] of [
+    ["both under the floor", reading(provider(under), provider(under)),
+      `No review judge has room: Claude ${judgeRoomFloor - 1}%, Codex ${judgeRoomFloor - 1}%`],
+    ["one unknown", reading(provider(96), unmeasured), "No review judge has room: Claude 4%, Codex unknown"],
+    ["neither measured", reading(unmeasured, unmeasured), "Account usage could not be read"],
+    ["a failed read", () => Promise.reject(new Error(secret)), "Account usage could not be read"],
+  ] as const) {
+    const rig = chooser(context, read);
+    await assert.rejects(rig.choose(), { code: "transport_failed", message }, name);
+    assert.ok([label, secret].every(text => !rig.lines.join("\n").includes(text)), name);
+  }
+});
+
+void test("a usage read past its limit counts as no numbers, and a stopped round ends", async context => {
+  const hanging = (signal: AbortSignal) => new Promise<UsageSnapshot>((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  });
+  const late = chooser(context, hanging);
+  const waiting = late.choose();
+  assert.equal(late.limit(), USAGE_REQUEST_DEADLINE_MS);
+  late.expire();
+  await assert.rejects(waiting, { message: "Account usage could not be read" });
+  const stop = new AbortController();
+  const stopped = chooser(context, hanging).choose(stop.signal);
+  stop.abort();
+  await assert.rejects(stopped, { message: "aborted" });
 });
