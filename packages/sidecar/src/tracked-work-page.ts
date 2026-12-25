@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { DEFAULT_NEGLECT_DAYS } from "@cairn/contract/config-values";
 import { planKeelTasks, splitWaves } from "@cairn/contract/keel";
-import { CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, pullRequestReview, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedActor, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGES_SHOWN, isClosedUnmerged, KEEL_NOT_FOUND, pullRequestReview, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedActor, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import {
   deriveSourceStatuses,
   failedSourceReads,
@@ -346,8 +346,8 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
 type MergedRead = Readonly<{ readAt: string; mergedAt: string | null; openedAt: string | null }>;
 type LinkedPull = { repository: string; number: number; merged: MergedRead[]; settled: boolean; noAccess: boolean };
 type PullRead = Observation<"merge"> | Observation<"pr-status"> | undefined;
-/** A ticket's pull requests without those read as closed. `doubt` says that it may have another one. */
-type TicketPulls = { issueRef: ExternalRef; key: string; doubt: boolean; pulls: Set<string> };
+/** A ticket's pull requests without those closed without a merge; `unread` ones have no stored state. `doubt` says that it may have another one. */
+type TicketPulls = { issueRef: ExternalRef; key: string; doubt: boolean; pulls: Set<string>; unread: Set<string> };
 
 /** What the stored reads say about linked pull requests, each once, and how complete those reads are. */
 class PullReads {
@@ -391,25 +391,27 @@ class PullReads {
 
   /** Notes which pull requests a ticket has. `doubt` is for a link read that is missing or old, so it cannot rule out another one. */
   addTicket({ issueRef, identifier }: Pick<PresentMember, "issueRef" | "identifier">, doubt: boolean, links: readonly Readonly<{ prRef: ExternalRef }>[], readsOf: (prRef: ExternalRef) => readonly PullRead[]): void {
-    const ticket = this.#tickets.get(refKey(issueRef)) ?? { issueRef, key: identifier, doubt: false, pulls: new Set() };
+    const ticket = this.#tickets.get(refKey(issueRef)) ?? { issueRef, key: identifier, doubt: false, pulls: new Set(), unread: new Set() };
     this.#tickets.set(refKey(issueRef), ticket);
     ticket.doubt ||= doubt;
     for (const { prRef } of links) {
       const known = readsOf(prRef).flatMap((row) => row !== undefined && "latest" in row ? row.confirmed?.snapshot ?? [] : []);
-      if (known.length === 0) ticket.doubt = true;
-      else if (known.some(({ state }) => state !== "closed")) ticket.pulls.add(pullKey(linkedPull(prRef, known[0])));
+      const key = pullKey(linkedPull(prRef, known[0]));
+      if (known.length === 0) ticket.unread.add(key);
+      else if (!known.every(({ state }) => isClosedUnmerged(state))) ticket.pulls.add(key);
     }
   }
 
-  /** The ticket of each pull request, or why it has no ticket of its own. */
+  /** The ticket of each pull request, or why it has no ticket of its own. Only known pull requests give a reason of their own; an unread one is a doubt. */
   ticketReader(): (key: string) => MergedPull["ticket"] {
-    const holders = Map.groupBy([...this.#tickets.values()].flatMap((ticket) => [...ticket.pulls].map((pull) => ({ pull, ticket }))), ({ pull }) => pull);
+    const holdersOf = (which: "pulls" | "unread") => Map.groupBy([...this.#tickets.values()].flatMap((ticket) => [...ticket[which]].map((pull) => ({ pull, ticket }))), ({ pull }) => pull);
+    const [holders, maybe] = [holdersOf("pulls"), holdersOf("unread")];
     return (key) => {
       const [first, second] = holders.get(key) ?? [];
       if (second !== undefined) return { gap: "several-tickets" };
       if (first === undefined) return { gap: "links-not-read" };
       const { ticket } = first;
-      return ticket.pulls.size > 1 ? { gap: "several-pull-requests" } : ticket.doubt ? { gap: "links-not-read" } : { issueRef: ticket.issueRef, key: ticket.key };
+      return ticket.pulls.size > 1 ? { gap: "several-pull-requests" } : ticket.doubt || ticket.unread.size > 0 || maybe.has(key) ? { gap: "links-not-read" } : { issueRef: ticket.issueRef, key: ticket.key };
     };
   }
 
@@ -1190,7 +1192,7 @@ function memberDelivery(member: PresentMember, links: Rows<"links">, merges: Row
   const states = pullRequests.map(({ merge }) => merge?.state ?? null);
   if (states.includes(null)) return { stage: "pending", pullRequests, generations, ...refused };
   if (states.includes("missing")) return { stage: "unknown", pullRequests, generations, ...refused };
-  const delivered = states.includes("merged") && states.every((state) => state === "merged" || state === "closed-unmerged" || state === "superseded-unmerged");
+  const delivered = states.includes("merged") && states.every((state) => state === "merged" || isClosedUnmerged(state));
   return { stage: delivered ? "merged" : "completed-not-merged", pullRequests, generations, ...refused };
 }
 

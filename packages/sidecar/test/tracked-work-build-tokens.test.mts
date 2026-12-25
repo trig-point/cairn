@@ -63,20 +63,25 @@ void test("a machine is asked for the times in which a session held the ticket, 
   }
 });
 
-void test("an answer is final only when it is whole and the file was written after the last span, and all else is asked again after an hour", async (context) => {
+void test("an answer is final only when it is whole and was asked an hour after the last span ended, and all else is asked again after an hour", async (context) => {
   const store = sessionTable(context, [[0, "CAI-1"], [30, "CAI-1"]]);
   const off = () => Promise.resolve("off" as const);
   const says = (answer: SessionTokens) => () => Promise.resolve([answer]);
-  const steps: readonly [at: number, answer: () => ReturnType<AskSessionTokens>, asked: number, output: number | null, gap: string | null, final: boolean][] = [
+  type Step = readonly [at: number, answer: () => ReturnType<AskSessionTokens>, asked: number, output: number | null, gap: string | null, final: boolean];
+  // The session wrote nothing after minute 20, ten minutes before it was last seen.
+  const quiet: readonly Step[] = [[40, says(counted(8, 20)), 1, 8, null, false], [99, off, 0, 8, null, false], [100, says(counted(8, 20)), 1, 8, null, true], [900, off, 0, 8, null, true]];
+  const failing: readonly Step[] = [
     [100, off, 1, null, "machine-off", false], [105, says(counted(5, 31, true)), 1, 5, "partial", false], [110, off, 0, 5, "partial", false],
-    [165, () => Promise.reject(new Error("the machine went away")), 1, 5, "not-reached", false], [225, says({ state: "not-counted", reason: "file-missing" }), 1, 5, "file-missing", false],
-    [285, says(counted(7, 30)), 1, 7, null, false], [345, says(counted(8, 31)), 1, 8, null, true], [900, off, 0, 8, null, true],
+    [165, () => Promise.reject(new Error("the machine went away")), 1, 5, "not-reached", false], [225, says({ state: "not-counted", reason: "file-missing" }), 1, 5, "file-missing", false], [285, says(counted(8)), 1, 8, null, true],
   ];
   let before: Snapshot | null = null;
-  for (const [at, answer, asked, output, gap, final] of steps) {
-    const read = await readAt(store, before, at, answer);
-    assert.deepEqual([read.asked.length, read.sessions.map((entry) => [entry.counts?.output ?? null, entry.gap, entry.final])], [asked, [[output, gap, final]]], `minute ${at}`);
-    before = read.snapshot;
+  for (const steps of [quiet, failing]) {
+    before = null;
+    for (const [at, answer, asked, output, gap, final] of steps) {
+      const read = await readAt(store, before, at, answer);
+      assert.deepEqual([read.asked.length, read.sessions.map((entry) => [entry.counts?.output ?? null, entry.gap, entry.final])], [asked, [[output, gap, final]]], `minute ${at}`);
+      before = read.snapshot;
+    }
   }
   store.record({ roster: [{ nodeId: "box", message: { agentId: "pane-s1", sessionId: "s1", agentKind: "claude", ticket: { status: "known", key: "CAI-1" } } } as unknown as AttributedAgentStateMessage], stamping: new Set(["box"]), notReporting: new Map() }, 40 * MINUTE);
   const grown = await readAt(store, before, 901, says(counted(9)));
@@ -88,12 +93,17 @@ void test("33 sessions of a machine are two requests, one after the other, while
   const store = sessionTable(context, [...many, "far"].flatMap((session, index): Pass[] => [0, 1].map((step) => [index + step, session === "far" ? "CAI-1@lab" : "CAI-1", session])));
   const sizes: string[] = [];
   let running = 0;
+  const farAsked = Promise.withResolvers<void>();
   const read = await readAt(store, null, 100, async (nodeId, queries) => {
     sizes.push(`${nodeId} ${queries.length}`);
-    if (nodeId === "lab") return "off";
+    if (nodeId === "lab") {
+      farAsked.resolve();
+      return "off";
+    }
     running += 1;
     assert.equal(running, 1, "one request to a machine at a time");
-    await Promise.resolve();
+    // Never answers when the machines are asked one after the other.
+    await farAsked.promise;
     running -= 1;
     return queries.map(({ sessionId }) => counted(Number(sessionId.slice(1))));
   });
@@ -105,4 +115,12 @@ void test("a session with 65 spans is asked in two parts of the most a machine t
   const passes = Array.from({ length: 65 }, (_slot, index): Pass[] => [[index * 0.75, "CAI-1"], [index * 0.75 + 0.25, "CAI-1"], [index * 0.75 + 0.5, "CAI-2"]]).flat();
   const read = await readAt(sessionTable(context, passes), null, 100, (_nodeId, queries) => Promise.resolve(queries.map(({ spans }) => counted(spans.length))));
   assert.deepEqual(read.sessions.map(({ counts }) => counts?.output), [64, 1]);
+});
+
+void test("after a request without an answer the rest of the machine waits for the next read, which goes on with it", async (context) => {
+  const many = Array.from({ length: 33 }, (_slot, index) => `s${index}`);
+  const store = sessionTable(context, many.flatMap((session, index): Pass[] => [0, 1].map((step) => [index + step, "CAI-1", session])));
+  const first = await readAt(store, null, 100, () => Promise.resolve("failed"));
+  const second = await readAt(store, first.snapshot, 105, (_nodeId, queries) => Promise.resolve(queries.map(() => counted(3))));
+  assert.deepEqual([first.asked.length, second.asked.length, second.sessions.filter(({ counts }) => counts !== null).map(({ sessionId }) => sessionId)], [32, 1, ["s32"]]);
 });

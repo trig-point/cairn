@@ -248,6 +248,8 @@ export const KEEL_NOT_FOUND = "keel-not-found";
 
 /** A PR read as anything but open is never read again under the same scope, so the read is final. */
 export const isFinalMergeSnapshot = (snapshot: Readonly<{ state: "open" | "closed-unmerged" | "superseded-unmerged" | "merged" }>): boolean => snapshot.state !== "open";
+/** Closed without a merge, in the words of a merge read or of a status read. */
+export const isClosedUnmerged = (state: string | null): boolean => state === "closed" || state === "closed-unmerged" || state === "superseded-unmerged";
 
 /** Stored beside the agreement and never part of it: the PR title, and when GitHub says the PR was opened. */
 const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional() };
@@ -384,7 +386,7 @@ const buildSessionSchema = zod.object({
   gap: zod.enum(BUILD_SESSION_GAPS).nullable(),
   /** The session also had times whose ticket is not known. They are in no span. */
   unknownTime: zod.boolean(),
-  /** Counted in full from a file written after the last span ended, so it is never asked again. */
+  /** Counted in full by a request sent long enough after the last span ended, so it is not asked again for these spans. */
   final: zod.boolean(),
   /** When a request with this session was last sent. */
   askedAt: timestamp.nullable(),

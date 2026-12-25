@@ -16,6 +16,8 @@ export const REVIEW_TOKENS_INTERVAL_MS = 60 * 60_000;
 export const REVIEW_TOKENS_BATCH = 200;
 /** How long a session without a final token count waits before its machine is asked about it again. */
 export const BUILD_TOKENS_INTERVAL_MS = 60 * 60_000;
+/** A token count asked for this long after the session's last time on the ticket is final. The hour covers clocks that differ and a sub-agent's late write. */
+export const BUILD_TOKENS_FINAL_AFTER_MS = 60 * 60_000;
 /** For one request. A machine took 0.7 s for a 450 MB session file, so a full request of 32 such sessions takes about 22 s. */
 export const BUILD_TOKENS_DEADLINE_MS = 30_000;
 export const PR_STATUS_INTERVAL_MS = 120_000;

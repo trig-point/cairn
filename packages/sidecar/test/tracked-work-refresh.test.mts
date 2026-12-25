@@ -864,9 +864,9 @@ void test("the build sessions of a merged pull request are asked on their own ti
   const session = () => { const [found] = row().confirmed!.snapshot!.pullRequests[0]!.sessions; return [found?.counts?.output, found?.gap]; };
   await fire(5);
   assert.deepEqual([asked, session()], [[2], [undefined, "machine-off"]]);
-  answer = () => Promise.resolve([{ state: "counted", newInput: 1, cachedInput: 2, output: 3, lastWrittenAt: MERGED_AT }]);
+  answer = () => Promise.resolve([{ state: "counted", newInput: 1, cachedInput: 2, output: 3, lastWrittenAt: MERGED_AT, partial: true }]);
   await fire(10);
-  assert.deepEqual([asked, session()], [[2, 2], [3, null]], "the machine is back");
+  assert.deepEqual([asked, session()], [[2, 2], [3, "partial"]], "the machine is back");
   const { sequence } = row().latest;
   await fire(15);
   assert.deepEqual([asked.length, row().latest.sequence], [2, sequence], "nothing is due and nothing changed, so nothing is written");
@@ -875,7 +875,7 @@ void test("the build sessions of a merged pull request are asked on their own ti
   const before = reviews.tokens.asked.length + reviews.asked.length;
   await reviews.answer(reviews.rounds(1));
   await fire(80);
-  assert.deepEqual([asked.length, session(), reviews.tokens.asked.length + reviews.asked.length > before], [3, [3, null], true]);
+  assert.deepEqual([asked.length, session(), reviews.tokens.asked.length + reviews.asked.length > before], [3, [3, "partial"], true]);
   await run.refresher.stop();
 });
 

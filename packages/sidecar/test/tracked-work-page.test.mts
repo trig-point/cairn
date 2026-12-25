@@ -1241,7 +1241,7 @@ void test("the build tokens count a merged pull request that is the only one of 
   const stored = (many: number, last: Pull["sessions"] = [session()]) => row<"build-tokens">({ role: "build-tokens" }, { pullRequests: Array.from({ length: many }, (_slot, index): Pull =>
     ({ repository: "Trig-Point/cairn", number: index + 1, sessions: index === many - 1 ? last : [session()] })) });
   /** A project whose one ticket, done at minute -200, links these pull requests, each with its merge read's state; null for one never read. */
-  const ticketWith = (id: string, states: Readonly<Record<number, "merged" | "open" | "closed" | null>>, readMinute = 0) => {
+  const ticketWith = (id: string, states: Readonly<Record<number, "merged" | "open" | "closed-unmerged" | "superseded-unmerged" | null>>, readMinute = 0) => {
     const completion = { sourceChangedAt: iso(-200), sequence: 1, startedAt: iso(-200) };
     const prs = Object.keys(states).map((number) => `trig-point/cairn#${number}`);
     const rows = evidence([{ ...member(id, "done"), sourceChangedAt: iso(-200), completedAt: iso(-200), completion }], [[id, prs]]);
@@ -1257,11 +1257,12 @@ void test("the build tokens count a merged pull request that is the only one of 
   const medians = (atLeast = false) => ({ state: "measured", newInput: { median: 100, atLeast }, cachedInput: { median: 10, atLeast }, output: { median: 1, atLeast } });
   const left = (gap: string) => ({ ...medians(), measured: 10, total: 11, leftOut: [{ gap, pullRequests: 1 }] });
   const cases: readonly [string, PageInput["items"], StoredObservation<"build-tokens">, object][] = [
-    ["ten counted, one beside a closed one", [delivered("a", pulls(9)), ticketWith("b", { 10: "merged", 50: "closed" })], stored(10), { ...medians(), measured: 10, total: 10, leftOut: [], sessions: 10, inFull: 10, notInFull: [], incomplete: false }],
+    ["ten counted, two of them beside one closed without a merge", [delivered("a", pulls(8)), ticketWith("b", { 9: "merged", 50: "closed-unmerged" }), ticketWith("c", { 10: "merged", 51: "superseded-unmerged" })], stored(10), { ...medians(), measured: 10, total: 10, leftOut: [], sessions: 10, inFull: 10, notInFull: [], incomplete: false }],
     ["two merged ones of one ticket", [delivered("a", pulls(10)), ticketWith("b", { 11: "merged", 12: "merged" })], stored(12), { ...medians(), total: 12, leftOut: [{ gap: "several-pull-requests", pullRequests: 2 }] }],
     ["one beside an open one", [ten, ticketWith("b", { 11: "merged", 50: "open" })], stored(11), left("several-pull-requests")],
     ["one beside an unread one", [ten, ticketWith("b", { 11: "merged", 50: null })], stored(11), left("links-not-read")],
     ["one of two tickets", [ten, ticketWith("b", { 11: "merged" }), ticketWith("c", { 11: "merged" })], stored(11), left("several-tickets")],
+    ["one that a second ticket links, with no state stored for it", [ten, ticketWith("b", { 11: "merged" }), ticketWith("c", { 11: null })], stored(11), left("links-not-read")],
     ["links read too long ago", [ten, ticketWith("b", { 11: "merged" }, -100)], stored(11), left("links-not-read")],
     ["a session without a count", [ten], stored(10, [session(), session({ sessionId: "s2", counts: null, gap: "no-reader" })]), { ...medians(true), sessions: 11, inFull: 10, notInFull: [{ gap: "no-reader", sessions: 1 }] }],
     ["only a session without a count", [delivered("a", pulls(11))], stored(11, [session({ counts: null, gap: "machine-off" })]), left("no-counts")],

@@ -5,7 +5,7 @@ import { BUILD_TOKEN_GAPS, NUMBER_MIN_DURATIONS, type BuildTokenGap, type BuildT
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { SessionTicketRow, SessionTicketStore } from "./session-ticket-store.ts";
-import { BUILD_TOKENS_DEADLINE_MS, BUILD_TOKENS_INTERVAL_MS } from "./tracked-work-limits.ts";
+import { BUILD_TOKENS_DEADLINE_MS, BUILD_TOKENS_FINAL_AFTER_MS, BUILD_TOKENS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { pullKey, tokenMedian, unmeasuredState, type MergedPull, type MergedWindow } from "./tracked-work-review-tokens.ts";
 
 type BuildSnapshot = StoredSnapshot<"build-tokens">;
@@ -129,12 +129,15 @@ function answered(session: BuildSession, answer: SessionTokens | "off" | "failed
   if (answer === "off") return { ...session, gap: "machine-off" };
   if (answer === "failed") return { ...session, gap: "not-reached", askedAt };
   if (answer.state === "not-counted") return { ...session, gap: answer.reason, askedAt };
-  const { newInput, cachedInput, output, lastWrittenAt, partial } = answer;
+  const { newInput, cachedInput, output, partial } = answer;
   return { ...session, counts: { newInput, cachedInput, output }, gap: partial === true ? "partial" : null, askedAt,
-    final: partial !== true && Date.parse(lastWrittenAt) > session.spans.at(-1)![1] };
+    final: partial !== true && Date.parse(askedAt) - session.spans.at(-1)![1] >= BUILD_TOKENS_FINAL_AFTER_MS };
 }
 
-/** Asks about every session that is due, each machine on its own and one request after the other. */
+/**
+ * Asks about every session that is due, each machine on its own and one request after the other. After a request
+ * without an answer the rest of that machine waits for the next read, so a silent one delays the others only once.
+ */
 export async function askBuildSessions(pulls: readonly BuildPull[], ask: AskSessionTokens, now: () => Date, signal: AbortSignal, diagnostics: (message: unknown) => void): Promise<BuildSnapshot> {
   const at = now().getTime();
   const answers = new Map<BuildSession, BuildSession>();
@@ -154,6 +157,7 @@ export async function askBuildSessions(pulls: readonly BuildPull[], ask: AskSess
         return "failed" as const;
       });
       for (const [index, [session]] of batch.entries()) answers.set(session, answered(session, typeof answer === "string" ? answer : answer[index]!, askedAt));
+      if (answer === "failed") break;
     }
   }));
   return { pullRequests: pulls.map((pull) => ({ ...pull, sessions: pull.sessions.map((session) => answers.get(session) ?? session) })) };
