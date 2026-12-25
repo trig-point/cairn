@@ -32,11 +32,16 @@ import { request, type Fixture, sandbox, uninstallContext, uninstall, put, windo
 void test("CAI-2433 A1: stop failure disables the owned task, reports running state and permits retry", async () => sandbox(async (fixture) => {
   const windows = await windowsServices(fixture);
   windows.control.failedStop = "cairn.sidecar";
-  const before = await treeBytes(fixture.root);
+  const herdrConfig = join(fixture.paths.herdr, "config.toml");
+  assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
+  // The install made Herdr's config to hold the setting off, so putting it back removes both files.
+  const otherFiles = async () => Object.fromEntries(Object.entries(await treeBytes(fixture.root)).filter(([path]) => !path.startsWith("/config/herdr/config.toml")));
+  const before = await otherFiles();
   assert.equal(await runUninstallCommand(["--yes"], windows.context), 1);
   assert.ok(windows.disabled.has("cairn.sidecar"));
   assert.equal(windows.running.size, 3);
-  assert.deepEqual(await treeBytes(fixture.root), before);
+  assert.deepEqual(await otherFiles(), before);
+  await assert.rejects(readFile(herdrConfig), { code: "ENOENT" });
   const diagnostic = fixture.output.join("\n");
   assert.match(diagnostic, /Could not stop service cairn\.sidecar/u);
   delete windows.control.failedStop;
