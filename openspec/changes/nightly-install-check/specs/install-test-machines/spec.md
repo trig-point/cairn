@@ -28,14 +28,14 @@ Every Windows result SHALL state the Windows edition it ran on.
 - **WHEN** the run uses the Windows Server image
 - **THEN** the result is labelled "Windows Server" and makes no claim about Windows 11
 
-### Requirement: The Windows image's security state is read before install
-Before the install stage, each Windows run SHALL read whether real-time protection is on and the security definitions' version, and compare the first with the value recorded when the image was built. A read that fails, or real-time protection that differs from the recorded value, SHALL make the Windows result "not tested", naming this check, and SHALL add the line "image needs rebuild" to the run summary. A newer definitions version is recorded and changes nothing.
+### Requirement: The Windows guest's security state is read before install
+Before the install stage, each Windows run SHALL read whether real-time protection is on and the security definitions' version, and compare the first with the value in the image record. A read that fails, or real-time protection that differs from the recorded value, SHALL make the Windows result "not tested", naming this check, and SHALL add the line "image needs rebuild" to the run summary. A newer definitions version is recorded and changes nothing.
 
 #### Scenario: The state cannot be read
 - **WHEN** the security state query fails
 - **THEN** the step fails, and the Windows result reads "not tested"
 
-#### Scenario: Real-time protection is off on an image built with it on
+#### Scenario: Real-time protection is off against a record that has it on
 - **WHEN** the read value differs from the recorded value
 - **THEN** the Windows result reads "not tested" and the summary says "image needs rebuild"
 

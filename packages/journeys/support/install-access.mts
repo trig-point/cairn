@@ -62,12 +62,11 @@ public static class ReplicaPrivateFile {
   [DllImport("advapi32.dll")] static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
   [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
   static SecurityIdentifier User = WindowsIdentity.GetCurrent().User;
-  public static SafeFileHandle Inspect(string path, bool directory) { return Inspect(path,directory,true); }
-  public static SafeFileHandle Inspect(string path, bool directory, bool bounded) {
+  public static SafeFileHandle Inspect(string path, bool directory) {
     SafeFileHandle handle=CreateFile(path, 0x80020000u, 1u, IntPtr.Zero, 3u, 0x00200000u | (directory ? 0x02000000u : 0u), IntPtr.Zero);
     if(handle.IsInvalid) throw new System.IO.IOException("PRIVATE_OPEN");
     try {
-      Info info; if(!GetFileInformationByHandle(handle, out info) || (info.Attributes & 0x400u)!=0u || ((info.Attributes & 0x10u)!=0u)!=directory || (!directory && (info.Links!=1u || (bounded && (info.HighSize!=0u || info.LowSize>65536u))))) throw new System.IO.IOException("PRIVATE_SHAPE");
+      Info info; if(!GetFileInformationByHandle(handle, out info) || (info.Attributes & 0x400u)!=0u || ((info.Attributes & 0x10u)!=0u)!=directory || (!directory && (info.Links!=1u || info.HighSize!=0u || info.LowSize>65536u))) throw new System.IO.IOException("PRIVATE_SHAPE");
       IntPtr owner,group,dacl,sacl,descriptor; if(GetSecurityInfo(handle,1,5u,out owner,out group,out dacl,out sacl,out descriptor)!=0u) throw new System.IO.IOException("PRIVATE_ACL");
       try {
         byte[] bytes=new byte[GetSecurityDescriptorLength(descriptor)]; Marshal.Copy(descriptor,bytes,0,bytes.Length); var security=new RawSecurityDescriptor(bytes,0);

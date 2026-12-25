@@ -23,7 +23,7 @@ Each task is one pull request and one Linear ticket, named at the start of the t
 - [ ] 3.3 CAI-4515: the installed browser stage runs on its own from the ready Mac image
 - [ ] 3.4 CAI-4552: the Mac uninstall stage runs on its own from the ready Mac image
 
-## 4. A new Windows VM every night
+## 4. The Windows test machine
 
 - [x] 4.1 CAI-4553: a new AWS Windows instance from a clean image gives a signed-in, non-elevated desktop with the runner in it, with measured boot time and cost
 - [x] 4.2 CAI-4560: Install runs launch a new AWS Windows instance from the clean image for each run, terminate it afterwards, and sweep leftovers

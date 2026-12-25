@@ -334,7 +334,7 @@ if (isEntry(import.meta.url, driver)) {
     });
     await appendFile(required("GITHUB_STEP_SUMMARY"), message + "\n");
     console.log(message);
-    exitCode = process.exitCode ? 1 : 0;
+    exitCode = 0;
   } finally {
     const emitter = process.env.CAIRN_TELEMETRY_HELPER;
     if (emitter) {

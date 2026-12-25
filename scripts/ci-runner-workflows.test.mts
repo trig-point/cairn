@@ -359,12 +359,16 @@ function assertNightlyConcurrency({ group, "cancel-in-progress": cancel, queue }
   assert.equal(queue, "max", "pending runs in each group must queue without replacing one another");
 }
 
-void test("the home route writes its two legs, and a hand run with no machines is refused", async testContext => {
+void test("the home route writes the legs its target selects, and a hand run with no machines is refused", async testContext => {
   const directory = await mkdtemp(join(tmpdir(), "install-host-route-"));
   testContext.after(() => rm(directory, { recursive: true, force: true }));
   const output = join(directory, "output"), summary = join(directory, "summary");
-  testContext.mock.property(process, "env", { ...process.env, MACHINES: "home", REPLICA_TARGET: "all", INSTALL_MODE: "current", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
-  assert.deepEqual([await routeMachines(), await readFile(output, "utf8"), await readFile(summary, "utf8")], [0, "host=true\nmember=true\n", "Machines: home\n"]);
+  testContext.mock.property(process, "env", { ...process.env, MACHINES: "home", INSTALL_MODE: "current", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
+  for (const [target, legs] of [["windows", "host=true\n"], ["macos", ""], ["all", "host=true\nmember=true\n"]] as const) {
+    process.env.REPLICA_TARGET = target;
+    await Promise.all([writeFile(output, ""), writeFile(summary, "")]);
+    assert.deepEqual([await routeMachines(), await readFile(output, "utf8"), await readFile(summary, "utf8")], [0, legs, "Machines: home\n"], target);
+  }
   process.env.MACHINES = "";
   assert.equal(await routeMachines(), 1);
 });

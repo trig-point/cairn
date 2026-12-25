@@ -13,7 +13,7 @@ Sources read before writing this: the Nov 11 install rethink crucible, the Nov 1
 
 **Non-Goals:**
 - Gateway and adoption proofs in the required path.
-- Windows 11 client coverage in the first step. The first Windows image is Windows Server with Desktop Experience, labelled as Server.
+- Windows 11 client coverage in the first step. Every Windows result names the edition it ran on.
 - Development versus nightly release channels (the Release channels project). Held by the operator until this change lands.
 - Moving the research and review services into Cairn (`move-pr-review-service`).
 
@@ -37,7 +37,7 @@ The private repository `trig-point/cairn-install-ops` holds the install workflow
 
 ## Risks / Trade-offs
 
-- [Server is not Windows 11] → label every Windows result "Server"; price a Windows 11 image as a follow-up before claiming client coverage.
+- [A Windows Server result says nothing about Windows 11] → label every Windows result with its edition, and claim client coverage only from a Windows 11 result.
 - [Moving stages out can drop coverage silently] → task 2.1 moves each stage with its result intact and lists what moved; reinstall and previous-release uninstall keep running on release candidates.
 - [The fix lane could loop on a harness fault] → one lane per incident, and it stops and alerts after one failed rerun.
 - [The watcher is one more thing that can fail quietly] → a missed heartbeat from the watcher is itself an alert, sent by a second, simpler check.
