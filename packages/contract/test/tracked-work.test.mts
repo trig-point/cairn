@@ -112,6 +112,7 @@ void test("CAI-5369: both snapshot maps cover every role, with shared source lin
   const prRef = ref("7", "github");
   const prStatus = { repositoryRef: ref("cairn", "github"), state: "open", draft: false, checks: "pending", headOid: "a".repeat(40) };
   const reviews = { pullRequests: [{ repository: "trig-point/cairn", number: 7, round: null }], tickets: [{ ticket: "CAI-1", check: null }] };
+  const reviewTokens = { unnamedRounds: [], pullRequests: [{ repository: "trig-point/cairn", number: 7, rounds: 0, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null }] };
   const fixtures = {
     project: [{ name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }, { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }],
     membership: [{ members: [present] }, { members: [{ ...present, completion }] }],
@@ -122,8 +123,9 @@ void test("CAI-5369: both snapshot maps cover every role, with shared source lin
     "open-links": [{ links: [{ prRef }] }, { links: [{ prRef }] }],
     "pr-status": [prStatus, prStatus],
     reviews: [reviews, reviews],
+    "review-tokens": [reviewTokens, reviewTokens],
   } as const;
-  const roles = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews"] as const;
+  const roles = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens"] as const;
   for (const [column, schemas] of [sourceSnapshotSchemas, storedSnapshotSchemas].entries()) {
     assert.deepEqual(Object.keys(schemas).sort(), [...roles].sort());
     for (const role of roles) {
