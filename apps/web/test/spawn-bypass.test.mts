@@ -109,3 +109,21 @@ void test("the rail marks a bypass agent and no other", ceiling, () => {
   const bypassRow = markup.slice(markup.indexOf("bypass-lane"), markup.indexOf("plain-lane"));
   assert.match(bypassRow, />Bypass</u);
 });
+
+void test("a start carries one-shot only when the box is checked, and a stored draft never restores it", () => {
+  const checked = updateSpawnDraft({ ...draft, oneShot: true }, "machine", "jetliner");
+  assert.equal(agentSpawnMessage(checked, "request-1").oneShot, true, "a machine change keeps the box");
+  assert.equal("oneShot" in agentSpawnMessage(draft, "request-2"), false);
+  const storage = { getItem: () => JSON.stringify({ ...draft, oneShot: true }), setItem: () => undefined, removeItem: () => undefined };
+  assert.equal("oneShot" in readStoredSpawnDraft(storage), false);
+});
+
+void test("the rail marks a one-shot lane and no other", ceiling, () => {
+  const markup = renderToStaticMarkup(createElement(railModule.FleetRail, {
+    rows: [row("once-lane", { oneShot: true, reviewPullRequest: 798 }), row("plain-lane")],
+    machineFeeds: [liveFeed],
+  }));
+  assert.equal(markup.match(/fleet-rail__one-shot-mark/gu)?.length, 1);
+  const onceRow = markup.slice(markup.indexOf("once-lane"), markup.indexOf("plain-lane"));
+  assert.match(onceRow, />One-shot</u);
+});

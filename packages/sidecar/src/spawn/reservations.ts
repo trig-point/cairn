@@ -978,20 +978,23 @@ export class LaneReservations {
 
   public endInventory(nodeId: string): void { this.#observations.delete(nodeId); }
 
+  /** Whether the start this lane was bound to is one-shot. */
+  public isOneShot(nodeId: string, lane: AgentStateMessage): boolean {
+    const session = lane.sessionId?.toLowerCase();
+    // A lane is told apart by what its start was bound to: a name can be reused or changed.
+    return [...this.#charged.get(nodeId) ?? []].map(id => this.#rows.get(id)!).some(row => row.oneShot === true
+      && (occurrenceOf(row) === lane.occurrenceId || sameLanePane(row, lane) || session !== undefined && rowSessionOf(row) === session));
+  }
+
   public autoCloseAttempt(nodeId: string, lane: AgentStateMessage) {
     const charged = [...this.#charged.get(nodeId) ?? []].map(id => this.#rows.get(id)!);
     const session = lane.sessionId?.toLowerCase();
-    const occurrenceOf = (row: Row) => row.live?.occurrenceId ?? row.reply?.occurrenceId;
-    const samePane = (row: Row) => row.binding?.paneId === lane.paneId && row.binding.terminalId === lane.agentId
-      || row.reply?.paneId === lane.paneId && row.reply.agentId === lane.agentId;
-    // A lane is told apart by what its start was bound to: a name can be reused or changed.
-    if (!charged.some(row => row.oneShot === true && (occurrenceOf(row) === lane.occurrenceId || samePane(row)
-      || session !== undefined && rowSessionOf(row) === session))) return { kind: "not-one-shot" } as const;
+    if (!this.isOneShot(nodeId, lane)) return { kind: "not-one-shot" } as const;
     if (this.#closed || this.#writeFailed || session === undefined) return { kind: "missing-saved-row" } as const;
     const matches = charged.filter(row =>
       row.phase === "live" && row.endedAt === undefined && !this.#restarting.has(row.id)
       && row.request.kind === lane.agentKind && rowSessionOf(row) === session
-      && occurrenceOf(row) === lane.occurrenceId && samePane(row));
+      && occurrenceOf(row) === lane.occurrenceId && sameLanePane(row, lane));
     const row = matches.length === 1 ? matches[0] : undefined;
     if (row === undefined) return { kind: "missing-saved-row" } as const;
     if (row.oneShot !== true) return { kind: "not-one-shot" } as const;
@@ -1524,6 +1527,15 @@ function rowSessionOf(row: Row): string | undefined {
   const session = row.live?.sessionId ?? row.reply?.sessionId ?? row.start?.receipt?.result.sessionId ?? row.start?.resumeSessionId;
   const trimmed = typeof session === "string" ? session.trim().toLowerCase() : undefined;
   return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
+}
+
+function occurrenceOf(row: Row): string | undefined {
+  return row.live?.occurrenceId ?? row.reply?.occurrenceId;
+}
+
+function sameLanePane(row: Row, lane: AgentStateMessage): boolean {
+  return row.binding?.paneId === lane.paneId && row.binding.terminalId === lane.agentId
+    || row.reply?.paneId === lane.paneId && row.reply.agentId === lane.agentId;
 }
 
 function savedReopenCommand(row: Row): string | undefined {

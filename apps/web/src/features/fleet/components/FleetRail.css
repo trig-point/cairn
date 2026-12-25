@@ -268,6 +268,18 @@
   white-space: nowrap;
 }
 
+.fleet-rail__one-shot-mark {
+  flex: none;
+  color: var(--color-ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+}
+
+/* The name gives the mark its room: a second line would make the row higher. */
+.fleet-rail__row-primary:has(.fleet-rail__one-shot-mark) {
+  flex-wrap: nowrap;
+}
+
 .fleet-rail__stuck-copy {
   flex-basis: 100%;
   color: var(--color-caution);

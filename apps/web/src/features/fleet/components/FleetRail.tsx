@@ -212,6 +212,16 @@ function renderBypassMark(row: AgentRow): React.JSX.Element | null {
   return label === null ? null : <span className="fleet-rail__bypass-mark">{label}</span>;
 }
 
+/** Sits on the name's line, where the name gives it room, so the row keeps its size. */
+function renderOneShotMark(row: AgentRow): React.JSX.Element | null {
+  return row.oneShot !== true ? null : (
+    <>
+      <span aria-hidden="true" className="fleet-rail__one-shot-mark" title="One-shot">1×</span>
+      <span className="fleet-rail__hidden-text">One-shot</span>
+    </>
+  );
+}
+
 interface RowHover {
   /** What the row's hover shows: the full name first when the band truncates it. */
   readonly title: string | undefined;
@@ -518,6 +528,7 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
     >
       <span className="fleet-rail__row-primary">
         {renderRowName(lane.name, context.band, "", hover.title)}
+        {renderOneShotMark(lane)}
       </span>
       <span className="fleet-rail__row-meta">
         {renderStatus(lane, context)}

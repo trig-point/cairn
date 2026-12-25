@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import type { RecentClosedLane, SavedLaneTemplate } from "@cairn/contract";
+import { oneShotRefusal, type RecentClosedLane, type SavedLaneTemplate } from "@cairn/contract";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
 import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
@@ -115,6 +115,7 @@ function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
     model: draft.model.trim(),
     effort: draft.effort,
     ...(draft.bypass === true ? { bypass: true } : {}),
+    ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
   };
 }
@@ -122,6 +123,11 @@ function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
 /** A box checked while the machine still allowed it is refused here, never sent unchecked. */
 function bypassSubmitRefusal(draft: SpawnDraft, bypass: BypassAvailability): string | null {
   return draft.bypass === true && !bypass.available ? `Bypass: ${bypass.reason}` : null;
+}
+
+function oneShotSubmitRefusal(draft: SpawnDraft): string | null {
+  if (draft.oneShot !== true) return null;
+  return oneShotRefusal({ kind: draft.kind, hasParent: draft.parentAgentId !== null }) ?? null;
 }
 
 const spawnSectionClass = (hasSideColumn: boolean): string => hasSideColumn
@@ -176,6 +182,33 @@ export function BypassField({ checked, availability, isPending, refusal, onChang
       {refusal === null ? null : (
         <span className="text-step--1 text-caution" role="alert">{refusal}</span>
       )}
+    </>
+  );
+}
+
+/** A box that cannot work is shut with its reason; a checked one stays open so it can be cleared. */
+function OneShotField({ checked, refusal, isPending, error, onChange }: Readonly<{
+  checked: boolean;
+  refusal: string | undefined;
+  isPending: boolean;
+  error: string | null;
+  onChange: (checked: boolean) => void;
+}>): React.JSX.Element {
+  return (
+    <>
+      <label className="flex items-center gap-2 text-step--1 text-ink-2 pointer-coarse:min-h-[44px]" htmlFor="spawn-one-shot">
+        <input
+          data-walk="spawn-one-shot"
+          id="spawn-one-shot"
+          type="checkbox"
+          checked={checked}
+          onChange={(changeEvent) => onChange(changeEvent.currentTarget.checked)}
+          disabled={isPending || (!checked && refusal !== undefined)}
+        />
+        Close after its report
+        {refusal === undefined ? null : <span className="text-ink-3">({refusal})</span>}
+      </label>
+      {error === null ? null : <span className="text-step--1 text-caution" role="alert">{error}</span>}
     </>
   );
 }
@@ -450,7 +483,7 @@ function prepareSpawnDraft(
   const machineRefusal = normalized.machine === "" ? null : machineSelectionError(machine);
   if (machineRefusal !== null) return machineRefusal;
   if (!kindAvailable) return "Choose an installed agent type.";
-  const refusal = bypassSubmitRefusal(normalized, bypass) ?? launchRouteView(normalized.kind, machine?.feed)?.refusal ?? null;
+  const refusal = bypassSubmitRefusal(normalized, bypass) ?? oneShotSubmitRefusal(normalized) ?? launchRouteView(normalized.kind, machine?.feed)?.refusal ?? null;
   if (refusal !== null) return refusal;
   const resolvedParent = resolveSpawnParentNode(normalized, snapshot);
   if (resolvedParent.kind === "ambiguous") {
@@ -877,6 +910,17 @@ export function SpawnForm({
           refusal={bypassError(pendingRecord)}
           onChange={(checked) => {
             setDraft((currentDraft) => ({ ...currentDraft, bypass: checked }));
+            setLocalError(null);
+          }}
+        />
+
+        <OneShotField
+          checked={draft.oneShot === true}
+          refusal={oneShotRefusal({ kind: selectedAgentKind, hasParent: draft.parentAgentId !== null })}
+          isPending={isPending}
+          error={pendingRecord?.status === "failed" && pendingRecord.errorFieldPath === "oneShot" ? pendingRecord.errorMessage ?? null : null}
+          onChange={(checked) => {
+            setDraft((currentDraft) => ({ ...currentDraft, oneShot: checked }));
             setLocalError(null);
           }}
         />

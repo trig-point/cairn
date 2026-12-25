@@ -38,7 +38,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
-import { isSetupCheckAgentName } from "@cairn/contract";
+import { isSetupCheckAgentName, oneShotRefusal } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -1382,6 +1382,12 @@ export class FeedLeaseRouterController {
       return { type: "error", requestId: message.requestId, code: "unauthorized", message: "Setup requires the authenticated host" };
     }
     if (!setup && !this.hasMutationCredential(context)) return operatorRequired(message.requestId);
+    const unclosable = message.oneShot === true
+      ? oneShotRefusal({ kind: message.kind, hasParent: message.parentAgentId !== null }) : undefined;
+    if (unclosable !== undefined) {
+      return { type: "error", requestId: message.requestId, code: "validation-failed", message: unclosable,
+        fieldPath: message.kind === "muse" ? "oneShot" : "parentAgentId" };
+    }
     if (setup) this.setupTargets.set(context, null);
     const profileException = spawnProfileException(message, setup);
     const read = profileException === undefined ? this.readSpawnProfile : undefined;
@@ -1389,6 +1395,7 @@ export class FeedLeaseRouterController {
     const requester: SpawnRequester = {
       ownerId: context.ownerId,
       ...(principal === undefined ? {} : { admissionOwner: principal }),
+      ...(message.oneShot === true ? { oneShot: true } : {}),
       ...(profileException === undefined ? {} : { profileException }),
       ...(read === undefined ? { profile: null } : { readApprovedProfile: () => read(this.connectionSignal(context)) }),
       isCurrent: () => setup
