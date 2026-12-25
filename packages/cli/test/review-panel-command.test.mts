@@ -1769,14 +1769,34 @@ function assertStopped(round: Awaited<ReturnType<typeof gatewayRound>>, stop: st
   assert.deepEqual(Object.fromEntries([...round.seats].map(([id, outcome]) => [id, outcome[1]])), seats);
 }
 
-/** Runs `stop` once both seats' model requests are held open. */
-function whenBothSeatsAsk(stop: () => void): Disturbance {
+/** Runs `stop` once both seats' model requests are held open, or once a seat has ended without that. */
+function whenBothSeatsAsk(context: TestContext, stop: () => void) {
   let asked = 0;
-  return { heldModel: () => { asked += 1; if (asked === 2) stop(); } };
+  let early: string | undefined;
+  let sidecars = "";
+  // Stopping before the seat's result is written would replace its own reason with the stop's.
+  const stopOnceRecorded = () => {
+    if (existsSync(join(sidecars, `${early}.json`))) stop();
+    else if (!context.signal.aborted) setImmediate(stopOnceRecorded);
+  };
+  return {
+    early: () => early,
+    prepare: (scratch: string) => { sidecars = join(scratch, "sidecars", "gateway-round"); },
+    heldModel: () => { asked += 1; if (asked === 2) stop(); },
+    // A seat that ends before both asked leaves the other request held for ever. A preparation launch is no seat's end.
+    seatLaunch: (launch: Launch): Launch => (id, signal, action, role, seat) => launch(id, signal, action, role, seat).finally(() => {
+      if (asked === 2 || early !== undefined) return;
+      early = seat;
+      stopOnceRecorded();
+    }),
+  } satisfies Disturbance & { early: () => string | undefined };
 }
 
 async function assertBothStopped(context: TestContext, stop: () => void, reason: string) {
-  const round = await gatewayRound(context, emptyList, undefined, undefined, whenBothSeatsAsk(stop));
+  const disturbance = whenBothSeatsAsk(context, stop);
+  const round = await gatewayRound(context, emptyList, undefined, undefined, disturbance);
+  const early = disturbance.early();
+  assert.equal(early, undefined, `${early} ended before both seats asked: ${round.seats.get(early!)?.join(": ")}`);
   assertStopped(round, reason, { "qwen3.8-gw": `Round stopped: ${reason}`, "glm-gw": `Round stopped: ${reason}` });
 }
 

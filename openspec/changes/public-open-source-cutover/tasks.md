@@ -67,8 +67,9 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.22 Check that only admin accounts can reach the UM870's runner folder after a sandboxed Codex session
   Passed on Dec 22: after a sandboxed Codex session the runner folder was unchanged, and no sandbox account had write access again.
 - [x] 3.23 Repair the Windows member test guest's sign-in and register its runner to the private repository
-- [ ] 3.24 Run the install watcher on the M1, turn the silence check on, and take the fixed schedule out of the private install runs
-- [ ] 3.25 Give each real release its own installer files, and point the install guides to the latest release
+- [x] 3.24 Run the install watcher on the M1, turn the silence check on, and take the fixed schedule out of the private install runs
+- [x] 3.25 Give each real release its own installer files, and point the install guides to the latest release
+- [ ] 3.26 Make the install guides work word for word on a clean Mac and a clean Windows machine
 
 ## 4. Contributor testing documentation
 
@@ -130,6 +131,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "3.23", "ticket": "CAI-6486", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.24", "ticket": "CAI-6613", "noPr": "OPS", "dependsOn": ["3.21"], "waitsFor": "Two automatic install runs in a row are good; the nightly start and an automatic start in the daytime both count.", "complexity": "standard", "gate": "none" },
     { "task": "3.25", "ticket": "CAI-7014", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.26", "ticket": "CAI-7041", "noPr": null, "dependsOn": ["3.25"], "complexity": "mechanical", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6376", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
