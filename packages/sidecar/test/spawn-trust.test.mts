@@ -27,8 +27,11 @@ class RecordingPort implements DaemonSpawnPort {
   public readonly startOptions: StartAgentOptions[] = [];
   readonly #trustSeeded: StartedAgent["trustSeeded"];
 
-  public constructor(trustSeeded: StartedAgent["trustSeeded"]) {
+  readonly #route: StartedAgent["route"];
+
+  public constructor(trustSeeded: StartedAgent["trustSeeded"], route?: StartedAgent["route"]) {
     this.#trustSeeded = trustSeeded;
+    this.#route = route;
   }
 
   public createPane(): Promise<CreatedPane> {
@@ -61,6 +64,7 @@ class RecordingPort implements DaemonSpawnPort {
       paneId: "pane-a",
       occurrenceId: "occurrence-a",
       ...(this.#trustSeeded === undefined ? {} : { trustSeeded: this.#trustSeeded }),
+      ...(this.#route === undefined ? {} : { route: this.#route }),
     });
   }
 
@@ -96,4 +100,10 @@ void test("the resolved working directory travels to the machine that starts the
     "seeded",
     "the browser learns the folder was trusted",
   );
+});
+
+void test("the route a lane started on travels back in the spawn reply", async () => {
+  const response = await handlerFor(new RecordingPort(undefined, "gateway")).handleClientMessage(SPAWN_MESSAGE);
+
+  assert.equal((response as Record<string, unknown>).route, "gateway");
 });

@@ -2626,6 +2626,7 @@ function composedSpawnHandler(options: Readonly<{
   };
   const remotePort = new RemoteSpawnPort({
     managedRouteFor: managedRoute,
+    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.gemini,
     launchTracking: { reservations: options.reservations, target: options.launchTarget },
     authority: machineAuthority,
     records: options.consumer,

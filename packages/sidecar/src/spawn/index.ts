@@ -91,6 +91,7 @@ export type StartedAgent = Readonly<{
   groupingReason?: string;
   /** Absent means the target machine reported nothing, which the browser reads as not-reported. */
   trustSeeded?: TrustSeedOutcome;
+  route?: AgentSpawnedMessage["route"];
   /** What a resume really launched with, when its connector says. */
   model?: string;
   effort?: AgentEffortLevel;
@@ -1302,6 +1303,7 @@ export class SpawnHandler {
         paneId: rawReportRecord?.paneId,
         parentAgentId: message.parentAgentId,
         trustSeeded: rawReportRecord?.trustSeeded,
+        route: rawReportRecord?.route,
         occurrenceId: rawReportRecord?.occurrenceId,
         cairnAgentId: rawReportRecord?.cairnAgentId,
         cairnAgentIdStatus: rawReportRecord?.cairnAgentIdStatus,
@@ -1327,6 +1329,7 @@ export class SpawnHandler {
               ...(parsedResult.data.trustSeeded === undefined
                 ? {}
                 : { trustSeeded: parsedResult.data.trustSeeded }),
+              ...(parsedResult.data.route === undefined ? {} : { route: parsedResult.data.route }),
               ...launchedWith(rawReportRecord ?? {}),
               ...cairnAgentIdentity(parsedResult.data),
               ...grouping,
@@ -2101,6 +2104,7 @@ export class SpawnHandler {
       parentAgentId: ungrouped ? null : fields.parentAgentId,
       ...(ungrouped || parentRef === undefined ? {} : { parentRef }),
       ...(identity.trustSeeded === undefined ? {} : { trustSeeded: identity.trustSeeded }),
+      ...(identity.route === undefined ? {} : { route: identity.route }),
       ...launchedWith(identity),
       ...cairnAgentIdentity(identity),
       ...(identity.groupingStatus === "grouped" ? { groupingStatus: "grouped" as const } : {}),
