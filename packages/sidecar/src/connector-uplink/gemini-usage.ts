@@ -62,7 +62,8 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
 
   /** `now` is what stands in the way of a newer reading. */
   function view<Row>({ last, failure }: Half<Row>, now: Failure | undefined) {
-    const why = now ?? failure;
+    // Asking starts a read, so "reading" must not hide why the last one failed.
+    const why = now === "reading" ? failure ?? now : now ?? failure;
     const age = last === undefined ? Infinity : clock().monotonicMs - last.at;
     if (last === undefined || age >= NOT_READ_MS) return { status: "not-read" as const, reason: why ?? "read-failed" as const };
     const stale = age >= GEMINI_STALE_MS || failure !== undefined || (now !== undefined && now !== "reading");

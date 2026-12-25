@@ -42,7 +42,7 @@ function frameFits(text: string): boolean {
   return text.length <= MAX_USAGE_REPLY_BYTES && encoder.encode(text).byteLength <= MAX_USAGE_REPLY_BYTES;
 }
 
-export function createUsageReader(send: (text: string) => boolean, now = () => performance.now()) {
+export function createUsageReader(send: (text: string) => boolean, now = () => Date.now()) {
   let active = false;
   let connection: "connecting" | "connected" | "disconnected" = "connecting";
   let reading: UsageReading = loading;

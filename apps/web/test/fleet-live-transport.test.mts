@@ -621,15 +621,36 @@ void test("old Gemini counts read as stale when no newer reply arrives", (contex
   callbacks.onMessage({ data: JSON.stringify({ ...reply, snapshot }) } as MessageEvent);
   const stale = () => {
     const current = usage.read();
-    return current.kind === "ready" && current.gemini?.status === "available" && current.gemini.keys.status === "read"
-      && current.gemini.keys.stale;
+    assert.ok(current.kind === "ready" && current.gemini?.status === "available");
+    const { accounts, keys } = current.gemini;
+    return [accounts, keys].map((half) => half.status === "read" && half.stale);
   };
   now = 999;
   context.mock.timers.tick(999);
-  assert.equal(stale(), false);
+  assert.deepEqual(stale(), [false, false]);
   now = 1_000;
   context.mock.timers.tick(1);
-  assert.equal(stale(), true);
+  assert.deepEqual(stale(), [true, true]);
+});
+
+void test("counts read as old after the computer slept", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const harness = createFleetHelloHarness();
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  context.after(usage.activate());
+  const reply = JSON.parse(usageReply(harness, 60_000)) as { snapshot: string };
+  const list = { status: "read", rows: [], readAt: usageObservedAt, stale: false };
+  const snapshot = JSON.stringify({ ...JSON.parse(reply.snapshot) as object, gemini: { status: "available", accounts: list, keys: list } });
+  callbacks.onMessage({ data: JSON.stringify({ ...reply, snapshot }) } as MessageEvent);
+  // Sleep moves the wall clock and fires no timer.
+  context.mock.timers.setTime(15 * 60_000);
+  usage.refresh();
+  const current = usage.read();
+  assert.ok(current.kind === "ready" && current.gemini?.status === "available");
+  assert.equal(current.providers.claude.status, "unavailable");
+  assert.deepEqual([current.gemini.accounts, current.gemini.keys].map((half) => half.status === "read" && half.stale), [true, true]);
 });
 
 void test("usage refresh shares the authenticated socket and clears on close", () => {

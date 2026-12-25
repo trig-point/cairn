@@ -258,6 +258,16 @@ void test("a failed Gemini read keeps the last one as old, and drops it after 15
   assert.deepEqual(await settled(), { status: "unavailable", reason: "container-stopped" });
 });
 
+void test("a failed Gemini read is still named while the next one runs", async () => {
+  const { world, read, settled } = geminiHost();
+  const failed = { status: "not-read", reason: "container-stopped" } as const;
+  world.answer = () => Promise.resolve({ status: "usage", accounts: failed, keys: failed });
+  await settled();
+  world.now = 60_000;
+  assert.deepEqual(read(), { status: "unavailable", reason: "container-stopped" });
+  assert.equal(world.sent, 2);
+});
+
 void test("a gateway without a Gemini balancer reads as not installed", async () => {
   const { world, settled } = geminiHost();
   world.answer = () => Promise.resolve({ status: "unavailable", reason: "not-configured" });

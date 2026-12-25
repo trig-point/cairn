@@ -87,7 +87,7 @@ import {
   stampGeminiRoute,
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
-import { createProviderAccountsDispatch } from "./provider-accounts.ts";
+import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
@@ -1892,7 +1892,7 @@ async function composeStartedSidecar(
           "balancer.accounts",
           request,
           // No reply waits for this; a slow read lands in the cache.
-          { deadline: Deadline.after(45_000, monotonicNowMs), mutation: false },
+          { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
         );
         if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
         const { settlement } = await outcome.settled;

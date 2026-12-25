@@ -12,7 +12,7 @@ import type { MachineAuthorityRegistry } from "./connector-uplink/machine-author
 import { readSettingsJson, replySettings, verifySettingsOperator } from "./settings-http.ts";
 
 /** Inside the connector's 60 s budget cap, and past a change's read, send and read, at 10 s each. */
-const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 45_000;
+export const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 45_000;
 
 export type ProviderAccountsDispatch = (request: ProviderAccountsRequest, live: () => boolean) => Promise<ProviderAccountsResult | undefined>;
 
