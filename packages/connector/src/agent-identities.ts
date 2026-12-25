@@ -1,4 +1,4 @@
-import { managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type ManagedRoute } from "@cairn/contract/fleet";
+import { managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
 import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -391,7 +391,8 @@ export async function recordSessionRotations(
         || [...records.values()].some((other) => sameProviderTuple(other.tuple, update.tuple))) {
         continue;
       }
-      records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple }, ...changedSettings(current, update.changed) });
+      records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple }, ...changedSettings(current, update.changed),
+        ...switchLeftBehind(current) });
       changed = true;
     }
     return changed;
@@ -426,6 +427,89 @@ export async function rewriteIdentityHints(
   }, () => undefined);
 }
 
+export type SaveSwitchOutcome =
+  | Readonly<{ kind: "saved"; switch: SavedSwitch }>
+  | Readonly<{ kind: "another-open" }>
+  | Readonly<{ kind: "session-held-twice" }>
+  | Readonly<{ kind: "store-unreadable"; reason: string }>;
+
+export type CancelSwitchOutcome =
+  | Readonly<{ kind: "cancelled"; switch: SavedSwitch }>
+  | Readonly<{ kind: "in-effect" }>
+  | Readonly<{ kind: "not-found" }>
+  | Readonly<{ kind: "store-unreadable"; reason: string }>;
+
+/** `candidate` carries the switch, and becomes the record of a conversation that had none. */
+export async function saveAgentSwitch(path: string, candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>): Promise<SaveSwitchOutcome> {
+  let outcome: SaveSwitchOutcome = { kind: "saved", switch: candidate.switch };
+  await mutateAgentIdentities(path, (records) => {
+    const same = [...records.values()].find((record) => record.switch?.id === candidate.switch.id);
+    if (same?.switch !== undefined) {
+      outcome = { kind: "saved", switch: same.switch };
+      return false;
+    }
+    const owners = [...records].filter(([, record]) => sameProviderTuple(record.tuple, candidate.tuple));
+    if (owners.length > 1) {
+      outcome = { kind: "session-held-twice" };
+      return false;
+    }
+    const [id, owner] = owners[0] ?? [candidate.cairnAgentId, storedOf(candidate)];
+    if (owner.switch !== undefined && owner.switch.state !== "closed" && owners.length > 0) {
+      outcome = { kind: "another-open" };
+      return false;
+    }
+    const { lastName, lastBoundTerminalId, lastBoundPaneId, attached, launchSettings } = candidate;
+    records.set(id, { ...owner, switch: candidate.switch,
+      ...(lastName === undefined ? {} : { lastName }),
+      ...(lastBoundTerminalId === undefined ? {} : { lastBoundTerminalId }),
+      ...(lastBoundPaneId === undefined ? {} : { lastBoundPaneId }),
+      ...(attached === undefined ? {} : { attached }),
+      ...(owner.launchSettings !== undefined || launchSettings === undefined ? {} : { launchSettings }) });
+    return true;
+  }, (reason) => {
+    outcome = { kind: "store-unreadable", reason };
+  });
+  return outcome;
+}
+
+/** A closed switch is dismissed; an open one is closed, and its mark goes so nothing starts the agent. */
+export async function cancelAgentSwitch(path: string, switchId: string): Promise<CancelSwitchOutcome> {
+  let outcome: CancelSwitchOutcome = { kind: "not-found" };
+  await mutateAgentIdentities(path, (records) => {
+    const found = [...records].find(([, record]) => record.switch?.id === switchId);
+    const saved = found?.[1].switch;
+    if (found === undefined || saved === undefined) return false;
+    const [id, record] = found;
+    if (saved.state !== "closed" && (saved.state === "starting" || saved.written === true
+      || (saved.endSentAtMs !== undefined && saved.goneAtMs === undefined))) {
+      outcome = { kind: "in-effect" };
+      return false;
+    }
+    const next = { ...record };
+    if (saved.state === "closed") delete (next as { switch?: SavedSwitch }).switch;
+    else {
+      next.switch = closedSwitch(saved, "cancelled");
+      delete (next as { attached?: AttachedMark }).attached;
+    }
+    outcome = { kind: "cancelled", switch: next.switch ?? saved };
+    records.set(id, next);
+    return true;
+  }, (reason) => {
+    outcome = { kind: "store-unreadable", reason };
+  });
+  return outcome;
+}
+
+function closedSwitch(saved: SavedSwitch, reason: AgentSwitchReason): SavedSwitch {
+  return { ...saved, state: "closed", reason };
+}
+
+/** An open switch ends with the conversation it was asked for. */
+function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
+  return record.switch === undefined || record.switch.state === "closed" ? {}
+    : { switch: closedSwitch(record.switch, "conversation-changed") };
+}
+
 /** A launch process is written once, and not to a record that was relaunched since it was read. */
 function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRecord | undefined {
   if ("launchProcess" in update) {
@@ -436,7 +520,11 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
     return stale ? undefined : { ...current, launchProcess: { ...update.launchProcess } };
   }
   if ("attached" in update) {
-    if (update.attached !== null) return { ...current, attached: { ...update.attached } };
+    if (update.attached !== null) {
+      return { ...current, attached: { ...update.attached }, ...(update.attached.otherSession === true ? switchLeftBehind(current) : {}) };
+    }
+    // The folder is where an open switch starts the agent again, however long it has been away.
+    if (current.switch !== undefined && current.switch.state !== "closed") return current;
     const unmarked = { ...current };
     delete (unmarked as { attached?: AttachedMark }).attached;
     return unmarked;

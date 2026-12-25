@@ -35,6 +35,9 @@ import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
+import { runAgentSwitch } from "../agent-switch-action.ts";
+import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchOutcome } from "../agent-identities.ts";
+import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
   CLAUDE_SHIM_REMOVES, isForeignWindowsScript, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
@@ -483,6 +486,9 @@ export type AgentIdentityPort = Readonly<{
   relaunch(request: RelaunchIdentityRequest): Promise<RelaunchIdentityOutcome>;
   /** Only for a launch refused before its request was written. */
   forget(cairnAgentId: string, expectedLaunchId?: string): Promise<boolean>;
+  /** Absent, agent.switch is not served. */
+  saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>) => Promise<SaveSwitchOutcome>;
+  cancelSwitch?: (switchId: string) => Promise<CancelSwitchOutcome>;
   newClaudeSessionId(): string;
   codexHookTrust?: (
     context: CodexHookLaunchContext, args: readonly string[], signal: AbortSignal, budgetMs: number, clock: MonotonicClock,
@@ -561,6 +567,7 @@ type PendingAction = {
 
 type ActionResult =
   | AgentSettingsReadResult
+  | AgentSwitchActionResult
   | AgentPaidModelReadResult
   | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
@@ -1098,6 +1105,7 @@ export class ActionExecutor {
         (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
+        && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
         && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
@@ -1564,7 +1572,7 @@ export class ActionExecutor {
       case "agent.paid-model.read":
         return await this.paidModelReading(entry, entry.request.payload.name, entry.request.payload.model);
       case "agent.switch":
-        throw new ActionRefusalError("unsupported-action", "Not built yet");
+        return await this.executeAgentSwitch(entry, entry.request.payload);
       case "agent.restarts":
         if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
         this.assertRunnable(entry);
@@ -3700,6 +3708,24 @@ export class ActionExecutor {
     const list = parseRawFeedEvent({ event: "agent.list", agents: result.agents });
     if (list.event !== "agent.list") throw new Error("Managed launch inventory is unavailable");
     return list.agents;
+  }
+
+  private async executeAgentSwitch(entry: PendingAction, payload: AgentSwitchActionPayload): Promise<AgentSwitchActionResult> {
+    const { identities, startProcessReader } = this;
+    if (identities === undefined || startProcessReader === undefined) {
+      throw new ActionRefusalError("unsupported-action", "This connector saves no switch");
+    }
+    return await runAgentSwitch(payload, {
+      identities,
+      listAgents: async () => await this.listStartAgents(entry),
+      processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
+        undefined, { readOnly: true })).process_info,
+      readBirth: async (pid) => await startProcessReader.readBirth(pid),
+      nowMs: () => this.wallClock().getTime(),
+      newAgentId: () => randomUUID(),
+      allowBypass: this.allowBypass,
+      refuse: (code, words) => new ActionRefusalError(code, words),
+    });
   }
 
   private waitForLaunchPoll(deadline: Deadline): Promise<void> {
