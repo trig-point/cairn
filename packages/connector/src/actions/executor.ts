@@ -1556,7 +1556,7 @@ export class ActionExecutor {
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
-    if (request.op === "sign-in-code") return await accounts.claude!.signIn(request, signal);
+    if (request.op === "sign-in-code") return await accounts[request.balancer]!.signIn(request, signal);
     return await accounts[request.balancer]!.signIn(request, signal);
   }
 

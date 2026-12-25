@@ -208,8 +208,10 @@ export function providerAccountOptions(
  */
 function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccounts }: { providerAccounts?: BalancerAccounts }) {
   const providerKeys = { ...modelGateway?.providerKeys, ...(providerAccounts?.claude?.keys === undefined ? {} : { claude: providerAccounts.claude.keys }) };
+  const google = modelGateway?.googleAccounts;
+  const accounts = google === undefined ? providerAccounts : { ...providerAccounts, gemini: google };
   return {
-    ...(providerAccounts === undefined ? {} : { providerAccounts }),
+    ...(accounts === undefined ? {} : { providerAccounts: accounts }),
     ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
     ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
     ...(modelGateway?.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
