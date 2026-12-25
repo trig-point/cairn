@@ -3806,7 +3806,9 @@ export class ActionExecutor {
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
     const needsGateway = this.resumeNeedsGateway(local, kind);
-    const asksGateway = this.asksGeminiGateway(request.payload);
+    const folder = kind === "gemini" && request.payload.resumeSessionId !== undefined && request.payload.workingDirectory === undefined
+      ? await this.geminiPaneFolder(entry, paneId) : request.payload.workingDirectory;
+    const asksGateway = this.asksGeminiGateway(request.payload, folder);
     const resolveRoute = () => this.resolveStartRoute(entry, request.payload, needsGateway, asksGateway);
     const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway, resolveRoute);
     const permissionFlags = this.agentPermissionFlags(request);
@@ -3899,11 +3901,12 @@ export class ActionExecutor {
       ?? { accepted: true, flags: [] } satisfies StandardLaunchRoute;
   }
 
-  private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): boolean {
+  private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+    folder: string | undefined): boolean {
     if (payload.kind !== "gemini") return false;
     const requested = payload.expectedRoute?.label === "Gemini gateway";
     if (payload.resumeSessionId === undefined) return requested;
-    const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId, payload.workingDirectory);
+    const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId, folder);
     if (conversation === "unreadable") throw geminiLaunchRefused("Conversation records cannot be read.");
     if (conversation === "unrecorded") throw geminiLaunchRefused("Gateway conversation was not recorded.");
     if (conversation === "gateway" && payload.expectedRoute !== undefined && !requested) {
@@ -3913,15 +3916,23 @@ export class ActionExecutor {
     return conversation === "gateway";
   }
 
-  /** The pane's folder is read only when an unsaved gateway start could match it. */
+  /** Read only when an unsaved gateway start could match it, on half of what the action has left. */
+  private async geminiPaneFolder(entry: PendingAction, paneId: string): Promise<string | undefined> {
+    let unsaved = false;
+    try { unsaved = this.startAttempts?.hasUnsavedGeminiGatewayStart() === true; }
+    catch (error: unknown) { this.onDiagnostic("Gemini conversation records could not be read.", error); }
+    if (!unsaved) return undefined;
+    const deadline = Deadline.after(Math.floor(entry.deadline.remainingMs() / 2), this.clock);
+    const reply = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", deadline, { readOnly: true });
+    const cwd = asOptionalRecord(reply.pane)?.cwd;
+    return typeof cwd === "string" ? cwd : undefined;
+  }
+
   private async capturedGeminiConversation(entry: PendingAction, paneId: string, sessionId: string) {
     let folder: string | undefined;
-    try {
-      if (this.startAttempts?.hasUnsavedGeminiGatewayStart()) {
-        await this.readPaneTerminalId(entry, paneId, pane => { if (typeof pane.cwd === "string") folder = pane.cwd; });
-      }
-    } catch (error: unknown) {
-      this.onDiagnostic("Gemini conversation records could not be read.", error);
+    try { folder = await this.geminiPaneFolder(entry, paneId); }
+    catch (error: unknown) {
+      this.onDiagnostic("Gemini capture could not read the pane's folder", error);
       return "unreadable";
     }
     return this.geminiConversation(paneId, sessionId, folder);
@@ -5121,7 +5132,7 @@ export class ActionExecutor {
     )).process_info;
     const shellPid = asOptionalRecord(info)?.shell_pid;
     const shell = typeof shellPid === "number" && shellPid > 0 ? await this.startProcessReader?.readBirth(shellPid) : undefined;
-    return { workspaceId: pane.workspace_id, info, shell };
+    return { workspaceId: pane.workspace_id, info, shell, folder: typeof pane.cwd === "string" ? pane.cwd : undefined };
   }
 
   private async writeMarkedLaunch(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
@@ -5250,6 +5261,7 @@ export class ActionExecutor {
       }
       runtime = { workspaceId: bound.pane.workspaceId, shell: current.shell, kind };
     }
+    const folder = request.payload.workingDirectory ?? current.folder;
     const notBeforeMs = await this.readLaunchProcessClockMs();
     if (notBeforeMs === undefined) throw new ActionRefusalError("launch-precondition-failed", "Managed launch process clock unavailable", "Managed launch process clock unavailable");
     const leg = this.managedLaunchLegs.get(entry.link) ?? randomUUID();
@@ -5258,8 +5270,7 @@ export class ActionExecutor {
       await this.writeManagedStart(entry, request, "pane.send_input", {
         params: { pane_id: receipt.result.paneId, text: launcher.command, keys: ["Enter"] },
         terminalId: receipt.result.agentId, receipt: { ...receipt, launch: { ...launcher.marker, notBeforeMs, leg,
-          ...(launcher.marker.childEnv === undefined || request.payload.workingDirectory === undefined
-            ? {} : { folder: request.payload.workingDirectory }),
+          ...(launcher.marker.childEnv === undefined || folder === undefined ? {} : { folder }),
           ...(runtime === undefined ? {} : { runtime }),
           ...(!readiness || runtime === undefined || current.baseline === undefined ? {} : { ready: { name, baseline: current.baseline } }) } },
         admitProfile, beforeWrite, deadline: Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),

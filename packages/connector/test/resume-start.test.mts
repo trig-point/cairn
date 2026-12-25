@@ -1066,6 +1066,13 @@ void test("an unsaved gateway start refuses an unknown resume from its folder in
   assert.deepEqual(await refusedResume(harness, { workingDirectory: harness.directory }), refused("Gateway conversation was not recorded."));
 });
 
+void test("a resume that names no folder is matched by the pane's own", async context => {
+  const harness = await world(context, { startAttempts: true });
+  harness.daemon.cwd = harness.directory;
+  recordStart(harness.attempts, undefined, true, "w9:p9", "term-w9:p9", harness.directory);
+  assert.deepEqual(await refusedResume(harness, { workingDirectory: undefined }), refused("Gateway conversation was not recorded."));
+});
+
 void test("an unsaved gateway start from another folder leaves an unknown resume on the own login", async context => {
   const harness = await world(context, { startAttempts: true });
   recordStart(harness.attempts, undefined, true, "w9:p9", "term-w9:p9", join(harness.directory, "elsewhere"));

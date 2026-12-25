@@ -28,6 +28,8 @@ const GATEWAY_LANE_ROWS = `
 `;
 
 const RECEIPT_SESSION = "COALESCE(json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
+/** A receipt can name one conversation in each field, and both stay recorded. */
+const RECEIPT_HOLDS = "? IN (json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
 
 /** The verified Cairn agent ID is kept beside the public receipt, so its launches can be read in order. */
 export type AttemptReceipt = StartResultReceipt & Readonly<{ cairnAgentId?: string; daemonIdentity?: string }>;
@@ -460,10 +462,10 @@ export class StartAttempts {
         SELECT attempts.id, attempts.terminal, attempts.rowid AS receiptOrder, start_receipts.result,
           COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) AS daemon,
           json_extract(result, '$.terminalReleased') AS released,
-          ${RECEIPT_SESSION} AS session
+          json_extract(result, '$.result.sessionId') AS bound, json_extract(result, '$.expectedSessionId') AS expected
         ${GATEWAY_LANE_ROWS} AND workspace = ?
       ) AS attempts
-      WHERE (terminal = ? AND daemon = ? AND released IS NOT 1) OR session = ?
+      WHERE (terminal = ? AND daemon = ? AND released IS NOT 1) OR ? IN (bound, expected)
         OR id IN (SELECT start FROM gemini_conversations WHERE session = ?)
       ORDER BY (terminal = ? AND daemon = ? AND released IS NOT 1) DESC, receiptOrder DESC LIMIT 1
     `).get(daemonIdentity, target.paneId, target.workspaceId, target.terminalId, daemonIdentity, session ?? null,
@@ -485,7 +487,7 @@ export class StartAttempts {
   public geminiGatewayConversation(sessionId: string): boolean {
     return this.existingDatabase()?.prepare(`
       SELECT 1 FROM start_receipts
-      WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} = ?
+      WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_HOLDS}
       UNION ALL SELECT 1 FROM gemini_conversations WHERE session = ? LIMIT 1
     `).get(sessionId, sessionId) !== undefined;
   }
@@ -506,15 +508,17 @@ export class StartAttempts {
     return this.existingDatabase()?.prepare(`
       SELECT pane, json_extract(result, '$.launch.folder') AS folder
       FROM start_attempts JOIN start_receipts USING (id)
-      WHERE started = 1 AND refusal IS NULL
+        LEFT JOIN launch_settlements ON attempt = id
+      WHERE started = 1 AND refusal IS NULL AND (outcome IS NULL OR outcome = 'ready')
         AND json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL
+        AND id NOT IN (SELECT start FROM gemini_conversations)
     `).all() ?? [];
   }
 
   private startedConversation(sessionId: string): boolean {
     return this.existingDatabase()?.prepare(`
       SELECT 1 FROM start_attempts JOIN start_receipts USING (id)
-      WHERE started = 1 AND refusal IS NULL AND ${RECEIPT_SESSION} = ? LIMIT 1
+      WHERE started = 1 AND refusal IS NULL AND ${RECEIPT_HOLDS} LIMIT 1
     `).get(sessionId) !== undefined;
   }
 
@@ -539,11 +543,10 @@ export class StartAttempts {
 
   /** False for a conversation begun on the own sign-in, which never becomes a gateway one. */
   public recordGeminiGatewayConversation(id: string, sessionId: string): boolean {
-    if (!this.geminiGatewayConversation(sessionId)) {
-      if (this.startedConversation(sessionId)) return false;
-    } else if (this.geminiLaneHolds(id, sessionId)) return true;
-    this.bindGeminiGatewaySession(id, sessionId);
+    if (!this.geminiGatewayConversation(sessionId) && this.startedConversation(sessionId)) return false;
     if (!this.geminiLaneHolds(id, sessionId)) {
+      this.bindGeminiGatewaySession(id, sessionId);
+      // Kept here too, because settling the start replaces the receipt's result.
       this.open().prepare("INSERT OR IGNORE INTO gemini_conversations (session, start) VALUES (?, ?)").run(sessionId, id);
     }
     return true;
@@ -551,7 +554,7 @@ export class StartAttempts {
 
   public geminiLaneHolds(id: string, sessionId: string): boolean {
     return this.existingDatabase()?.prepare(`
-      SELECT 1 FROM start_receipts WHERE id = ? AND ${RECEIPT_SESSION} = ?
+      SELECT 1 FROM start_receipts WHERE id = ? AND ${RECEIPT_HOLDS}
       UNION ALL SELECT 1 FROM gemini_conversations WHERE start = ? AND session = ? LIMIT 1
     `).get(id, sessionId, id, sessionId) !== undefined;
   }
@@ -560,7 +563,7 @@ export class StartAttempts {
     this.open().prepare(`
       UPDATE start_receipts SET result = json_set(result, '$.result.sessionId', ?)
       WHERE id = ? AND refusal IS NULL AND json_type(result, '$.result.sessionId') = 'null'
-        AND json_type(result, '$.launch.childEnv') = 'object'
+        AND ${RECEIPT_SESSION} IS NULL AND json_type(result, '$.launch.childEnv') = 'object'
     `).run(sessionId, id);
   }
 
