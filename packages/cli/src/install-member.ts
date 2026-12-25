@@ -248,6 +248,9 @@ async function applyFleetGateway(request: MemberInstallRequest, context: MemberI
   const recordPath = connectorStateRoot === undefined ? undefined : fleetModeRecordPath(connectorStateRoot);
   if (decision.kind === "refuse") return { status: "refused", reason: refusalWithRecord(decision.reason, admitted.modelGateway, recordPath) };
   const gateway = decision.kind === "keep" ? undefined : decision;
+  // Refused here, before the pass below settles the fleet-mode record, so a wrong list leaves a working route alone.
+  const kindsProblem = namedKindsProblem(request, gateway);
+  if (kindsProblem !== undefined) return { status: "refused", reason: refusalWithRecord(kindsProblem, admitted.modelGateway, recordPath) };
   const followUp = gateway !== undefined || (corpusNode !== undefined && corpusNode !== configuredCorpusNode);
   const pending: FleetModeRecord | undefined = gateway !== undefined && context.guidedSetup !== true && admitted.modelGateway?.mode === "gateway"
     ? { mode: "pending", gatewayNodeId: admitted.modelGateway.gatewayNodeId } : undefined;
@@ -509,7 +512,6 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   if (problems.length > 0) return settledRefusal(conflicts(problems), settleFleetMode);
   gateway ??= await qualifyGatewayBeforeReplacement(context, request, planned, materials.credential);
   const routed = planGatewayRoute(planned, request, gateway);
-  problems.push(...namedKindsProblems(request, gateway));
   await addMemberCodexReader(routed.config, planned.config, context, planned.paths.cairnState, problems, planned.record);
   const plan = corpusNode === undefined ? routed : withCorpusNode(routed, corpusNode);
   const config = configSchema.parse(plan.config);
@@ -738,10 +740,10 @@ function prepareMemberFleetMode(plan: MemberConfigPlan, config: CairnConfig, gui
 }
 
 /** The host's kinds count, so a list that names others is a mistake, not a choice. */
-function namedKindsProblems({ modelGatewayKinds: named }: MemberInstallRequest, gateway: GatewayPass | undefined): string[] {
-  if (named === undefined || gateway?.kind !== "gateway-machine") return [];
+function namedKindsProblem({ modelGatewayKinds: named }: MemberInstallRequest, gateway: GatewayPass | undefined): string | undefined {
+  if (named === undefined || gateway?.kind !== "gateway-machine") return undefined;
   const agreed = named.length === gateway.balancers.length && named.every((kind) => gateway.balancers.includes(kind));
-  return agreed ? [] : [`--model-gateway-kinds must name the host's kinds: ${gateway.balancers.join(",")}`];
+  return agreed ? undefined : `--model-gateway-kinds must name the host's kinds: ${gateway.balancers.join(",")}`;
 }
 
 function planGatewayRoute(plan: MemberConfigPlan, request: MemberInstallRequest, gateway: GatewayPass | undefined): MemberConfigPlan {

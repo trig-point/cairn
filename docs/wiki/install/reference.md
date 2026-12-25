@@ -278,7 +278,7 @@ without `gemini`. If a member runs the gateway, then rerun its install with `--m
 the same list. `--overwrite` alone never deletes it.
 
 Deleting `gemini` removes its container, its volume, your Google keys, your endpoints with their
-keys, and Gemini access for every machine. If this stops partway, run the install again to finish it, with or without those flags. If you choose Gemini again instead, what is left of it stays. If it names
+keys, and Gemini access for every machine. If this stops partway, run the install again to finish it. If it stopped before the gateway step, nothing was deleted and you need both flags again. If you choose Gemini again instead, what is left of it stays. If it names
 something to remove by hand, remove that first, then run the same install again.
 
 ## Review judge on a member

@@ -29,6 +29,7 @@ import { clientKeyPath } from "../src/fleet-model-gateway.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { memberGatewayRerunCommand } from "../src/install-command.ts";
 import { configSchema, DOCKER_DESKTOP_HOST, resolveConfigFilePath, resolveFleetStatePath } from "@cairn/contract/config";
+import { fleetModeRecordPath, readFleetModeRecord } from "@cairn/sidecar/registry-install";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { composeSidecar } from "@cairn/sidecar";
 import { probeAdmission } from "../src/admission-probe.ts";
@@ -3304,6 +3305,9 @@ void test("a gateway machine's member install adds Gemini when admitted with it 
     const other = await run({ overwrite: true, modelGatewayKinds: ["codex"] });
     assert.match(other.status === "refused" ? other.reason : other.status, /--model-gateway-kinds must name the host's kinds: claude/u);
     assert.equal(docker.volumes.has("cliproxyapi-data"), true);
+    const config = configSchema.parse(JSON.parse(await readFile(fixture.paths.configPath, "utf8")));
+    const route = readFleetModeRecord(fleetModeRecordPath(config.connector!.paths.stateRoot));
+    assert.equal(route.kind === "record" ? route.record.mode : route.kind, "gateway", "the refusal took the route that agents start with");
     assert.equal((await install({ overwrite: true, modelGatewayKinds: ["claude"] })).gemini, undefined);
     assert.equal(docker.containers.has("cliproxyapi"), false);
     assert.equal(docker.volumes.has("cliproxyapi-data"), false);
