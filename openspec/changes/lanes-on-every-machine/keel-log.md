@@ -75,3 +75,6 @@
 - 2026-12-25 | 12.92 | added | bug | Rewrite of the permission switch after its sixth failure
 - 2026-12-25 | 12.87 | dependency | bug | It now waits for 12.89 and 12.91, parts of the rewrite of the switch
 - 2026-12-25 | 12.89 | dependency | bug | It now waits for 12.90, which saves the switch first, instead of 12.87
+- 2026-12-25 | 12.93 | added | bug | Split from 12.90 at the line limit
+- 2026-12-25 | 12.91 | dependency | other | Director's decision: built beside 12.90, so it waits for 12.73 only
+- 2026-12-25 | 12.87 | dependency | bug | It now waits for 12.93 too, the start split from 12.90
