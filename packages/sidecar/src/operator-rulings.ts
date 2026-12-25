@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { OperatorRulingRequestMessage, OperatorRulingResultMessage } from "@cairn/contract";
-import { cardDigest, cardMatches, MAX_HORIZON_DAYS, v2EntryProblem, type OverrideEntry } from "@cairn/contract/operator-ruling";
+import { cardDigest, MAX_HORIZON_DAYS, v2EntryProblem, type OverrideEntry } from "@cairn/contract/operator-ruling";
 
 const pageSize = 50;
 const maxEntryBytes = 16 * 1024;
@@ -259,8 +259,8 @@ function rescope(entry: OverrideEntry, { scope, confirmed }: Extract<Edit, { act
     return same ? undefined : { ...entry, scope };
   }
   if (!confirmed) return refusal("invalid", "Scope change needs a confirmation");
-  // A changed scope has its card checked with the rest of the updated entry.
-  if (same) return cardMatches(entry, confirmed.card) ? undefined : refusal("digest-mismatch", "Ruling card does not match");
+  // An unkept confirmation could be replayed after a later change and undo it.
+  if (same) return isDeepStrictEqual(entry.confirmed, confirmed) ? undefined : refusal("conflict", "Ruling already has this scope");
   const earlier = entry.earlierScopes ?? [];
   // A replayed old request must not undo a later change.
   if (earlier.some(item => isDeepStrictEqual(item.confirmed, confirmed))) return refusal("conflict", "Confirmation already used");

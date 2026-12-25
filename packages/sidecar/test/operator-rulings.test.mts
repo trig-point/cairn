@@ -269,14 +269,17 @@ void test("updates legacy scope in place and keeps the original import replayabl
   const firstEarlier = { confirmed: accepted.confirmed };
   assert.deepEqual(first.entry, { ...accepted, scope: ["crew"], confirmed: change.confirmed, earlierScopes: [firstEarlier] });
   assert.deepEqual(resultKind(store.mutate(change, closer), "entry"), { ...first, changed: false });
-  assert.equal(resultKind(store.mutate({ ...change, confirmed: confirm(["other"], "first") }, closer), "error").code, "digest-mismatch");
+  const again = resultKind(store.mutate({ ...change, confirmed: confirm(["crew"], "again") }, closer), "error");
+  assert.deepEqual([again.code, again.detail], ["conflict", "Ruling already has this scope"]);
   const next = { ...change, scope: ["other"], confirmed: confirm(["other"], "second") };
   const second = resultKind(store.mutate(next, closer), "entry");
   assert.deepEqual(second.entry.earlierScopes, [firstEarlier, { scope: ["crew"], confirmed: change.confirmed }]);
   assert.equal(resultKind(store.mutate(change, closer), "error").detail, "Confirmation already used");
-  assert.deepEqual(resultKind(store.list(true, later), "list").entries[1]?.entry, second.entry);
+  const back = resultKind(store.mutate({ ...change, confirmed: confirm(["crew"], "back") }, closer), "entry");
+  assert.deepEqual([back.entry.scope, back.entry.earlierScopes?.length], [["crew"], 3]);
+  assert.deepEqual(resultKind(store.list(true, later), "list").entries[1]?.entry, back.entry);
   const { store: other } = await fixture(context);
-  assert.equal(resultKind(other.mutate({ action: "import", entries: [second.entry] }, creator), "import").imported, 1);
+  assert.equal(resultKind(other.mutate({ action: "import", entries: [back.entry] }, creator), "import").imported, 1);
 });
 
 void test("lists import conflicts and rolls back the entire conflicting batch", async context => {
