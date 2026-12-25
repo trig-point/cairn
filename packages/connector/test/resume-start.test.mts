@@ -222,6 +222,15 @@ function hookTrustPort(codexHookTrust: AgentIdentityPort["codexHookTrust"]) {
   return codexHookTrust === undefined ? {} : { codexHookTrust };
 }
 
+const paidGemini = (options: Readonly<{ paidCodex?: true }>) => options.paidCodex === true ? { gemini: { port: 14446 } } : {};
+const fleetBalancers = (options: Readonly<{ paidCodex?: true; geminiGateway?: boolean }>) => {
+  if (options.paidCodex === true) return { balancers: ["claude" as const, "codex" as const, "gemini" as const] };
+  return options.geminiGateway === true ? { balancers: ["gemini" as const] } : {};
+};
+const stopAfter = (context: test.TestContext, gateway: GatewayLaunchRoute | undefined) => context.after(() => gateway?.stop());
+const sessionRoutePort = (codexSessionRoute: ConstructorParameters<typeof ActionExecutor>[0]["codexSessionRoute"]) =>
+  codexSessionRoute === undefined ? {} : { codexSessionRoute };
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -235,6 +244,8 @@ async function world(t: test.TestContext, options: Readonly<{
   gatewayFailureDetail?: string;
   githubLane?: true;
   causes?: true;
+  paidCodex?: true;
+  codexSessionRoute?: ConstructorParameters<typeof ActionExecutor>[0]["codexSessionRoute"];
   identities?: "absent";
   codexHookTrust?: AgentIdentityPort["codexHookTrust"];
   relaunch?: typeof relaunchAgentIdentity;
@@ -300,7 +311,10 @@ async function world(t: test.TestContext, options: Readonly<{
       log.push("new-claude-session");
       return "00000000-0000-4000-8000-000000000001";
     },
-    archiveCodexThread: () => Promise.resolve(),
+    archiveCodexThread: ({ threadId }) => {
+      log.push(`archive ${threadId}`);
+      return Promise.resolve();
+    },
     openMuseSession: async () => {
       log.push("muse-open");
       if (options.museOpen === undefined) throw new Error("no muse session in this test");
@@ -314,7 +328,7 @@ async function world(t: test.TestContext, options: Readonly<{
     openCodexThread: () => {
       log.push("thread-open");
       return options.newCodexThread === undefined ? Promise.reject(new Error("a resume never opens a thread"))
-        : Promise.resolve({ threadId: options.newCodexThread, reap: () => Promise.resolve() });
+        : Promise.resolve({ threadId: options.newCodexThread, reap: () => { log.push("thread-reap"); return Promise.resolve(); } });
     },
   };
   const claudeHome = join(directory, "claude");
@@ -337,19 +351,23 @@ async function world(t: test.TestContext, options: Readonly<{
   const claudeCaCertPath = join(directory, "gateway-ca.pem");
   const route = options.gatewayMember === "configured" ? {
     mode: "client" as const, relayUrl, clientKeyPath: join(directory, "client-key"), codex: { port: 14444 }, claude: { port: 14445, caCertPath: claudeCaCertPath },
+    ...paidGemini(options),
   } : undefined;
   const follower = new FleetGatewayFollower({ route, recordPath: join(directory, "fleet-mode.json"), onDiagnostic: () => undefined,
     inspectCa: () => ({ kind: "ok", bundle: "", gatewayNodeId: "gateway-node" }) });
   if (options.gatewayMember !== undefined) follower.acknowledged({ mode: "gateway", gatewayNodeId: "gateway-node", relayUrl,
-    ...(options.geminiGateway === true ? { balancers: ["gemini"] } : {}) });
+    ...(fleetBalancers(options)) });
   if (route !== undefined) await writeFile(claudeCaCertPath, "");
   if (options.ownLogins === true) follower.acknowledged({ mode: "own-logins" });
   const gateway = route === undefined ? undefined : new GatewayLaunchRoute({
-    ports: { codex: route.codex.port, claude: route.claude.port }, claudeCaCertPath, routeDirectory: directory,
+    ports: { codex: route.codex.port, claude: route.claude.port, ...(route.gemini === undefined ? {} : { gemini: route.gemini.port }) },
+    claudeCaCertPath, routeDirectory: directory, paidCodexIngressPortPath: join(directory, "paid-codex-ingress-port"),
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
     paidConversationsPath: paidConversationsPath(directory),
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
+  gateway?.geminiUpstreamBound();
+  stopAfter(t, gateway);
   const { attempts, unrouted } = startRecords(directory, daemon, options, () => nowMs, diagnostics);
   if (attempts !== undefined) stores.push(attempts);
   const launchTable = new LaunchRouteTable(undefined);
@@ -358,6 +376,7 @@ async function world(t: test.TestContext, options: Readonly<{
     agentProfileStateRoot: directory,
     paidConversationsPath: paidConversationsPath(directory),
     ownSignIn: () => follower.usesOwnSignIn(),
+    ...sessionRoutePort(options.codexSessionRoute),
     supportsStartRefusalCause: () => options.causes === true,
     corpusMcpFlags: () => options.corpusMcpFlags ?? { accepted: true, flags: [] },
     ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true,
@@ -2693,5 +2712,152 @@ void test("a paid record that cannot be read refuses the resume instead of billi
     assert.equal(harness.reply().outcome, "refused", name);
     assert.match(JSON.stringify(harness.reply().reason), /paid record for this conversation cannot be read/u, name);
     assert.deepEqual(harness.daemon.starts, [], name);
+  }
+});
+
+const paidCodexWorld = async (context: test.TestContext, listed: string | undefined, file: "paid" | "ordinary" | "unreadable" = "ordinary",
+  member: "configured" | "missing" = "configured", restoring = false, paneHome?: string) => {
+  const asked: string[] = [];
+  const homes: Array<string | undefined> = [];
+  const harness = await world(context, { gatewayMember: member, trustWorkspace: true, causes: true, paidCodex: true,
+    newCodexThread: THREAD,
+    // A restored Codex passes its hook-trust check only off Windows.
+    ...(restoring ? { platform: "linux" as const, codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) } : {}),
+    codexSessionRoute: (sessionId, _signal, codexHome) => { asked.push(sessionId); homes.push(codexHome); return Promise.resolve(file); } });
+  harness.daemon.cwd = harness.directory;
+  if (restoring) context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+    Promise.resolve({ executable: "/opt/codex", context: { cwd: harness.directory, environment: { CODEX_HOME: paneHome ?? harness.directory } } }));
+  const records = paidConversationsPath(harness.directory);
+  if (listed !== undefined) {
+    await mkdir(records, { recursive: true });
+    await writeFile(join(records, THREAD), listed);
+  }
+  const launched = () => JSON.stringify(harness.daemon.starts);
+  return { ...harness, asked, homes, launched, listedKeys: async () => await Promise.all((await readdir(records).catch(() => []))
+    .map(async name => await readFile(join(records, name), "utf8"))) };
+};
+
+const PAID_FLAGS = [/model_provider='cairn-gateway-paid'/u, /\/paid\/work\/v1/u, /supports_websockets=false/u, /model='paid-work\/gpt-5\.5'/u];
+
+void test("a paid Codex agent starts and resumes on its key, listed before its pane is made", async (context) => {
+  const start = await paidCodexWorld(context, undefined);
+  let listedAtPane: readonly string[] = [];
+  start.daemon.runStart = async () => { listedAtPane = await start.listedKeys(); };
+  start.receive(startPayload("codex", { paidKey: "work", model: "gpt-5.5" }));
+  await start.replied();
+  assert.equal(start.reply().outcome, "ok", start.diagnostics.join("\n"));
+  assert.deepEqual(listedAtPane, ["work"]);
+  for (const flag of PAID_FLAGS) assert.match(start.launched(), flag);
+
+  // A model sent with the prefix already on it is not prefixed twice.
+  const resumed = await paidCodexWorld(context, "work");
+  resumed.receive(resumePayload("codex", { model: "paid-work/gpt-5.5" }));
+  await resumed.replied();
+  assert.equal(resumed.reply().outcome, "ok", resumed.diagnostics.join("\n"));
+  for (const flag of PAID_FLAGS) assert.match(resumed.launched(), flag);
+  assert.doesNotMatch(resumed.launched(), /paid-work\/paid-/u);
+  assert.deepEqual(resumed.asked, [], "a listed session needs no look at its file");
+});
+
+void test("a Codex resume follows the list and the session file, and is refused only when the file says paid or neither can be read", async (context) => {
+  const UNREADABLE_LIST = "Not A Name";
+  type Row = readonly [string, string | undefined, "paid" | "ordinary" | "unreadable", "key" | "ordinary" | RegExp];
+  const paidFile = /ran on a paid key that has no record/u;
+  const rows: readonly Row[] = [
+    ["list names a key", "work", "ordinary", "key"],
+    ["no entry, file says paid", undefined, "paid", paidFile],
+    ["no entry, file says not paid", undefined, "ordinary", "ordinary"],
+    ["no entry, no file to read", undefined, "unreadable", "ordinary"],
+    ["unreadable list, file says paid", UNREADABLE_LIST, "paid", paidFile],
+    ["unreadable list, file says not paid", UNREADABLE_LIST, "ordinary", "ordinary"],
+    ["neither can be read", UNREADABLE_LIST, "unreadable", /file was not found or cannot be read/u],
+  ];
+  for (const [name, listed, file, expected] of rows) {
+    const harness = await paidCodexWorld(context, listed, file);
+    harness.receive(resumePayload("codex", { model: "gpt-5.5" }));
+    await harness.replied();
+    if (expected instanceof RegExp) {
+      assert.equal(harness.reply().outcome, "refused", name);
+      assert.match(JSON.stringify(harness.reply().reason), expected, name);
+      assert.deepEqual(harness.daemon.starts, [], name);
+    } else {
+      assert.equal(harness.reply().outcome, "ok", `${name} ${harness.diagnostics.join("\n")}`);
+      assert.equal(/cairn-gateway-paid/u.test(harness.launched()), expected === "key", name);
+    }
+  }
+  const unrouted = await paidCodexWorld(context, "work", "ordinary", "missing");
+  unrouted.receive(resumePayload("codex", { model: "gpt-5.5" }));
+  await unrouted.replied();
+  assert.equal(unrouted.reply().outcome, "refused");
+  assert.deepEqual(unrouted.daemon.starts, []);
+});
+
+void test("the session file is looked for in the Codex home the resumed pane will use", async (context) => {
+  const paneHome = "/opt/pane/codex";
+  const paid = await paidCodexWorld(context, undefined, "paid", "configured", true, paneHome);
+  await assert.rejects(paid.resume({ ...restoreTarget(paid.directory), unasked: true }, 0));
+  assert.deepEqual(paid.homes, [paneHome]);
+  assert.deepEqual(paid.daemon.starts, []);
+
+  // Herdr's own start, the usual one on Windows, has only the version probe's reading.
+  const fallback = await paidCodexWorld(context, undefined, "paid");
+  context.mock.method(fallback.executor as unknown as { checkCodexVersion(): Promise<unknown> }, "checkCodexVersion", () =>
+    Promise.resolve({ family: "ps", reading: { kind: "file", path: "codex", cwd: fallback.directory, home: "", cliHome: paneHome, shellPath: "", sqliteHome: "" },
+      verify: () => Promise.resolve() }));
+  fallback.receive(resumePayload("codex", { model: "gpt-5.5" }));
+  await fallback.replied();
+  assert.equal(fallback.reply().outcome, "refused");
+  assert.deepEqual(fallback.homes, [paneHome]);
+  assert.deepEqual(fallback.daemon.starts, []);
+});
+
+void test("a paid Codex start whose session cannot be recorded or listed makes no pane, and its thread is archived", async (context) => {
+  type Harness = Awaited<ReturnType<typeof paidCodexWorld>>;
+  const opened = ["thread-reap", `archive ${THREAD}`];
+  const rows: readonly (readonly [string, (harness: Harness) => Promise<void> | void, readonly string[]])[] = [
+    ["unreadable identity store", async harness => { await writeFile(harness.path, "not json"); }, []],
+    ["session already held", harness => { harness.daemon.listed = [listedSession("codex", THREAD)]; }, opened],
+    ["paid list cannot be written", async harness => { await writeFile(paidConversationsPath(harness.directory), ""); }, opened],
+  ];
+  for (const [name, prepare, expected] of rows) {
+    const harness = await paidCodexWorld(context, undefined);
+    await prepare(harness);
+    harness.receive(startPayload("codex", { paidKey: "work", model: "gpt-5.5" }));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply().reason), /session could not be recorded/u, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+    assert.deepEqual(harness.log.filter(line => line === "thread-reap" || line.startsWith("archive")), expected, name);
+    if (name.startsWith("paid list")) assert.match(harness.diagnostics.join("\n"), /paid record not written for .*: /u);
+  }
+});
+
+void test("a paid Codex start without a model or a thread to record starts nothing", async (context) => {
+  for (const extra of [{ paidKey: "work" }, { paidKey: "work", model: "gpt-5.5", cairnAgentId: undefined }]) {
+    const harness = await paidCodexWorld(context, undefined);
+    harness.receive(startPayload("codex", extra));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "refused");
+    assert.match(JSON.stringify(harness.reply().reason), /needs a model and a recorded session/u);
+    assert.deepEqual(harness.daemon.starts, []);
+  }
+});
+
+void test("the restart sweep and an upgrade restore keep a paid Codex session on its key or keep it closed", async (context) => {
+  for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old",
+    legacySettings: { permissionMode: "default" as const, model: "gpt-5.5" } }, {}]) {
+    const paid = await paidCodexWorld(context, "work", "ordinary", "configured", true);
+    const saved = { launchSettings: { permissionMode: "default" as const, model: "gpt-5.5" } };
+    await recordAgentIdentity(paid.path, keptIdentity("codex", { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID, ...saved }), []);
+    await paid.resume({ ...restoreTarget(paid.directory), ...own }, 0).catch((error: unknown) => { paid.diagnostics.push(String(error)); });
+    assert.match(paid.launched(), /cairn-gateway-paid/u, paid.diagnostics.join("\n"));
+
+    const unrecorded = await paidCodexWorld(context, undefined, "paid", "configured", true);
+    await assert.rejects(unrecorded.resume({ ...restoreTarget(unrecorded.directory), ...own }, 0), (error: Error) => {
+      assert.ok(error instanceof LocalResumeRefusal);
+      assert.equal(error.paid, true);
+      return true;
+    });
+    assert.deepEqual(unrecorded.daemon.starts, []);
   }
 });
