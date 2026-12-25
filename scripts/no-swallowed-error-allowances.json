@@ -239,10 +239,6 @@
     "count": 1,
     "reason": "writeInitialCliproxyConfig: catch without a binding."
   },
-  "packages/host-service/src/cliproxy-gemini-pool.ts": {
-    "count": 1,
-    "reason": "parseJson: catch without a binding."
-  },
   "packages/cli/src/cliproxy-usage-command.ts": {
     "count": 2,
     "reason": "runGeminiUsageCommand: catch without a binding; readUsage: silent rejection handler."
@@ -477,7 +473,7 @@
   },
   "packages/cli/src/member-herdr-restore.ts": {
     "count": 2,
-    "reason": "waitForReturn: silent rejection handler (x2); an unread key or agent list leaves the agent pending until the ceiling names it."
+    "reason": "printResume: silent rejection handler; preflight: silent rejection handler."
   },
   "packages/cli/src/member-install-config.ts": {
     "count": 5,
@@ -1646,6 +1642,10 @@
   "packages/host-service/src/cliproxy-client-keys.ts": {
     "count": 3,
     "reason": "mint: catch without a binding; read: silent rejection handler; parseJson: catch without a binding."
+  },
+  "packages/host-service/src/cliproxy-gemini-pool.ts": {
+    "count": 1,
+    "reason": "parseJson: catch without a binding."
   },
   "packages/host-service/src/cliproxy-install.ts": {
     "count": 3,
