@@ -4,7 +4,7 @@ import { formatQuietAge, formatQuietAgeOrBlank } from "../../../shared/chromeFor
 import { needsYouItems } from "../../../shared/fleet/derive.ts";
 import { launchPartsForRow } from "../../../shared/fleet/launchText.ts";
 import type { AgentRow, MachineFeed, NeedsYouItem } from "../../../shared/fleet/model.ts";
-import { statusWord, type StatusTone } from "../../../shared/fleet/statusWord.ts";
+import { isInReview, statusWord, type StatusTone } from "../../../shared/fleet/statusWord.ts";
 import type { RailGroupsDocument } from "../railGroups.ts";
 import { placeRailGroups, type RailUnit } from "../railGroupsPlacement.ts";
 import { groupAgents, workingLanesStatus } from "../rollup.ts";
@@ -95,7 +95,7 @@ export function cardStatus(card: DashboardCard, lanes: readonly AgentRow[] = [])
   const lanesStatus = workingLanesStatus(row, lanes);
   const { word, tone } = lanesStatus ?? statusWord(row);
   // The age is dropped beside "In review #N", which leaves the name its room on a phone.
-  const aged = lanesStatus === null && !word.startsWith("In review #");
+  const aged = lanesStatus === null && !isInReview(row);
   const activity = aged ? activityTime(row) : { time: "", stale: false };
   return { word, tone, ...activity, stuck: isStartingAgentStuck(row) };
 }

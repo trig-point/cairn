@@ -607,7 +607,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
       for (const record of machine.agents.values()) {
         if (record.message !== undefined) {
-          this.deliverToListener(listenerId, attributedState(
+          this.deliverToListener(listenerId, this.attributed(
             machine.source.nodeId,
             refreshAgentStateSidecarNow(record.message, this.now()),
           ));
@@ -754,9 +754,15 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       if (!machine.available) continue;
       for (const { message } of machine.agents.values()) {
         if (message === undefined || reviewPullRequestOf(message, previous) === reviewPullRequestOf(message, next)) continue;
-        this.publish(attributedState(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
+        this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
       }
     }
+  }
+
+  /** Every delivered or listed row passes here, so none leaves without its label. */
+  private attributed(nodeId: string, message: AgentStateMessage): AttributedAgentStateMessage {
+    const reviewPullRequest = reviewPullRequestOf(message, this.reviewPullRequests);
+    return attributedState(nodeId, reviewPullRequest === undefined ? message : { ...message, reviewPullRequest });
   }
 
   public republishStatus(nodeId: string): void {
@@ -789,7 +795,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       for (const record of machine.agents.values()) {
         if (completedOnly && record.absenceObserved) continue;
         if (record.message !== undefined) {
-          roster.push(attributedState(
+          roster.push(this.attributed(
             machine.source.nodeId,
             refreshAgentStateSidecarNow(record.message, this.now()),
           ));
@@ -1680,7 +1686,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         : unchangedSeat(previousRecord, startsLaunch),
     });
     if (publishesState && message !== undefined) {
-      this.publish(attributedState(machine.source.nodeId, message));
+      this.publish(this.attributed(machine.source.nodeId, message));
     }
     if (
       snapshot.native_columns !== undefined
@@ -2122,7 +2128,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       announced: true,
       publishedSeat: frameSeat(machine, message),
     });
-    this.publish(attributedState(machine.source.nodeId, message));
+    this.publish(this.attributed(machine.source.nodeId, message));
   }
 
   private notifyRawObservers(machine: MachineState, observation: RawRecordObservation): void {
@@ -2324,12 +2330,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private deliverToListener(listenerId: number, message: AgentFeedMessage): void {
     const listener = this.listeners.get(listenerId);
     if (listener !== undefined) {
-      if (message.message.type !== "agent.feed.status") {
-        const row = message.message;
-        const reviewPullRequest = row.type === "agent.state" ? reviewPullRequestOf(row, this.reviewPullRequests) : undefined;
-        listener(row.type !== "agent.state" || reviewPullRequest === undefined ? message : { ...message, message: { ...row, reviewPullRequest } });
-        return;
-      }
+      if (message.message.type !== "agent.feed.status") { listener(message); return; }
       const report = message.message.slashCommands;
       const revision = report?.revision ?? null;
       let revisions = this.slashRevisions.get(listenerId);
