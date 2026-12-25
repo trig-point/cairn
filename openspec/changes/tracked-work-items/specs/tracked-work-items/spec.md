@@ -848,6 +848,36 @@ When a machine that is not connected last had a lane of the ticket that was not 
 - **WHEN** a cancelled ticket's pull requests were last read too long ago
 - **THEN** it is named among the finished tickets that nobody reads again, not among those that a later read will answer
 
+### Requirement: The board's next steps have a record that survives a restart
+
+The tracked work store SHALL keep one entry each time a ticket's next step or stop changes. An entry SHALL hold the issue, the ticket's key at that time, the tracked projects that held the ticket, the whole answer as first given, the version of the rules, the number of the board setting, and when the answer was first seen. A step SHALL be the same while its target is the same, and a stop while its type and its cause are the same. A doubt about a whole project SHALL be one entry for the project. The record SHALL start, send and merge nothing.
+
+An entry SHALL end when it is no longer the answer. A stop SHALL be cleared only when the caller says that its condition is gone, and SHALL never be cleared because it ended. A stop that comes back without having been cleared SHALL name the first entry with its cause.
+
+One pass SHALL be one write of the ended, cleared and new entries and the recorded time. A busy store or a bad value SHALL write nothing. The recorded time SHALL be kept for each project as intervals, so a gap is never taken for a time in which nothing happened.
+
+After a restart the store SHALL give the entries that have not ended, the stops that ended without being cleared, and the causes that were cleared. An entry that cannot be read SHALL be named, SHALL never count as cleared and SHALL hide no other entry. Ended entries and old intervals SHALL be deleted after 90 days by the next pass, including one over no project. An entry that has not ended SHALL stay, along with every ended entry with the same cause, so a cleared cause stays known while its stop is open. Removing a project from the board SHALL delete no entry. A backup SHALL hold the record, and a restore that refuses changed stores SHALL leave the record out of that comparison.
+
+#### Scenario: A stop goes away and comes back
+
+- **WHEN** a stop ends, nobody says that its condition is gone, and the same stop is seen again after a restart
+- **THEN** a new entry begins that names the first one, and the first one is still not cleared
+
+#### Scenario: The host was off for an hour
+
+- **WHEN** a pass does not go on from the project's last one
+- **THEN** a new interval begins, and the hour between the two reads as not recorded
+
+#### Scenario: One entry is damaged
+
+- **WHEN** a stored entry cannot be read
+- **THEN** the store names it beside the entries it could read, and its cause is not among the cleared ones
+
+#### Scenario: The operator undoes an update
+
+- **WHEN** only the record was written since the backup and the operator restores it with `--if-unchanged`
+- **THEN** the restore goes ahead and puts back the record of the backup
+
 ### Requirement: Agent delivery uses the store-first channel
 
 The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.

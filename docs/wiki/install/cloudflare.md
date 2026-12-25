@@ -58,7 +58,7 @@ Setup asks `Zero Trust team name?`, which becomes part of your Cloudflare Access
 
 It adds the One-time PIN login method, creates the tunnel and its credentials, adds the DNS records for your hostnames, and creates the Access application for the browser hostname. It hands those values to the host install and saves your answer to **Allowed sign-in email?** as the operator email. For a manual install or an older host missing the setting, see [Operator access](operator-access.md).
 
-When setup finishes it prints `Delete the cairn-setup token.`, with the link to Cloudflare's token page on its own line. Do that, because Cairn doesn't need the token once the host is set up.
+When setup finishes it prints `Delete the cairn-setup token.`, with the link to Cloudflare's token page on its own line. Do that, because Cairn doesn't need the token once the host is set up, and on Windows, Notepad can keep a copy of it.
 
 If setup stops after using an active or unchecked token, it says `Keep the cairn-setup token; paste it again when you rerun setup.` Paste the same token when the next run asks for it. If you deleted it or Cloudflare rejects it or reports it disabled or expired, create a new token before rerunning setup.
 

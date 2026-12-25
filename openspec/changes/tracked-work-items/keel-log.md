@@ -46,3 +46,5 @@
 - 2026-12-25 | 9.25 | added | split | Split from 9.8: the setting and its writers are a pull request of their own.
 - 2026-12-25 | 9.26 | added | split | Split from 9.8: the approach check found old reads that would become wrong steps in the record.
 - 2026-12-25 | 9.8 | dependency | split | It reads the setting of 9.25 and the facts that 9.26 repairs.
+- 2026-12-25 | 9.27 | added | split | Split from 9.8: the storage of the record is a pull request of its own.
+- 2026-12-25 | 9.8 | dependency | split | It writes to the storage of 9.27.
