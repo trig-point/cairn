@@ -606,6 +606,32 @@ void test("the Gemini part reaches the page with the Claude and Codex rows", (co
   assert.deepEqual(usage.read(), { kind: "ready", providers: noSources, gemini });
 });
 
+void test("old Gemini counts read as stale when no newer reply arrives", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  const harness = createFleetHelloHarness(() => now);
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  context.after(usage.activate());
+  const reply = JSON.parse(usageReply(harness, null)) as { snapshot: string };
+  const list = { status: "read", rows: [], readAt: usageObservedAt, stale: false };
+  const snapshot = JSON.stringify({ ...JSON.parse(reply.snapshot) as object, evaluatedAt: usageObservedAt,
+    nextFreshnessInMs: null, providers: noSources, gemini: { status: "available", accounts: list, keys: list } });
+  callbacks.onMessage({ data: JSON.stringify({ ...reply, snapshot }) } as MessageEvent);
+  const stale = () => {
+    const current = usage.read();
+    return current.kind === "ready" && current.gemini?.status === "available" && current.gemini.keys.status === "read"
+      && current.gemini.keys.stale;
+  };
+  now = 179_999;
+  context.mock.timers.tick(179_999);
+  assert.equal(stale(), false);
+  now = 180_000;
+  context.mock.timers.tick(1);
+  assert.equal(stale(), true);
+});
+
 void test("usage refresh shares the authenticated socket and clears on close", () => {
   const harness = createFleetHelloHarness();
   const { usage, callbacks } = harness.bridge;

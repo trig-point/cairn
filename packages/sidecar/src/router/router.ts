@@ -94,7 +94,7 @@ export type MessageRouterOptions = Readonly<{
   acceptingUsage?: () => boolean;
   readUsageSnapshot?: () => UsageSnapshot;
   /** Added to the snapshot; its failure or absence leaves the rest of the reply as it is. */
-  readGeminiUsage?: () => Promise<GeminiUsage>;
+  readGeminiUsage?: () => GeminiUsage;
   readFleetHealth?: () => Promise<FleetHealthSnapshotMessage["readings"]>;
   readReviewCredentials?: () => NonNullable<FleetHealthSnapshotMessage["reviewCredentials"]>;
   readGatewayKeyFailures?: () => FleetHealthSnapshotMessage["gatewayKeyFailures"];
@@ -487,25 +487,23 @@ export class MessageRouter {
     } else if (frame.type !== "usage.get" || !this.clientMessageTypes.has("usage.get")) {
       reply = { type: "error", code: "unknown-message-type", requestId, message: "Usage request unsupported" };
     } else {
-      const gemini = this.options.readGeminiUsage;
-      if (gemini !== undefined && usageGetSchema.safeParse(frame).success) {
-        void gemini()
-          .catch((error: unknown) => { console.error("usage: the Gemini read failed", error instanceof Error ? error.name : "unknown"); return undefined; })
-          .then((usage) => this.sendUsage(connection, this.readUsageReply(frame, requestId, canReply, usage), canReply));
-        return;
-      }
       reply = this.readUsageReply(frame, requestId, canReply);
     }
-    this.sendUsage(connection, reply, canReply);
+    sendServerMessage(socket, reply, () => canReply()
+      && (reply.type !== "usage.snapshot" || laneNodeId !== undefined || isLiveOperator(connection) || isLiveAutomation(connection)));
   }
 
-  private sendUsage(connection: SidecarConnection, reply: ServerMessage, canReply: () => boolean): void {
-    sendServerMessage(connection.socket, reply, () => canReply()
-      && (reply.type !== "usage.snapshot" || connection.laneNodeId !== undefined || isLiveOperator(connection) || isLiveAutomation(connection)));
+  private geminiUsage(): GeminiUsage | undefined {
+    try {
+      return this.options.readGeminiUsage?.();
+    } catch (error) {
+      this.diagnostics("usage: the Gemini read failed", error instanceof Error ? error.name : "unknown");
+      return undefined;
+    }
   }
 
   private readUsageReply(
-    frame: Record<string, unknown>, requestId: string | undefined, canReply: () => boolean, gemini?: GeminiUsage,
+    frame: Record<string, unknown>, requestId: string | undefined, canReply: () => boolean,
   ): ServerMessage {
     const request = usageGetSchema.safeParse(frame);
     if (!request.success || "attachments" in frame) {
@@ -519,6 +517,7 @@ export class MessageRouter {
     }
     try {
       const read = canReply() ? this.options.readUsageSnapshot() : undefined;
+      const gemini = read === undefined ? undefined : this.geminiUsage();
       const snapshot = read === undefined ? undefined
         : (gemini === undefined ? undefined : encodeUsageSnapshot({ ...read, gemini })) ?? encodeUsageSnapshot(read);
       if (snapshot !== undefined) {

@@ -29,13 +29,19 @@ export function googleAccountState(entry: Record<string, unknown>): GoogleAccoun
   return entry.status === "active" || entry.status === "refreshing" || entry.quota_blocked === true ? "active" : "unknown";
 }
 
+/** The one order of the Google accounts, by file name, so a number stays with its account. The name stays on this machine. */
+export function googleAccountOrder(left: Readonly<{ name?: unknown }>, right: Readonly<{ name?: unknown }>): number {
+  const [first, second] = [String(left.name), String(right.name)];
+  return first < second ? -1 : first > second ? 1 : 0;
+}
+
 /** The Google accounts alone: the balancer's list also holds raw Gemini keys, which are dropped here. */
 export async function readGoogleAccounts(manage: CliproxyManagement, signal?: AbortSignal): Promise<readonly GoogleAccount[]> {
   const result = await manage({ method: "GET", path: CLIPROXY_GOOGLE_ACCOUNTS_PATH }, signal);
   if (result.status !== 200) throw new CliproxyReadError(`CLIProxyAPI refused the account list read (HTTP ${result.status}).`, cliproxyHttpReadFailure(result.status));
   const { files } = object(parsed(result.body, BAD_LIST), BAD_LIST);
   if (!Array.isArray(files)) throw new CliproxyReadError(BAD_LIST, "malformed-response");
-  return files.map((file) => object(file, BAD_LIST)).filter((entry) => entry.provider === "antigravity").map((entry) => {
+  return files.map((file) => object(file, BAD_LIST)).filter((entry) => entry.provider === "antigravity").sort(googleAccountOrder).map((entry) => {
     if (typeof entry.name !== "string" || entry.name === "") throw new CliproxyReadError(BAD_LIST, "malformed-response");
     return { name: entry.name, state: googleAccountState(entry), stamp: [entry.updated_at, entry.last_refresh, entry.modtime].map((value) => String(value)).join("|") };
   });

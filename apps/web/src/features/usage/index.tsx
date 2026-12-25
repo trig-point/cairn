@@ -121,19 +121,31 @@ function GeminiRow({ name, state, counts }: {
 const keyStateText = (state: GeminiKeyUsage["state"]) => state === "active" ? null
   : state === null ? "State not reported" : `State: ${state}`;
 
+function GeminiRead({ name, list }: {
+  name: string; list: Extract<GeminiUsage, { status: "available" }>["accounts" | "keys"];
+}): React.JSX.Element {
+  if (list.status === "not-read") {
+    return <p role="status" className="m-0 text-ink-2">{name} not read: {reasonText(list.reason)}</p>;
+  }
+  return (
+    <p className="m-0 text-step--1 text-ink-2">
+      {name} last read <Time value={list.readAt} />{list.stale && <span className="ml-2 text-caution">Stale</span>}
+    </p>
+  );
+}
+
 export function GeminiAccounts({ gemini }: { gemini: GeminiUsage | undefined }): React.JSX.Element {
   if (gemini === undefined || gemini.status === "not-installed") return <p role="status" className="m-0 text-ink-2">Not installed</p>;
-  if (gemini.status === "unavailable") return <p role="status" className="m-0 text-ink-2">Not read: {reasonText(gemini.reason)}</p>;
-  const { accounts, keys, readAt, stale } = gemini;
+  if (gemini.status === "unavailable") {
+    return <p role="status" className="m-0 text-ink-2">{gemini.reason === "reading" ? "Reading" : `Not read: ${reasonText(gemini.reason)}`}</p>;
+  }
+  const { accounts, keys } = gemini;
   const empty = accounts.status === "read" && keys.status === "read" && accounts.rows.length === 0 && keys.rows.length === 0;
   return (
     <>
-      <p className="m-0 text-step--1 text-ink-2">
-        Since the balancer last started. Last read <Time value={readAt} />
-        {stale && <span className="ml-2 text-caution">Stale</span>}
-      </p>
-      {accounts.status === "not-read" && <p role="status" className="m-0 text-ink-2">Accounts not read: {reasonText(accounts.reason)}</p>}
-      {keys.status === "not-read" && <p role="status" className="m-0 text-ink-2">Keys not read: {reasonText(keys.reason)}</p>}
+      <p className="m-0 text-step--1 text-ink-2">Since the balancer last started</p>
+      <GeminiRead name="Accounts" list={accounts} />
+      <GeminiRead name="Keys" list={keys} />
       {empty ? <p role="status" className="m-0 text-ink-2">No accounts and no keys</p> : (
         <ul className="m-0 grid list-none gap-2 p-0">
           {accounts.status === "read" && accounts.rows.map((account, index) => (

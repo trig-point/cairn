@@ -29,16 +29,25 @@ function list<Row>(row: zod.ZodType<Row>) {
 }
 export const geminiListsShape = { accounts: list(account), keys: list(key) };
 
+/** A reading older than this reads as old, on the host and in the browser. */
+export const GEMINI_STALE_MS = 180_000;
+const notRead = zod.enum([...failure.options, "reading", "unsupported", "read-failed"]);
+/** Each half of the host's reading has its own time, so one that fails neither drops nor renews the other. */
+function half<Row>(row: zod.ZodType<Row>) {
+  return zod.discriminatedUnion("status", [
+    zod.strictObject({ status: zod.literal("read"), rows: zod.array(row).max(MAX_GEMINI_USAGE_ROWS), readAt: timestamp, stale: zod.boolean() }),
+    zod.strictObject({ status: zod.literal("not-read"), reason: notRead }),
+  ]);
+}
+
 export const geminiUsageSchema = zod.discriminatedUnion("status", [
-  zod.strictObject({ status: zod.literal("available"), readAt: timestamp, stale: zod.boolean(), ...geminiListsShape }),
-  zod.strictObject({
-    status: zod.literal("unavailable"),
-    reason: zod.enum([...failure.options, "reading", "unsupported", "read-failed"]),
-  }),
+  zod.strictObject({ status: zod.literal("available"), accounts: half(account), keys: half(key) }),
+  zod.strictObject({ status: zod.literal("unavailable"), reason: notRead }),
   zod.strictObject({ status: zod.literal("not-installed") }),
 ]);
 
 export type GeminiUsage = zod.infer<typeof geminiUsageSchema>;
 export type GeminiAccountUsage = zod.infer<typeof account>;
 export type GeminiKeyUsage = zod.infer<typeof key>;
-export type GeminiLists = Pick<Extract<GeminiUsage, { status: "available" }>, "accounts" | "keys">;
+const lists = zod.strictObject(geminiListsShape);
+export type GeminiLists = zod.infer<typeof lists>;

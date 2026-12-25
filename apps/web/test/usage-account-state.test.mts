@@ -739,8 +739,8 @@ void test("paid keys are listed apart, added by name and key, and removed after 
 void test("the Gemini section has its own line for each state, and unknown counts are never zero", () => {
   const line = (gemini: Parameters<typeof GeminiAccounts>[0]["gemini"]) =>
     renderToStaticMarkup(createElement(Gemini, { gemini })).replace(/<time[^>]*>[^<]*<\/time>/gu, "TIME").replace(/<[^>]+>/gu, "|").replace(/\|+/gu, "|");
-  const read = <Row,>(rows: Row[]) => ({ status: "read" as const, rows });
-  const available = { status: "available" as const, readAt: "2026-11-22T06:00:00.000Z", stale: false, keys: read([]) };
+  const read = <Row,>(rows: Row[], stale = false) => ({ status: "read" as const, rows, readAt: "2026-11-22T06:00:00.000Z", stale });
+  const available = { status: "available" as const, keys: read([]) };
   const account = { pausedUntil: null, counts: null };
   const rows = line({ ...available, accounts: read([
     { ...account, state: "refused" }, { ...account, state: "sign-in-required" },
@@ -749,8 +749,10 @@ void test("the Gemini section has its own line for each state, and unknown count
   assert.match(rows, /Google account 1\|Blocked by Google\|Requests unknown.*Google account 2\|Needs a new sign-in.*Paused by its quota until TIME/u);
   assert.match(line({ ...available, accounts: read([{ ...account, state: "active" }]) }), /\|Google account\|Requests unknown/u);
   assert.match(line({ ...available, accounts: read([]) }), /No accounts and no keys/u);
-  assert.match(line({ ...available, stale: true, accounts: { status: "not-read", reason: "http-server-error" } }),
-    /Stale\|.*Accounts not read: Read failed/u);
+  assert.match(line({ ...available, keys: read([], true), accounts: { status: "not-read", reason: "http-server-error" } }),
+    /Accounts not read: Read failed\|.*Keys last read \|?TIME\|Stale/u);
+  assert.equal(line({ status: "unavailable", reason: "reading" }), "|Reading|");
+  assert.match(line({ status: "unavailable", reason: "container-stopped" }), /Balancer is stopped/u);
   assert.equal(line({ status: "unavailable", reason: "unreachable" }), "|Not read: Gateway unreachable|");
   assert.equal(line({ status: "not-installed" }), "|Not installed|");
 });

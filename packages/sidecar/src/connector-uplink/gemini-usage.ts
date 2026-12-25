@@ -1,16 +1,14 @@
 import type { ProviderAccountsResult } from "@cairn/contract";
-import type { GeminiLists, GeminiUsage } from "@cairn/contract/fleet";
+import { GEMINI_STALE_MS, type GeminiAccountUsage, type GeminiKeyUsage, type GeminiLists, type GeminiUsage } from "@cairn/contract/fleet";
 import type { ReviewCapacityClock } from "./review-capacity.ts";
 
-const READ_AGAIN_MS = 60_000;
 /** The only request this sends. Nothing of the usage.get caller goes into it. */
 const REQUEST = { balancer: "gemini", op: "usage" } as const;
-/** Inside usage.get's 5 s, with the rest left for the way there and back. */
-const WAIT_MS = 2_500;
-const STALE_MS = 180_000;
+const READ_AGAIN_MS = 60_000;
 const NOT_READ_MS = 15 * 60_000;
 
 type Failure = Extract<GeminiUsage, { status: "unavailable" }>["reason"];
+type Half<Row> = { last?: Readonly<{ rows: Row[]; at: number; readAt: string }> | undefined; failure?: Failure | undefined };
 type Options = Readonly<{
   /** Whether the host has a Gemini gateway, and what that machine advertises now. */
   gateway: () => Readonly<{ capabilities: readonly string[] }> | undefined;
@@ -18,71 +16,76 @@ type Options = Readonly<{
   dispatch: (request: typeof REQUEST) => Promise<ProviderAccountsResult>;
   clock?: ReviewCapacityClock;
   onDiagnostic?: (message: string) => void;
-  /** Calls `expired` after the wait; returns how to cancel it. */
-  after?: (milliseconds: number, expired: () => void) => () => void;
 }>;
 
-/** Read only when somebody asks for usage, and at most once a minute. */
+/** Answers from the cache at once; asking starts a read, at most once a minute. */
 export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => undefined,
   clock = () => ({ wallMs: Date.now(), monotonicMs: performance.now() }),
-  after = (milliseconds, expired) => {
-    const timer = setTimeout(expired, milliseconds);
-    return () => clearTimeout(timer);
-  },
-}: Options): () => Promise<GeminiUsage> {
-  let last: (GeminiLists & { readAt: string; at: number }) | undefined;
-  let failure: Failure | undefined;
+}: Options): () => GeminiUsage {
+  const accounts: Half<GeminiAccountUsage> = {};
+  const keys: Half<GeminiKeyUsage> = {};
   let notInstalled = false;
   let startedAt: number | undefined;
-  let reading: Promise<void> | undefined;
+  let reading = false;
+
+  function take<Row>(half: Half<Row>, list: Readonly<{ status: "read"; rows: Row[] }> | Readonly<{ status: "not-read"; reason: Failure }>): void {
+    if (list.status === "not-read") {
+      half.failure = list.reason;
+      return;
+    }
+    const { wallMs, monotonicMs } = clock();
+    half.last = { rows: list.rows, at: monotonicMs, readAt: new Date(wallMs).toISOString() };
+    half.failure = undefined;
+  }
+
+  function keep(lists: GeminiLists): void {
+    take(accounts, lists.accounts);
+    take(keys, lists.keys);
+  }
 
   async function read(): Promise<void> {
     try {
       const result = await dispatch(REQUEST);
       notInstalled = result.status === "unavailable" && result.reason === "not-configured";
       if (notInstalled) {
-        last = undefined;
-        failure = undefined;
-      } else if (result.status !== "usage") {
-        failure = "read-failed";
-      } else if (result.accounts.status === "not-read" && result.keys.status === "not-read") {
-        failure = result.accounts.reason;
+        for (const half of [accounts, keys]) Object.assign(half, { last: undefined, failure: undefined });
+      } else if (result.status === "usage") {
+        keep(result);
       } else {
-        const { wallMs, monotonicMs } = clock();
-        last = { accounts: result.accounts, keys: result.keys, readAt: new Date(wallMs).toISOString(), at: monotonicMs };
-        failure = undefined;
+        accounts.failure = keys.failure = "read-failed";
       }
     } catch (error) {
       onDiagnostic(`gemini usage: read failed (${error instanceof Error ? error.name : "unknown"})`);
-      failure = "read-failed";
+      accounts.failure = keys.failure = "read-failed";
     }
   }
 
-  /** `now` is what stands in the way of a newer reading, when something does. */
-  function view(now: Failure | undefined): GeminiUsage {
+  /** `now` is what stands in the way of a newer reading. */
+  function view<Row>({ last, failure }: Half<Row>, now: Failure | undefined) {
     const why = now ?? failure;
     const age = last === undefined ? Infinity : clock().monotonicMs - last.at;
-    if (last === undefined || age >= NOT_READ_MS) return { status: "unavailable", reason: why ?? "read-failed" };
-    const { accounts, keys, readAt } = last;
-    return { status: "available", readAt, stale: age >= STALE_MS || failure !== undefined || (why !== undefined && why !== "reading"),
-      accounts, keys };
+    if (last === undefined || age >= NOT_READ_MS) return { status: "not-read" as const, reason: why ?? "read-failed" as const };
+    const stale = age >= GEMINI_STALE_MS || failure !== undefined || (now !== undefined && now !== "reading");
+    return { status: "read" as const, rows: last.rows, readAt: last.readAt, stale };
   }
 
-  return async () => {
+  function answer(now: Failure | undefined): GeminiUsage {
+    const [first, second] = [view(accounts, now), view(keys, now)];
+    return first.status === "not-read" && second.status === "not-read"
+      ? { status: "unavailable", reason: first.reason }
+      : { status: "available", accounts: first, keys: second };
+  }
+
+  return () => {
     const found = gateway();
     if (found === undefined) return { status: "not-installed" };
-    // A machine that is away advertises nothing at all; it is answered without a wait.
-    if (!found.capabilities.includes("balancer.accounts")) return view(found.capabilities.length === 0 ? "unreachable" : "unsupported");
-    if (reading === undefined && (startedAt === undefined || clock().monotonicMs - startedAt >= READ_AGAIN_MS)) {
+    // A machine that is away advertises nothing.
+    if (!found.capabilities.includes("balancer.accounts")) return answer(found.capabilities.length === 0 ? "unreachable" : "unsupported");
+    if (!reading && (startedAt === undefined || clock().monotonicMs - startedAt >= READ_AGAIN_MS)) {
       startedAt = clock().monotonicMs;
-      reading = read().finally(() => { reading = undefined; });
+      reading = true;
+      void read().finally(() => { reading = false; });
     }
-    if (reading !== undefined) {
-      const waited = Promise.withResolvers<void>();
-      const cancel = after(WAIT_MS, waited.resolve);
-      await Promise.race([reading, waited.promise]);
-      cancel();
-    }
-    return notInstalled ? { status: "not-installed" } : view(reading === undefined ? undefined : "reading");
+    return notInstalled ? { status: "not-installed" } : answer(reading ? "reading" : undefined);
   };
 }

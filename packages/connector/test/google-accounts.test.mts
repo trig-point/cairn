@@ -21,7 +21,7 @@ const signal = () => AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS);
 function balancer(held: Entry[] = [geminiKey]) {
   const world = {
     files: held, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
-    cancel: 200, stopped: false, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
+    cancel: 200, stopped: false, openError: undefined as Error | undefined, keyUsage: 200, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
   };
   let links = 0;
   const answer = (request: Parameters<CliproxyManagement>[0]) => {
@@ -29,6 +29,7 @@ function balancer(held: Entry[] = [geminiKey]) {
     world.calls.push(`${request.method} ${path}`);
     const ok = (body: unknown, status = 200) => ({ status, body: JSON.stringify(body) });
     if (path === "/credentials" && request.method === "GET") return ok({ files: world.files });
+    if (path === "/observability/usage/api-keys") return ok({}, world.keyUsage);
     if (path === "/config/api-keys/gemini") {
       const entries = world.keys.map((key) => ({ name: `cairn-${machineSecretHash(key)}`, priority: 0, "proxy-url": "direct", "request-retry": 0, models: [{ name: "gemini-helium" }], keys: [{ "api-key": key }] }));
       return { status: 200, etag: `"${"a".repeat(64)}"`, body: JSON.stringify(entries) };
@@ -51,7 +52,7 @@ function balancer(held: Entry[] = [geminiKey]) {
     return ok({}, world.callback);
   };
   const manage: CliproxyManagement = (request) => new Promise((resolve) => { resolve(answer(request)); });
-  const port = createGoogleAccounts({ open: () => world.stopped ? Promise.reject(new Error("stopped")) : Promise.resolve(manage), onDiagnostic: (message) => world.logged.push(message),
+  const port = createGoogleAccounts({ open: () => world.openError !== undefined ? Promise.reject(world.openError) : world.stopped ? Promise.reject(new Error("stopped")) : Promise.resolve(manage), onDiagnostic: (message) => world.logged.push(message),
     clock: () => world.now, pause: () => { world.now += 5_000; return Promise.resolve(); } });
   const rows = async () => {
     const result = await port.list(signal());
@@ -209,10 +210,35 @@ void test("the usage read sends counts and states and none of the balancer's eig
   const entry = google(Object.fromEntries(hidden.map((field) => [field, `made-up-${field}`])));
   const counted = { success: 3, failed: 1, recent_requests: Array.from({ length: 20 }, () => ({ time: "10:00-10:10", success: 0, failed: 0 })) };
   const rig = balancer([{ ...entry, ...counted, disabled: false, requires_sign_in: false, quota_blocked: false }, geminiKey]);
+  rig.world.keys = ["made-up-pool-key"];
   const result = await rig.port.usage(signal());
   assert.ok(result.status === "usage");
+  assert.equal(result.keys.status === "read" && result.keys.rows.length, 1);
   assert.deepEqual(result.accounts, { status: "read", rows: [{ state: "active", pausedUntil: null,
     counts: { success: 3, failed: 1, recent: { success: 0, failed: 0 } } }] });
   assert.doesNotMatch(JSON.stringify([result, rig.world.logged]), /made-up/u);
   assert.deepEqual(rig.world.calls.filter((call) => !call.startsWith("GET ")), [], "the read changes nothing");
+});
+
+void test("a failed half of the usage read is logged and named, and a stopped balancer says so", async () => {
+  const rig = balancer([]);
+  rig.world.keys = ["made-up-pool-key"];
+  rig.world.keyUsage = 503;
+  await rig.port.usage(signal());
+  assert.deepEqual(rig.world.logged, ["provider accounts: gemini usage keys not read: http-server-error"]);
+  rig.world.openError = new CliproxyReadError("made-up", "container-stopped");
+  const failed = { status: "not-read", reason: "container-stopped" };
+  assert.deepEqual(await rig.port.usage(signal()), { status: "usage", accounts: failed, keys: failed });
+});
+
+void test("the Google accounts keep one order, whatever order the balancer lists them in", async () => {
+  const first = google({ name: "antigravity-a", disabled: true, requires_sign_in: false, quota_blocked: false });
+  const second = google({ name: "antigravity-b", disabled: false, requires_sign_in: true, quota_blocked: false });
+  for (const files of [[first, second], [second, first]]) {
+    const rig = balancer(files);
+    const result = await rig.port.usage(signal());
+    assert.ok(result.status === "usage" && result.accounts.status === "read");
+    assert.deepEqual(result.accounts.rows.map((row) => row.state), ["off", "sign-in-required"]);
+    assert.deepEqual((await rig.rows()).map((row) => row.accountState), ["off", "sign-in-required"]);
+  }
 });

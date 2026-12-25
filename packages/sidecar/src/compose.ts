@@ -1891,7 +1891,7 @@ async function composeStartedSidecar(
           { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
           "balancer.accounts",
           request,
-          // Past the reply's wait, so a slow read still lands in the cache.
+          // No reply waits for this; a slow read lands in the cache.
           { deadline: Deadline.after(45_000, monotonicNowMs), mutation: false },
         );
         if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");

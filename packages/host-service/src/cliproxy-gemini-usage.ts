@@ -1,6 +1,6 @@
 import type { GeminiAccountUsage, GeminiLists } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { googleAccountState } from "./cliproxy-google.ts";
+import { googleAccountOrder, googleAccountState } from "./cliproxy-google.ts";
 import {
   CLIPROXY_GOOGLE_ACCOUNTS_PATH, cliproxyHttpReadFailure, cliproxyReadFailure, type CliproxyManagement, type CliproxyReadFailure,
 } from "./cliproxy-management.ts";
@@ -109,7 +109,7 @@ function accountUsage(entry: Record<string, unknown>, now: number): GeminiAccoun
 
 /** Built field by field: the balancer's names, addresses, raw keys and messages stay here. */
 function listingOf(body: unknown, now: number): Listing | undefined {
-  const accounts: GeminiAccountUsage[] = [];
+  const google: Record<string, unknown>[] = [];
   const credentials = new Map<string, Credential>();
   const duplicates = new Set<string>();
   const files = record(body)?.files;
@@ -117,14 +117,14 @@ function listingOf(body: unknown, now: number): Listing | undefined {
   for (const value of files as unknown[]) {
     const row = record(value);
     if (row === undefined) return undefined;
-    if (row.provider === "antigravity") accounts.push(accountUsage(row, now));
+    if (row.provider === "antigravity") google.push(row);
     if (row.provider !== "gemini" || row.account_type !== "api_key" || typeof row.account !== "string") continue;
     const fingerprint = machineSecretHash(row.account);
     if (credentials.has(fingerprint)) duplicates.add(fingerprint);
     credentials.set(fingerprint, { status: credentialStatus(row), cooldown: cooldown(row.cooldowns) });
   }
   for (const fingerprint of duplicates) credentials.delete(fingerprint);
-  return { accounts, credentials };
+  return { accounts: google.sort(googleAccountOrder).map(row => accountUsage(row, now)), credentials };
 }
 
 async function readListing(manage: CliproxyManagement, now: number, signal?: AbortSignal): Promise<Read<Listing>> {
