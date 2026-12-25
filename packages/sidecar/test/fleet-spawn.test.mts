@@ -1682,7 +1682,10 @@ void test("a paid Codex start skips the machine's route comparison and sends its
   assert.deepEqual(harness.dispatcher.actions, []);
   const requester: SpawnRequester = { ...unrouted, expectedRoute: { kind: "codex", route } };
   const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
-  harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "paid"));
+  // A start with an expected route is confirmed by its session.
+  harness.dispatcher.queue("agent.start", { outcome: "ok", result: { agentId: "terminal-1", sessionId: "paid-session", paneId: "pane-1" } });
+  harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation(
+    { agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "paid-session" } }, "paid"));
   await harness.port.startAgent(SPAWN_NODE_ID, created, startOptions(), requester);
   assert.partialDeepStrictEqual(harness.dispatcher.payloads[1], { paidKey: "work", expectedRoute: route });
 });
