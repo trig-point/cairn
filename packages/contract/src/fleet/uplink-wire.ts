@@ -1917,7 +1917,7 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
-  /** The connector's own platform. Beside capabilities, where an older sidecar would refuse the hello. */
+  /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
   os?: MachineOs;
   capabilities?: readonly UplinkActionName[];
   /**
