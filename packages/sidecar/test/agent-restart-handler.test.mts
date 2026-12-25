@@ -522,6 +522,15 @@ void test("an idle agent is stopped at an empty box and resumed in bypass in the
   assert.equal(target.feed.observerCount, 0, "every feed subscription ends with the switch");
 });
 
+void test("a conversation that cannot be resumed ends the switch by name, before anything is written", async () => {
+  for (const [held, outcome] of [["not-held", "no-conversation"], ["unreadable", "conversation-unreadable"],
+    ["saved-twice", "conversation-saved-twice"], ["profile-unverified", "profile-pinned"]] as const) {
+    const target = world({ held });
+    assert.equal(resultOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent)).outcome, outcome);
+    assert.deepEqual(target.port.writes(), [], held);
+  }
+});
+
 void test("a source claim and permission restart exclude each other before terminal writes", async () => {
   const database = new DatabaseSync(":memory:");
   try {

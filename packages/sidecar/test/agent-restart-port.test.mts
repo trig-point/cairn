@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import type { ConnectorActionReplyFrame, ConnectorActionRequestFrame, UplinkActionName } from "@cairn/contract/fleet";
+import { CONVERSATION_CHECKS, type ConversationCheck } from "@cairn/contract/fleet";
 
 import { BulkMoveStore } from "../src/bulk-moves.ts";
 import { UplinkActionDispatcher } from "../src/connector-uplink/action-dispatcher.ts";
@@ -210,12 +211,12 @@ void test("a restart action whose budget expires during admission sends nothing"
 
 void test("only a complete list that lacks the conversation proves it is not held", async () => {
   const listing = async (
-    result: Readonly<{ entries: readonly Readonly<{ sessionId: string; title: string; lastActiveAt: string }>[]; olderCount: number; complete: boolean; unreadable: number }>,
+    result: Readonly<{ entries: readonly Readonly<{ sessionId: string; title: string; lastActiveAt: string }>[]; olderCount: number; complete: boolean; unreadable: number; conversation?: ConversationCheck }>,
   ): Promise<string> => {
     const target = world();
     const pending = target.port.holdsConversation(NODE_ID, "claude", "/work/scratch", SESSION_ID);
     const frame = await nextFrame(target, 1);
-    assert.deepEqual([frame.action, frame.payload], ["agent.sessions.list", { kind: "claude", workingDirectory: "/work/scratch" }]);
+    assert.deepEqual([frame.action, frame.payload], ["agent.sessions.list", { kind: "claude", workingDirectory: "/work/scratch", sessionId: SESSION_ID }]);
     target.reply(frame, { outcome: "ok", result });
     return await pending;
   };
@@ -226,6 +227,10 @@ void test("only a complete list that lacks the conversation proves it is not hel
   assert.equal(await listing({ entries: [other], olderCount: 3, complete: true, unreadable: 0 }), "unknown");
   assert.equal(await listing({ entries: [other], olderCount: 0, complete: false, unreadable: 0 }), "unknown");
   assert.equal(await listing({ entries: [other], olderCount: 0, complete: true, unreadable: 1 }), "unknown");
+  const answer = { entries: [], olderCount: 0, complete: false, unreadable: 0 };
+  for (const conversation of CONVERSATION_CHECKS) {
+    assert.equal(await listing({ ...answer, conversation }), conversation, "the machine's own answer");
+  }
   const unlisted = world({ capabilities: [] });
   assert.equal(await unlisted.port.holdsConversation(NODE_ID, "claude", "/work/scratch", SESSION_ID), "unknown");
   assert.equal(unlisted.sentFrames.length, 0);

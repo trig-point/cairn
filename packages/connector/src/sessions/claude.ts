@@ -4,7 +4,7 @@ import { withoutSenderLine } from "@cairn/contract";
 import { matchesAnyAlias, samePath } from "./aliases.ts";
 import {
   SESSION_LIST_LIMIT,
-  SessionListRefusal,
+  SessionListRefusal, SessionSavedTwice,
   sessionTitle,
   type SessionListEntry,
   type SessionListResult,
@@ -364,10 +364,12 @@ export async function findClaudeSession(options: FindClaudeSessionOptions): Prom
 }
 
 /**
- * A conversation Claude moved under its worktree's project key. The file name is the session ID, so
- * exactly one may exist under any key, and it must have started in the chosen folder.
+ * Whether Claude Code can resume this conversation. It finds one by session ID from any folder, so
+ * the folder is not compared; exactly one file may hold the ID.
  */
-export async function findMovedClaudeSession(options: FindClaudeSessionOptions): Promise<boolean> {
+export async function findResumableClaudeSession(
+  options: Pick<FindClaudeSessionOptions, "claudeHome" | "sessionId" | "signal" | "fileSystem">,
+): Promise<boolean> {
   const fileSystem = options.fileSystem ?? nodeFileSystem;
   const projects = join(options.claudeHome, "projects");
   try {
@@ -380,12 +382,14 @@ export async function findMovedClaudeSession(options: FindClaudeSessionOptions):
         throw error;
       });
       if (stats === undefined) continue;
-      if (found !== undefined || !stats.isFile()) throw new SessionListRefusal("Claude conversation is saved more than once");
+      if (found !== undefined) throw new SessionSavedTwice();
+      if (!stats.isFile()) throw new SessionListRefusal("Claude Code conversations could not be read");
       found = path;
     }
     if (found === undefined) return false;
-    const directory = recordedDirectory((await readWindows(found, CLAUDE_SESSION_BOUNDS.windowBytes, fileSystem)).head);
-    return directory !== undefined && await chosenDirectoryCheck(options, fileSystem)(directory);
+    // A file that cannot be read still passes a stat.
+    await (await fileSystem.open(found, "r")).close();
+    return true;
   } catch (error: unknown) {
     options.signal.throwIfAborted();
     if (error instanceof SessionListRefusal) throw error;

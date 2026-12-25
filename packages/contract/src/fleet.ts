@@ -149,6 +149,8 @@ export {
   type AgentSettingsReadResult,
   type AgentCommandProof,
   type AgentSessionsListActionResult,
+  CONVERSATION_CHECKS,
+  type ConversationCheck,
   CAIRN_AGENT_ID_PATTERN,
   type AgentIdentityRecordOutcome,
   type AgentIdentityUnrecordedReason,
