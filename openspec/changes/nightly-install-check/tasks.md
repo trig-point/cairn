@@ -28,7 +28,8 @@ Each task is one pull request and one Linear ticket, named at the start of the t
 - [x] 4.1 CAI-4553: a new AWS Windows instance from a clean image gives a signed-in, non-elevated desktop with the runner in it, with measured boot time and cost
 - [x] 4.2 CAI-4560: Install runs launch a new AWS Windows instance from the clean image for each run, terminate it afterwards, and sweep leftovers
 - [x] 4.3 CAI-4566: the Windows run proves the signed-in desktop session before install and labels its result with the Windows edition
-- [ ] 4.4 CAI-4569: the Windows host route uses the per-run AWS instance, and the Cloudzy route is removed
+- [x] 4.4 CAI-4569: the Windows host route uses the per-run AWS instance, and the Cloudzy route is removed
+  - Canceled: the Windows check runs on the home guest, and the cloud route is removed (CAI-6029).
 - [x] 4.5 CAI-4567: the Windows security-state step fails when it cannot read the state and marks the image for rebuild on drift
 - [ ] 4.6 CAI-4574: the Windows uninstall stage runs on its own from an installed Windows image
 - [x] 4.7 CAI-4575: the Cloudzy VPS is cancelled and its runner, secrets and variables are removed

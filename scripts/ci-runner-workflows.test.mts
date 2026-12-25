@@ -359,20 +359,13 @@ function assertNightlyConcurrency({ group, "cancel-in-progress": cancel, queue }
   assert.equal(queue, "max", "pending runs in each group must queue without replacing one another");
 }
 
-void test("an unavailable Windows host is reported without stopping the Mac check, and a hand run with no machines is refused", async testContext => {
+void test("the home route writes its two legs, and a hand run with no machines is refused", async testContext => {
   const directory = await mkdtemp(join(tmpdir(), "install-host-route-"));
   testContext.after(() => rm(directory, { recursive: true, force: true }));
   const output = join(directory, "output"), summary = join(directory, "summary");
-  testContext.mock.property(process, "env", { ...process.env, GITHUB_EVENT_NAME: "workflow_dispatch", REPLICA_TARGET: "all", MEMBER_LABELS: "",
-    GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
-  for (const [role, available] of [["host", true], ["member", false]] as const) {
-    Object.assign(process.env, { INSTALL_SLOT: "2026-11-26", MACHINES: "cloud", CLOUD_LABELS: JSON.stringify(["self-hosted", "Windows", `cairn-cloud-windows-${role}`]) });
-    await Promise.all([writeFile(output, ""), writeFile(summary, "")]);
-    // Exit 0 is what lets the Mac check go on.
-    assert.deepEqual([await routeMachines(), await readFile(output, "utf8")], [0, `host=${available}\n`], role);
-    assert.equal((await readFile(summary, "utf8")).includes("WINDOWS_ROUTE_UNAVAILABLE"), !available, role);
-  }
-  Object.assign(process.env, { INSTALL_SLOT: "", MACHINES: "" });
+  testContext.mock.property(process, "env", { ...process.env, MACHINES: "home", REPLICA_TARGET: "all", INSTALL_MODE: "current", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
+  assert.deepEqual([await routeMachines(), await readFile(output, "utf8"), await readFile(summary, "utf8")], [0, "host=true\nmember=true\n", "Machines: home\n"]);
+  process.env.MACHINES = "";
   assert.equal(await routeMachines(), 1);
 });
 

@@ -1,22 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Every run starts on a fresh machine
-Each Install check SHALL run on a machine created for that run: a new Tart clone on the M1 for macOS, and a new AWS instance launched from a clean image for Windows. The machine SHALL be destroyed after its evidence is exported.
+Each Install check SHALL run on a machine in a clean state: a new Tart clone on the M1 for macOS, and the home Windows guest put back to its clean checkpoint before the run. The macOS clone SHALL be destroyed after its evidence is exported.
 
 #### Scenario: Windows nightly run
 - **WHEN** the nightly Windows Install check starts
-- **THEN** a new AWS instance is launched from the clean image, tagged with its run and attempt, used for that run only, and terminated afterwards
-
-### Requirement: Leftover machines are swept only after their run has ended
-A sweep SHALL terminate a test instance only when GitHub reports the run and attempt in its tag as completed. It SHALL name each instance it terminates in the run summary. An instance older than six hours whose run is not completed is never terminated by the sweep; the sweep names it in the summary and the watcher alerts the operator.
-
-#### Scenario: A leftover instance from a finished run
-- **WHEN** an instance's tagged run is completed
-- **THEN** the sweep terminates it and names it
-
-#### Scenario: Another run is still using its instance
-- **WHEN** an instance's tagged run is still in progress
-- **THEN** the sweep leaves it alone, whatever its age
+- **THEN** the home Windows guest is put back to its clean checkpoint before install
 
 ### Requirement: Machine checks are one blocking stage with its own receipt
 On both platforms a stage named "machine ready" SHALL run before install and write a receipt with outcome "passed" or "blocked". On Windows it is the desktop session check and the security state check. On macOS it checks that the machine is a new clone of the image selected for the night and that the test user is signed in to its desktop session. When it is "blocked", install does not start and the platform's result is "not tested", naming the check that blocked. A platform cannot read "passed" without a "passed" machine-ready receipt.

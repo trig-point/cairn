@@ -1,15 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { appendFile, copyFile, lstat, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, join, win32 } from "node:path";
+import { appendFile, lstat, readFile, rename, writeFile } from "node:fs/promises";
+import { win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { isEntry } from "./driver-entry.mts";
 import { failureReceipt } from "./install-failure-evidence.mts";
 import { windowsHarnessDirectory } from "./install-windows-attempt.mts";
-import { deployedSignInEnabled, signInHistoryDirectory } from "./journey-sign-in-evidence.mts";
-import { readSignInEvidenceHistory } from "./journey-sign-in.mts";
 
 type Role = "host" | "member";
 type Config = { vm: string; secrets: string; store: string };
@@ -270,48 +267,6 @@ function runIdentity(): string {
   return runAttempt;
 }
 
-export async function exportCloudMemberEvidence(): Promise<string> {
-  const run = runIdentity(), temp = required("RUNNER_TEMP");
-  const directory = join(homedir(), ".local", "state", "cairn-nightly-windows-member", run);
-  const captures = join(directory, "failure-captures");
-  const stage = await mkdtemp(join(temp, "cairn-windows-member-staging-"));
-  try {
-    const files = async (folder: string, keep: (name: string) => boolean) => {
-      const info = await lstat(folder).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (!info) return [];
-      if (!info.isDirectory()) throw new Error("Evidence folder is not a plain directory");
-      return (await readdir(folder, { withFileTypes: true })).filter(entry => entry.isFile() && keep(entry.name)).map(entry => join(folder, entry.name));
-    };
-    const logs = await files(directory, name => name === "install.log" || name === "uninstall.log");
-    const textCaptures = await files(captures, name => name === failureReceipt || /^[a-z0-9-]+-(?:panes\.txt|trust\.json|cpu\.txt)$/u.test(name));
-    if (!logs.length && !textCaptures.length) throw new Error("No Windows member evidence was created");
-    const skipped: string[] = [];
-    for (const file of [...logs, ...textCaptures]) {
-      const name = basename(file), destination = join(stage, name);
-      try { await copyFile(file, destination); }
-      catch {
-        await rm(destination, { force: true });
-        skipped.push(name);
-      }
-    }
-    const { publish } = await import("./install-macos-host-guest.mts");
-    const { windowsAccountEvidenceSecrets } = await import("./install-windows.mts");
-    const upload = join(temp, `cairn-windows-member-evidence-${run}`);
-    const history = deployedSignInEnabled() ? () => readSignInEvidenceHistory(signInHistoryDirectory(directory)) : undefined;
-    const withheld = await publish(stage, upload, [required("GH_TOKEN"), ...await windowsAccountEvidenceSecrets()], { requireReadableStaging: true, history });
-    if (withheld === undefined) throw new Error("Evidence secret check unavailable");
-    const exported = (await readdir(upload)).length;
-    if (!exported) throw new Error("No Windows member evidence passed the secret check");
-    const skippedMessage = skipped.length ? ` Skipped: ${skipped.join(", ")}.` : "";
-    return `Windows member evidence exported: ${exported} files, ${withheld.length} withheld by the secret check.${skippedMessage}`;
-  } finally {
-    await rm(stage, { recursive: true, force: true });
-  }
-}
-
 async function exportEvidence(role: Role): Promise<string> {
   const runAttempt = runIdentity();
   const settings = role === "host" ? "CAIRN_WINDOWS_GUEST" : "CAIRN_WINDOWS_MEMBER_GUEST";
@@ -371,11 +326,8 @@ if (isEntry(import.meta.url, driver)) {
   let exitCode = 1;
   try {
     const role = process.argv[2];
-    if (role !== "host" && role !== "member" && role !== "cloud-member") throw new Error("Expected host, member or cloud-member");
-    const message = role === "cloud-member" ? await exportCloudMemberEvidence().catch(() => {
-      process.exitCode = 1;
-      return "Windows member evidence export failed.";
-    }) : await exportEvidence(role).catch((error: unknown) => {
+    if (role !== "host" && role !== "member") throw new Error("Expected host or member");
+    const message = await exportEvidence(role).catch((error: unknown) => {
       const reason = error instanceof Error && /^(?:PowerShell process error (?:-?\d+|E[A-Z0-9]{2,15})|PowerShell did not return a transfer receipt)$/u.test(error.message)
         ? ` ${error.message}.` : "";
       return `Missing Windows ${role} capture export: ${targets}.${reason}`;

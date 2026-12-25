@@ -37,7 +37,7 @@ export function safeAccessError(error: unknown): string {
 }
 
 // The browser's message names the target URL, which can carry a query string; only the error name, its code and the host are kept.
-export function navigationFailureDetail(error: unknown, host: string, secrets: readonly string[]): string {
+function navigationFailureDetail(error: unknown, host: string, secrets: readonly string[]): string {
   const name = error instanceof Error && /^[A-Za-z]+$/u.test(error.name) ? error.name : "Error";
   const message = (error instanceof Error ? error.message : String(error)).split(/\r?\n/u, 1)[0]!
     .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/giu, address => { try { return new URL(address).host; } catch { return "[URL removed]"; } });
@@ -83,23 +83,6 @@ public static class ReplicaPrivateFile {
 $path=[IO.Path]::GetFullPath([string]$inputDocument.path); $parent=[IO.Path]::GetDirectoryName($path)
 for($ancestor=$parent; $ancestor; $ancestor=[IO.Path]::GetDirectoryName($ancestor)) { if([IO.Directory]::Exists($ancestor) -and (([IO.File]::GetAttributes($ancestor) -band 0x400) -ne 0)) { throw 'PRIVATE_REPARSE' } }
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-if($inputDocument.operation -in @('protect-directory','protect-file')) {
-  $directory=$inputDocument.operation -eq 'protect-directory'
-  $attributes=[IO.File]::GetAttributes($path)
-  if(($attributes -band 0x400) -ne 0 -or (($attributes -band 0x10) -ne 0) -ne $directory) { throw 'PRIVATE_SHAPE' }
-  $security=if($directory) { [IO.Directory]::GetAccessControl($path) } else { [IO.File]::GetAccessControl($path) }
-  if(-not $sid.Equals($security.GetOwner([Security.Principal.SecurityIdentifier]))) { throw 'PRIVATE_OWNER' }
-  $security.SetAccessRuleProtection($true,$false)
-  foreach($rule in $security.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier])) { $security.RemoveAccessRuleSpecific($rule) }
-  if($directory) {
-    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-    [IO.Directory]::SetAccessControl($path,$security)
-  } else {
-    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
-    [IO.File]::SetAccessControl($path,$security)
-  }
-  $handle=[ReplicaPrivateFile]::Inspect($path,$directory,$false); $handle.Dispose(); exit
-}
 if($inputDocument.operation -eq 'directory') {
   if(-not [IO.Directory]::Exists($path)) { $security=[Security.AccessControl.DirectorySecurity]::new(); $security.SetOwner($sid); $security.SetAccessRuleProtection($true,$false); $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')); [IO.Directory]::CreateDirectory($path,$security) | Out-Null }
   $handle=[ReplicaPrivateFile]::Inspect($path,$true); $handle.Dispose(); exit
@@ -183,12 +166,6 @@ export async function privateDirectory(path: string, logicalPath = path): Promis
   try { await mkdir(path, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   const info = await lstat(path);
   if (!info.isDirectory() || info.uid !== userInfo().uid || (info.mode & 0o777) !== 0o700 || await realpath(path) !== path) fail("ACCESS_PRIVATE_FILE");
-}
-
-export async function protectWindowsProof(path: string, directory: boolean): Promise<void> {
-  const info = await lstat(path);
-  if (info.isSymbolicLink() || (directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1)) fail("ACCESS_PRIVATE_FILE");
-  if (process.platform === "win32") await windowsFile(path, directory ? "protect-directory" : "protect-file");
 }
 
 export async function writeAccessFile(path: string, value: unknown, replaceExisting: boolean): Promise<void> {
