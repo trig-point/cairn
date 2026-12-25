@@ -21,7 +21,7 @@ const signal = () => AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS);
 function balancer(held: Entry[] = [geminiKey]) {
   const world = {
     files: held, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
-    cancel: 200, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
+    cancel: 200, stopped: false, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
   };
   let links = 0;
   const answer = (request: Parameters<CliproxyManagement>[0]) => {
@@ -51,7 +51,7 @@ function balancer(held: Entry[] = [geminiKey]) {
     return ok({}, world.callback);
   };
   const manage: CliproxyManagement = (request) => new Promise((resolve) => { resolve(answer(request)); });
-  const port = createGoogleAccounts({ open: () => Promise.resolve(manage), onDiagnostic: (message) => world.logged.push(message),
+  const port = createGoogleAccounts({ open: () => world.stopped ? Promise.reject(new Error("stopped")) : Promise.resolve(manage), onDiagnostic: (message) => world.logged.push(message),
     clock: () => world.now, pause: () => { world.now += 5_000; return Promise.resolve(); } });
   const rows = async () => {
     const result = await port.list(signal());
@@ -89,7 +89,7 @@ void test("each Google account state reads as its row state", async () => {
   const states: [Entry, string][] = [
     [{}, "active"], [{ quota_blocked: true, status: "error" }, "active"], [{ requires_sign_in: true, status: "error" }, "sign-in-required"],
     [{ tos_appeal_url: "made-up", disabled: true }, "refused"], [{ status: "error", status_message: "403 TOS_VIOLATION" }, "refused"],
-    [{ disabled: true }, "off"], [{ status: "error" }, "unknown"],
+    [{ disabled: true }, "off"], [{ status: "error" }, "unknown"], [{ tos_appeal_url: "" }, "active"],
   ];
   for (const [fields, state] of states) assert.equal((await balancer([google(fields)]).rows())[0]!.accountState, state, JSON.stringify(fields));
 });
@@ -117,6 +117,7 @@ void test("what the balancer answers to a paste decides what the page is told, a
     rig.world.callback = callback;
     rig.world.now += waited;
     assert.equal(reasonOf(await rig.paste(attemptId)), told, String(callback));
+    rig.world.stopped = true;
     assert.equal(reasonOf(await rig.paste(attemptId)), "unconfirmed");
     assert.equal(rig.world.sent.length, 1);
   }
@@ -155,10 +156,14 @@ void test("signing in again names the account, another one is refused, and two c
   assert.equal(await again({ status: "error", error: "Authenticated account does not match target credential" }, google()), "wrong-account");
   assert.equal(rig.world.asked, FILE);
   assert.equal(await again({ status: "ok" }, google({ updated_at: "2" })), "done");
-  const added = await rig.start();
-  Object.assign(rig.world, { saves: google({ name: "made-up-second.json" }) });
-  rig.world.files = [google({ updated_at: "3" })];
-  assert.equal(reasonOf(await rig.paste(added.attemptId)), "unconfirmed");
+  // A token refresh touches the held account while a second one arrives, active or not.
+  for (const [stamp, extra] of [["3", {}], ["4", { disabled: true }]] as const) {
+    const fresh = balancer([google()]);
+    const added = await fresh.start();
+    Object.assign(fresh.world, { saves: google({ name: "made-up-second.json", ...extra }) });
+    fresh.world.files = [google({ updated_at: stamp })];
+    assert.equal(reasonOf(await fresh.paste(added.attemptId)), "unconfirmed", stamp);
+  }
 });
 
 void test("a stopped balancer reads as failed with its reason in the log", async () => {
@@ -186,6 +191,7 @@ void test("a new start cancels the old link even when the cancel fails, and a ru
   rig.world.cancel = 500;
   const second = await rig.start();
   assert.ok(rig.world.calls.includes("DELETE /oauth/session"));
+  assert.ok(rig.world.logged.includes("provider accounts: gemini cancel refused (HTTP 500)"));
   assert.equal(reasonOf(await rig.paste(first.attemptId)), "sign-in-expired");
   const running = rig.paste(second.attemptId);
   assert.equal(reasonOf(await rig.paste(second.attemptId)), "busy");

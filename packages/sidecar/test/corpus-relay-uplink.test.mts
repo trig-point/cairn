@@ -124,6 +124,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
   knowledgeTopicList?: true;
   knowledgeNameTopic?: true;
   knowledgeQuiz?: true;
+  googleSignIn?: true;
   onFrame?: (frame: SidecarToConnectorFrame, leg: RawLeg) => void;
 }> = {}): RawLeg {
   const socket = memory.dialRawLeg(credential.secret);
@@ -183,6 +184,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
     ...(options.knowledgeTopicList === true ? {knowledgeTopicList: true} : {}),
     ...(options.knowledgeNameTopic === true ? {knowledgeNameTopic: true} : {}),
     ...(options.knowledgeQuiz === true ? {knowledgeQuiz: true} : {}),
+    ...(options.googleSignIn === true ? {googleSignIn: true} : {}),
   }));
   return leg;
 }
@@ -718,4 +720,15 @@ void test("a reply within the cap on the host hop is refused by name when the me
     assert.deepEqual(await readOutcome(member, requestId), refusal);
     assert.deepEqual((JSON.parse(member.texts.at(-1)!) as ConnectorCorpusReadReplyFrame).result, refusal);
   }, "member hop cap");
+});
+
+void test("the host remembers from the hello which connector can take a Google sign-in", async () => {
+  for (const takes of [true, false]) {
+    await withBoundedUplinkFixture((register) => world(register, {}, null), async ({memory, sidecar}) => {
+      const member = dialLeg(memory, MEMBER, takes ? {googleSignIn: true} : {});
+      becomeControl(member);
+      while (!member.received.some((frame) => frame.type === "connector.hello.ack")) await new Promise((wake) => setImmediate(wake));
+      assert.equal(sidecar.server.takesGoogleSignIn(MEMBER.nodeId), takes);
+    }, "google sign-in word");
+  }
 });
