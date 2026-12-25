@@ -49,34 +49,35 @@ const REQUIREMENTS_HEADING = /^Approach requirements, run ([\w.:-]{1,100})$/u;
 /** Emphasis, code marks, task boxes and backslash escapes, which Linear may add around the words that count. */
 const plain = (line: string): string => line.replace(/\\(?=\p{P})/gu, "").replace(/\*\*|__|`/gu, "").replace(/^\s*\[[ xX]\]\s*/u, "").trim();
 
-/** Each heading that names a run, with the list entries of its section. Nothing inside a code fence counts. */
+/** The lines outside code fences; a fence leaves an empty line in its place. */
+function linesOutsideFences(description: string): string[] {
+  let fence: string | undefined;
+  return description.split(/\r?\n/u).map((line) => {
+    const mark = FENCE.exec(line);
+    if (fence === undefined) {
+      fence = mark?.[1];
+      return mark === null ? line : "";
+    }
+    if (mark !== null && mark[1]!.startsWith(fence) && mark[2]!.trim() === "") fence = undefined;
+    return "";
+  });
+}
+
+/** Each heading that names a run, with the list entries of its section. */
 function requirementSections(description: string): { run: string; entries: string[] }[] {
   const sections: { run: string; level: number; entries: string[] }[] = [];
   let open: (typeof sections)[number] | undefined;
-  let fence: string | undefined;
   let inItem = false;
-  for (const line of description.split(/\r?\n/u)) {
-    const mark = FENCE.exec(line);
-    if (fence !== undefined) {
-      if (mark !== null && mark[1]!.startsWith(fence) && mark[2]!.trim() === "") fence = undefined;
-      continue;
-    }
-    if (mark !== null) {
-      fence = mark[1];
-      inItem = false;
-      continue;
-    }
+  for (const line of linesOutsideFences(description)) {
     const heading = HEADING.exec(line);
+    const item = heading === null ? ITEM.exec(line) : null;
     if (heading !== null) {
       const level = heading[1]!.length;
       if (open !== undefined && level <= open.level) open = undefined;
       const run = REQUIREMENTS_HEADING.exec(plain(heading[2]!))?.[1];
       if (run !== undefined) sections.push(open = { run, level, entries: [] });
       inItem = false;
-      continue;
-    }
-    const item = ITEM.exec(line);
-    if (item !== null) {
+    } else if (item !== null) {
       open?.entries.push(plain(item[1]!));
       inItem = open !== undefined;
     } else if (inItem && /^\s+\S/u.test(line)) {
