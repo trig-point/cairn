@@ -560,7 +560,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Read whether a lane may start on a ticket",
 		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
 			"kind is ready, already-started, finished, waits-for-task, waits-for-event, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
-			"not-read says nothing about the ticket.",
+			"not-read says nothing about the ticket. On ready, first names a ticket the board would start before this one.",
 		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));

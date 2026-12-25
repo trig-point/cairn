@@ -812,6 +812,10 @@ export const trackedWorkMayStartResultSchema = zod.object({
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "answer": zod.discriminatedUnion("kind", [zod.object({
     "kind": zod.literal("ready"),
+    "first": zod.object({
+      "ticket": zod.string().min(1),
+      "title": zod.string().min(1),
+    }).strip().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("already-started"),
   }).strict(), zod.object({
@@ -2201,6 +2205,7 @@ export const agentStateSchema = zod.object({
   "questionAcceptsText": zod.boolean().optional(),
   "questionNeedsOpen": zod.boolean().optional(),
   "occurrenceId": zod.string().min(1),
+  "reviewPullRequest": zod.number().int().min(1).optional(),
   "changedAt": zod.string().min(1).optional(),
   "sidecarNow": zod.string().min(1).optional(),
   "nativeRows": zod.number().int().min(1).optional(),

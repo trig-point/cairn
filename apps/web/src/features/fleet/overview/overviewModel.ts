@@ -1,6 +1,6 @@
 import { waitsOnYou } from "../../../shared/fleet/derive.ts";
 import type { AgentRow, MachineFeed } from "../../../shared/fleet/model.ts";
-import { statusWord } from "../../../shared/fleet/statusWord.ts";
+import { isInReview, statusWord } from "../../../shared/fleet/statusWord.ts";
 import type { AgentGroup } from "../types.ts";
 import { groupAgents } from "../rollup.ts";
 import { groupHeaderName, NO_ORCHESTRATOR_LABEL } from "../rowReadings.ts";
@@ -66,7 +66,8 @@ export function laneStatus(row: AgentRow): LaneStatus {
     case "starting":
       return "idle";
     default:
-      return "unknown";
+      // "In review #N" is an idle lane with a label.
+      return isInReview(row) ? "idle" : "unknown";
   }
 }
 

@@ -842,6 +842,10 @@ export type TrackedWorkMayStartResultMessage = {
   requestId: string;
   answer: ({
     kind: "ready";
+    first?: {
+      ticket: string;
+      title: string;
+    } | undefined;
   } | {
     kind: "already-started";
   } | {
@@ -2112,6 +2116,7 @@ export type AgentStateMessage = {
   questionAcceptsText?: boolean | undefined;
   questionNeedsOpen?: boolean | undefined;
   occurrenceId: string;
+  reviewPullRequest?: number | undefined;
   changedAt?: string | undefined;
   sidecarNow?: string | undefined;
   nativeRows?: number | undefined;

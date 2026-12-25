@@ -1109,6 +1109,10 @@ export class TrackedWorkRefresher {
     } }));
   }
 
+  readyTickets(): ReadonlySet<string> {
+    return this.#readyTickets().members;
+  }
+
   #readyTickets() {
     const items = this.#store.listItems();
     const key = JSON.stringify([this.#store.membershipStamp(), this.#store.outsideStamp(), items]);
@@ -1572,7 +1576,7 @@ export async function startTrackedWork(options: Readonly<{
       readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
         : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
       readyWaits: waits,
-      ...refresher === undefined ? {} : { mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
+      ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
         shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }) },
     },
     stop: async () => {

@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
-import { claudeSignInCode, requestProviderAccounts, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsWrite, type UsageProviderState } from "@cairn/contract";
+import { claudeSignInCode, PAID_KEY_PREFIX, requestProviderAccounts, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsWrite, type UsageProviderState } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { AccountRow } from "../../usage/index.tsx";
 import { AccountActions, labels, reasonText, shown, useListAfterChange, UsageRows, writeNotice, type Open, type Shown } from "./CodexAccounts.tsx";
+import { GeminiKeys as KeyAdd } from "./GeminiKeys.tsx";
 
 const queryKey = ["settings", "provider-accounts", "claude"];
 
@@ -46,6 +47,32 @@ function ClaudeSignIn({ flow, pending, onCode, onClose }: Readonly<{
         <Button type="button" variant="outline" onClick={onClose}>Close</Button>
       </form>
     </section>
+  );
+}
+
+type ListedAccount = Extract<ProviderAccountsResult, { status: "available" }>["accounts"][number];
+
+/** An API key billed per use, under the name the operator gave it. It has no usage windows and can only be removed. */
+function PaidKeyRow({ account, open, pending, onOpen, onRemove }: Readonly<{
+  account: ListedAccount; open: Open | undefined; pending: boolean; onOpen: (open: Open | undefined) => void; onRemove: () => void;
+}>): React.JSX.Element {
+  const name = account.displayLabel?.slice(PAID_KEY_PREFIX.length) ?? "Unnamed";
+  const confirming = open?.handle === account.handle && open.op === "remove";
+  return (
+    <li className="grid justify-items-start gap-2 rounded border border-border p-4">
+      <h3 className="m-0 break-words text-step-0 font-semibold">{name}</h3>
+      <p className="m-0 text-step--1 text-ink-2">Paid key</p>
+      {account.paidKey?.switchedOn === true ? <p className="m-0 text-step--1 text-caution">May be used automatically</p> : null}
+      {confirming ? <p className="m-0 break-words">Remove {name}?</p> : null}
+      <div className="flex gap-2">
+        {confirming ? (
+          <>
+            <Button type="button" variant="outline" disabled={pending} onClick={onRemove}>Confirm remove</Button>
+            <Button type="button" variant="outline" onClick={() => onOpen(undefined)}>Cancel</Button>
+          </>
+        ) : <Button type="button" variant="outline" disabled={pending} onClick={() => onOpen({ handle: account.handle, op: "remove" })}>Remove</Button>}
+      </div>
+    </li>
   );
 }
 
@@ -118,7 +145,9 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   const read = live.isError ? undefined : live.data;
   const available = read?.status === "available" ? read : undefined;
   const now = Date.now();
-  const names = available === undefined ? [] : labels(available.accounts, shownLabels);
+  const accounts = available?.accounts.filter((account) => account.paidKey === undefined) ?? [];
+  const paidKeys = available?.accounts.filter((account) => account.paidKey !== undefined) ?? [];
+  const names = labels(accounts, shownLabels);
   const reason = read?.status === "unavailable" ? reasonText[read.reason] : live.isError ? "request refused" : null;
   const sendCode = (held: Flow, code: string) => {
     if (!claudeSignInCode.safeParse(code).success) return setTold(reasonText["paste-refused"] ?? null);
@@ -133,9 +162,9 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
       {available !== undefined || reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
       {available !== undefined ? (
         <>
-        {available.accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (
+        {accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (
           <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
-            {available.accounts.map((account, index) => (
+            {accounts.map((account, index) => (
               <AccountRow key={account.handle} account={{
                 provider: "claude", observedAt: available.observedAt, accountState: account.accountState, displayLabel: names[index] ?? null,
                 fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
@@ -156,8 +185,15 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
             </div>
           </div>
         ) : <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={() => setAdding(true)}>Add account</Button>}
+        {paidKeys.length === 0 ? null : (
+          <ul aria-label="Paid keys" className="m-0 grid list-none gap-2 p-0">
+            {paidKeys.map((account) => <PaidKeyRow key={account.handle} account={account} open={open} pending={pending} onOpen={setOpen}
+              onRemove={() => void change({ balancer: "claude", op: "remove", handle: account.handle })} />)}
+          </ul>
+        )}
         </>
       ) : <UsageRows kind="Claude" unread={unread} reason={read?.status === "unavailable" ? read.reason : undefined} snapshot={snapshot} listLabel={listLabel} />}
+      <KeyAdd balancer="claude" operator={operator} onSent={() => void readAgain()} />
     </>
   );
 }

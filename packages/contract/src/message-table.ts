@@ -1468,7 +1468,8 @@ export const wireMessageTable = {
         kind: "union",
         discriminator: "kind",
         variants: {
-          ready: {},
+          /** `first` is the ticket the page's next step names, when that is not the asked one. */
+          ready: { first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } } },
           "already-started": {},
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */
@@ -2692,6 +2693,8 @@ export const wireMessageTable = {
       questionAcceptsText: { kind: "boolean", optional: true },
       questionNeedsOpen: { kind: "boolean", optional: true },
       occurrenceId: occurrenceIdField,
+      // The open pull request of the lane's ticket, from the host's tracked-work reads. Absent when none is known.
+      reviewPullRequest: { kind: "integer", min: 1, optional: true },
       changedAt: { ...nonEmptyStringField, optional: true },
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },
