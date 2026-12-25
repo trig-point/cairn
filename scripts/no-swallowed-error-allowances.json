@@ -1177,7 +1177,7 @@
   },
   "packages/connector/src/trust/muse-trust.ts": {
     "count": 1,
-    "reason": "checkMuseTrust: catch without a binding."
+    "reason": "checkRunTrust: catch without a binding."
   },
   "packages/connector/src/trust/shared.ts": {
     "count": 1,
