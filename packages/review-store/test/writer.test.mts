@@ -1788,7 +1788,7 @@ void test("a claim stores the room behind its choice, shows it in the query and 
   assert.equal(member.latestRun().model, codex.model);
   member.restart();
   assert.deepEqual(await member.judge({ admission }), first, "a retry of the request");
-  assert.equal(picked.length, 1, "the retry chose again");
+  assert.equal(picked.length, 1, "the retry chooses nothing more");
 });
 
 void test("a request retried after its claim settles the run and keeps the recorded choice", async context => {
@@ -1799,7 +1799,7 @@ void test("a request retried after its claim settles the run and keeps the recor
   member.expireLease();
   const settled = await member.judge({ admission: dying.admission, settled: () => Promise.resolve(true) });
   assert.equal(settled?.receipt?.status, "failed");
-  assert.equal(dying.picked.length, 1, "the retry chose again");
+  assert.equal(dying.picked.length, 1, "the retry chooses nothing more");
   assert.deepEqual(member.latestRun().choice, { claude: 4, codex: null });
 });
 

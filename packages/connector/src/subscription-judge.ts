@@ -1,3 +1,4 @@
+import { USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
 import type { UsageProviderState, UsageSnapshot } from "@cairn/contract/fleet";
 import { ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import {
@@ -86,7 +87,6 @@ function codexSeat(launcher: NativeCodexLauncher, service: ReviewAdmissionServic
 
 /** A provider with less than this left, in percent, does not start a round. */
 export const judgeRoomFloor = 10;
-export const usageReadLimitMs = 5_000;
 
 /** The most any measurable account has left, or null when none can be measured. */
 function providerRoom(state: UsageProviderState): number | null {
@@ -115,7 +115,7 @@ const scheduleTimer = (milliseconds: number, callback: () => void) => {
 async function readRooms(readUsage: ReadJudgeUsage, signal: AbortSignal,
   { schedule = scheduleTimer, diagnostic = writeDiagnostic }: ChoosingJudgeOptions) {
   const late = new AbortController();
-  const cancel = schedule(usageReadLimitMs, () => late.abort());
+  const cancel = schedule(USAGE_REQUEST_DEADLINE_MS, () => late.abort());
   try {
     const { providers } = await readUsage(AbortSignal.any([signal, late.signal]));
     signal.throwIfAborted();

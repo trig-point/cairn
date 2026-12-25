@@ -452,8 +452,8 @@ function validateReviewJudges(judges: { subscriptionJudge?: { account?: string |
   }
   // The two gateway judges may be set together: each round takes the one with more room.
   if (judges.subscriptionJudge !== undefined && set.length > 1) {
-    const rule = `Set only one of ${set.map((key) => `reviewHistory.${key}`).join(" and ")}`;
-    context.addIssue({ code: "custom", path: ["reviewHistory", set[1]!], message: rule, params: { rule } });
+    const rule = "reviewHistory.subscriptionJudge stands alone: remove it, or remove the other review judge settings";
+    context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge"], message: rule, params: { rule } });
   }
   if (judges.subscriptionJudge?.organization !== undefined && judges.subscriptionJudge.account === undefined) {
     const rule = "reviewHistory.subscriptionJudge.organization needs reviewHistory.subscriptionJudge.account";

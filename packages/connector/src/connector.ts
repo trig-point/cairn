@@ -313,7 +313,7 @@ export type FleetConnectorOptions = Readonly<{
   corpusReader?: CorpusReaderPort;
   reviewHistory?: ReviewHistoryRoute | undefined;
   subscriptionJudge?: import("./subscription-judge.ts").SubscriptionScorer;
-  /** Lets a machine with no judge check that an earlier judge's reservation has ended. */
+  /** Says whether an earlier judge's reservation has ended, with or without a judge on this machine. */
   judgeReservationSettled?: (judgeRunId: string) => Promise<boolean>;
   paidJudge?: import("./paid-judge.ts").PaidJudge;
   corpusWriteResults?: RoutedWriteResults;

@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { provisionReviewAdmission } from "@cairn/critic-harness";
+import { USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
 import type { UsageProviderState, UsageSnapshot } from "@cairn/contract/fleet";
 import { codexJudgeIdentity, nativeJudgeIdentity } from "@cairn/critic-harness/judge-execution";
 import type { SubscriptionJudgeAdmission } from "@cairn/review-store/judge-round";
 import { reviewJudge } from "../src/bin.ts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewCodexRoute, type ReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
-import { createChoosingJudge, createClaudeJudge, judgeRoomFloor, judgeRouteLimitMs, usageReadLimitMs, createCodexJudge, withJudgeRoute, type OpenCodexJudgeRoute } from "../src/subscription-judge.ts";
+import { createChoosingJudge, createClaudeJudge, judgeRoomFloor, judgeRouteLimitMs, createCodexJudge, withJudgeRoute, type OpenCodexJudgeRoute } from "../src/subscription-judge.ts";
 
 const posix = { skip: process.platform === "win32" };
 const gateway = { flags: ["-c", "stand-in"] } as const;
@@ -255,7 +256,7 @@ void test("a usage read past its limit counts as no numbers, and a stopped round
   });
   const late = chooser(context, hanging);
   const waiting = late.choose();
-  assert.equal(late.limit(), usageReadLimitMs);
+  assert.equal(late.limit(), USAGE_REQUEST_DEADLINE_MS);
   late.expire();
   await assert.rejects(waiting, { message: "Account usage could not be read" });
   const stop = new AbortController();

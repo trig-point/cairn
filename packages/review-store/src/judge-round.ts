@@ -591,9 +591,10 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
   let admission = "choose" in configured ? undefined : configured;
   let choice: JudgeChoice | undefined;
   if ("choose" in configured) {
-    const runs = await readJudgeRuns(callHistory, roundKey);
-    if (!runs.ok) return { result: failed(runs.code, runs.message, null, noJudgeSpend) };
-    admission = recordedJudge(configured, runs.runs);
+    const read = { name: "judge.runs", arguments: { roundKey } } satisfies JudgeRead;
+    const runs = await retryHistoryOperation(callHistory, read, judgeRuns, options);
+    if (runs.kind !== "receipt") return;
+    admission = recordedJudge(configured, runs.receipt);
   }
   // Every failure after a choice says which judge was chosen.
   const named = (message: string) => choice === undefined || admission === undefined ? message

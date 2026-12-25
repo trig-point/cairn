@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { openReviewHistory, openReviewRoundWriter, readScorecardSnapshot } from "../src/index.ts";
+import { choiceDefinition } from "../src/judge-owner.ts";
 import { checkParity, type LegacyReader } from "../src/parity.mts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
 import { revision5Schema } from "../src/schema.ts";
@@ -236,6 +237,10 @@ void test("compares judge runs independently of each host's staleness decision",
     (judge_run_id, round_key, model, effort, cost_usd, status, message, recorded_at, updated_at)
     VALUES ('fixture-run', ?, 'fixture-model', 'low', 0, 'claimed', 'Claimed', ?, ?)`)
     .run(recorded.expected.roundKey, recorded.context.timestamp, recorded.context.timestamp);
+  const seeded = options.openSql();
+  seeded.exec(choiceDefinition);
+  // Codex could not be measured, so its room is stored as NULL.
+  seeded.exec("INSERT INTO review_judge_choice VALUES ('fixture-run', 4, NULL)");
   const copy = await protectedCopy(options, "judge-copy.db");
   const peer = options.track(legacyWithoutOptionalRows(copy));
   const reader = options.track(openReviewHistory({ databasePath: copy, environment: {} }));

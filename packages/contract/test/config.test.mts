@@ -415,7 +415,7 @@ void test("the Codex judge setting stands alone on a member and never on the dat
   assert.equal(parse({ dataHostNodeId: "review-data-host", codexJudge: { ...codexJudge, command: "codex" } }).success, false);
   assert.throws(() => configModule.parseExistingConfig(JSON.stringify({ ...input,
     reviewHistory: { dataHostNodeId: "review-data-host", codexJudge, subscriptionJudge } }), "judge-fixture.json"),
-    /\(Set only one of reviewHistory\.subscriptionJudge and reviewHistory\.codexJudge\)/u);
+    /\(reviewHistory\.subscriptionJudge stands alone: remove it, or remove the other review judge settings\)/u);
   assert.deepEqual(messages({ dataHostNodeId: input.daemon.nodeId, databasePath: join(root, "history"), codexJudge }),
     ["Subscription judging requires a separate executor"]);
 });
@@ -435,7 +435,7 @@ void test("a config sets both gateway judges together and no other pair with the
   assert.deepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: pooled, codexJudge: pooled }), [], "both gateway judges");
   for (const names of [["subscriptionJudge", "claudeJudge"], ["subscriptionJudge", "codexJudge", "claudeJudge"]] as const) {
     const reviewHistory = { dataHostNodeId: "review-data-host", ...Object.fromEntries(names.map(name => [name, judges[name]])) };
-    const rule = `Set only one of ${names.map(name => `reviewHistory.${name}`).join(" and ")}`;
+    const rule = "reviewHistory.subscriptionJudge stands alone: remove it, or remove the other review judge settings";
     assert.deepEqual(messages(reviewHistory), [rule]);
     assert.throws(() => configModule.parseExistingConfig(JSON.stringify({ ...input, reviewHistory }), "judge-fixture.json"),
       (error: Error) => error.message.includes(`(${rule})`), rule);
