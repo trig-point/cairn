@@ -13,8 +13,8 @@ import { readInstallRecord } from "./host-install-record.ts";
 
 type ToolSelection = Readonly<{ role: "host" | "member"; agents: readonly ("claude" | "codex")[] }>;
 type ToolStepContext<Answers> = Readonly<{ answers: Answers; platform: NodeJS.Platform; environment: NodeJS.ProcessEnv }>;
-/** A failed announcement or an unrecorded write stays the step's answer: a later check would find a working tool and pass it. */
-type ToolInstallCheck = SetupToolCheck & Readonly<{ announcementFailed?: true; unrecorded?: true }>;
+/** A failed announcement, an unrecorded write or a line left behind stays the step's answer: a later check would find a working tool and pass it. */
+type ToolInstallCheck = SetupToolCheck & Readonly<{ announcementFailed?: true; unrecorded?: true; lineLeft?: true }>;
 
 export function selectedSetupTools(answers: ToolSelection): SetupTool[] {
   return ["herdr", ...(answers.role === "host" ? ["cloudflared" as const] : [])];
@@ -28,7 +28,7 @@ export function createSetupToolSteps<Answers>(select: (answers: Answers) => Tool
     applies: (context: ToolStepContext<Answers>) => selectedSetupTools(select(context.answers)).includes(tool),
     check: async (context: ToolStepContext<Answers>, signal: AbortSignal) => {
       const failure = failures.get(context)?.get(tool);
-      if (failure?.announcementFailed || failure?.unrecorded) return failure;
+      if (failure?.announcementFailed || failure?.unrecorded || failure?.lineLeft) return failure;
       if (tool === "herdr" && select(context.answers).role === "member") {
         const external = await externalHerdrTool(context.environment);
         if (external !== undefined) return external;
@@ -131,7 +131,7 @@ export async function installSetupTool(tool: SetupTool, context: SetupToolContex
   // Whether an older Herdr still wins is only known once the line is there, so a refused setup takes it back.
   if (tool === "herdr" && after.state === "conflicting" && added.takeBack) {
     try { await added.takeBack(); }
-    catch (error) { return { ...after, reason: `${after.reason} Setup could not take its PATH line back; remove it by hand. ${publicSetupFailureReason(error, "")}`.trimEnd() }; }
+    catch (error) { return { ...after, reason: `${after.reason} ${publicSetupFailureReason(error, "Setup could not take its PATH line back; remove it by hand")}.`, lineLeft: true }; }
   }
   return after.state === "absent" ? { state: "unknown", reason: `${tool} setup did not take effect` } : after;
 }

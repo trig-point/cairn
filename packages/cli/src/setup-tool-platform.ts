@@ -7,6 +7,7 @@ import { posix, win32 } from "node:path";
 import { checkInstallReceipt, receiptSite, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "./setup-tool-registry.ts";
 import { runToolProcess } from "./setup-tool-process.ts";
+import { bindInstallProgress } from "./install-progress.ts";
 import { SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupToolContext, type TakeBack } from "./setup-tool-spec.ts";
 import { quotePowerShell } from "@cairn/host-service";
 
@@ -101,7 +102,7 @@ export async function exposeToolDirectory(context: SetupToolContext, directory: 
     }
     try { await runToolPowerShell(context, TOOL_ENVIRONMENT_BROADCAST_SOURCE); }
     catch (error) { throw new SetupToolAnnouncementFailure(error); }
-    // Nothing to take back: once the entry is there the lookup puts this folder first, so no older program wins.
+    // Nothing to take back for Herdr: once the entry is there, Herdr's lookup puts this folder first.
     return undefined;
   }
   if (/[\r\n]/u.test(directory)) throw new Error("Tool path contains a newline");
@@ -128,16 +129,20 @@ export async function exposeToolDirectory(context: SetupToolContext, directory: 
 }
 
 async function takeBackProfileLine(context: SetupToolContext, profile: string, line: string, added: string, created: boolean): Promise<void> {
-  // Bytes, not text: the rest of the profile need not be UTF-8.
-  const current = await readFile(profile);
-  const at = current.length - Buffer.byteLength(added);
-  // Only the end is cut, so the profile is never rewritten; anything written after the line leaves it to the person.
-  if (at < 0 || !current.subarray(at).equals(Buffer.from(added))) throw new Error(`${profile} changed after the line was added`);
-  if (created && at === 0) await rm(profile);
-  else await truncate(profile, at);
+  try {
+    // Bytes, not text: the rest of the profile need not be UTF-8.
+    const current = await readFile(profile);
+    const at = current.length - Buffer.byteLength(added);
+    // Only the end is cut, so the profile is never rewritten; anything written after the line leaves it to the person.
+    if (at < 0 || !current.subarray(at).equals(Buffer.from(added))) throw new Error(`${profile} changed after the line was added`);
+    if (created && at === 0) await rm(profile);
+    else await truncate(profile, at);
+  } catch (cause) { throw new SetupToolConflict(`Setup could not take its PATH line back from ${profile}; remove it by hand`, { cause }); }
   const site = setupSite(context);
-  await forgetReceiptEntries(site.environment, site.platform, (entry) => entry.kind === "line" && entry.path === profile && entry.text === line,
-    (path, text) => writeConfigFileAtomically(path, text, { replaceExisting: true }));
+  // The line is gone by now, and uninstall skips an entry whose line is missing, so this failure does not stop setup.
+  const failure = await forgetReceiptEntries(site.environment, site.platform, (entry) => entry.kind === "line" && entry.path === profile && entry.text === line,
+    (path, text) => writeConfigFileAtomically(path, text, { replaceExisting: true })).then(() => undefined, (error: unknown) => error);
+  if (failure !== undefined) (context.progress ?? bindInstallProgress()).write(`cairn: the install receipt could not be updated: ${failure instanceof Error ? failure.message : "unknown error"}\n`);
 }
 
 export function hasCode(error: unknown, code: string): boolean {
