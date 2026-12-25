@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import fs, { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { museMachineConfigRefusal, museVersionText, prepareCli, qualifyCli, readMuseContributorMode, reviewCodexStore, reviewMachinePolicy, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
-import { launchSignedInReviewSeat } from "../src/seat-signed-in.ts";
+import { launchSignedInReviewSeat, reviewSeatScratchRoot } from "../src/seat-signed-in.ts";
+import { reviewLauncherFingerprint } from "../src/review-launcher.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 import { readReviewCredentials } from "../src/review-credentials.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
@@ -216,4 +217,38 @@ void test("Windows Muse review seat needs admission and the approach seat is ref
   const approach = await launchApproachSeat({ seat: approachSeats.find(seat => seat.kind === "muse")!, round: "R1", prompt: "Review",
     signal: new AbortController().signal, processGate: gate, preparationGate: gate, unverifiedDrain: () => {}, launcher: null, cwd: "fixture" });
   assert.deepEqual(approach, { exitCode: 3, reason: "Muse approach seats are unavailable on Windows" });
+});
+
+void test("a Windows Codex approach seat answers from programs run in admitted jobs and removes its folder", {
+  skip: process.platform !== "win32" || fileSymlinkSkip,
+}, async context => {
+  const { home, repo, codex } = codexProfileFixture(context);
+  // Admission makes this folder on a real machine.
+  mkdirSync(join(home, ".local", "state", "cairn"), { recursive: true });
+  const prior = [["USERPROFILE", process.env.USERPROFILE], ["CODEX_HOME", process.env.CODEX_HOME]] as const;
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  });
+  Object.assign(process.env, { USERPROFILE: home, CODEX_HOME: codex });
+  const command = join(repo, "..", "codex.js");
+  writeFileSync(command, `
+    const args = process.argv.slice(2);
+    if (args[0] === "--version") console.log("codex-cli 0.172.0");
+    else if (args.includes("login")) console.log("Logged in using ChatGPT");
+    else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+    else process.stdin.resume().on("end", () => {
+      require("node:fs").writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "APPROVE" }));
+      console.log(JSON.stringify({ type: "turn.completed" }));
+    });
+  `);
+  const deadline = Date.now() + 15_000;
+  const gate: SeatProcessGate = action => Promise.resolve(action(() => {}));
+  const preparing: SeatProcessGate = action => Promise.resolve(action(() => {}));
+  const preparationGate = Object.assign(preparing,
+    { windowsPreparation: { deadline, unverifiedDrain: () => assert.fail("Job did not drain") } });
+  const result = await launchApproachSeat({ seat: approachSeats.find(seat => seat.id === "codex")!, round: "R1", prompt: "Review",
+    signal: context.signal, processGate: gate, preparationGate, unverifiedDrain: () => assert.fail("Job did not drain"), deadline,
+    cwd: repo, launcher: { path: command, digest: reviewLauncherFingerprint(command), resolvedPath: process.env.PATH } });
+  assert.deepEqual([result.exitCode, result.text], [0, "APPROVE"], result.reason);
+  assert.deepEqual(readdirSync(reviewSeatScratchRoot()), []);
 });

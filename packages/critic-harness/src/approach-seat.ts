@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createAgentCliResolver, resolveAgentCliInLoginShell } from "@cairn/host-service/agent-cli-lookup";
@@ -8,15 +8,15 @@ import { type ApproachView } from "./approach-view.ts";
 import type { ChatMessage } from "./core/provider-types.ts";
 import { servedModelIdentity } from "./core/usage.ts";
 import { museFloorNotice, resolveQualifiedMuse, reviewAgentPath, reviewLauncherFingerprint } from "./review-launcher.ts";
-import { cliCheckLimitMs } from "./review-time-limits.ts";
+import { apiStageBudgetMs, cliCheckLimitMs } from "./review-time-limits.ts";
 import { captureSeatOutput } from "./seat-cli-output.ts";
 import { prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, SeatVersionUnavailable } from "./seat-cli-profile.ts";
 import { runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { launchReviewSeat } from "./seat-launcher.ts";
-import { prepareReviewLauncher } from "./seat-signed-in.ts";
+import { prepareReviewLauncher, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots } from "./seat-signed-in.ts";
 import { externalToolPath, trustedSeatPath } from "./seat-tools.ts";
-import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, type SeatProviderRoute } from "./seat-transport.ts";
+import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, windowsCurlDirectory, type SeatProviderRoute } from "./seat-transport.ts";
 
 export interface ApproachSeat {
   id: string;
@@ -159,8 +159,10 @@ export function approachFailure(outcome: Exclude<SeatOutcome, { status: "reviewe
 async function apiSeat(input: ApproachSeatInput, route: SeatProviderRoute): Promise<ApproachAnswer> {
   const { seat, prompt, signal, processGate, unverifiedDrain, round } = input;
   const endpoint = providerEndpoint(route);
+  const windows = process.platform === "win32"
+    ? { cwd: windowsCurlDirectory(), deadline: input.deadline ?? Date.now() + apiStageBudgetMs } : undefined;
   const request = openSeatTransport(route, endpoint, signal, processGate, unverifiedDrain, true,
-    undefined, undefined, { deadline: input.deadline });
+    undefined, windows, { deadline: input.deadline });
   const messages: ChatMessage[] = [
     { role: "system", content: seatRole(seat, round) },
     { role: "user", content: prompt },
@@ -247,7 +249,7 @@ async function cliSeat(input: ApproachSeatInput, binary: "codex" | "claude" | "m
 async function runCliCandidate(input: ApproachSeatInput, binary: "codex" | "claude" | "muse",
   launcher: LauncherFingerprint, resolvedPath: string | undefined, deadline: number): Promise<ApproachAnswer> {
   const { cwd, seat, signal, view, excluded } = input;
-  const scratch = mkdtempSync(join(realpathSync.native("/tmp"), "cairn-approach-seat-"));
+  const scratch = mkdtempSync(join(separateSeatRoots(cwd).tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
   let canRemove = true;
   const unverified = () => { canRemove = false; input.unverifiedDrain(); };
   try {
@@ -261,7 +263,8 @@ async function runCliCandidate(input: ApproachSeatInput, binary: "codex" | "clau
     await qualifyCli(profile, seat.model, deadline, signal, input.preparationGate, unverified, check);
     const asked = input.round === "R2" ? `${input.prompt}\n\n${numberingAsk}` : input.prompt;
     const prompt = view ? `${asked}\n\nRepository evidence comes from the committed_view tools. ${repositoryEvidence}` : asked;
-    const result = await runSeatCli({ ...profile.review(seat.model, seat.effort, prompt), readProcessRows: input.readProcessRows }, signal,
+    const result = await runSeatCli({ ...profile.review(seat.model, seat.effort, prompt), readProcessRows: input.readProcessRows,
+      windowsDeadline: input.deadline ?? Date.now() + apiStageBudgetMs }, signal,
       captureSeatOutput(binary, seat.model, join(scratch, "review.json"), view ? profile.toolSurface : true), input.processGate, check);
     if (!result.canRemoveScratch) unverified();
     const { outcome } = result;

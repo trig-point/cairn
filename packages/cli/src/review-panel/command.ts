@@ -9,7 +9,7 @@ import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
-  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatLaunchRecord, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -25,6 +25,7 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
+import { settleWindowsGate } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
 
@@ -544,19 +545,6 @@ export function panelPreparationGate(admission: Pick<ReviewAdmission, "launch">,
   return Object.assign(settleWindowsGate(gate, "Review preparation failed"), { windowsPreparation });
 }
 
-function settleWindowsGate(gate: SeatProcessGate, failure: string): SeatProcessGate {
-  return async <TResult>(
-    start: (record: SeatLaunchRecord) => TResult,
-  ): Promise<Awaited<TResult>> => {
-    const result = await gate(async record => {
-      try { return { ok: true as const, value: await start(record) }; }
-      catch (error) { return { ok: false as const, error }; }
-    });
-    if (result.ok) return result.value;
-    throw result.error instanceof Error ? result.error : new Error(failure, { cause: result.error });
-  };
-}
-
 function seatGates(seat: Seat, supervised: boolean, listens: boolean, own: SeatProcessGate, shared: () => SeatProcessGate) {
   if (supervised) return { preparationGate: own };
   if (!listens) return seat.kind === "muse" ? { qualificationGate: own } : {};
@@ -738,7 +726,6 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       output(approach ? APPROACH_USAGE : REVIEW_PANEL_USAGE);
       exitCode = 0;
     } else if ("mode" in options) {
-      if (process.platform === "win32") throw new Error("Approach rounds are unavailable on Windows");
       const brief = readApproachBrief(options.promptFile);
       exitCode = await runPanel({ ...options, briefHash: brief.digest }, brief.prompt, output, execution);
     } else {

@@ -187,7 +187,7 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
     late = true;
     await Promise.race([polledLate.promise, second.then(exit => assert.fail(`Retry gave up on the first caller: ${exit}`))]);
   } finally { release.resolve(); }
-  assert.deepEqual(await Promise.all([first, second]), [0, 0]);
+  assert.deepEqual(await Promise.all([first, second]), [2, 2]);
   assert.equal(waiterState, "wait");
   assert.deepEqual(retry, output);
   const receipt = JSON.parse(output[0]!) as { runId: string; seats: { exitCode: number; path: string }[] };
@@ -197,7 +197,7 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
   assert.match(readFileSync(artifact.path, "utf8"), /^SEAT_STATUS: UNAVAILABLE Muse launcher is unavailable: Muse 1\.5\.4 or later is needed; run `muse` once to update it$/mu);
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
   assert.equal(await runReviewPanelCommand(args(runId), () => assert.fail("Cross-mode replay"), execution), 2);
-  assert.equal(await runReviewPanelCommand(approachArgs(prompt, "approach-new"), line => output.push(line), execution), 0);
+  assert.equal(await runReviewPanelCommand(approachArgs(prompt, "approach-new"), line => output.push(line), execution), 2);
   assert.deepEqual(readdirSync(resolveReviewRunsRoot()).sort(), [runId, "approach-new"]);
   writeFileSync(artifact.path, "Changed artifact\n");
   assert.equal(await runReviewPanelCommand(approachArgs(prompt, runId), () => assert.fail("Corrupt artifact replay"), execution), 2);
@@ -225,7 +225,7 @@ void test("approach publishes artifacts before recording success", posix, async 
   assert.equal(await runReviewPanelCommand(command, output, { openAdmission: () => Promise.resolve(owner) }), 2);
   const manifest = readReviewRunManifest(runDir);
   assert.equal(manifest.kind, "ok");
-  assert.equal(manifest.manifest.status, "completed");
+  assert.equal(manifest.manifest.status, "failed");
   assert.equal(manifest.manifest.completedReviews, 0);
   const artifact = join(runDir, "muse-wonder.md");
   const digest = createHash("sha256").update(readFileSync(artifact)).digest("hex");
@@ -1003,7 +1003,7 @@ async function approachGateway(context: TestContext, asked: (database: DatabaseS
 }
 
 async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void, opened?: (admission: ReviewAdmission) => void) {
-  const { prompt, stderr, database, openAdmission } = await approachGateway(context, seen => { asked(seen); return shipReview; }, opened);
+  const { prompt, stderr, database, openAdmission } = await approachGateway(context, seen => { asked(seen); return "APPROVE"; }, opened);
   const args = [...approachArgs(prompt, "approach-gateway"), "--include", "qwen3.8"];
   const exitCode = await runReviewPanelCommand(args, () => {}, { openAdmission });
   return { exitCode, stderr: stderr.join(""), rows: database.prepare("SELECT phase FROM panels").all().map(row => row.phase) };
@@ -1050,8 +1050,10 @@ void test("a round-two check is stored after its verdicts are printed, and a rep
   for (const [id, answer, expected] of [["approach-revise", "REVISE Name the owner", { word: "REVISE" }], ["approach-plain", "Requirement 1: Spare.\nAPPROVE", { word: "APPROVE" }],
     ["approach-unnumbered", "Name the owner.\nAPPROVE WITH REQUIREMENTS", { word: "APPROVE WITH REQUIREMENTS", requirements: "not-numbered" }], ["approach-silent", "No verdict", { noWord: "no-verdict" }]] as const) {
     reply = answer;
-    assert.equal(await run(secondRound(prompt, id, "--asked", "qwen3.8")), 0);
-    assert.deepEqual((events.at(-1) as { arguments: { seats: unknown } }).arguments.seats, [{ seatId: "qwen3.8", ...expected }]);
+    const answered = !("noWord" in expected);
+    assert.equal(await run(secondRound(prompt, id, "--asked", "qwen3.8")), answered ? 0 : 2);
+    const { seats, complete } = (events.at(-1) as { arguments: { seats: unknown; complete: boolean } }).arguments;
+    assert.deepEqual([complete, seats], [answered, [{ seatId: "qwen3.8", ...expected }]]);
   }
 });
 

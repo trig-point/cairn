@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, ope
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  apiStageBudgetMs, approachAnswerLimit, approachBriefLimit, approachLauncher, approachRequirements, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, setViewDirectories,
+  apiStageBudgetMs, approachAnswerLimit, approachBriefLimit, approachLauncher, approachRequirements, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, setViewDirectories,
   type ApproachAnswer, type ApproachRepository, type ApproachRound, type ApproachSeat, type ApproachView, type ReviewAdmission, type ReviewRequestResult,
   type SeatProcessGate, type SeatProviderRoute,
 } from "@cairn/critic-harness";
@@ -14,6 +14,7 @@ import { requestIdOption } from "./options.ts";
 import { roundStopReason, timedOut } from "./round-stop.ts";
 import { atomicWriteReviewText, ensureReviewRunDirectory, finishReviewRunManifest,
   parseReviewRunManifest, writeReviewRunManifest, type ReviewRunManifest } from "./run-state.ts";
+import { settleWindowsGate } from "./windows-gate.ts";
 
 export const APPROACH_USAGE = "usage: cairn review-panel --mode approach --request-id <id> --prompt-file <file> --ticket <key[,key...]> --round <R1|R2|R3> --include <seats> [--asked <seats>] [--repo <path> --commit <full-sha>] [--timeout-ms <ms>]\n"
   + "An R2 result is stored with its tickets, so R2 requires --asked: every seat the check asked, those of this run included.";
@@ -161,6 +162,8 @@ function startRun(root: string, manifest: ReviewRunManifest): string {
 }
 
 function flushDirectory(path: string): void {
+  // Windows cannot flush a directory.
+  if (process.platform === "win32") return;
   const descriptor = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try { fsyncSync(descriptor); } finally { closeSync(descriptor); }
 }
@@ -293,13 +296,17 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
   let completedReviews: number | undefined;
   const noteUnverifiedDrain = () => { drained = false; unverifiedDrain(); };
   const gates = approachGates(options, admission, signal, noteUnverifiedDrain, refused);
+  // On Windows each program of a review runs in a job, as in a pull request review.
+  const windowsPreparation = process.platform === "win32" ? { deadline, unverifiedDrain: noteUnverifiedDrain } : undefined;
+  const preparing = (gate: SeatProcessGate): SeatProcessGate => windowsPreparation
+    ? Object.assign(settleWindowsGate(gate, "Review preparation failed"), { windowsPreparation }) : gate;
   const progress = setInterval(() => process.stderr.write(
     `Approach panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`), 2_000).unref();
   try {
     if (options.repository) {
       if (!prepared.repository) throw new Error("Could not open the requested repository");
-      scratch = mkdtempSync(join(realpathSync.native("/tmp"), "cairn-approach-view-"));
-      const prepare: SeatProcessGate = start => admission.launch(runId, signal, start, "preparation");
+      scratch = mkdtempSync(join(separateSeatRoots(prepared.repository.path).tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
+      const prepare = preparing(start => admission.launch(runId, signal, start, "preparation"));
       try { view = await createApproachView(prepared.repository, scratch, signal, prepare, noteUnverifiedDrain, prepared.cwd); }
       catch { throw new Error("Could not prepare the requested repository commit"); }
     }
@@ -309,7 +316,8 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const answers = await Promise.all(prepared.entries.map(async entry => {
       const gate = gates.forSeat(entry.seat.id);
       const answer = await launchApproachSeat({ ...entry, cwd: prepared.cwd, prompt, round: options.round,
-        signal, processGate: gate, preparationGate: gate, unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline })
+        signal, processGate: windowsPreparation ? settleWindowsGate(gate, "Review seat transport failed") : gate,
+        preparationGate: preparing(gate), unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline })
         .finally(() => gates.seatStartedOrFailed(entry.seat.id));
       settled += 1;
       return { ...answer, timedOut: timedOut(signal) };
@@ -320,7 +328,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const seats = prepared.entries.map(({ seat }, index) => persistSeat(publishedDir, seat, answers[index]!, options.round));
     const refusal = gates.failure();
     if (refusal !== undefined) throw new Error(refusal);
-    const exitCode = signal.aborted || !drained ? 2 : 0;
+    const exitCode = signal.aborted || !drained || answered === 0 ? 2 : 0;
     finishReviewRunManifest(runDir, manifest, exitCode === 0 ? "completed" : "failed", undefined, completedReviews);
     flushDirectory(runDir);
     flushDirectory(root);
