@@ -60,7 +60,8 @@ function mayCommand(options: AgentCommandOptions, context: RouterHandlerContext,
   const chain: number[] = [];
   for (let index = at; index >= 0 && !chain.includes(index);) {
     chain.push(index);
-    const { parentRef } = agents[index]!;
+    // Unreadable parent links can leave a stale reference, so they are not followed (as `cairn lane` refuses on them).
+    const parentRef = roster[index]!.message.parentLinksUnavailable === true ? undefined : agents[index]!.parentRef;
     const parent = parentRef === undefined ? undefined : resolveFleetParentRef(agents, parentRef);
     index = parent === undefined ? -1 : agents.indexOf(parent);
   }
@@ -156,7 +157,7 @@ export function agentCommandDisposition(options: AgentCommandOptions): RouterDis
     const caller = { nodeId: context.laneNodeId, paneId: senderRef.value };
     // Before every live check: a repeat of a sent command must never read as refused because the fleet moved on.
     try {
-      const known = options.identities.readAgentCommand({ requestId, command, nodeId, caller: { ...caller, sender: { kind: "lane" } } });
+      const known = options.identities.readAgentCommand({ requestId, command, nodeId, occurrenceId, caller: { ...caller, sender: { kind: "lane" } } });
       if (known === "taken") return refused(TAKEN);
       if (known !== undefined) return known;
     } catch (error: unknown) {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import { AGENT_COMMANDS, AGENT_COMMAND_REQUEST_MILLISECONDS, type AgentCommandName } from "@cairn/contract";
+import { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, type AgentCommandName } from "@cairn/contract";
 import { installProgressClock, installWait } from "./install-progress.ts";
 import { LANE_EXIT, messageOf, type LaneCommandRuntime } from "./lane-target.ts";
 import { findNamedParent, readFleetRoster } from "./managed-lane-start.ts";
@@ -28,6 +28,16 @@ function notFound(outcome: string, agent: string, machine: string): string {
   return outcome === "unknown-machine" ? `the plane knows no machine ${machine}` : `no agent is named ${agent} on ${machine}`;
 }
 
+/** Nothing went to the host. With a send ID an earlier send may have typed, so only the host may say "refused". */
+function unsent(sendId: string | undefined, line: string, why: string, runtime: LaneCommandRuntime): number {
+  if (sendId === undefined) {
+    runtime.warn(line);
+    return LANE_EXIT.refused;
+  }
+  runtime.print(`not-confirmed: ${why} (send ID ${sendId})`);
+  return LANE_EXIT.unconfirmed;
+}
+
 async function send(command: Command, pane: string, runtime: LaneCommandRuntime): Promise<number> {
   const budget = AbortSignal.timeout(AGENT_COMMAND_REQUEST_MILLISECONDS);
   const signal = runtime.signal === undefined ? budget : AbortSignal.any([runtime.signal, budget]);
@@ -41,10 +51,10 @@ async function send(command: Command, pane: string, runtime: LaneCommandRuntime)
     const found = findNamedParent(roster, command.agent, [command.machine ?? nodeId]);
     // A repeat is asked of the host even when the agent is no longer listed: it holds the first answer.
     const target = found.outcome === "found" ? found.parent
-      : command.sendId === undefined ? undefined : { nodeId: command.machine ?? nodeId, occurrenceId: "not-listed" };
+      : command.sendId === undefined ? undefined : { nodeId: command.machine ?? nodeId, occurrenceId: AGENT_COMMAND_NOT_LISTED };
     if (target === undefined) {
-      runtime.warn(`cairn: refused: ${notFound(found.outcome, command.agent, command.machine ?? nodeId)}; nothing typed`);
-      return LANE_EXIT.refused;
+      const why = notFound(found.outcome, command.agent, command.machine ?? nodeId);
+      return unsent(command.sendId, `cairn: refused: ${why}; nothing typed`, why, runtime);
     }
     const requestId = command.sendId ?? `agent-command-${randomUUID()}`;
     const start = plane.history().length;
@@ -55,9 +65,9 @@ async function send(command: Command, pane: string, runtime: LaneCommandRuntime)
         () => plane.waitFor(message => (message.type === "error" || message.type === "agent.command.result")
           && message.requestId === requestId ? message : undefined, signal, start));
       if (reply.type === "error") {
-        runtime.warn(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "cairn: update Cairn on the host; nothing typed"
-          : `cairn: refused (${reply.code}): ${reply.message}; nothing typed`);
-        return LANE_EXIT.refused;
+        const old = reply.code === "unknown-message-type" || reply.fieldPath === "type";
+        return unsent(command.sendId, old ? "cairn: update Cairn on the host; nothing typed" : `cairn: refused (${reply.code}): ${reply.message}; nothing typed`,
+          old ? "update Cairn on the host" : `${reply.code}: ${reply.message}`, runtime);
       }
       runtime.print(`${reply.outcome}${reply.reason === undefined ? "" : `: ${reply.reason}`} (send ID ${requestId})`);
       return reply.outcome === "done" ? LANE_EXIT.done : reply.outcome === "refused" ? LANE_EXIT.refused : LANE_EXIT.unconfirmed;
@@ -82,12 +92,11 @@ export async function runAgentCommandCommand(args: readonly string[], runtime: L
   }
   const pane = runtime.environment.HERDR_PANE_ID;
   if (!pane) {
-    runtime.warn("cairn: refused: run this from an agent's Herdr pane; nothing typed");
-    return LANE_EXIT.refused;
+    const why = "run this from an agent's Herdr pane";
+    return unsent(command.sendId, `cairn: refused: ${why}; nothing typed`, why, runtime);
   }
   try { return await send(command, pane, runtime); }
   catch (error) {
-    runtime.warn(`cairn: agent command failed before anything was sent: ${messageOf(error)}`);
-    return LANE_EXIT.refused;
+    return unsent(command.sendId, `cairn: agent command failed before anything was sent: ${messageOf(error)}`, messageOf(error), runtime);
   }
 }

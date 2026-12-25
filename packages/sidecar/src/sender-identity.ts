@@ -3,7 +3,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  fleetParentRefFromWire, fleetParentRefKey,
+  AGENT_COMMAND_NOT_LISTED, fleetParentRefFromWire, fleetParentRefKey,
   isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
   type AgentParentLink, type AgentSpawnedMessage, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
   type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
@@ -322,15 +322,18 @@ export class SenderIdentityStore {
 
   /**
    * The answer a send ID already has, matched only on what a repeating caller names: its own request, command,
-   * machine and pane. Not the target's occurrence or the sender's name, which change on their own.
+   * machine and pane, not the sender's name. Another occurrence of the target never reads as done or refused.
    */
-  public readAgentCommand({ requestId, command, nodeId, caller }: Pick<AgentCommandRecord, "requestId" | "command" | "nodeId" | "caller">):
+  public readAgentCommand({ requestId, command, nodeId, occurrenceId, caller }: AgentCommandRecord):
   AgentCommandOutcome | "taken" | undefined {
-    const row = this.#store().prepare("SELECT sender_json, command, node_id, outcome, reason FROM agent_commands WHERE request_id = ?").get(requestId);
+    const row = this.#store().prepare("SELECT sender_json, command, node_id, occurrence_id, outcome, reason FROM agent_commands WHERE request_id = ?").get(requestId);
     if (row === undefined) return undefined;
     const first = JSON.parse(String(row.sender_json)) as AgentCommandRecord["caller"];
     if (first.nodeId !== caller.nodeId || row.command !== command || row.node_id !== nodeId) return "taken";
     if (first.paneId !== caller.paneId) return { outcome: "not-confirmed", reason: "this send ID was sent from another pane" };
+    if (occurrenceId !== AGENT_COMMAND_NOT_LISTED && row.occurrence_id !== occurrenceId) {
+      return { outcome: "not-confirmed", reason: "this send ID was sent to another agent, or before this one restarted" };
+    }
     const outcome = row.outcome as AgentCommandOutcome["outcome"];
     if (typeof row.reason === "string") return { outcome, reason: row.reason };
     return outcome === "not-confirmed" ? { outcome, reason: "no answer was recorded for this send" } : { outcome };

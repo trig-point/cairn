@@ -83,11 +83,11 @@ async function host(context: test.TestContext, setup: Setup = {}) {
     diagnostics: (error: unknown) => { diagnosed.push((error as Error).message); },
   } as unknown as AgentCommandOptions;
   const disposition = agentCommandDisposition(options);
-  const send = async (from: string, to: string, requestId = "send-1", pane = `pane-${from}`) => {
+  const send = async (from: string, to: string, requestId = "send-1", pane = `pane-${from}`, occurrenceId = `occurrence-${to}`) => {
     const sent: ServerMessage[] = [];
     assert.equal(disposition.kind, "handler");
     if (disposition.kind === "handler") {
-      await disposition.handle({ type: "agent.command.request", requestId, nodeId: NODE, occurrenceId: `occurrence-${to}`,
+      await disposition.handle({ type: "agent.command.request", requestId, nodeId: NODE, occurrenceId,
         command: "reconnect-tools", senderRef: { kind: "pane", value: pane } },
       { laneNodeId: NODE, laneAskOwner: "owner", revoked: new AbortController().signal, laneCredentialCurrent: () => true, send: (reply: ServerMessage) => sent.push(reply) } as unknown as RouterHandlerContext);
     }
@@ -185,7 +185,7 @@ void test("a repeated send ID types nothing and gives the first answer, whatever
   assert.equal(first.typed.length, 1);
   const moved = ROSTER.map(entry => ({ ...entry, message: { ...entry.message, occurrenceId: `${entry.message.occurrenceId}-again`,
     agentName: entry.message.agentName === "cairn-director" ? "renamed" : entry.message.agentName } }));
-  for (const [change, setup] of [["a host restart", {}], ["new occurrences and a renamed caller", { roster: moved }],
+  for (const [change, setup] of [["a host restart", {}], ["new roster rows and a renamed caller", { roster: moved }],
     ["an empty roster", { roster: [] }], ["a machine that left", { offline: true }]] as const) {
     const later = await host(context, { path: first.path, ...setup });
     assert.equal(await later.send("cairn-director", "lor-x-m1"), "done", change);
@@ -194,8 +194,27 @@ void test("a repeated send ID types nothing and gives the first answer, whatever
   }
   const offline = await host(context, { path: first.path, offline: true });
   assert.equal(await offline.send("lanes-orch", "lor-x-m1", "send-2"), "refused: that machine is not connected");
-  offline.identities.beginAgentCommand({ requestId: "send-3", command: "reconnect-tools", nodeId: NODE, occurrenceId: "gone",
+  offline.identities.beginAgentCommand({ requestId: "send-3", command: "reconnect-tools", nodeId: NODE, occurrenceId: "occurrence-lor-x-m1",
     caller: { nodeId: NODE, paneId: "pane-lanes-orch", sender: { kind: "orchestrator" } } });
   assert.equal(await offline.send("lanes-orch", "lor-x-m1", "send-3"), "not-confirmed: no answer was recorded for this send");
   assert.deepEqual(offline.typed, []);
+});
+
+void test("a send ID never answers done for another agent or a restarted one", async context => {
+  const { send, typed } = await host(context);
+  assert.equal(await send("lanes-orch", "lor-x-m1"), "done");
+  const other = "not-confirmed: this send ID was sent to another agent, or before this one restarted";
+  assert.equal(await send("lanes-orch", "codex-lane"), other);
+  assert.equal(await send("lanes-orch", "lor-x-m1", "send-1", "pane-lanes-orch", "occurrence-restarted"), other);
+  assert.equal(await send("lanes-orch", "lor-x-m1", "send-1", "pane-lanes-orch", "not-listed"), "done");
+  assert.equal(typed.length, 1);
+});
+
+void test("an agent whose parent links are unavailable is not followed to its parent", async context => {
+  const roster = ROSTER.map(entry => (entry.message.agentName === "lor-x-m1"
+    ? { ...entry, message: { ...entry.message, parentLinksUnavailable: true } } : entry));
+  const { send, typed } = await host(context, { roster, crews: ["lanes-orch"] });
+  assert.equal(await send("lanes-orch", "lor-x-m1"), NOT_DIRECTED);
+  assert.equal(await send("cairn-director", "lor-x-m1", "send-2"), NOT_DIRECTED);
+  assert.deepEqual(typed, []);
 });
