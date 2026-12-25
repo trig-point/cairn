@@ -65,6 +65,7 @@ import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { createProfileStoragePrivacy } from "@cairn/host-service";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar as startSidecar, type ComposedSidecar } from "../src/compose.ts";
+import { SessionTicketStore } from "../src/session-ticket-store.ts";
 import { Launches } from "../src/spawn/launches.ts";
 import { LaunchRecordStore } from "../src/feed/launch-records.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
@@ -1514,6 +1515,29 @@ void test("load-timer recovery clears the slot after an operator releases a laun
           try { await sidecar?.close(); } finally { await daemon.close(); }
         }
       }
+    }
+  });
+});
+
+void test("the load timer stores which session a listed lane works in and on which ticket", async context => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  await withLocalWorld(async world => {
+    const composed = await composeWith(world, [world.remoteRow]);
+    const reader = new SessionTicketStore({ path: `${world.statePath}.session-tickets.sqlite` });
+    let remote: RawControlLeg | undefined;
+    try {
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "session-tickets");
+      remote.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [{
+        terminal_id: "lane-terminal", agent_status: "working", agent: "claude", name: "builder", pane_id: "lane-pane", workspace_id: "lane-workspace",
+        agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "lane-session" }, lane_ticket: "CAI-1" }] } }));
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy != null, "the machine's agent list");
+      context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+      assert.partialDeepStrictEqual(reader.forTickets(["CAI-1"]), { kind: "read", rows: [
+        { nodeId: REMOTE_NODE_ID, agentKind: "claude", sessionId: "lane-session", name: "builder" }] });
+    } finally {
+      reader.close();
+      remote?.socket.terminate();
+      await composed.close();
     }
   });
 });

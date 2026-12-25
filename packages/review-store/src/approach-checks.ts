@@ -35,9 +35,12 @@ export function recordApproachWithin(database: DatabaseSync, { runId, tickets, s
 
 /** Approved only when the run was complete and every asked seat approved. */
 function checkOf({ run_id: runId, seats_json: json, complete, ended_at: at }: Row): ApproachCheck {
-  const words = (JSON.parse(json) as ApproachRecord["seats"]).map((seat) => "word" in seat ? seat.word : undefined);
+  const seats = JSON.parse(json) as ApproachRecord["seats"];
+  const words = seats.map((seat) => "word" in seat ? seat.word : undefined);
+  const requirements = seats.flatMap((seat) => "word" in seat && seat.word === "APPROVE WITH REQUIREMENTS"
+    ? [{ seatId: seat.seatId, count: seat.requirements ?? "not-recorded" as const }] : []);
   const approved = words.filter((word) => word === "APPROVE" || word === "APPROVE WITH REQUIREMENTS").length;
-  return { runId, approved, asked: words.length, at, result: complete !== 1 || approved < words.length ? "not-approved"
+  return { runId, approved, asked: words.length, at, ...(requirements.length > 0 && { requirements }), result: complete !== 1 || approved < words.length ? "not-approved"
     : words.includes("APPROVE WITH REQUIREMENTS") ? "approved-with-requirements" : "approved" };
 }
 
