@@ -1927,6 +1927,30 @@ void test("a resume in a pane starts in the recorded mode, model and effort and 
   }
 });
 
+void test("a resume given a mode starts in it instead of the recorded one, and bypass still needs the machine's own setting", async (context) => {
+  for (const [allowBypass, chosen, saved, bypasses] of [[true, "default", paneSettings, false], [true, "bypass", { ...paneSettings, permissionMode: "default" }, true]] as const) {
+    const harness = await paneWithRecord(context, { gatewayMember: "configured", allowBypass }, saved);
+    await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: harness.directory,
+      paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION, permissionMode: chosen }, 0);
+    assert.equal(JSON.stringify(harness.daemon.starts[0]?.args ?? []).includes('"--dangerously-skip-permissions"'), bypasses, chosen);
+  }
+  const refused = await paneWithRecord(context, { gatewayMember: "configured", allowBypass: false }, { ...paneSettings, permissionMode: "default" });
+  await assert.rejects(refused.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: refused.directory,
+    paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION, permissionMode: "bypass" }, 0), /bypass/iu);
+  assert.equal(refused.daemon.starts.length, 0);
+});
+
+void test("a resume that names no folder runs in the pane's", posixLane, async (context) => {
+  const trusted: string[] = [];
+  const harness = await paneWithRecord(context, { gatewayMember: "configured", allowBypass: true,
+    seedTrust: ({ workingDirectory }) => { trusted.push(workingDirectory); return Promise.resolve("already-trusted" as const); } }, paneSettings);
+  harness.daemon.cwd = join(harness.directory, "pane");
+  await mkdir(harness.daemon.cwd);
+  await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude",
+    paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION }, 0);
+  assert.deepEqual([harness.daemon.starts.length, trusted], [1, [harness.daemon.cwd]], harness.diagnostics.join("\n"));
+});
+
 /** Changes the stored record after the resume read it for its settings, before the launch writes it. */
 function changeAtFirstPaneRead(harness: Awaited<ReturnType<typeof world>>, change: () => Promise<void>): void {
   const request = harness.daemon.request.bind(harness.daemon);
