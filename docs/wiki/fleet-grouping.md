@@ -30,8 +30,8 @@ cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|code
 from a saved template, and flags you pass override it. `--bypass` starts the agent with
 permissions bypassed (Muse can't). A lane stays open after its report. `--one-shot` marks a lane
 started for one job: Cairn closes it once its turn has ended and its DONE report has reached its
-parent, and tells the parent the command that reopens it. Later input, a question or a missing
-report keeps it open. It needs a parent, and Muse and managed lanes cannot be one-shot. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`
+parent, and tells the parent the command that reopens it. Later input only cancels the pending close: a later DONE closes it. A
+question or a missing report keeps it open. It needs a parent, and Muse and managed lanes cannot be one-shot. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`
 limits the `--parent` search to one machine while resuming. `--ticket` and `--managed` tie the lane
 to a ticket; see [Managed lanes](features.md#managed-lanes). Use `--standalone` to start a top-level lane, such
 as an orchestrator, with no parent. It can stand in for `--parent` with `--ticket` and cannot be

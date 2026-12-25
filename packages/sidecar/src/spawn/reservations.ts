@@ -979,17 +979,19 @@ export class LaneReservations {
   public endInventory(nodeId: string): void { this.#observations.delete(nodeId); }
 
   public autoCloseAttempt(nodeId: string, lane: AgentStateMessage) {
-    const named = [...this.#charged.get(nodeId) ?? []].map(id => this.#rows.get(id)!).filter(row => row.request.name === (lane.agentName ?? lane.name));
-    // The mark is read by name first, so a one-shot lane whose row no longer matches is still told apart.
-    if (!named.some(row => row.oneShot === true)) return { kind: "not-one-shot" } as const;
-    if (this.#closed || this.#writeFailed || lane.sessionId === null) return { kind: "missing-saved-row" } as const;
-    const matches = named.filter(row =>
+    const charged = [...this.#charged.get(nodeId) ?? []].map(id => this.#rows.get(id)!);
+    const session = lane.sessionId?.toLowerCase();
+    const occurrenceOf = (row: Row) => row.live?.occurrenceId ?? row.reply?.occurrenceId;
+    const samePane = (row: Row) => row.binding?.paneId === lane.paneId && row.binding.terminalId === lane.agentId
+      || row.reply?.paneId === lane.paneId && row.reply.agentId === lane.agentId;
+    // A lane is told apart by what its start was bound to: a name can be reused or changed.
+    if (!charged.some(row => row.oneShot === true && (occurrenceOf(row) === lane.occurrenceId || samePane(row)
+      || session !== undefined && rowSessionOf(row) === session))) return { kind: "not-one-shot" } as const;
+    if (this.#closed || this.#writeFailed || session === undefined) return { kind: "missing-saved-row" } as const;
+    const matches = charged.filter(row =>
       row.phase === "live" && row.endedAt === undefined && !this.#restarting.has(row.id)
-      && row.request.kind === lane.agentKind
-      && rowSessionOf(row) === lane.sessionId?.toLowerCase()
-      && (row.live?.occurrenceId ?? row.reply?.occurrenceId) === lane.occurrenceId
-      && (row.binding?.paneId === lane.paneId && row.binding.terminalId === lane.agentId
-        || row.reply?.paneId === lane.paneId && row.reply.agentId === lane.agentId));
+      && row.request.kind === lane.agentKind && rowSessionOf(row) === session
+      && occurrenceOf(row) === lane.occurrenceId && samePane(row));
     const row = matches.length === 1 ? matches[0] : undefined;
     if (row === undefined) return { kind: "missing-saved-row" } as const;
     if (row.oneShot !== true) return { kind: "not-one-shot" } as const;

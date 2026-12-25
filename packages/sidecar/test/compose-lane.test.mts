@@ -19,6 +19,7 @@ import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-servi
 import { TerminalRecord } from "../src/terminal-record.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
+import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
 import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
@@ -144,6 +145,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     diagnostics?: string[];
     parentSet?: true;
     closesLanes?: true;
+    screenOf?: (paneId: string) => string | undefined;
     terminalPane?: true;
     savedLanes?: readonly (object | undefined)[];
     killTiming?: Partial<CairnConfig["kill"]>;
@@ -267,7 +269,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
       }
       if (report?.holdReply?.(request) === true) return;
       const result = steppedReviewReply(request) ?? (request.action === "pane.read"
-        ? { text: paneText + "\n" + composer, truncated: false } : { accepted: true });
+        ? { text: report?.screenOf?.(request.payload.paneId) ?? paneText + "\n" + composer, truncated: false } : { accepted: true });
       // A refusal, so a read that reaches the connector is told apart from one the sidecar turns away.
       if (request.action === "transcript.read") {
         control.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action,
@@ -1245,12 +1247,15 @@ void test("the latest report of the sending turn decides whether it closes", asy
 });
 
 void test("only a matching one-shot row arms, and the parent hears why a one-shot lane stays open", async (context) => {
+  const elsewhere = { paneId: "other-pane", terminalId: "other-terminal", workspaceId: "other-workspace" };
   const rows = [
     { label: "no mark", reason: "not-one-shot", extra: { oneShot: undefined } },
     { label: "row saved before the mark", reason: "not-one-shot", extra: { oneShot: undefined, keepOpen: true } },
     { label: "no saved row", reason: "not-one-shot", extra: undefined },
     { label: "row of another pane", reason: "missing-saved-row", why: "no saved record",
-      extra: { binding: { paneId: "other-pane", terminalId: "other-terminal", workspaceId: "other-workspace" } } },
+      extra: { binding: elsewhere } },
+    { label: "name reused by an ordinary lane", reason: "not-one-shot",
+      extra: { binding: elsewhere, live: { occurrenceId: "earlier-occurrence", sessionId: "11111111-1111-4111-8111-111111111111", confirmed: true } } },
     { label: "unreadable row", reason: "invalid-saved-row", why: "its saved record is unreadable", extra: { replyFields: { permissionMode: "nonsense" } } },
   ];
   const identities = rows.map((_row, index) => completingIdentity(index + 1));
@@ -1272,6 +1277,106 @@ void test("only a matching one-shot row arms, and the parent hears why a one-sho
       else assert.deepEqual(told(), []);
     });
   }
+});
+
+void test("a renamed one-shot lane still closes", async (context) => {
+  const rig = await autoCloseWorld(context, { savedLanes: [savedCompletingLane({
+    request: { requestId: defaultIdentity.requestId, nodeId: LANE_NODE_ID, name: "name-at-start", kind: "codex" } })] });
+  await rig.send();
+  await rig.finish();
+  rig.advance(30_000);
+  await waitFor(() => rig.closes().length === 1, "the renamed lane is closed");
+});
+
+/** The auto-close alone, so that what it tells the parent is known the moment a report is handed to it. */
+function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: number) {
+  const diagnostics: string[] = [];
+  const notices: unknown[] = [];
+  let queued: ((report: unknown) => void) | undefined;
+  const lane = { nodeId: LANE_NODE_ID, occurrenceId: "lane", agentId: "lane", sessionId: "lane", name: "worker", role: "lane",
+    parentRef: { kind: "name", node: LANE_NODE_ID, value: "boss" } };
+  const parent = { nodeId: LANE_NODE_ID, occurrenceId: "boss", agentId: "boss", sessionId: "boss", name: "boss", role: "orchestrator" };
+  const autoClose = new LaneAutoClose({
+    feed: { getRoster: () => [lane, parent].map(message => ({ nodeId: LANE_NODE_ID, message })), onAuthoritativeList: () => () => undefined,
+      subscribe: () => () => undefined },
+    reports: { onReportAttempts: (listeners: { queued: (report: unknown) => void }) => { queued = listeners.queued; return () => undefined; },
+      submitNotice: (_target: unknown, text: string) => { notices.push(text); } },
+    reservations: saved === "no-store" ? undefined : { autoCloseAttempt: () => ({ kind: saved }) },
+    diagnostics: (line: string) => { diagnostics.push(line); },
+  } as unknown as ConstructorParameters<typeof LaneAutoClose>[0]);
+  for (let report = 0; report < reports; report += 1) {
+    queued!({ attemptId: `attempt-${report}`, sendId: "00000001", completionHeadline: "done", sender: lane,
+      target: { nodeId: LANE_NODE_ID, sessionId: "boss", occurrenceId: "boss" } });
+  }
+  autoClose.close();
+  return { diagnostics, notices };
+}
+
+void test("a host with no lane store says nothing about an ordinary lane", () => {
+  const { diagnostics, notices } = reportedToAutoClose("no-store", 1);
+  assert.ok(diagnostics.some(line => line.includes('"reason":"not-one-shot"')), diagnostics.join("\n"));
+  assert.deepEqual(notices, []);
+});
+
+void test("a second report of a lane that stays open tells the parent nothing more", () => {
+  const { diagnostics, notices } = reportedToAutoClose("not-reopenable", 2);
+  assert.equal(diagnostics.filter(line => line.includes('"reason":"not-reopenable"')).length, 2);
+  assert.deepEqual(notices, ["Automated notice: one-shot lane worker stays open: it could not be reopened."]);
+});
+
+void test("a report lost while the lane works is told once the turn has ended", async (context) => {
+  const rig = await autoCloseWorld(context, { holdReply: request => request.action === "agent.prompt"
+    && request.payload.text.includes("Implemented close timing") && !request.payload.text.includes("Automated notice:") });
+  const notices = (text: string) => rig.world.actionRequests.filter(request => request.action === "agent.prompt"
+    && request.payload.text.includes("Automated notice:") && request.payload.text.includes(text));
+  const lost = () => rig.diagnostics.filter(line => line.includes('"reason":"report-unconfirmed"')).length;
+  const loseReport = async (lane: typeof rig.lane, id: string) => {
+    const before = lost();
+    laneReport(lane, id, doneReport, `request-${id}`);
+    await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes(`[send ${id}]`)),
+      "the connector sees the report");
+    const closed = once(lane.socket, "close");
+    lane.socket.close();
+    await withTestDeadline(closed, "the report sender disconnects");
+    await waitFor(() => lost() > before, "the lost report settles");
+  };
+  await loseReport(rig.lane, "00005925");
+  endCompletingTurn(rig.world);
+  await waitFor(() => notices("stays open: its report was not confirmed.").length === 1, "the parent hears when the turn has ended");
+});
+
+void test("a report lost while the lane works is not told when the lane sends it again", async (context) => {
+  const rig = await autoCloseWorld(context, { holdReply: request => request.action === "agent.prompt" && request.payload.text.includes("[send 00005925]")
+    && !request.payload.text.includes("Automated notice:") });
+  laneReport(rig.lane, "00005925", doneReport);
+  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes("[send 00005925]")),
+    "the connector sees the report");
+  const closed = once(rig.lane.socket, "close");
+  rig.lane.socket.close();
+  await withTestDeadline(closed, "the report sender disconnects");
+  await waitFor(() => rig.diagnostics.some(line => line.includes('"reason":"report-unconfirmed"')), "the lost report settles");
+  const again = await openLane(rig.world);
+  again.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "auto-close-feed-again" }));
+  laneReport(again, rig.identity.laterSendId, doneReport, "report-again");
+  await waitFor(() => replyTo(again.messages, "report-again", "prompt.delivered") !== undefined, "the second report is written");
+  endCompletingTurn(rig.world);
+  await waitFor(() => rig.diagnostics.some(line => line.includes('"action":"arm"')), "the close is armed");
+  rig.advance(30_000);
+  await waitFor(() => rig.closes().length === 1, "the close is sent");
+  assert.equal(rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes("stays open")), false);
+});
+
+void test("a lane waiting at a question stays open although its status is idle", async (context) => {
+  const question = await readFile(new URL("./fixtures/answer/codex-structured-question-visible-herdr-0-9-1.txt", import.meta.url), "utf8");
+  let asking = false;
+  const rig = await autoCloseWorld(context, { screenOf: paneId => asking && paneId === defaultIdentity.pane ? question : undefined });
+  await rig.send();
+  asking = true;
+  endCompletingTurn(rig.world);
+  await waitFor(() => rig.sender()?.state === "question", "the question is read from the screen");
+  rig.advance(30_000);
+  await waitFor(() => rig.closes().length > 0 || rig.diagnostics.some(line => line.includes('"action":"skip"')), "close decision");
+  assert.deepEqual(rig.closes(), []);
 });
 
 void test("a question after the DONE keeps a one-shot lane open", async (context) => {

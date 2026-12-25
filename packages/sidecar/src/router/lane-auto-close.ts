@@ -38,6 +38,9 @@ type Lane = {
   turn: "running" | "ended" | "awaiting-follow-up";
   stopped?: "later-turn" | "unsupported-kind" | undefined;
   candidate?: Candidate | undefined;
+  /** Why it stays open, kept until the turn ends because the lane can still send its report. */
+  unconfirmed?: Candidate | undefined;
+  told?: true;
 };
 type Candidate = {
   report: QueuedReport;
@@ -116,6 +119,7 @@ export class LaneAutoClose {
       if (lane.turn === "ended") this.laterTurn(lane);
       lane.turn = "ended";
       this.arm(lane);
+      if (lane.unconfirmed !== undefined) this.tellStaysOpen(lane, lane.unconfirmed, "report-unconfirmed");
     }
     if (!complete) return;
     const listed = new Set(turns.map(({ lane }) => laneKey(nodeId, lane.occurrenceId)));
@@ -151,6 +155,7 @@ export class LaneAutoClose {
       if (completionHeadline !== undefined) this.log({ sender, report }, "skip", "awaiting-follow-up");
       return;
     }
+    lane.unconfirmed = undefined;
     this.clear(lane, "cancel", "newer-report");
     if (completionHeadline === undefined || target.occurrenceId === undefined) return;
     const roster = this.roster();
@@ -163,7 +168,7 @@ export class LaneAutoClose {
     const saved = this.options.reservations?.autoCloseAttempt(sender.nodeId, source);
     if (saved?.kind !== "reopenable") {
       if (saved?.kind === "unsupported-kind") lane.stopped = "unsupported-kind";
-      return this.clear(lane, "skip", saved?.kind ?? "missing-saved-row");
+      return this.clear(lane, "skip", saved?.kind ?? "not-one-shot");
     }
     this.pending.set(report.attemptId, lane);
   }
@@ -200,7 +205,7 @@ export class LaneAutoClose {
     const source = roster.find(row => row.nodeId === sender.nodeId && row.occurrenceId === sender.occurrenceId && row.sessionId === sender.sessionId);
     const raw = source === undefined ? undefined : this.options.feed.lookupKillTarget(sender.nodeId, source.agentId);
     if (source?.role !== "lane" || raw?.announced !== true || raw.occurrenceId !== sender.occurrenceId
-      || (raw.agentStatus !== "idle" && raw.agentStatus !== "done")) {
+      || (raw.agentStatus !== "idle" && raw.agentStatus !== "done") || source.state === "question") {
       return { kind: "lane-changed" } as const;
     }
     const currentParent = source.parentRef === undefined ? undefined : resolveFleetParentRef(roster, fleetParentRefFromWire(source.parentRef));
@@ -216,7 +221,7 @@ export class LaneAutoClose {
     if ([...roster, ...inventory].some(child => child.role === "lane" && child.parentRef !== undefined
       && resolveFleetParentRef([source], fleetParentRefFromWire(child.parentRef)) !== undefined)) return { kind: "live-child" } as const;
     const saved = this.options.reservations?.autoCloseAttempt(sender.nodeId, source);
-    if (saved?.kind !== "reopenable") return { kind: saved?.kind ?? "missing-saved-row" } as const;
+    if (saved?.kind !== "reopenable") return { kind: saved?.kind ?? "not-one-shot" } as const;
     return { ...saved, source, raw };
   }
 
@@ -330,10 +335,14 @@ export class LaneAutoClose {
     }
     this.pending.delete(candidate.report.attemptId);
     this.log(candidate, event, reason);
-    if (event === "skip" && reason !== undefined && !QUIET_SKIPS.has(reason)) this.tellStaysOpen(candidate, reason);
+    if (event === "skip" && reason !== undefined && !QUIET_SKIPS.has(reason)) this.tellStaysOpen(lane, candidate, reason);
   }
 
-  private tellStaysOpen({ name, parent }: Candidate, reason: string): void {
+  private tellStaysOpen(lane: Lane, candidate: Candidate, reason: string): void {
+    lane.unconfirmed = reason === "report-unconfirmed" && lane.turn !== "ended" ? candidate : undefined;
+    if (lane.unconfirmed !== undefined || lane.told) return;
+    lane.told = true;
+    const { name, parent } = candidate;
     const text = reason === "reopen-record-unavailable"
       ? `one-shot lane ${name} closed, but cannot be reopened`
       : `one-shot lane ${name} stays open: ${WHY_OPEN.get(reason) ?? "the close failed"}`;
