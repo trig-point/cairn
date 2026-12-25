@@ -13,6 +13,7 @@ export const BOARD_RECORD_TABLES = `
   ) STRICT;
   CREATE UNIQUE INDEX board_entries_open ON board_entries (kind, connection_id, external_id) WHERE ended_ms IS NULL;
   CREATE INDEX board_entries_by_cause ON board_entries (cause);
+  CREATE INDEX board_entries_by_end ON board_entries (ended_ms);
   CREATE TABLE board_recorded (
     connection_id TEXT NOT NULL, external_id TEXT NOT NULL, from_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL,
     PRIMARY KEY (connection_id, external_id, from_ms)
