@@ -1335,6 +1335,7 @@ export type AgentSpawnMessage = {
   effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
+  oneShot?: boolean | undefined;
   setupCheck?: boolean | undefined;
 };
 
@@ -1350,6 +1351,7 @@ export type AgentSpawnManagedMessage = {
   effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
+  oneShot?: boolean | undefined;
   placement: ({
     mode: "automatic";
     version: "1";
@@ -2117,6 +2119,7 @@ export type AgentStateMessage = {
   questionNeedsOpen?: boolean | undefined;
   occurrenceId: string;
   reviewPullRequest?: number | undefined;
+  oneShot?: boolean | undefined;
   changedAt?: string | undefined;
   sidecarNow?: string | undefined;
   nativeRows?: number | undefined;
