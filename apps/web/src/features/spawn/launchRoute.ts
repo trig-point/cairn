@@ -121,7 +121,7 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
     case "none":
       return {
         routeState: "cli-login",
-        route: { value: "CLI login", detail: `${machine}'s own ${cli} login, settings and shell apply.` },
+        route: { value: agentKind === "gemini" ? "Own sign-in" : "CLI login", detail: `${machine}'s own ${cli} login, settings and shell apply.` },
         billing: cliLoginBilling(machine, cli, machineFeed.launchEnvironment, agentKind === "claude"),
         apiKey,
         refusal: null,
@@ -129,7 +129,7 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
     case "configured":
       return {
         routeState: "configured",
-        route: { value: reported.label, detail: `${machine} launches ${cli} through this route.` },
+        route: { value: agentKind === "gemini" ? "Gateway" : reported.label, detail: `${machine} launches ${cli} through this route.` },
         billing: { value: "Route account", detail: "Bills to the account behind the route." },
         apiKey,
         refusal: null,
@@ -146,10 +146,12 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
 }
 
 export function offeredLaunchRoute(offer: SpawnRouteOffer, machineFeed: MachineFeed | undefined): LaunchRouteView {
-  const preview = launchRouteView(offer.kind, machineFeed?.feed === "live" ? machineFeed : undefined);
+  const live = machineFeed?.feed === "live" ? machineFeed : undefined;
+  const preview = launchRouteView(offer.kind, live);
+  const reported = supportedKind(offer.kind) === undefined ? undefined : live?.launchRoutes?.[supportedKind(offer.kind)!];
   const matches = preview?.routeState === "cli-login" && offer.route.label === "Own login"
-    || preview?.routeState === "configured" && offer.route.label === preview.route.value;
-  if (matches) return preview;
+    || reported?.route === "configured" && offer.route.label === reported.label;
+  if (preview !== null && matches) return preview;
   return {
     routeState: "unknown",
     route: { value: offer.route.label, detail: `Route offered by ${offer.nodeId}.` },
