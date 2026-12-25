@@ -192,7 +192,7 @@ export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (ans
           options.print("Replace 'cairn admit' with the command below.");
           options.print(stagedAdmitCommand(context));
         }
-        await handoffs.human("Wait for the gateway member to sign in.", () => host.gateway?.check(selected, signal) ?? Promise.resolve({ state: "unknown", reason: "Cannot check gateway readiness." }));
+        await handoffs.human(`Finish setup on ${context.answers.destination.modelGatewayMachine!}.`, () => host.gateway?.check(selected, signal) ?? Promise.resolve({ state: "unknown", reason: "Cannot check gateway readiness." }));
       }
     },
   }];

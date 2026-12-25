@@ -1,0 +1,23 @@
+import type { ModelBalancerId } from "@cairn/contract/config";
+import { gatewayCleanupPaths, parseGatewayCleanupStatus, parseGatewayInstance } from "@cairn/contract/fleet";
+import { readAdmissionSnapshot, readProtectedText } from "./admission-files.ts";
+import { SetupStepFailed } from "./setup-types.ts";
+
+/**
+ * Whether every gateway on the member accepts the member's key, by the last pass of the host's service. Call it after that service
+ * has answered: it writes its identity before it answers, so a pass with that identity is its own.
+ */
+export async function memberGatewayKeyAccepted(statePath: string, nodeId: string, balancers: readonly ModelBalancerId[], platform: NodeJS.Platform): Promise<boolean> {
+  const paths = gatewayCleanupPaths(statePath);
+  const [registry, instance, pass] = await Promise.all([readAdmissionSnapshot(statePath, { platform }), readProtectedText(paths.instance, { platform }), readProtectedText(paths.status, { platform })]);
+  if (registry.kind !== "present") throw new SetupStepFailed("Cannot read the admitted machines.");
+  if (instance === undefined || pass === undefined) return false;
+  const service = parseGatewayInstance(instance), status = parseGatewayCleanupStatus(pass);
+  if (status.pid !== service.pid || status.incarnation !== service.incarnation) return false;
+  // Every admission raises the generation, so a pass from before the member was set up again does not count.
+  if (status.gatewayNodeId !== nodeId || status.generation < registry.snapshot.generation) return false;
+  return balancers.every((kind) => {
+    const listing = status.result[kind];
+    return listing?.available === true && listing.keys.some((key) => key.nodeId === nodeId && key.accepted);
+  });
+}

@@ -1,4 +1,4 @@
-import { configSchema, MODEL_BALANCER_IDS } from "@cairn/contract/config";
+import { configSchema, MODEL_BALANCER_IDS, resolveFleetStatePath } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import { probeRelayStream, readClientKey, systemKeyVerdictProbes } from "@cairn/connector";
@@ -18,6 +18,7 @@ import { installWait } from "./install-progress.ts";
 import type { SetupCheck, SetupContext } from "./setup-runner.ts";
 import { publicSetupFailureReason, SetupStepFailed } from "./setup-types.ts";
 import { hasLocalGateway } from "./setup-restart-ceiling.ts";
+import { memberGatewayKeyAccepted } from "./setup-member-gateway-key.ts";
 
 const KEY_PROBE_MILLISECONDS = 5_000;
 
@@ -145,7 +146,7 @@ export async function checkSetupGateway(context: SetupDockerContext, request: Ho
     if (credentialText === undefined) return { state: "unknown", reason: "Cannot read the host credential." };
     const credential = parseMachineCredential(JSON.parse(credentialText));
     if (credential.nodeId !== request.nodeId) return { state: "conflicting", reason: "The credential belongs to another machine." };
-    return await checkMemberSetupGateway({ selection, relayUrl: `wss://${context.answers.cloudflare!.relayHostname!}`,
+    const reading = await checkMemberSetupGateway({ selection, relayUrl: `wss://${context.answers.cloudflare!.relayHostname!}`,
       fleet: { mode: "gateway", gatewayNodeId: config.modelRelay.gatewayNodeId, relayUrl, balancers: config.modelRelay.balancers }, feed, signal,
       probe: async (balancer) => {
         const reach = await probeRelayStream({ relayUrl, secret: credential.secret, balancer, signal, waitMs: 5_000,
@@ -157,5 +158,8 @@ export async function checkSetupGateway(context: SetupDockerContext, request: Ho
         return { state: reach.reachable ? "done-and-ours" : "absent" };
       },
     });
+    if (reading.state !== "done-and-ours") return reading;
+    const statePath = resolveFleetStatePath(config.sidecar.fleet?.statePath, context.environment);
+    return { state: await memberGatewayKeyAccepted(statePath, nodeId, balancers, context.platform) ? "done-and-ours" : "absent" };
   } catch (error) { signal.throwIfAborted(); return { state: "unknown", reason: publicSetupFailureReason(error, "Cannot check gateway readiness.") }; }
 }

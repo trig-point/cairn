@@ -110,11 +110,15 @@ function printSetupCleanup(cleanup: Readonly<{ instruction: string; page: string
 }
 /** Setup's last line about the gateway. Settings is named only once the web address works. */
 function gatewayClosingLine(part: RunnablePart | undefined, answers: SetupAnswers, previous: SetupAnswers | undefined): string | undefined {
-  if (answers.role !== "host" || part === "agents") return undefined;
+  if (part === "agents") return undefined;
   const machine = answers.destination.modelGatewayMachine;
+  if (answers.role === "member") {
+    const address = answers.destination.browserOrigin;
+    return machine === answers.nodeId ? `Gateways ready. Add accounts in Settings${address === undefined ? " on the host." : `: ${address}/settings`}` : undefined;
+  }
   if (machine === null) return part === undefined && previous?.role === "host" ? "No model gateway. To add one: cairn setup --add-gateway" : undefined;
-  if (machine !== answers.nodeId) return undefined;
-  return part === "install" ? "Gateways installed. Next: cairn setup connect" : `Gateways ready. Add accounts in Settings: https://${answers.cloudflare!.browserHostname}/settings`;
+  if (part === "install") return machine === answers.nodeId ? "Gateways installed. Next: cairn setup connect" : undefined;
+  return `Gateways ready. Add accounts in Settings: https://${answers.cloudflare!.browserHostname}/settings`;
 }
 function printSetupResult(exitCode: number, answers: SetupAnswers, print: (line: string) => void, part: RunnablePart | undefined, printJoin: (answers: SetupAnswers) => void): void {
   if (exitCode !== 0 || part === "connect") return;
