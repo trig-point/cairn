@@ -344,7 +344,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Split from 6.9 on Dec 25, 2026. The starter claims its arguments file with one hard link, which only one side can make, runs agy as its child and writes the record that 6.10 reads. All its files lie in one folder that only the user can open.
 
-- [ ] 6.12 The connector can start, watch and stop a gateway Gemini agent in a Windows pane, with such starts still refused for people (CAI-7025)
+- [x] 6.12 The connector can start, watch and stop a gateway Gemini agent in a Windows pane, with such starts still refused for people (CAI-7025)
 
   Split from 6.9 on Dec 25, 2026. Tests reach the path with an injected route. It must never delete agy's own program folder, and it releases a terminal only when starter and agy are gone.
 
