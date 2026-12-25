@@ -164,6 +164,8 @@ export type {
   WireMessageTable,
 } from "./message-table.ts";
 export * from "./generated/index.ts";
+export { AGENT_COMMANDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, type AgentCommandName } from "./agent-command.ts";
+export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";

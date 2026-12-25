@@ -13,7 +13,7 @@ import * as hostDeploy from "./host-deploy-go.mts";
 const target = "a226ca4adcd3c951edc7412736b2cbdfe297817a";
 const live = "1642a099d9e88e71de51f4706b321219d13b27b2";
 const digest = "2".repeat(64);
-const watchdog: WatchdogState = { expected: live, deploy: { release: live, previous: "f".repeat(40), stage: "C:/work/cairn-stage-1642a099-20261208", previousStage: "C:/work/cairn-stage-ffffffff-20261208", receiptDir: "deploy-20261208-d17-host", mode: "live" } };
+const watchdog: WatchdogState = { expected: live, deploy: { release: live, previous: "f".repeat(40), stage: "C:/work/cairn-stage-1642a099-20261208", previousStage: "C:/work/cairn-stage-ffffffff-20261208", mode: "live" } };
 const idle = { name: "darkroom", pane: "w01:p1", sessionId: "3382181b-7641-431a-8ed9-335679050387", status: "idle", terminalId: undefined };
 const herdrExe = String.raw`D:\Profiles\op\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe`;
 const direct = [String.raw`$env:HERDR_SOCKET_PATH = 'D:\op''s\herdr.sock'`, `$program = '${herdrExe}'`, "$programArguments = @('server')"].join("\r\n");
@@ -117,7 +117,7 @@ void test("deploy preflight refuses a live run with missing spawn evidence and r
   const now = Date.parse("2026-12-09T05:00:00.000Z");
   const go = buildGo({
     mode: "run", track: "herdr", nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest,
-    watchdog, rollbackArchiveSha256: "4".repeat(64), kit: [{ path: "cairn-stage-a226ca4a-ci-20261209/desktop-receipts/launch-host-rollback.ps1", sha256: "5".repeat(64) }],
+    watchdog, rollbackArchiveSha256: "4".repeat(64),
     agents: [idle], tasks: { "cairn.herdr": "Running" }, runnerSha256: "d".repeat(64),
   });
   const gate = gateProblems({ ...facts(), spawnEvidence: { kind: "missing", path: "receipt.json", error: "receipt file is missing" } });
@@ -322,8 +322,25 @@ void test("both tracks refuse a legacy launcher and require readable launcher ar
   }
 });
 
+const machineFile = (folder: string): string => {
+  const path = join(folder, "machine.json");
+  writeFileSync(path, JSON.stringify({ sshHost: "host", origin: "https://[::1]", stateFile: join(folder, "state.json"), folder, alertCommand: ["unused"] }));
+  return path;
+};
+
+void test("an update starts from a state file that still has receiptDir and drops the field", (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "deploy-old-state-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  writeFileSync(join(folder, "state.json"), JSON.stringify({ ...watchdog, deploy: { ...watchdog.deploy, receiptDir: "deploy-20261208-d17-host" } }));
+  const read = hostDeploy.readDeployRequest(["--target", target, "--track", "cairn", "--mode", "run", "--node-id", "host-a", "--ssh-host", "host", "--watchdog", machineFile(folder)]);
+  assert.deepEqual(gateProblems({ ...facts(), watchdog: read.watchdog }), []);
+  const installing = JSON.parse(watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261212", read.live, 0, digest)) as WatchdogState;
+  assert.deepEqual(installing, { expected: live, deploy: { release: target, previous: live, stage: "C:/work/cairn-stage-a226ca4a-ci-20261212",
+    previousStage: watchdog.deploy!.stage, mode: "installing", goDigest: digest, startedAt: "1970-01-01T00:00:00.000Z" } });
+});
+
 void test("--track is required, with no default", () => {
-  const base = ["--target", target, "--mode", "dry", "--node-id", "host-a", "--ssh-host", "host", "--kit", "kit", "--watchdog-state", "state.json"];
+  const base = ["--target", target, "--mode", "dry", "--node-id", "host-a", "--ssh-host", "host", "--watchdog", "machine.json"];
   assert.equal(readArgs([...base, "--track", "cairn"]).track, "cairn");
   assert.equal(readArgs([...base, "--track", "herdr"]).track, "herdr");
   assert.throws(() => readArgs(base), /--track cairn\|herdr/u, "no --track");
@@ -366,7 +383,6 @@ void test("the go file the M5 writes for each track is one the runner's own pars
   for (const track of ["cairn", "herdr"] as const) {
     const go = buildGo({
       mode: "dry", track, nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
-      kit: [{ path: "cairn-stage-a226ca4a-ci-20261209/desktop-receipts/launch-host-rollback.ps1", sha256: "5".repeat(64) }],
       agents: [idle, { ...idle, name: "fresh", pane: "w02:p1", sessionId: undefined },
         { ...idle, name: null, pane: "w03:p1" }, { ...idle, name: null, pane: "w04:p1", sessionId: undefined }], tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running", "cairn.old": "Disabled" }, runnerSha256: "d".repeat(64),
     });
@@ -376,32 +392,31 @@ void test("the go file the M5 writes for each track is one the runner's own pars
   }
 });
 
-void test("a dropped upload leaves only a temp file, so the retry sends just what is missing", () => {
+void test("a dropped upload leaves only a temp file, so the retry sends the archive again", () => {
   const archive = `cairn-${target}.tar.gz`;
-  const rollbackScript = "launch-host-rollback.ps1";
-  const files = (archiveHost: unknown, rollbackHost: unknown) => [{ name: archive, sha256: digest, host: archiveHost }, { name: rollbackScript, sha256: "5".repeat(64), host: rollbackHost }];
+  const onHost = (host: unknown) => ({ name: archive, sha256: digest, host });
   const batch = uploadBatch([{ local: "/tmp/a", remote: `/C:/work/stage/${archive}`, final: "'C:\\work\\stage\\a'", sha256: digest }], ["/C:/work/stage"]);
   assert.equal(batch, `-mkdir /C:/work/stage\nput /tmp/a /C:/work/stage/${archive}.${digest}.tmp\n`);
-  assert.deepEqual(stagePlan(files(null, "5".repeat(64)), "run"), { problems: [], send: [archive] });
-  assert.deepEqual(stagePlan(files(digest, null), "run"), { problems: [], send: ["launch-host-rollback.ps1"] });
-  assert.deepEqual(stagePlan(files(digest, "6".repeat(64)), "run"), { problems: ["the host holds a different launch-host-rollback.ps1 under the target stage"], send: [] });
-  assert.deepEqual(stagePlan(files(digest, null), "dry").problems, ["target is not staged; a dry go stages nothing"]);
+  assert.deepEqual(stagePlan(onHost(null), "run"), { problems: [], send: true });
+  assert.deepEqual(stagePlan(onHost(digest), "run"), { problems: [], send: false });
+  assert.deepEqual(stagePlan(onHost("6".repeat(64)), "run"), { problems: [`the host holds a different ${archive} under the target stage`], send: false });
+  assert.deepEqual(stagePlan(onHost(null), "dry").problems, ["target is not staged; a dry go stages nothing"]);
 });
 
 void test("the installing watchdog record names the go digest and expects the old release until DONE", () => {
   const goDigest = "7".repeat(64);
-  const installing = JSON.parse(watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261212", watchdog.deploy!, "kit", 0, goDigest)) as WatchdogState;
-  const done = JSON.parse(watchdogRecord("live", target, "cairn-stage-a226ca4a-ci-20261212", watchdog.deploy!, "kit", 0, goDigest)) as WatchdogState;
+  const installing = JSON.parse(watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261212", watchdog.deploy!, 0, goDigest)) as WatchdogState;
+  const done = JSON.parse(watchdogRecord("live", target, "cairn-stage-a226ca4a-ci-20261212", watchdog.deploy!, 0, goDigest)) as WatchdogState;
   assert.deepEqual([installing.expected, installing.deploy?.mode, (installing.deploy as { goDigest?: string }).goDigest], [live, "installing", goDigest]);
   assert.deepEqual([done.expected, done.deploy?.mode, done.deploy?.release, done.deploy?.previous], [target, "live", target, live]);
 });
 
 void test("publish-only retries the pinned live receipt with its original rollback", () => {
-  const options = { digest, alias: "host", statePath: "state.json" };
+  const options = { digest, alias: "host", machinePath: "machine.json" };
   assert.deepEqual(hostDeploy.readPublishOnlyArgs([
-    "--publish-only", digest, "--ssh-host", options.alias, "--watchdog-state", options.statePath,
+    "--publish-only", digest, "--ssh-host", options.alias, "--watchdog", options.machinePath,
   ]), options);
-  const state = JSON.parse(watchdogRecord("live", target, "target-stage", watchdog.deploy!, "kit", 0, digest)) as WatchdogState;
+  const state = JSON.parse(watchdogRecord("live", target, "target-stage", watchdog.deploy!, 0, digest)) as WatchdogState;
   const receipt = { digest, mode: "run", outcome: "DONE", target: { sha: target, stage: "target-stage" },
     rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
   const reading = { claimed: true, taskState: "Ready", served: target, receipt };
@@ -430,7 +445,7 @@ void test("publish-only retries the pinned live receipt with its original rollba
 });
 
 void test("first publication waits for a stopped runner and matching live readback", async () => {
-  const state = JSON.parse(watchdogRecord("live", target, "target-stage", watchdog.deploy!, "kit", 0, digest)) as WatchdogState;
+  const state = JSON.parse(watchdogRecord("live", target, "target-stage", watchdog.deploy!, 0, digest)) as WatchdogState;
   const receipt = { digest, mode: "run", outcome: "DONE", target: { sha: target, stage: "target-stage" },
     rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
   const ready = { claimed: true, taskState: "Ready", served: target, receipt };
@@ -512,15 +527,16 @@ void test("every step reached and host reading has one watchdog result and exit 
   assert.deepEqual(decide("dry", "receipt", "confirmed", "DRY", 1), { watchdog: "untouched", exitCode: 2 });
 });
 
-void test("a held outcome clears watchdog rollback in run mode and never publishes", async (context) => {
+void test("a held outcome records no deploy in run mode and never publishes", async (context) => {
   const folder = mkdtempSync(join(tmpdir(), "deploy-hold-"));
   context.after(() => rmSync(folder, { recursive: true, force: true }));
   const statePath = join(folder, "state.json");
+  const machinePath = machineFile(folder);
   const beforePath = join(folder, "watchdog-before.json");
   const originalState = Buffer.from(JSON.stringify(watchdog));
   for (const outcome of ["EXTERNAL-OUTAGE", "ROLLBACK-UNSAFE"]) {
     writeFileSync(statePath, originalState);
-    const details = { statePath, originalState, outcome, target, digest, folder, receiptDir: "kit" };
+    const details = { statePath, originalState, outcome, target, digest, folder };
     const makeLive = () => { throw new Error("a held outcome must never build a live record"); };
     const dry = decide("dry", "receipt", "confirmed", outcome, 0);
     assert.deepEqual(dry, { watchdog: "untouched", exitCode: 3 });
@@ -531,9 +547,9 @@ void test("a held outcome clears watchdog rollback in run mode and never publish
     assert.equal(hostDeploy.applyWatchdogPlan(plan, details, makeLive), undefined);
     const held = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
     assert.deepEqual(held, { expected: target, deploy: null });
-    assert.deepEqual(JSON.parse(readFileSync(`${statePath}.held.json`, "utf8")), { outcome, target, digest, beforePath, receiptDir: "kit" });
-    for (const args of [["--publish-only", digest], ["--target", target, "--track", "cairn", "--mode", "run", "--node-id", "host-a", "--kit", "kit"]]) {
-      assert.throws(() => hostDeploy.readDeployRequest([...args, "--ssh-host", "host", "--watchdog-state", statePath]),
+    assert.deepEqual(JSON.parse(readFileSync(`${statePath}.held.json`, "utf8")), { outcome, target, digest, beforePath });
+    for (const args of [["--publish-only", digest], ["--target", target, "--track", "cairn", "--mode", "run", "--node-id", "host-a"]]) {
+      assert.throws(() => hostDeploy.readDeployRequest([...args, "--ssh-host", "host", "--watchdog", machinePath]),
         (error: Error) => error.message.includes(digest) && error.message.includes(beforePath));
     }
     let published = false;
@@ -550,10 +566,10 @@ void test("a held restore with stopped tasks names the recovery steps", (context
   const statePath = join(folder, "state.json");
   const originalState = Buffer.from(JSON.stringify(watchdog));
   const outcome = "ROLLBACK-UNSAFE";
-  const details = { statePath, originalState, outcome, target, digest, folder, receiptDir: "kit",
+  const details = { statePath, originalState, outcome, target, digest, folder,
     receipt: { outcome, rollbackFailure: { step: "rollback-restore", reason: "tracked-work restore timed out" } } };
   hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), details, () => assert.fail("unexpected live record"));
-  const args = ["--publish-only", digest, "--ssh-host", "host", "--watchdog-state", statePath];
+  const args = ["--publish-only", digest, "--ssh-host", "host", "--watchdog", machineFile(folder)];
   const recovery = `Verify the tracked-work stores and start the stopped Cairn tasks before running --adopt-held ${digest}.`;
   assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
     assert.match(error.message, new RegExp(`${recovery}$`, "u"));
@@ -576,7 +592,7 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
   const outcome = "ROLLBACK-UNSAFE";
   const originalState = Buffer.from(JSON.stringify(watchdog));
   const go = buildGo({ mode: "run", track: "cairn", nodeId: "host-a", now: Date.now(), target, targetStage,
-    digest, watchdog, rollbackArchiveSha256: digest, kit: [{ path: `${targetStage}/kit/launch-host-rollback.ps1`, sha256: digest }],
+    digest, watchdog, rollbackArchiveSha256: digest,
     agents: [], tasks: { "cairn.herdr": "Running" }, runnerSha256: digest });
   const goBytes = Buffer.from(JSON.stringify(go));
   const goDigest = sha256(goBytes);
@@ -584,7 +600,7 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
   writeFileSync(join(folder, "watchdog-before.json"), originalState);
   const plan = decide("run", "receipt", "confirmed", outcome, 0);
   assert.equal(plan.watchdog, "alert-only");
-  hostDeploy.applyWatchdogPlan(plan, { statePath, originalState, outcome, target, digest: goDigest, folder, receiptDir: "kit" }, () => assert.fail("unexpected live record"));
+  hostDeploy.applyWatchdogPlan(plan, { statePath, originalState, outcome, target, digest: goDigest, folder }, () => assert.fail("unexpected live record"));
   const held = readFileSync(statePath);
   const receipt = { digest: goDigest, mode: "run", outcome, target: { sha: target, stage: targetStage },
     rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
@@ -638,7 +654,6 @@ void test("a go file the runner would refuse stops a dry go and a run before any
   const now = Date.parse("2026-12-09T05:00:00.000Z");
   const input = {
     mode: "run" as const, track: "herdr" as const, nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
-    kit: [{ path: "cairn-stage-a226ca4a-ci-20261209/desktop-receipts/launch-host-rollback.ps1", sha256: "5".repeat(64) }],
     agents: [idle], tasks: { "cairn.herdr": "Running" }, runnerSha256: "d".repeat(64),
   };
   // A stage name reused from the live deploy, as `--target-stage` from shell history would give.
@@ -765,13 +780,13 @@ void test("a command that fails by itself keeps its exit code and error text", (
 });
 
 void test("the build copy gets the long limit and the go file keeps the usual one", (context) => {
-  const kitDir = mkdtempSync(join(tmpdir(), "host-deploy-copy-"));
-  context.after(() => { rmSync(kitDir, { recursive: true, force: true }); });
-  writeFileSync(join(kitDir, "go-read-task.ps1"), "x".repeat(200_000));
+  const folder = mkdtempSync(join(tmpdir(), "host-deploy-copy-"));
+  context.after(() => { rmSync(folder, { recursive: true, force: true }); });
+  writeFileSync(join(folder, "build.tar.gz"), "x".repeat(200_000));
   const announced = context.mock.method(console, "error", () => {});
   const limits: (number | undefined)[] = [];
   const command = (_file: string, _args: string[], _input?: string, timeout?: number): string => { limits.push(timeout); return ""; };
-  copyToStage("host", [{ local: join(kitDir, "go-read-task.ps1"), remote: "/C:/work/stage/go-read-task.ps1", final: "'stage'", sha256: digest }], ["/C:/work/stage"], command);
+  copyToStage("host", [{ local: join(folder, "build.tar.gz"), remote: "/C:/work/stage/build.tar.gz", final: "'stage'", sha256: digest }], ["/C:/work/stage"], command);
   sendGo("host", Buffer.from("{}"), digest, command);
   assert.deepEqual(limits, [15 * 60_000, undefined]);
   assert.deepEqual(announced.mock.calls.map((call) => call.arguments), [["Copying 0.2 MB to the host (up to 15 min)"]]);

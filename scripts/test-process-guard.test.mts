@@ -1,10 +1,11 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import test from "node:test";
-import { countingSpawn, countingSync, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances, startsKey } from "./test-process-guard.mts";
+import test, { afterEach, beforeEach, describe } from "node:test";
+import { appendStart, caseTracker, countingSpawn, countingSync, describeStart, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances, startsKey } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
 const shimsSkipped = process.platform === "win32" ? "spawn finds only .exe files on Windows, so the guard installs no shims there" : false;
@@ -120,6 +121,52 @@ void test("CAI-6454: a file over its allowance fails with its name, count and li
   const over = judgeStarts(file, starts(2), noAllowances, false).failure ?? "";
   assert.match(over, /^packages\/x\/test\/y\.test\.mts started powershell\.exe 2 times; its allowance is 1\. .*withIsolatedPowerShell/u);
   assert.match(judgeStarts(file, starts(4), allows(3), true).failure ?? "", /4 times; its allowance is 3\./u);
+  // The failure names who made each start, from the caller's own frames and nothing of Node or the guard.
+  const root = join(tmpdir(), "repository");
+  const stack = ["Error", `    at record (${join(root, "scripts", "test-process-guard.mts")}:9:1)`, "    at process.processTicksAndRejections (node:internal/process/task_queues:1:1)",
+    `    at startScriptHost (${pathToFileURL(join(root, "packages", "host.js")).href}:3:7)`, `    at ${join(root, "packages", "x.test.mts")}:12:5`].join("\n");
+  const line = describeStart("powershell.exe", stack, root, 4.25, "suite > a\tcase");
+  assert.equal(line, "powershell.exe\t4.3s\tsuite > a case\tstartScriptHost (packages/host.js:3:7) < packages/x.test.mts:12:5");
+  const named = judgeStarts(file, () => `${line}\n${describeStart("powershell.exe", "Error", root, 9, "outside a case")}\n`, noAllowances, false).failure ?? "";
+  assert.ok(named.endsWith("\n  1. 4.3s [suite > a case] startScriptHost (packages/host.js:3:7) < packages/x.test.mts:12:5\n  2. 9.0s [outside a case] no caller recorded"), named);
+  // A frame outside the checkout can hold the account's name, so only its file name is kept.
+  const outside = ["Error", "    at helper (/elsewhere/some one/dep.js:1:2)", "    at async C:\\elsewhere\\A B (work)\\x\\y.js:3:4",
+    "    at file:///elsewhere/someone/z.mjs:5:6"].join("\n");
+  assert.equal(describeStart("powershell.exe", outside, root, 0, "c").split("\t")[3], "helper (dep.js:1:2) < async y.js:3:4 < z.mjs:5:6");
+});
+
+void describe("CAI-6920: a recorded start", () => {
+  const running = caseTracker(beforeEach, afterEach);
+  void test("names the case that asked for it and the caller", context => {
+    const directory = mkdtempSync(join(tmpdir(), "cairn-guard-record-"));
+    context.after(() => rmSync(directory, { recursive: true, force: true }));
+    const log = join(directory, "starts.log");
+    appendStart(log, "powershell.exe", process.cwd(), 1, running());
+    const [, , testCase, callers] = readFileSync(log, "utf8").trimEnd().split("\t");
+    assert.equal(testCase, "CAI-6920: a recorded start > names the case that asked for it and the caller");
+    assert.match(callers ?? "", /scripts\/test-process-guard\.test\.mts:\d+/u);
+  });
+});
+
+void test("CAI-6920: a start outside a case says so, and one after a case names it", () => {
+  const before: ((context: { name: string; fullName?: string }) => void)[] = [];
+  const after: (() => void)[] = [];
+  const running = caseTracker(hook => { before.push(hook); }, hook => { after.push(hook); });
+  assert.equal(running(), "outside a case");
+  before[0]!({ name: "child", fullName: "parent" });
+  before[0]!({ name: "child" });
+  assert.equal(running(), "child");
+  after[0]!();
+  assert.equal(running(), "parent");
+  after[0]!();
+  assert.equal(running(), "after parent");
+});
+
+void test("CAI-6920: a synchronous start is stamped before its program runs", () => {
+  let clock = 2;
+  const stamps: (number | undefined)[] = [];
+  countingSync(() => { clock = 30; return "output"; }, (_program, at) => { stamps.push(at); }, false, () => clock)("powershell.exe");
+  assert.deepEqual(stamps, [2]);
 });
 
 void test("CAI-6454: a file at its allowance passes", () => {

@@ -101,7 +101,7 @@ For 3.1, the operator check opens the page on the operator's Cairn web install w
   Only for a crew the director directs. When the orchestrator is not running, only tickets it never heard of or was told about a day ago are named. Tests: one copy and no more; not running and back again; two agents with one name; a crew the director does not direct; an unknown state waits.
 - [ ] 4.6 agent-config: the program on one Mac that reports ready tickets is removed once the host reports them (CAI-6842)
   After 7 good days of 4.8. What the config sync uses from it moves to a file of its own first.
-- [ ] 4.7 The director hears once when a project's plan could not be read for a day (CAI-6921)
+- [x] 4.7 The director hears once when a project's plan could not be read for a day (CAI-6921) (merged: #759)
   A plan nobody can read stops every notice of its project. One message for each failure, also after a restart; a project without a plan is no failure, and a whole connection that is down is one message. Tests: a day and not before; once and not after a restart; good again and failed again.
 - [ ] 4.8 OPS (no PR): the host sends the ready tickets, and the program on one Mac stops (CAI-6922)
   One day of the log compared with the old program, then the old program off, then the host on "send". Done when one message with a ready ticket was seen in a crew's pane.
