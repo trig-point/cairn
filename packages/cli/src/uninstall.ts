@@ -27,7 +27,7 @@ import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-boo
 import { mcpSafeState, previewMcp, removeMcp, reportMcp } from "./uninstall-mcp.ts";
 import { stopUninstallMux } from "./uninstall-mux.ts";
 import { applyHerdrSigning, previewHerdrSigning, reportHerdrSigning } from "./uninstall-herdr-signing.ts";
-import { returnHerdrRestore } from "./herdr-restart-switch.ts";
+import { settleRestartPair } from "./herdr-restart-switch.ts";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { herdrSocketEntry, removeStaleHerdrSocket, type HerdrSocketState } from "./herdr-socket.ts";
 import { bootstrapRoot, CLI_ONLY_RECEIPT_WRITER } from "@cairn/contract/install-receipt";
@@ -287,8 +287,8 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     // Stop before any file goes, so the rerun that finishes the balancers can still read config and keys.
     if (plan.problems.length > beforeGateway) stopOnProblems(plan, print);
     for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
-    // After the config is gone: until then it still carries the switch, and the two stay a pair.
-    await returnHerdrRestore(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print });
+    // Follows the config that is left: a kept one still carries the switch.
+    await settleRestartPair(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print });
     stopOnProblems(plan, print);
     if (plan.recordValid && !keepOwnershipThroughReplay(plan.record.member) && await entryAt(plan.paths.recordPath) !== undefined) {
       await check(plan.paths.recordPath);

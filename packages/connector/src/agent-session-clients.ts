@@ -72,7 +72,8 @@ export async function createGeminiAcpClient(
   const clientVersion = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic);
   return new MuseServeClient({
     executablePath,
-    commandArgs: ["acp"],
+    // agy takes these only ahead of the subcommand.
+    commandArgs: [...route?.flags ?? [], "acp"],
     initializeParams: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cairn_connector", version: clientVersion } },
     sendInitialized: false,
     label: "agy acp",

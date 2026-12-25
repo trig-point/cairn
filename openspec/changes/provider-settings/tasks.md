@@ -260,6 +260,14 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 4.45 and once CAI-6976 is installed on the Cairn host and every member. A CLI stored before that is no proof of a choice, because saving any provider writes all four values. Claude, Codex and Muse keep their values. Rollback: save CLI for Gemini; conversations that began on the gateway stay on it.
 
+- [ ] 4.53 An update of a member that kept its earlier admission reads the gateway plan, or says which kind is missing (CAI-6989)
+
+  Such a member keeps the kinds that it had, and neither the update nor setup says so. A port given for a missing kind adds that route. Its services, its credential and its Herdr stay as they are.
+
+- [x] 4.54 Two connector tests for the gateway no longer fail by chance (CAI-6998)
+
+  One took a port that another program had taken, one asked for the exact error of a closed server. No new cases.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -308,13 +316,13 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. For a gateway start and resume the child gets `GOOGLE_GEMINI_BASE_URL` and a placeholder in `GEMINI_API_KEY`; the connector's local port adds the machine's key. The saved mode in Providers does not choose the route yet: CAI-6976 wires it in for Gemini, and 3.2 for every provider. Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
 
-- [ ] 6.7 Only Cairn restores an Antigravity pane that ran on the gateway, and a conversation stays on the route it began on (CAI-5996)
+- [x] 6.7 Only Cairn restores an Antigravity pane that ran on the gateway, and a conversation stays on the route it began on (CAI-5996)
 
-  The first half is merged. The rest takes the three conversation rules from CAI-5234 with it and comes before CAI-6976. Coming back after a Herdr restart is CAI-6957.
+  Both halves are merged (#810 is the second). Coming back after a Herdr restart is CAI-6957.
 
 - [ ] 6.8 Later: after a member upgrade, Claude and Codex agents come back before Gemini agents (CAI-6031)
 
-  Does not hold Web V1. Its restart half went to CAI-6957.
+  Does not hold Web V1. Its restart half went to CAI-6957. Starts when a Claude or Codex agent is seen waiting behind a slow Gemini agent, and not before CAI-5273 and CAI-6957, which move this work into the connector.
 
 - [ ] 6.9 Gemini agents start and resume through the gateway on Windows (CAI-6975)
 
@@ -322,7 +330,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 6.10 Cairn can tell on Windows whether a pane holds the Gemini agent it started, and Gemini starts there stay refused (CAI-6992)
 
-  First half of 6.9, split by its approach gate on Dec 24, 2026. One check per platform compares process ID, start time and arguments with the record; on Windows it never reads the environment of the process. macOS and Linux behave as before.
+  First half of 6.9, split by its approach gate on Dec 24, 2026. One check per platform compares process ID, start time and arguments with the record; on Windows it never reads the environment of the process. macOS and Linux behave as before. Starts after CAI-6983, which writes the record that this check compares with.
 
 ## 7. Balancer account management
 
@@ -474,7 +482,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   With the second user of 7.35 the dashboard's form asks for a name too. Adding or renewing a Codex account by agent needs that sign-in.
 
-- [ ] 7.38 Settings adds and removes an Anthropic API key in TeamClaude, and no request uses it unless it names that key (CAI-6926)
+- [x] 7.38 Settings adds and removes an Anthropic API key in TeamClaude, and no request uses it unless it names that key (CAI-6926)
 
   Starts after 7.31 and 7.34, whose way for a key it uses. The specs name this key as an exception, as they do the Gemini key. The key is saved as an account that is switched off and named `paid-<name>`, in one write: rotation skips it, and a request that names it still reaches it. Shown in a throwaway TeamClaude: with every subscription full, a request that names no key does not reach it, also after a restart and after `cairn model-gateway update`. A paid key never counts as an account, and it can always be removed. The installer is not changed. The page says that a spending limit is set at Anthropic.
 
@@ -630,6 +638,8 @@ Their numbers are not used again.
     { "task": "4.50", "ticket": "CAI-6839", "noPr": null, "dependsOn": ["4.47"], "complexity": "standard", "gate": "none" },
     { "task": "4.51", "ticket": "CAI-6980", "noPr": null, "dependsOn": ["4.50"], "complexity": "standard", "gate": "none" },
     { "task": "4.52", "ticket": "CAI-6985", "noPr": "OPS", "dependsOn": ["4.45"], "waitsFor": "New Gemini lanes follow the saved mode on every machine (CAI-6976 is installed).", "complexity": "standard", "gate": "none" },
+    { "task": "4.53", "ticket": "CAI-6989", "noPr": null, "dependsOn": [], "waitsFor": "The public cutover is done; setup changes merge after it.", "complexity": "standard", "gate": "none" },
+    { "task": "4.54", "ticket": "CAI-6998", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
@@ -642,9 +652,9 @@ Their numbers are not used again.
     { "task": "6.5", "ticket": "CAI-4678", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": null },
     { "task": "6.6", "ticket": "CAI-5233", "noPr": null, "dependsOn": ["4.7", "4.12", "6.3.1"], "complexity": "judgment", "gate": null },
     { "task": "6.7", "ticket": "CAI-5996", "noPr": null, "dependsOn": ["6.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.8", "ticket": "CAI-6031", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.8", "ticket": "CAI-6031", "noPr": null, "dependsOn": ["6.7"], "waitsFor": "CAI-5273 and CAI-6957 are in, and a Claude or Codex agent waits behind a slow Gemini agent.", "complexity": "judgment", "gate": "none" },
     { "task": "6.9", "ticket": "CAI-6975", "noPr": null, "dependsOn": ["6.10"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.10", "ticket": "CAI-6992", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.10", "ticket": "CAI-6992", "noPr": null, "dependsOn": ["6.7"], "waitsFor": "Every Gemini lane on the gateway leaves a full record on its machine (CAI-6983).", "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18", "7.22"], "complexity": "judgment", "gate": null },
     { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.29"], "complexity": "judgment", "gate": null },
     { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.30"], "complexity": "judgment", "gate": null },

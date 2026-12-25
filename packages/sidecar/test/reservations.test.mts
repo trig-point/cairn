@@ -1224,13 +1224,13 @@ void test("the same agent session in another pane does not credit a live start",
   } finally { pool.close(); }
 });
 
-void test("a start's row carries keepOpen only when the start set it", async (context) => {
-  const folder = await mkdtemp(join(tmpdir(), "cairn-keep-open-"));
+void test("a start's row carries oneShot only when the start set it", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-one-shot-"));
   context.after(async () => { await rm(folder, { recursive: true, force: true }); });
   const path = join(folder, "lane-attempts.sqlite");
   const pool: LaneReservations = LaneReservations.open(path, policy, () => reading(pool, 0));
   try {
-    claim(pool, "keep-open").reserve().beforeCreate(undefined, "/work", true);
+    claim(pool, "one-shot").reserve().beforeCreate(undefined, "/work", true);
     claim(pool, "closes").reserve().beforeCreate(undefined, "/work");
   } finally {
     pool.close();
@@ -1239,9 +1239,9 @@ void test("a start's row carries keepOpen only when the start set it", async (co
   try {
     const states = new Map(database.prepare("SELECT request_id, state FROM lane_attempts").all()
       .map(row => [String(row.request_id), JSON.parse(String(row.state)) as Record<string, unknown>]));
-    assert.equal(states.get("keep-open")?.keepOpen, true);
+    assert.equal(states.get("one-shot")?.oneShot, true);
     assert.equal(states.has("closes"), true);
-    assert.equal("keepOpen" in states.get("closes")!, false);
+    assert.equal("oneShot" in states.get("closes")!, false);
   } finally {
     database.close();
   }

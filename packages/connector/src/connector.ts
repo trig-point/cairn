@@ -1,6 +1,6 @@
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
-import type { GatewayProviderKeysPort } from "./uplink/gateway-provider-keys.ts";
+import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
@@ -397,7 +397,7 @@ export type FleetConnectorOptions = Readonly<{
   gatewayKeys?: GatewayKeyActions;
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
-  providerKeys?: GatewayProviderKeysPort;
+  providerKeys?: BalancerKeys;
   laneCredentials?: LaneCredentialReadings;
   sampleGatewayHealth?: ((routes: Readonly<NonNullable<GatewayHealth["routes"]>>, publish: (reading: GatewayHealth) => void) => Promise<GatewayHealth>) | undefined;
   gatewayHealthRoutes?: () => Readonly<NonNullable<GatewayHealth["routes"]>>;

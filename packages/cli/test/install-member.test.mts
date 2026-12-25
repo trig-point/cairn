@@ -1189,3 +1189,17 @@ void test("CAI-4909: an uninstall that stopped early does not block the one afte
   // Left as it was: a rewrite frees an inode the plan still protects.
   assert.match(await readFile(saved, "utf8"), /externalHerdr/u);
 });
+
+void test("an uninstall that keeps the config leaves Herdr's restore setting as it is", launchdOnly, async () => sandbox(async fixture => {
+  await admitted(fixture);
+  const herdrConfig = join(fixture.paths.herdr, "config.toml");
+  const off = "[session]\nresume_agents_on_restore = false\n";
+  assert.equal((await runMemberInstall(rerun, fixture.context)).status, "written");
+  await mkdir(fixture.paths.herdr, { recursive: true, mode: 0o700 });
+  await writeFile(herdrConfig, off);
+  await writeFile(`${herdrConfig}.cairn-member-restore.json`, JSON.stringify({ original: "[session]\nresume_agents_on_restore = true\n", disabled: off, mode: 0o600, kept: true }), { mode: 0o600 });
+  // An invalid config is one uninstall keeps.
+  await writeFile(fixture.paths.configPath, "not a config");
+  await runUninstallCommand(["--yes"], memberUninstallContext(fixture));
+  assert.equal(await readFile(herdrConfig, "utf8"), off);
+}));

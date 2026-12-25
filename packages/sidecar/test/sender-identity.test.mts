@@ -584,7 +584,7 @@ async function startingHost(context: TestContext) {
       }); } },
     });
     const reply = await relay.relay("host", { type: START_FRAME, requestId: "start", nodeId: "worker-a", name: "new-lane", kind,
-      workingDirectory: "/work", keepOpen: false, firstPrompt, senderPane }, new AbortController().signal);
+      workingDirectory: "/work", oneShot: false, firstPrompt, senderPane }, new AbortController().signal);
     const noSender = () => logged.filter(line => line.includes("brief-without-sender"));
     return { outcome: reply.outcome, written, logged: noSender(), noSender };
   };

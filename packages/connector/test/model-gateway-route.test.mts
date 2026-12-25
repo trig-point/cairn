@@ -1074,7 +1074,7 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.match(launch.childEnv.set.GOOGLE_GEMINI_BASE_URL, /^http:\/\/127\.0\.0\.1:\d+$/u);
   assert.notEqual(launch.childEnv.set.GOOGLE_GEMINI_BASE_URL, "http://127.0.0.1:18453");
   const settings = join(dirname(paths.routeDirectory), "agy-gateway-settings.json");
-  assert.deepEqual(launch.flags, ["--settings", settings]);
+  assert.deepEqual(launch.flags, ["--no-server", "--settings", settings]);
   const text = readFileSync(settings, "utf8");
   assert.deepEqual(JSON.parse(text), { showFeedbackSurvey: false, modelProvider: "gemini" });
   assert.equal(statSync(settings).mode & 0o777, 0o600);

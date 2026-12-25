@@ -73,7 +73,7 @@ import { ConnectorDirectoryListing } from "./directory/index.ts";
 import { claudeNeverOpened, seedClaudeTrust, type ClaudeTrustSeedOptions, type TrustSeedOutcome } from "./trust/claude-trust.ts";
 import type { ActionExecutorOptions } from "./actions/executor.ts";
 import { seedCodexTrust } from "./trust/codex-trust.ts";
-import { checkMuseTrust } from "./trust/muse-trust.ts";
+import { checkRunTrust } from "./trust/muse-trust.ts";
 import { assertCodexLaunchConfig, codexResumeIsLegacy, prepareCodexProfileLaunch, prepareCodexProfileResume } from "./codex-profile-launch.ts";
 import { trustReceiptRun } from "./trust/shared.ts";
 import { codexMcpRegistrationReader, resolveCorpusMcpFlags } from "./actions/launch-flags.ts";
@@ -154,8 +154,9 @@ export function createTrustSeeder(
   const connector = requireConnectorConfig(config);
   return async (request) => {
     const { pinnedClaudeEnvironment } = request;
-    if (pinnedClaudeEnvironment === undefined && request.kind === "muse") {
-      return await checkMuseTrust({
+    if (pinnedClaudeEnvironment === undefined && (request.kind === "muse" || request.kind === "gemini")) {
+      return await checkRunTrust({
+        readTrusted: request.readTrusted,
         kind: request.kind,
         workingDirectory: request.workingDirectory,
         spawnRoot: connector.paths.spawnRoot,
@@ -200,11 +201,18 @@ export function providerAccountOptions(
   } };
 }
 
-/** Endpoint work is offered only by a gateway machine with the Gemini balancer. */
-function gatewayOptions(modelGateway: ModelGateway | undefined) {
-  if (modelGateway === undefined) return {};
-  return { gatewayKeys: modelGateway.keys, ...(modelGateway.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
-    ...(modelGateway.providerKeys === undefined ? {} : { providerKeys: modelGateway.providerKeys }) };
+/**
+ * Endpoint work is offered only by a gateway machine with the Gemini balancer. Key work takes the Gemini store from the
+ * gateway and the Claude one from the accounts it was built with, so both share one lock on TeamClaude's file.
+ */
+function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccounts }: { providerAccounts?: BalancerAccounts }) {
+  const providerKeys = { ...modelGateway?.providerKeys, ...(providerAccounts?.claude?.keys === undefined ? {} : { claude: providerAccounts.claude.keys }) };
+  return {
+    ...(providerAccounts === undefined ? {} : { providerAccounts }),
+    ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
+    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...(modelGateway?.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
+  };
 }
 
 /** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
@@ -808,8 +816,7 @@ export async function buildConnector(
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
-    ...gatewayOptions(modelGateway),
-    ...providerAccountOptions(config, onDiagnostic),
+    ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic)),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     transcript: {

@@ -433,7 +433,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.8 CAI-5310 A lane start with no reply settles as failed after its deadline, and one written rule decides when its slot is released
   - Holds CAI-5095, CAI-4773, CAI-4579 and CAI-4301. The rule has to cover an agent that exited while its shell pane stays open.
 - [ ] 12.9 CAI-5926 A lane started as one-shot is closed by Cairn once its job is done; every other lane stays open (depends on: 1.66, 1.69, 1.70)
-  - Holds CAI-5798. A start without `--ticket` or `--keep-open` saves no row on a host without `laneCapacityMode`, and the close skips a lane without one, so settle that first.
+  - Holds CAI-5798. A start without `--ticket` or `--one-shot` saves no row on a host without `laneCapacityMode`, and the close skips a lane without one, so settle that first.
 - [x] 12.10 CAI-5253 `gh` in a lane started outside a GitHub checkout says which repository is missing, and `gh auth status` gets a useful answer
   - Holds CAI-5000.
   - Closed without a change: such a lane no longer gets the wrapper that refused, and uses the machine's own `gh`.

@@ -1,12 +1,12 @@
 import type { MuseSessionServer } from "../muse-session.ts";
 import type { CodexAppServerClient } from "../transcript/codex/app-server.ts";
-import { findClaudeSession, findMovedClaudeSession, listClaudeSessions, type ClaudeSessionFileSystem } from "./claude.ts";
+import { findResumableClaudeSession, listClaudeSessions, type ClaudeSessionFileSystem } from "./claude.ts";
 import { findCodexSession, listCodexSessions } from "./codex.ts";
 import { findGeminiSession, findMuseSession } from "./muse.ts";
 import { SessionListRefusal, type SessionFindRequest, type SessionLister } from "./types.ts";
 
 export { directoryAliases } from "./aliases.ts";
-export { CodexSessionElsewhere, SessionListRefusal, type SessionLister } from "./types.ts";
+export { CodexSessionElsewhere, SessionListRefusal, SessionSavedTwice, type SessionLister } from "./types.ts";
 
 export type SessionListerOptions = Readonly<{
   claudeHome: string;
@@ -44,7 +44,12 @@ export function createSessionLister(options: SessionListerOptions): SessionListe
       : request.kind === "muse"
       ? await findHeldMuseSession(options, request, platform)
       : request.kind === "claude"
-      ? await findHeldClaudeSession(options, request, platform)
+      ? await findResumableClaudeSession({
+        claudeHome: options.claudeHome,
+        sessionId: request.sessionId,
+        signal: request.signal,
+        ...(options.claudeFileSystem === undefined ? {} : { fileSystem: options.claudeFileSystem }),
+      })
       : await findCodexSession({
         server: options.codexServer,
         sessionId: request.sessionId,
@@ -55,14 +60,6 @@ export function createSessionLister(options: SessionListerOptions): SessionListe
         remainingMs: request.remainingMs,
       }),
   };
-}
-
-async function findHeldClaudeSession(options: SessionListerOptions, request: SessionFindRequest, platform: NodeJS.Platform): Promise<boolean> {
-  const { claudeHome, claudeFileSystem } = options;
-  const lookup = { claudeHome, sessionId: request.sessionId, aliases: request.aliases, resolvedDirectory: request.resolvedDirectory,
-    platform, signal: request.signal, ...(claudeFileSystem === undefined ? {} : { fileSystem: claudeFileSystem }) };
-  if (await findClaudeSession(lookup)) return true;
-  return request.movedClaude === true && await findMovedClaudeSession(lookup);
 }
 
 async function findHeldMuseSession(

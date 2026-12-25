@@ -264,3 +264,14 @@ void test("each waiting combination reads its one word in its colour", () => {
   });
   assert.deepEqual(misread, []);
 });
+
+void test("a lane at rest with an open pull request reads In review, and any busier or unread state keeps its own word", () => {
+  const lane = (overrides: Partial<StatusWordRow> = {}): StatusWordRow =>
+    ({ feed: "live", liveness: "idle", assignment: "waiting", reviewPullRequest: 798, ...overrides });
+  const run = { label: "web tests", elapsedSeconds: 1 };
+  assert.deepEqual(
+    [lane(), lane({ assignment: "working" }), lane({ assignment: "blocked" }), lane({ activeRun: run }), lane({ feed: "dropped" })]
+      .map((row) => statusWord(row).word),
+    ["In review #798", "working", "blocked", "idle", "unknown"],
+  );
+});

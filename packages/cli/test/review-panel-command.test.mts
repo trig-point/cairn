@@ -107,6 +107,8 @@ void test("approach accepts brief-only rounds and requires a full commit for rep
 void test("approach preserves the verdict formats for all three rounds", () => {
   assert.equal(approachVerdict("Reason\nAPPROVE\n", "R1"), "APPROVE");
   assert.equal(approachVerdict("F1: AGREE\nREVISE Change the command", "R2"), "REVISE Change the command");
+  for (const round of ["R1", "R2"] as const) assert.equal(approachVerdict("1. Name the owner.\nAPPROVE WITH REQUIREMENTS", round), "APPROVE WITH REQUIREMENTS");
+  assert.equal(approachVerdict("APPROVE WITH REQUIREMENTS: name the owner", "R2"), undefined);
   assert.equal(approachVerdict("CHOICE: AC-EQUIVALENT\nWHY: Same effect.", "R3"), "CHOICE: AC-EQUIVALENT\nWHY: Same effect.");
   assert.equal(approachVerdict("VERDICT: UNSOUND\nTOP-CONCERN: Missing result.", "R3"), "VERDICT: UNSOUND\nTOP-CONCERN: Missing result.");
   assert.equal(approachVerdict("VERDICT: SHIP", "R1"), undefined);
@@ -954,7 +956,7 @@ void test("the config's slot setting reaches admission, and an unreadable config
   assert.deepEqual(await read("slots-invalid", "{"), [1, 1]);
 });
 
-async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void,
+async function approachGateway(context: TestContext, asked: (database: DatabaseSync) => string | undefined,
   opened: (admission: ReviewAdmission) => void = () => {}) {
   const { scratch, prompt } = requestSandbox(context);
   const directory = await admissionFixture(context);
@@ -963,8 +965,8 @@ async function approachGatewayRound(context: TestContext, asked: (database: Data
   const server = createHttpServer((request, response) => {
     void text(request).then(body => {
       const { model } = JSON.parse(body) as { model: string };
-      asked(database);
-      response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
+      const review = asked(database);
+      if (review !== undefined) response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model, review));
     });
   }).listen(0, "127.0.0.1");
   context.after(() => server.close());
@@ -984,10 +986,71 @@ async function approachGatewayRound(context: TestContext, asked: (database: Data
     opened(admission);
     return admission;
   };
+  return { prompt, scratch, stderr, database, openAdmission };
+}
+
+async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void, opened?: (admission: ReviewAdmission) => void) {
+  const { prompt, stderr, database, openAdmission } = await approachGateway(context, seen => { asked(seen); return shipReview; }, opened);
   const args = [...approachArgs(prompt, "approach-gateway"), "--include", "qwen3.8"];
   const exitCode = await runReviewPanelCommand(args, () => {}, { openAdmission });
   return { exitCode, stderr: stderr.join(""), rows: database.prepare("SELECT phase FROM panels").all().map(row => row.phase) };
 }
+
+const secondRound = (prompt: string, id: string, ...more: string[]) =>
+  ["--mode", "approach", "--prompt-file", prompt, "--request-id", id, "--ticket", "cai-2,CAI-1,CAI-2", "--round", "R2", "--include", "qwen3.8", ...more];
+
+void test("a round-two check is stored after its verdicts are printed, and a repeat after a failed store sends the same record", posix, async context => {
+  let asked = 0;
+  let reply = "1. Name the owner.\nAPPROVE WITH REQUIREMENTS";
+  const { prompt, scratch, stderr, openAdmission } = await approachGateway(context, () => { asked += 1; return reply; });
+  const events: unknown[] = [];
+  const storeApproach = (operation: unknown) => { events.push(operation); return Promise.resolve(undefined); };
+  const run = (args: string[], more: object = {}) => runReviewPanelCommand(args, line => events.push(line), { openAdmission, storeApproach, ...more });
+  const command = secondRound(prompt, "approach-stored", "--asked", "codex,qwen3.8");
+  assert.equal(await runReviewPanelCommand(command, line => events.push(line), { openAdmission }), 1, "no review store is configured here");
+  assert.match(stderr.join(""), /not stored: .*not-configured.*\nRepeat the same request to store it/u);
+  assert.deepEqual([await run(command), await run(command)], [0, 0]);
+  assert.equal(await run([...command, "--ticket", "CAI-3"]), 2, "another list of tickets is another request");
+  assert.match(stderr.join(""), /Request ID was used for a different review/u);
+  const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), "approach-stored"));
+  assert.ok(manifest.kind === "ok" && manifest.manifest.mode === "approach");
+  assert.deepEqual(manifest.manifest.tickets, ["CAI-1", "CAI-2"]);
+  const [printed, , sent] = events;
+  assert.deepEqual(events, [printed, printed, sent, printed, sent]);
+  assert.deepEqual((sent as { arguments: unknown }).arguments, { tickets: ["CAI-1", "CAI-2"], runId: "approach-stored", round: "R2", complete: true, endedAt: manifest.manifest.endedAt,
+    seats: [{ seatId: "qwen3.8", word: "APPROVE WITH REQUIREMENTS" }, { seatId: "codex", noWord: "not-run" }] });
+  assert.equal(asked, 1);
+  events.length = 0;
+  assert.equal(await run([...approachArgs(prompt, "approach-round-one"), "--include", "qwen3.8"]), 0);
+  assert.equal(await run(secondRound(prompt, "approach-isolated"), { artifactRoot: join(scratch, "isolated", "runs") }), 0);
+  assert.deepEqual(events.map(event => typeof event), ["string", "string"], "round one and an isolated run store nothing");
+  for (const [id, answer, expected] of [["approach-revise", "REVISE Name the owner", { word: "REVISE" }], ["approach-silent", "No verdict", { noWord: "no-verdict" }]] as const) {
+    reply = answer;
+    assert.equal(await run(secondRound(prompt, id, "--asked", "qwen3.8")), 0);
+    assert.deepEqual((events.at(-1) as { arguments: { seats: unknown } }).arguments.seats, [{ seatId: "qwen3.8", ...expected }]);
+  }
+});
+
+void test("a round-two check at its time limit is stored as not complete, with the limit as the seat's reason", posix, async context => {
+  const limit = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => milliseconds === 654_321 ? limit.signal : timeout(milliseconds));
+  const { prompt, openAdmission } = await approachGateway(context, () => { limit.abort(new DOMException("Expired", "TimeoutError")); return undefined; });
+  const stored: { arguments: unknown }[] = [];
+  const storeApproach = (operation: { arguments: unknown }) => { stored.push(operation); return Promise.resolve(undefined); };
+  assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-limit", "--timeout-ms", "654321", "--asked", "qwen3.8"), () => {}, { openAdmission, storeApproach }), 2);
+  const { complete, seats } = stored[0]!.arguments as { complete: boolean; seats: unknown };
+  assert.deepEqual([complete, seats], [false, [{ seatId: "qwen3.8", noWord: "time-limit" }]]);
+});
+
+void test("a wrong ticket key or asked seat stops an approach round before admission", async context => {
+  const { prompt } = requestSandbox(context);
+  const openAdmission = () => assert.fail("The round reached admission");
+  for (const more of [["--ticket", "not a key"], ["--ticket", ""], ["--asked", "codex"], ["--asked", "qwen3.8,nobody"], []]) {
+    assert.throws(() => parseApproachOptions(secondRound(prompt, "approach-wrong", ...more)), /--ticket: Expected a ticket key|--asked requires|R2 requires --asked: name every/u, more.join(" "));
+    assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-wrong", ...more), () => {}, { openAdmission }), 2);
+  }
+});
 
 void test("an approach round's start phase ends once every seat has launched or ended without a launch", posix, async context => {
   const seen: unknown[] = [];
@@ -1900,8 +1963,8 @@ void test("a seat process that fails unverified is named as the stop and keeps i
   assert.equal(stoppedAtExit, true);
 });
 
-function reviewStream(model: string): string {
-  const review = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+const shipReview = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+function reviewStream(model: string, review = shipReview): string {
   return [
     { model, choices: [{ index: 0, delta: { role: "assistant", content: review }, finish_reason: null }] },
     { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },

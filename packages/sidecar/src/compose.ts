@@ -39,6 +39,7 @@ import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
+import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
@@ -185,6 +186,7 @@ import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS, type ShutdownTim
 import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
 import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
 import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
+import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { ReportPrompts } from "./router/report-prompts.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
@@ -1125,6 +1127,10 @@ async function composeStartedSidecar(
     path: `${statePath}.turn-completions.sqlite`,
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
+  const sessionTickets = new SessionTicketStore({
+    path: `${statePath}.session-tickets.sqlite`,
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -1296,7 +1302,6 @@ async function composeStartedSidecar(
   const invalidateLaneAdmissionConfig = (): void => {
     laneConfigEpoch += 1;
     reservations?.invalidatePolicy();
-    laneAutoClose?.updateSettings(undefined);
   };
   uplink?.useSelfRevokeHandler(createSelfRevokeHandler({ environment: process.env, registry: machineRegistry,
     reloader: fleetReloader, rows: (next) => fleetRegistryRows(next, diagnostics),
@@ -1336,7 +1341,6 @@ async function composeStartedSidecar(
       if (candidatePolicy === undefined || (explicitLaneMode && !hasMode)) reservations?.invalidatePolicy();
       else reservations?.updatePolicy(candidatePolicy);
       explicitLaneMode ||= hasMode;
-      laneAutoClose?.updateSettings(nextConfig.sidecar.laneAutoClose);
     });
     diagnostics(`${new Date().toISOString()} fleet registry reload ${outcome.kind}`);
     return outcome;
@@ -1353,6 +1357,7 @@ async function composeStartedSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
+      sessionTickets.close();
       terminalRecord.close();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
     }
@@ -1620,7 +1625,7 @@ async function composeStartedSidecar(
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
   laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, reservations, leases, input: inputHandler, port: killPort,
-    diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer }, config.sidecar.laneAutoClose);
+    diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer });
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
   const terminalView = createTerminalView({ record: terminalRecord, authority: machineAuthority, paneSources,
@@ -1753,6 +1758,8 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   seedRepositories(repositories, trackedWork.access?.store());
+  const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
+    onError: (error) => diagnostics(error) });
   const lookupsStopping = new AbortController();
   const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };
   const githubLookups = { reader: github, allows: (repository: string) => allowsRepository(repository, repositorySources),
@@ -2003,6 +2010,7 @@ async function composeStartedSidecar(
     fleetDefaultsSource?.close();
     consumer.close();
     turnCheckpoint.close();
+    sessionTickets.close();
     throw error;
   }
 
@@ -2018,6 +2026,7 @@ async function composeStartedSidecar(
     recoverLaneReservations();
     lastHostLoad = hostLoad();
     void hostPushChecks.refresh();
+    sessionTickets.record(readLanes(), Date.now());
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
   const reviewLine = dailyReviewLineFor(readReviewHistory, {
@@ -2048,6 +2057,7 @@ async function composeStartedSidecar(
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
         consumer.freezeTurnCheckpoint();
+        stopReviewStamps();
         laneFinishedNotices.close();
         reviewLine?.close();
         startupAsks.current?.close();
@@ -2083,6 +2093,7 @@ async function composeStartedSidecar(
           fleetDefaultsSource?.close();
           consumer.close();
           turnCheckpoint.close();
+          sessionTickets.close();
           await sentImages?.close();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.
