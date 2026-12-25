@@ -64,14 +64,25 @@ void test("the proof accepts the record the starter wrote, and reads a missing o
 
 void test("expiry leaves launches younger than the limit", bounded, async context => {
   const { root, prepare } = await fixture(context);
-  const [old, fresh, claimed] = [prepare(), prepare(), prepare()];
+  const [waiting, claimed] = [prepare(), prepare()];
   await runGeminiStarter(claimed.marker.script, process.env, silent);
-  const kept = (await readdir(root)).filter(name => !join(root, name).startsWith(old.marker.script.slice(0, -".args.json".length))).sort();
-  const nowMs = Date.now();
-  await utimes(old.marker.script, new Date(nowMs - 120_000), new Date(nowMs - 120_000));
-  await expireGeminiLaunches(root, 60_000, nowMs);
-  assert.deepEqual((await readdir(root)).sort(), kept);
-  assert.equal(await fresh.armed(), true);
+  const all = (await readdir(root)).sort();
+  await expireGeminiLaunches(root, 60_000, Date.now() + 30_000, assert.ifError);
+  assert.deepEqual((await readdir(root)).sort(), all);
+  assert.equal(await waiting.armed(), true);
+  await expireGeminiLaunches(root, 60_000, Date.now() + 120_000, assert.ifError);
+  // The claim names this process, which runs.
+  assert.deepEqual((await readdir(root)).sort(), all.filter(name => join(root, name) !== waiting.marker.script));
+});
+
+void test("expiry leaves an old launch that its starter has just taken", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const { script } = prepare().marker;
+  const old = new Date(Date.now() - 120_000);
+  await utimes(script, old, old);
+  await link(script, `${script.slice(0, -".args.json".length)}.taken`);
+  await expireGeminiLaunches(root, 60_000, Date.now(), assert.ifError);
+  assert.equal(existsSync(script), true);
 });
 
 const STARTER_PID = 111_111, AGENT_PID = 222_222;
@@ -95,9 +106,8 @@ function processes(context: TestContext, running: Set<number>, code = "ESRCH") {
 
 const launchFiles = async (root: string, id: string) => (await readdir(root)).filter(name => name.includes(id));
 
-async function age(root: string, nowMs: number) {
-  for (const name of await readdir(root)) await utimes(join(root, name), new Date(nowMs - 120_000), new Date(nowMs - 120_000));
-}
+/** A clock on which every file of a test is two minutes old. */
+const laterMs = () => Date.now() + 120_000;
 
 void test("finish on a claimed launch keeps its files until the recorded agy has ended too", bounded, async context => {
   const { root, prepare } = await fixture(context);
@@ -116,6 +126,23 @@ void test("finish on a claimed launch keeps its files until the recorded agy has
   assert.equal(exited, true);
 });
 
+void test("finish reports the end of a launch whose files the expiry removed first", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const launcher = prepare();
+  const id = await claimedLaunch(root, launcher);
+  const running = new Set([AGENT_PID]);
+  processes(context, running);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let onExit = () => {};
+  const exited = new Promise<void>(resolve => { onExit = resolve; });
+  await launcher.finish(undefined, () => true, assert.ifError, onExit);
+  running.clear();
+  await expireGeminiLaunches(root, 60_000, laterMs(), assert.ifError);
+  assert.deepEqual(await launchFiles(root, id), []);
+  context.mock.timers.tick(60_000);
+  await exited;
+});
+
 void test("expiry removes all of an old launch's files once neither process runs, and nothing else", bounded, async context => {
   const { root, prepare } = await fixture(context);
   const [ended, agentRuns, halfTaken, unreadable] = [prepare(), prepare(), prepare(), prepare()];
@@ -129,8 +156,7 @@ void test("expiry removes all of an old launch's files once neither process runs
   await writeFile(unreadable.marker.record!, "{");
   await writeFile(join(root, "notes.txt"), "");
   processes(context, new Set([AGENT_PID]));
-  const nowMs = Date.now();
-  await age(root, nowMs);
+  const nowMs = laterMs();
   await expireGeminiLaunches(root, 180_000, nowMs, assert.ifError);
   assert.ok((await launchFiles(root, unreadableId)).length > 0);
   await expireGeminiLaunches(root, 60_000, nowMs, assert.ifError);
@@ -144,8 +170,7 @@ void test("expiry leaves a launch whose starter takes it during the sweep", boun
   const launch = prepare();
   const id = launch.marker.script.slice(root.length + 1, -".args.json".length);
   await writeFile(launch.marker.record!, JSON.stringify({ processId: AGENT_PID }));
-  const nowMs = Date.now();
-  await age(root, nowMs);
+  const nowMs = laterMs();
   // The sweep asks for this process between its listing and its own claim, so the starter wins right there.
   context.mock.method(process, "kill", () => {
     linkSync(launch.marker.script, join(root, `${id}.taken`));
@@ -160,8 +185,7 @@ void test("expiry goes on past a name it can't remove, and keeps a launch whose 
   const [stuck, other] = [prepare(), prepare()];
   const stuckId = stuck.marker.script.slice(root.length + 1, -".args.json".length);
   await mkdir(join(root, `${stuckId}.folder`));
-  const nowMs = Date.now();
-  await age(root, nowMs);
+  const nowMs = laterMs();
   const errors: unknown[] = [];
   await expireGeminiLaunches(root, 60_000, nowMs, error => errors.push(error));
   assert.equal(errors.length, 1);
@@ -176,8 +200,7 @@ void test("expiry goes on past a name it can't remove, and keeps a launch whose 
   errors.length = 0;
   await claimed.finish(undefined, () => true, error => errors.push(error), onExit);
   assert.ok(errors.length > 0);
-  await age(root, nowMs);
-  await expireGeminiLaunches(root, 60_000, nowMs, () => {});
+  await expireGeminiLaunches(root, 60_000, laterMs(), () => {});
   assert.ok((await launchFiles(root, claimedId)).length > 0);
   // finish treated it as running, so it looks again.
   code = "ESRCH";

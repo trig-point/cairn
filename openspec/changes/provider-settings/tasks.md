@@ -338,7 +338,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [x] 6.11 Cairn has the small Windows program that starts agy for a gateway pane and leaves the record its proof reads, with Gemini starts there still refused (CAI-7024)
 
-  Split from 6.9 on Dec 25, 2026. The starter takes its arguments file by one atomic rename, runs agy as its child and writes the record that 6.10 reads. All its files lie in one folder that only the user can open.
+  Split from 6.9 on Dec 25, 2026. The starter takes its arguments file by one hard link that only one side can make, runs agy as its child and writes the record that 6.10 reads. All its files lie in one folder that only the user can open.
 
 - [ ] 6.12 The connector can start, watch and stop a gateway Gemini agent in a Windows pane, with such starts still refused for people (CAI-7025)
 

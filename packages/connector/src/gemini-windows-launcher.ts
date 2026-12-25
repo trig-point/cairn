@@ -110,15 +110,16 @@ async function removeLaunchFiles(root: string, id: string): Promise<void> {
 
 /** Removes this launch's own files, and nothing of agy's, once its processes are seen to have ended. */
 async function removeAfterExit(root: string, id: string, agentPid: number | undefined,
-  onError?: (error: unknown) => void, onExit?: () => void): Promise<void> {
+  onError?: (error: unknown) => void, onExit?: () => void, seenRunning = false): Promise<void> {
   try {
     const state = await launchState(root, id, agentPid, onError);
     if (state === "running") {
-      setTimeout(() => { void removeAfterExit(root, id, agentPid, onError, onExit); }, EXIT_POLL_MS).unref();
+      setTimeout(() => { void removeAfterExit(root, id, agentPid, onError, onExit, true); }, EXIT_POLL_MS).unref();
       return;
     }
     // Otherwise nothing shows that the launch is over, and its files are left to the expiry.
-    if (state !== "ended") return;
+    // A launch seen running and now without a trace has ended: the expiry removed its files first.
+    if (state !== "ended" && !(seenRunning && state === "unseen")) return;
     onExit?.();
     await removeLaunchFiles(root, id);
   } catch (error) { onError?.(error); }
@@ -180,12 +181,13 @@ export async function expireGeminiLaunches(root: string, maxAgeMs: number, nowMs
   }
   for (const [id, names] of launches) {
     try {
-      const modified = await Promise.all(names.map(name => stat(join(root, name)).then(entry => entry.mtimeMs, error => {
+      // A link and a rename change only the ctime, so a launch its starter has just taken is young again.
+      const changed = await Promise.all(names.map(name => stat(join(root, name)).then(entry => Math.max(entry.mtimeMs, entry.ctimeMs), error => {
         // Renamed or removed since the listing: the launch just changed, so the next sweep takes it.
         if (isMissing(error)) return Infinity;
         throw error;
       })));
-      if (nowMs - Math.max(...modified) <= maxAgeMs || await launchState(root, id, undefined, onError) === "running") continue;
+      if (nowMs - Math.max(...changed) <= maxAgeMs || await launchState(root, id, undefined, onError) === "running") continue;
       // Taken before it is removed, so a starter running now either wins the file or gets nothing.
       const taken = await takeGeminiArguments(join(root, `${id}.args.json`));
       // Taken by its starter since the listing: the launch is live, and the next sweep decides.
