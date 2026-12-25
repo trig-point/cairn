@@ -25,7 +25,9 @@ export interface GeminiForeground {
 export interface GeminiSessionSyncOptions {
   /** The pane's foreground agy; undefined when the pane has none. Throws when it cannot be read. */
   readonly foreground: (paneId: string) => Promise<GeminiForeground | undefined>;
-  readonly readHeld: (pids: readonly number[]) => Promise<ReadonlyMap<number, HeldConversation>>;
+  readonly readHeld: (
+    pids: readonly number[], onDiagnostic: (message: string, error: unknown) => void,
+  ) => Promise<ReadonlyMap<number, HeldConversation>>;
   /** The conversations agy has saved a turn of; undefined when that cannot be read just now. */
   readonly saved: () => ReadonlySet<string> | undefined;
   /** False when the conversation's route is not known, so Herdr is not told of it. */
@@ -56,7 +58,7 @@ interface PaneState {
  * is known: recorded there, or an agy shown not to be a gateway one. Throws where it cannot be told yet.
  */
 export async function recordGeminiRoute(
-  attempts: Pick<StartAttempts, "geminiTerminalLane" | "recordGeminiGatewayConversation"> | undefined,
+  attempts: Pick<StartAttempts, "geminiTerminalLane" | "recordGeminiGatewayConversation" | "rememberOwnGeminiConversation"> | undefined,
   identity: string | undefined, pane: GeminiForeground, conversation: string,
   gatewayMark: (pid: number) => Promise<boolean | undefined>,
 ): Promise<boolean> {
@@ -68,7 +70,8 @@ export async function recordGeminiRoute(
   }
   const gateway = await gatewayMark(pane.pid);
   if (gateway === undefined) throw new Error("The agy process environment could not be read.");
-  return !gateway;
+  // A gateway agy with no lane of its own has no route to remember.
+  return !gateway && (attempts?.rememberOwnGeminiConversation(conversation) ?? true);
 }
 
 export function geminiSummariesStamp(geminiHome: string): string {
@@ -82,6 +85,10 @@ export function geminiFolderStamp(geminiHome: string): string {
     .map((path) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0).join(":");
 }
 
+function notReported(pane: { readonly paneId: string }, conversation: string): string {
+  return `Gemini pane ${pane.paneId}: conversation ${conversation} not reported.`;
+}
+
 /** Keeps the session Herdr lists for an agy pane the one its agy holds the lock of. */
 export class GeminiSessionSync {
   private readonly options: GeminiSessionSyncOptions;
@@ -92,6 +99,7 @@ export class GeminiSessionSync {
   private summaries: string | undefined;
   private running: Promise<void> | undefined;
   private readonly diagnosed = new Set<string>();
+  private readonly remembered = new Set<string>();
   private epoch = 0;
   private savedNow: { readonly ids: ReadonlySet<string> | undefined } | undefined;
 
@@ -111,6 +119,7 @@ export class GeminiSessionSync {
     this.changed.clear();
     this.held.clear();
     this.diagnosed.clear();
+    this.remembered.clear();
     this.folder = undefined;
     this.summaries = undefined;
   }
@@ -192,7 +201,7 @@ export class GeminiSessionSync {
         else state.emptyLeft = Math.max(0, state.emptyLeft - 1);
       } catch (error: unknown) {
         state.again = true;
-        this.options.onDiagnostic(`Gemini pane ${agent.paneId}: processes not read.`, error);
+        this.onDiagnosticOnce(`Gemini pane ${agent.paneId}: processes not read.`, error);
       }
     }
     return read;
@@ -200,7 +209,7 @@ export class GeminiSessionSync {
 
   private async readLocks(read: readonly (GeminiForeground & { paneId: string })[]): Promise<ReadonlyMap<number, HeldConversation>> {
     try {
-      return await this.options.readHeld(read.map((pane) => pane.pid));
+      return await this.options.readHeld(read.map((pane) => pane.pid), (message, error) => this.onDiagnosticOnce(message, error));
     } catch (error: unknown) {
       for (const pane of read) {
         const state = this.panes.get(pane.paneId);
@@ -224,21 +233,31 @@ export class GeminiSessionSync {
     }
     state.emptyLeft = 0;
     this.held.set(pane.terminalId, lock.conversation);
-    if (lock.conversation === pane.session) return false;
     try {
+      if (lock.conversation === pane.session) {
+        await this.remember(pane, lock.conversation);
+        return false;
+      }
       return await this.move(pane, lock.conversation, state);
     } catch (error: unknown) {
       state.again = true;
-      this.onDiagnosticOnce(pane, lock.conversation, error);
+      this.onDiagnosticOnce(notReported(pane, lock.conversation), error);
       return false;
     }
   }
 
-  private onDiagnosticOnce(pane: { readonly paneId: string }, conversation: string, error?: unknown): void {
-    const key = `${pane.paneId} ${conversation}`;
-    if (this.diagnosed.has(key)) return;
-    this.diagnosed.add(key);
-    this.options.onDiagnostic(`Gemini pane ${pane.paneId}: conversation not reported.`, error);
+  private onDiagnosticOnce(message: string, error: unknown): void {
+    if (this.diagnosed.has(message)) return;
+    this.diagnosed.add(message);
+    this.options.onDiagnostic(message, error);
+  }
+
+  /** A conversation Herdr lists already, from its own hook or a start, has its route remembered too. */
+  private async remember(pane: GeminiForeground & { paneId: string }, conversation: string): Promise<void> {
+    const key = `${pane.terminalId} ${conversation}`;
+    if (this.remembered.has(key)) return;
+    await this.options.record(pane, conversation);
+    this.remembered.add(key);
   }
 
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */
@@ -259,7 +278,7 @@ export class GeminiSessionSync {
       return false;
     }
     if (!await this.options.record(now, conversation)) {
-      this.onDiagnosticOnce(pane, conversation, new Error("Its route is not known."));
+      this.onDiagnosticOnce(notReported(pane, conversation), new Error("Its route is not known."));
       return false;
     }
     if (epoch !== this.epoch) return false;
@@ -275,8 +294,8 @@ export class GeminiSessionSync {
 }
 
 /**
- * The conversations agy has saved a turn of. The database is agy's own: a busy one is asked again, and
- * one that cannot be read at all holds none. It never waits, because the feed's callback asks.
+ * The conversations agy has saved a turn of. The database is agy's own, so any failed read is no
+ * answer and is asked again. It never waits, because the feed's callback asks.
  */
 export function savedGeminiConversations(
   geminiHome: string, onDiagnostic: (message: string, error?: unknown) => void,
@@ -290,12 +309,9 @@ export function savedGeminiConversations(
       const rows = database.prepare("SELECT conversation_id FROM conversation_summaries WHERE step_count > 0").all();
       return new Set(rows.map((row) => String(row.conversation_id)));
     } catch (error: unknown) {
-      // SQLite's busy and locked result codes, with their extended forms.
-      const code = Number((error as { errcode?: unknown }).errcode) & 0xff;
-      if (code === 5 || code === 6) return undefined;
       if (!reported) onDiagnostic("Gemini conversation summaries could not be read.", error);
       reported = true;
-      return new Set();
+      return undefined;
     } finally {
       database?.close();
     }

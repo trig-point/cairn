@@ -281,7 +281,9 @@ export function geminiSessionOf(value: unknown): string | undefined {
 
 function verifiedConversation(attempts: StartAttempts, lane: GeminiGatewayLane, terminalId: string,
   conversation: string | undefined): Verdict {
-  if (conversation !== undefined && !attempts.recordGeminiGatewayConversation(lane.id, conversation)) {
+  // One with an unrouted sighting stays unrecorded; the verified agy holding it is left running.
+  if (conversation !== undefined && !attempts.recordGeminiGatewayConversation(lane.id, conversation)
+    && attempts.rememberedGeminiRoute(conversation) !== "unrouted") {
     return { status: UNROUTED, terminalId };
   }
   return { status: "verified", terminalId };
