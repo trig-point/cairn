@@ -34,9 +34,9 @@ const OTHER: ExternalRef = { connectionId: "linear", externalId: "other" };
 type Off = Readonly<Record<string, NotReportingReason>>;
 const fleetOf = (roster: readonly AttributedAgentStateMessage[] = [], off: Off = {}, on: readonly string[] = ["box"]): FleetReading =>
   ({ roster, stamping: new Set(on), notReporting: new Map(Object.entries(off).map(([node, reason]) => [node, { machine: `${node} machine`, reason }])) });
-const laneOn = (node: string, ticket: string, state: "running" | "waiting" = "running", id = `${node}-${ticket}`) => {
+const laneOn = (node: string, ticket: string, state: "running" | "waiting" = "running", id = `${node}-${ticket}`, changedAt: string | undefined = at(START - MINUTE)) => {
   const lane = agent({ id, ticket, node, state });
-  return { ...lane, message: { ...lane.message, sessionId: `session-${id}` } } as AttributedAgentStateMessage;
+  return { ...lane, message: { ...lane.message, sessionId: `session-${id}`, changedAt } } as AttributedAgentStateMessage;
 };
 /** The same lane after its connector lost the ticket. */
 const unstamped = (lane: AttributedAgentStateMessage) => ({ ...lane, message: { ...lane.message, ticket: undefined } }) as AttributedAgentStateMessage;
@@ -50,25 +50,25 @@ function host(context: TestContext, members: Readonly<Record<string, WorkflowCat
   const openSessions = () => new SessionTicketStore({ path: join(folder, "session-tickets.sqlite") });
   const pool = LaneReservations.open(":memory:", { ceilings: { box: 9, laptop: 9 }, loadAllowsStart: () => true },
     () => ({ nodes: { box: { slotOccupancy: 0, launchCredits: [] }, laptop: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<typeof readFleetOccupancy>);
-  const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false, blocker: undefined as string | undefined, classes: ["standard"], check: undefined as ApproachCheck | undefined, changed: START };
+  const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false, blocker: undefined as string | undefined, classes: ["standard"], check: undefined as ApproachCheck | undefined, changed: START, readTakes: 0, renamed: {} as Readonly<Record<string, string>> };
   context.after(() => { run.sessions.close(); if (!run.refuses) pool.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
   const commit = (subject: ExternalRef, scope: RefreshScope, result: object) => {
     const begun = store.beginRefresh(subject, scope, at(run.now));
     assert.ok(begun.kind === "begun");
-    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", readAt: at(run.now), sourceChangedAt: null, ...result } as never).kind, "accepted");
+    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", readAt: at(run.now + run.readTakes), sourceChangedAt: null, ...result } as never).kind, "accepted");
   };
   assert.ok(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
   const poll = () => {
     commit(PROJECT, { role: "project" }, { snapshot: { name: "board", url: `${LINEAR}/cai/project/board`, keelSource: KEEL_SOURCE } });
     commit(PROJECT, { role: "membership" }, { snapshot: { members: Object.entries(members).map(([key, category]) => ({
-      issueRef: issue(key), presence: "present", identifier: key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category, category,
+      issueRef: issue(key), presence: "present", identifier: run.renamed[key] ?? key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category, category,
       priorityRank: null, transitions: [], blockedBy: run.blocker === undefined ? [] : [{ issueRef: issue(run.blocker), identifier: run.blocker, category: "started", stateName: "started" }], classLabels: run.classes, sourceChangedAt: at(run.changed), completedAt: category === "completed" ? at(START) : null })) } });
     commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: planned.map((ticket, index) =>
       ({ task: `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard" })) } });
   };
   poll();
   const links = (key: string, ...numbers: readonly number[]) => commit(issue(key), { role: "open-links" }, { snapshot: { links: numbers.map((number) => ({ prRef: pull(number) })) } });
-  const status = (number: number, state = "open") => commit(pull(number), { role: "pr-status" }, { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state, draft: false, checks: "passed", headOid: HEAD } });
+  const status = (number: number, state = "open", mergedAt?: string) => commit(pull(number), { role: "pr-status" }, { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state, draft: false, checks: "passed", headOid: HEAD, ...mergedAt === undefined ? {} : { mergedAt } } });
   const reviews = (...numbers: readonly number[]) => commit(REVIEWS_SUBJECT, { role: "reviews" }, { snapshot: { tickets: run.check === undefined ? [] : [{ ticket: "CAI-1", check: run.check }],
     pullRequests: numbers.map((number) => ({ repository: "o/r", number, round: { number: 1, result: "SHIP", commit: HEAD, at: at(run.now), worst: "none", touches: [] } })) } });
   const merged = (key: string, number: number, state: "merged" | "open") => {
@@ -84,25 +84,39 @@ function host(context: TestContext, members: Readonly<Record<string, WorkflowCat
     answer: { readAt: at(run.now), ticket: { issueId: `id-${key}`, key, url: `${LINEAR}/cai/issue/${key}`, statusName: category, category } }, failure: failed ? { at: at(run.now), reason: "source-error" } : null }]]));
   /** The lanes as they are now, as the host's own pass stores them. */
   const see = (fleet: FleetReading) => { run.fleet = fleet; run.sessions.record(fleet, run.now); };
-  const start = (nodeId: string, ticket?: string) => { pool.claim({ requestId: `${nodeId}-${ticket}`, nodeId, name: "lane", kind: "claude" }, { admissionOwner: "operator", ...ticket === undefined ? {} : { ticket } }); };
+  const start = (nodeId: string, ticket?: string) => {
+    const claimed = pool.claim({ requestId: `${nodeId}-${ticket}`, nodeId, name: "lane", kind: "claude" }, { admissionOwner: "operator", ...ticket === undefined ? {} : { ticket } });
+    return claimed !== undefined && "reserve" in claimed ? claimed : assert.fail();
+  };
+  /** A start whose answer never came. */
+  const loseStart = (nodeId: string, ticket: string) => {
+    const hold = start(nodeId, ticket).reserve();
+    hold.beforeCreate();
+    hold.bind({ paneId: "pane", terminalId: "terminal", workspaceId: "workspace" });
+    hold.beforeStart({ cairnAgentId: "identity" });
+    hold.finish();
+  };
   const refuseStarts = () => { run.refuses = true; pool.close(); };
   const load = (sources: Partial<BoardSources> = {}) => loadBoardFacts(store.listItems().find(({ projectRef }) => projectRef.externalId === "board")!, { store, evidenceOf: (item) => loadItemEvidence(store, item), fleet: run.fleet, sessions: run.sessions, starts: pool,
     questions: [], staleAfterMs: () => 60 * MINUTE, now: run.now, startedAt: START - 60 * MINUTE, ...sources });
   const facts = (key = "CAI-1", sources?: Partial<BoardSources>): BoardInput => load(sources).inputs.find((input) => input.key === key) ?? assert.fail(`${key} has no input`);
   const reopenSessions = () => { run.sessions.close(); run.sessions = openSessions(); };
-  return Object.assign(run, { poll, links, status, reviews, merged, commit, fail, outside, see, start, refuseStarts, load, facts, reopenSessions });
+  return Object.assign(run, { poll, links, status, reviews, merged, commit, fail, outside, see, start, loseStart, refuseStarts, load, facts, reopenSessions });
 }
 
 void test("each ticket of the plan or the project gives one input, and a finished one is listed while something is left on it", (context) => {
-  const run = host(context, { "CAI-1": "unstarted", "CAI-2": "started", "CAI-3": "completed", "CAI-4": "completed", "CAI-5": "completed", "CAI-6": "completed", "CAI-7": "completed" }, ["CAI-1", "CAI-3"]);
+  const run = host(context, { "CAI-1": "unstarted", "CAI-2": "started", "CAI-3": "completed", "CAI-4": "completed", "CAI-5": "completed", "CAI-6": "completed", "CAI-7": "completed", "CAI-8": "canceled", "CAI-9": "canceled" }, ["CAI-1", "CAI-3", "CAI-9", "CAI-10"]);
+  run.outside("CAI-10", "completed");
   for (const [key, number, state] of [["CAI-3", 3, "merged"], ["CAI-4", 4, "merged"], ["CAI-5", 5, "open"], ["CAI-6", 6, "merged"]] as const) run.merged(key, number, state);
   run.see(fleetOf([laneOn("box", "CAI-4", "waiting")]));
-  const { inputs, incomplete, finishedNotRead } = run.load();
-  assert.deepEqual(inputs.map(({ key }) => key).sort(), ["CAI-1", "CAI-2", "CAI-3", "CAI-4", "CAI-5"]);
-  assert.deepEqual([incomplete, finishedNotRead], [null, ["CAI-7"]]);
+  const { inputs, incomplete, finishedNotRead, finishedNoLongerRead } = run.load();
+  assert.deepEqual(inputs.map(({ key }) => key).sort(), ["CAI-1", "CAI-10", "CAI-2", "CAI-3", "CAI-4", "CAI-5", "CAI-9"]);
+  assert.deepEqual([incomplete, finishedNotRead, finishedNoLongerRead], [null, ["CAI-7"], ["CAI-8"]]);
+  assert.deepEqual(["CAI-9", "CAI-10"].map((key) => run.facts(key).delivery), [{ doubt: "no-longer-read" }, { doubt: "no-longer-read" }]);
   assert.deepEqual(["CAI-4", "CAI-5"].map((key) => nameOf(run.facts(key))), ["clean-up", "open-after-finish"]);
   run.now += 121 * MINUTE;
   assert.deepEqual(run.load().incomplete, "tickets-not-read");
+  assert.deepEqual([run.load().finishedNotRead, run.load().finishedNoLongerRead], [["CAI-3", "CAI-5", "CAI-6", "CAI-7"], ["CAI-8", "CAI-9"]], "a project whose tickets were not read, and so no plan");
   run.poll();
   assert.deepEqual(run.facts("CAI-4").delivery, { doubt: "too-old" });
   assert.deepEqual(run.load().finishedNotRead, ["CAI-5", "CAI-6", "CAI-7"]);
@@ -224,6 +238,10 @@ void test("a lane that lost its ticket still counts, and one that ended does not
     run.see(fleetOf([unstamped(lane)]));
     assert.deepEqual([nameOf(run.facts()), run.facts().lanes.doubt], ["lanes-not-read", "lane-ticket-not-read"]);
     run.see(fleetOf());
+    run.now += 2 * MINUTE;
+    run.links("CAI-1", ...category === "started" ? [7] : []);
+    run.status(7);
+    run.reviews(7);
     assert.deepEqual([nameOf(run.facts()), run.facts().lanes.doubt], [free, null]);
   });
 });
@@ -262,6 +280,8 @@ void test("a finished ticket outside the plan stays listed while a session of it
   run.merged("CAI-4", 4, "merged");
   run.see(fleetOf([laneOn("laptop", "CAI-4", "waiting")], {}, ["box", "laptop"]));
   assert.equal(nameOf(run.facts("CAI-4")), "clean-up");
+  run.now += 2 * MINUTE;
+  run.merged("CAI-4", 4, "merged");
   run.fleet = fleetOf([], { laptop: "offline" });
   assert.equal(nameOf(run.facts("CAI-4")), "lane-not-visible");
   run.fleet = fleetOf([], { laptop: "roster-stale" });
@@ -272,11 +292,13 @@ void test("a finished ticket outside the plan stays listed while a session of it
   assert.equal(run.load().incomplete, "tickets-not-read");
 });
 
-void test("a start that nobody confirmed holds its ticket, and one that may be its own is not recorded", async (context) => {
+void test("a start on its way is work, one that nobody confirmed holds its ticket, and one that may be its own is not recorded", async (context) => {
   const rows: Readonly<Record<string, readonly [BoardInput["unconfirmed"], (run: ReturnType<typeof host>) => void]>> = {
     "no open start": ["none", () => {}],
-    "an open start of this ticket": ["held", (run) => run.start("box", "CAI-1")],
-    "an open start of another ticket": ["none", (run) => run.start("box", "CAI-2")],
+    "a start of this ticket on its way": ["sending", (run) => { run.start("box", "CAI-1"); }],
+    "a start of this ticket that nobody confirmed": ["held", (run) => run.loseStart("box", "CAI-1")],
+    "one of each": ["held", (run) => { run.start("laptop", "CAI-1"); run.loseStart("box", "CAI-1"); }],
+    "an open start of another ticket": ["none", (run) => { run.start("box", "CAI-2"); }],
     "a resume where this ticket's lane was": ["not-recorded", (run) => { run.see(fleetOf([laneOn("box", "CAI-1")])); run.start("box"); }],
     "a resume on another machine": ["none", (run) => { run.see(fleetOf([laneOn("box", "CAI-1")])); run.start("laptop"); }],
     "a resume while the sessions cannot be read": ["not-recorded", (run) => { run.sessions.close(); run.start("laptop"); }],
@@ -290,6 +312,126 @@ void test("a start that nobody confirmed holds its ticket, and one that may be i
   const run = host(context);
   const unnamed = { openStartsForTicket: () => ({ starts: [], ticketNotRecorded: 1 }), openStartsWithoutTicket: () => [] };
   assert.equal(run.facts("CAI-1", { starts: unnamed }).unconfirmed, "not-recorded");
+});
+
+void test("a ticket read before one of its pull requests merged is unknown until it is read again", async (context) => {
+  type Run = ReturnType<typeof host>;
+  const merged = (minute?: number) => (run: Run) => { run.now = START + 2 * MINUTE; run.links("CAI-1", 7); run.status(7, "merged", minute === undefined ? undefined : at(START + minute * MINUTE)); };
+  const rows: Readonly<Record<string, readonly [known: boolean, category: WorkflowCategory, change: (run: Run) => void]>> = {
+    "it merged after the read": [false, "started", merged(1)],
+    "it merged while the project's tickets were being read": [false, "started", (run) => { run.readTakes = 2 * MINUTE; run.poll(); run.readTakes = 0; merged(1)(run); }],
+    "it merged before the read": [true, "started", merged(-1)],
+    "the merge has no time": [false, "started", merged()],
+    "the ticket was not started yet": [false, "unstarted", merged(1)],
+  };
+  for (const [name, [known, category, change]] of Object.entries(rows)) await context.test(name, (inner) => {
+    const run = host(inner, { "CAI-1": category });
+    change(run);
+    const settled = category === "started" ? "started-without-work" : "start-build";
+    if (known) assert.equal(nameOf(run.facts()), settled);
+    else assert.deepEqual([nameOf(run.facts()), run.facts().ticket], ["tickets-not-read", { doubt: "older-than-merge" }]);
+    run.now += MINUTE;
+    run.poll();
+    assert.equal(nameOf(run.facts()), settled);
+  });
+  const members: Record<string, WorkflowCategory> = { "CAI-1": "started" };
+  const run = host(context, members, ["CAI-1", "CAI-8"]);
+  run.outside("CAI-8", "started");
+  run.links("CAI-8", 7);
+  merged(1)(run);
+  assert.deepEqual(run.facts("CAI-8").ticket, { doubt: "older-than-merge" }, "a ticket in no tracked project");
+  members["CAI-1"] = "completed";
+  run.poll();
+  assert.equal(nameOf(run.facts()), "merge-not-read");
+  members["CAI-1"] = "started";
+  run.now += MINUTE;
+  run.poll();
+  assert.equal(nameOf(run.facts()), "started-without-work", "someone opened it again");
+});
+
+void test("a read from before a lane's last work on the ticket is unknown until the next one", async (context) => {
+  type Run = ReturnType<typeof host>;
+  const reads = { links: (run: Run) => run.links("CAI-1", 7), status: (run: Run) => run.status(7), reviews: (run: Run) => run.reviews(7) };
+  const doubts = { links: ["pull-requests-not-read", "links-older-than-work"], status: ["pull-requests-not-read", "pull-request-older-than-work"], reviews: ["review-too-old", "older-than-work"], none: ["clear-to-merge", null] } as const;
+  const idle = (changedAt: string | undefined) => fleetOf([laneOn("box", "CAI-1", "waiting", "one", changedAt)]);
+  const doubtOf = (run: Run) => { const { doubt, open: [open] } = run.facts().pullRequests; return doubt ?? (open !== undefined && "doubt" in open.review ? open.review.doubt : null); };
+  for (const lane of ["idle", "gone", "gone before a host restart"]) for (const [older, [name, doubt]] of Object.entries(doubts)) await context.test(`the lane is ${lane}, older read: ${older}`, (inner) => {
+    const run = host(inner, { "CAI-1": "started" });
+    if (older !== "none") reads[older as keyof typeof reads](run);
+    run.now += MINUTE;
+    run.see(idle(at(run.now)));
+    if (lane !== "idle") run.see(fleetOf());
+    if (lane === "gone before a host restart") { run.reopenSessions(); run.see(fleetOf()); }
+    run.now += 2 * MINUTE;
+    for (const [kind, read] of Object.entries(reads)) if (kind !== older) read(run);
+    assert.deepEqual([nameOf(run.facts()), doubtOf(run)], [name, doubt]);
+    for (const read of Object.values(reads)) read(run);
+    assert.equal(nameOf(run.facts()), "clear-to-merge");
+  });
+  const ready = (inner: TestContext) => { const run = host(inner, { "CAI-1": "started", "CAI-4": "completed" }); for (const read of Object.values(reads)) read(run); return run; };
+  await context.test("a host that just started takes each lane as just changed", (inner) => {
+    const run = ready(inner);
+    run.see(idle(at(run.now)));
+    assert.deepEqual([nameOf(run.facts()), doubtOf(run)], ["pull-requests-not-read", "links-older-than-work"]);
+  });
+  await context.test("a lane without a time of its last change", (inner) => {
+    const run = ready(inner);
+    const lane = laneOn("box", "CAI-1", "waiting");
+    delete (lane.message as { changedAt?: string }).changedAt;
+    run.see(fleetOf([lane]));
+    assert.equal(doubtOf(run), "links-older-than-work");
+  });
+  await context.test("a stored end of a session may be a minute early", (inner) => {
+    const run = host(inner, { "CAI-1": "started" });
+    run.see(idle(at(START)));
+    run.see(fleetOf());
+    run.now += MINUTE / 2;
+    for (const read of Object.values(reads)) read(run);
+    assert.equal(doubtOf(run), "links-older-than-work");
+  });
+  await context.test("a pull request that was closed, and one that merged", (inner) => {
+    const run = host(inner, { "CAI-1": "unstarted" });
+    run.links("CAI-1", 7);
+    run.status(7, "closed");
+    run.now += MINUTE;
+    run.see(fleetOf([laneOn("box", "CAI-1", "running", "one", at(run.now))]));
+    run.see(fleetOf());
+    assert.equal(nameOf(run.facts()), "pull-requests-not-read");
+    run.status(7, "merged", at(START - MINUTE));
+    run.now += 2 * MINUTE;
+    run.links("CAI-1", 7);
+    assert.equal(nameOf(run.facts()), "start-build", "a merge is final");
+  });
+  await context.test("a finished ticket", (inner) => {
+    const run = ready(inner);
+    run.merged("CAI-4", 4, "merged");
+    run.see(fleetOf([laneOn("box", "CAI-4", "waiting", "one", at(run.now + MINUTE))]));
+    assert.deepEqual([nameOf(run.facts("CAI-4")), run.facts("CAI-4").delivery], ["merge-not-read", { doubt: "older-than-work" }]);
+    run.now += 2 * MINUTE;
+    run.merged("CAI-4", 4, "merged");
+    assert.equal(nameOf(run.facts("CAI-4")), "clean-up");
+  });
+});
+
+void test("two open pull requests are one stop when both reads are current, in any order and after a new key", async (context) => {
+  const rows: Readonly<Record<string, readonly [stop: string, old: readonly number[]]>> = {
+    "both current": ["two-pull-requests", []], "one old": ["pull-requests-not-read", [8]], "both old": ["pull-requests-not-read", [7, 8]] };
+  for (const [name, [stop, old]] of Object.entries(rows)) await context.test(name, (inner) => {
+    const run = host(inner, { "CAI-1": "started" });
+    const idle = (key: string) => run.see(fleetOf([laneOn("box", key, "waiting", "one", at(START + MINUTE))]));
+    for (const number of old) run.status(number);
+    idle("CAI-1");
+    run.now += 2 * MINUTE;
+    for (const number of [7, 8]) if (!old.includes(number)) run.status(number);
+    const causeOf = (...numbers: readonly number[]) => { run.links("CAI-1", ...numbers); const answer = boardStep(run.facts(run.renamed["CAI-1"]), SETTINGS); return answer.kind === "stop" ? [answer.type, answer.cause] : assert.fail(); };
+    const first = causeOf(7, 8);
+    assert.equal(first[0], stop);
+    assert.deepEqual(causeOf(8, 7), first);
+    run.renamed = { "CAI-1": "NEW-1" };
+    run.poll();
+    idle("NEW-1");
+    assert.deepEqual(causeOf(7, 8), first);
+  });
 });
 
 void test("the facts of a project read each stored row once", (context) => {
