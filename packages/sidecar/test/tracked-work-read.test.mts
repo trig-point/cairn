@@ -1464,25 +1464,25 @@ void test("the board setting changes for the director and for a command on the h
   const added = store.register(JSON.parse(registration()));
   assert.equal(added.kind, "registered");
   const projects = [added.itemId];
-  const command = (body: object, current: () => boolean = () => true) => call("tracked-work.board-setting.request", JSON.stringify(body), { setupHostCurrent: () => current() });
+  const fromHost = (body: object, current: () => boolean = () => true) => call("tracked-work.board-setting.request", JSON.stringify(body), { setupHostCurrent: current });
   const setting = (reply: Reply) => (reply.type === "tracked-work.board-setting.result" ? reply.setting : assert.fail(code(reply)));
   assert.partialDeepStrictEqual(direct({ action: "set-board-setting", projects }), { kind: "board-setting", setting: { sequence: 1, projects, setBy: { kind: "director", name: "example-director" } } });
-  assert.partialDeepStrictEqual(setting(command({})), { sequence: 1, projects });
-  assert.partialDeepStrictEqual(setting(command({ change: { operatorFromRound: 2 } })), { sequence: 2, projects, operatorFromRound: 2, setBy: { kind: "host-command" } });
+  assert.partialDeepStrictEqual(setting(fromHost({})), { sequence: 1, projects });
+  assert.partialDeepStrictEqual(setting(fromHost({ change: { operatorFromRound: 2 } })), { sequence: 2, projects, operatorFromRound: 2, setBy: { kind: "host-command" } });
   assert.partialDeepStrictEqual(direct({ action: "board-setting" }), { kind: "board-setting", setting: { sequence: 2, operatorFromRound: 2, previous: { sequence: 1 } } });
 
   assert.deepEqual([direct({ action: "set-board-setting", limit: 0 }), direct({ action: "set-board-setting", projects: ["gone"] })],
     [{ kind: "error", code: "invalid-setting" }, { kind: "error", code: "project-not-found" }]);
-  assert.deepEqual([command({ change: { limit: 0 } }), command({ change: {} }), command({ change: { projects: ["gone"] } })].map(code), ["validation-failed change", "validation-failed change", "not-found change.projects"]);
+  assert.deepEqual([fromHost({ change: { limit: 0 } }), fromHost({ change: {} }), fromHost({ change: { projects: ["gone"] } })].map(code), ["validation-failed change", "validation-failed change", "not-found change.projects"]);
   const change = { change: { limit: 2 } };
   for (const [who, connection] of Object.entries({ browser: operator, automation, lane: laneConnection() })) {
     for (const body of [{}, change]) assert.equal(code(call("tracked-work.board-setting.request", JSON.stringify(body), connection)), "unauthorized", who);
   }
-  assert.equal(code(command(change, () => false)), "unauthorized");
+  assert.equal(code(fromHost(change, () => false)), "unauthorized");
   let asked = 0;
-  assert.equal(code(command(change, () => { asked += 1; return asked === 1; })), "unauthorized", "the proof ended between the check and the write");
-  assert.equal(setting(command({})).sequence, 2, "no refusal wrote a row");
+  assert.equal(code(fromHost(change, () => { asked += 1; return asked === 1; })), "unauthorized", "the proof ended between the check and the write");
+  assert.equal(setting(fromHost({})).sequence, 2, "no refusal wrote a row");
   assert.deepEqual(diagnostics.filter((entry) => !String(entry).includes("refused")), []);
   close();
-  assert.equal(code(command({})), "internal");
+  assert.equal(code(fromHost({})), "internal");
 });
