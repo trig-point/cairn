@@ -174,7 +174,8 @@ export async function recoverInterruptedTakeOver(request: MemberInstallRequest, 
   if (!await old.disabled() && !await externalHerdrStopped(calm.manager, external)) return undefined;
   try {
     // Herdr's own restore setting goes back first, so the old Herdr restores its agents itself.
-    await recoverMemberHerdrConfig(plan.paths, calm.platform, calm.writeOperations, "restore");
+    await recoverMemberHerdrConfig(plan.paths, calm.platform, calm.writeOperations);
+    await settleRestartPair(plan.paths, calm);
     await restartOldHerdr(calm, external, old);
     const unanswered = await memberHerdrRestore(plan, configSchema.parse(plan.config), calm)?.answering();
     if (unanswered !== undefined) throw new Error(unanswered);

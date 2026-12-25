@@ -89,7 +89,7 @@ export async function herdrRestoreCanBeOff(paths: HerdrSettingPaths): Promise<bo
     const read = await readNativeRestore(paths);
     return read.native !== undefined && herdrConfigWithRestoreOff(read.native.original ?? "") !== undefined;
   } catch (error) {
-    if (error instanceof TomlError || error instanceof Error && error.message === "Invalid Herdr session config") return false;
+    if (error instanceof TomlError || error instanceof Error && ["Invalid Herdr session config", "Invalid Herdr restore setting"].includes(error.message)) return false;
     throw error;
   }
 }
