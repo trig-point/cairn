@@ -40,6 +40,17 @@ export function judgePrivateFile(reading: KeyDescriptorReading): boolean {
     || (entry.type === ACCESS_ALLOWED_ACE && (entry.sid === descriptor.user || TRUSTED_SIDS.includes(entry.sid))));
 }
 
+/** "unread" is a check that failed or an account that may not open the file, which proves nothing about the list. */
+async function readFilePrivacy(path: string, runTool: ToolRunner | undefined): Promise<"private" | "open" | "unread"> {
+  try {
+    const reading = await readWindowsFileDescriptor(path, runTool, true);
+    if (reading.kind === "unreadable" || reading.kind === "read" && !reading.descriptor.readable) return "unread";
+    return judgePrivateFile(reading) ? "private" : "open";
+  } catch {
+    return "unread";
+  }
+}
+
 /** Uses SetAccessControl because Set-Acl requires privileges a Limited connector lacks. */
 export function privateDirectoryScript(path: string): string {
   return `function Test-PrivateDirectoryAcl($read, $user) {
@@ -88,18 +99,9 @@ export function powershellPrivacy(runTool?: ToolRunner): WindowsPrivacy {
   const check = <Result>(work: () => Promise<Result>): Promise<Result> =>
     runTool === undefined && currentWindowsScriptSignal() === undefined
       ? withWindowsScriptSignal(AbortSignal.timeout(60_000), work) : work();
-  const filePrivacy: NonNullable<WindowsPrivacy["filePrivacy"]> = async (path) => {
-    try {
-      const reading = await check(() => readWindowsFileDescriptor(path, runTool, true));
-      if (reading.kind === "unreadable" || reading.kind === "read" && !reading.descriptor.readable) return "unread";
-      return judgePrivateFile(reading) ? "private" : "open";
-    } catch {
-      return "unread";
-    }
-  };
   return {
-    filePrivacy,
-    fileIsPrivate: async (path) => await filePrivacy(path) === "private",
+    filePrivacy: async (path) => await check(() => readFilePrivacy(path, runTool)),
+    fileIsPrivate: async (path) => await check(() => readFilePrivacy(path, runTool)) === "private",
     makePrivateDirectory: async (path) => {
       const outcome = await check(() => runScript(runTool, DIRECTORY_OPERATION, privateDirectoryScript(path), undefined, [], undefined, true));
       return "answer" in outcome && !("failure" in outcome) && outcome.answer.status === "private" && outcome.answer.private === true;

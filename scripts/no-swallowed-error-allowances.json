@@ -1041,7 +1041,7 @@
   },
   "packages/connector/src/model-gateway/windows-privacy.ts": {
     "count": 2,
-    "reason": "fileIsPrivate: catch without a binding; writePrivateFile: catch without a binding."
+    "reason": "readFilePrivacy: catch without a binding; writePrivateFile: catch without a binding."
   },
   "packages/connector/src/model-settings.ts": {
     "count": 8,

@@ -57,21 +57,19 @@ export async function prepareGeminiAcpFolder(environment: NodeJS.ProcessEnv, onD
       mkdirSync(folder, { recursive: true, mode: 0o700 });
       chmodSync(folder, 0o700);
     }
-    if (!settingsStand(settings)) {
-      // Windows has no mode bits. The call creates the folder owner-only, and refuses one that is not.
-      if (process.platform === "win32" && !await (windowsPrivacy ?? powershellPrivacy()).makePrivateDirectory(folder)) {
-        onDiagnostic(`Gemini gateway: agy's settings folder could not be made private: ${folder}`);
+    const stands = settingsStand(settings);
+    // Windows has no mode bits. The call creates the folder owner-only, and refuses one that is not.
+    if (process.platform === "win32" && !(stands && provenFolders.has(folder))) {
+      const privacy = windowsPrivacy ?? powershellPrivacy();
+      if (!await privacy.makePrivateDirectory(folder) || stands && !await privacy.fileIsPrivate(settings)) {
+        onDiagnostic(`Gemini gateway: agy's settings could not be made private in ${folder}`);
         return false;
       }
+    }
+    if (!stands) {
       const written = writeFileDurably(settings, SETTINGS, 0o600);
       if (!written.written) {
         onDiagnostic(`Gemini gateway: agy's settings were not written in ${folder} (${written.error})`);
-        return false;
-      }
-    } else if (process.platform === "win32" && !provenFolders.has(folder)) {
-      const privacy = windowsPrivacy ?? powershellPrivacy();
-      if (!await privacy.makePrivateDirectory(folder) || !await privacy.fileIsPrivate(settings)) {
-        onDiagnostic(`Gemini gateway: agy's settings are not private in ${folder}`);
         return false;
       }
     }

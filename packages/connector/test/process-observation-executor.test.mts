@@ -1750,7 +1750,7 @@ void test("one idle Windows gateway agy is proven once, and again only when what
   const counted = () => { calls += 1; return Promise.resolve(true); };
   let status = "idle";
   let shown: readonly string[] = argv;
-  let pid = 11;
+  const pid = 11;
   const detector = new UnroutedGemini({
     attempts, clock: clock.clock, processStartResolutionMs: 0.001, generation: () => 7,
     coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "windows:5:5000",
@@ -1816,12 +1816,10 @@ void test("a Windows proof that can't be read refuses, stops nothing and marks n
     { result: { paneId: WINDOWS_PANE.paneId, agentId: WINDOWS_PANE.terminalId, sessionId: null },
       launch: { ...marker, leg: "leg", notBeforeMs: 10_000 }, daemonIdentity: "windows:5:5000" }), true);
   const clock = new StepClock();
-  let session: string | undefined;
-  let calls = 0;
-  const counted = () => { calls += 1; return Promise.resolve(true); };
-  let status = "idle";
-  let shown: readonly string[] = argv;
-  let pid = 11;
+  const session = "33333333-3333-4333-8333-333333333333";
+  const counted = () => Promise.resolve(true);
+  const shown: readonly string[] = argv;
+  const pid = 11;
   const detector = new UnroutedGemini({
     attempts, clock: clock.clock, processStartResolutionMs: 0.001, generation: () => 7,
     coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "windows:5:5000",
@@ -1829,14 +1827,12 @@ void test("a Windows proof that can't be read refuses, stops nothing and marks n
     windows: { prepare: () => Promise.resolve(),
       privacy: { makePrivateDirectory: counted, fileIsPrivate: counted, filePrivacy: () => Promise.resolve("unread" as const) } },
     read: method => Promise.resolve(method === "pane.get"
-      ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy", ...(session !== undefined && { agent_session: { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: session } }) } }
+      ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy", agent_session: { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: session } } }
       : { process_info: { shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, name: "agy.exe", argv: shown }] } }),
     readBirth: target => {
-      calls += 1;
       return Promise.resolve({ pid: target, startedAtMs: 11_000 });
     },
   });
-  session = "33333333-3333-4333-8333-333333333333";
   const marked: unknown[] = [];
   attempts.recordUnclearGeminiConversation = (...args) => { marked.push(args); };
   assert.equal(await detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock)), "agy-could-not-check");
