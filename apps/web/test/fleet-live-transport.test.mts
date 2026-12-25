@@ -616,7 +616,7 @@ void test("old Gemini counts read as stale when no newer reply arrives", (contex
   context.after(usage.activate());
   const reply = JSON.parse(usageReply(harness, null)) as { snapshot: string };
   const list = { status: "read", rows: [], readAt: usageObservedAt, stale: false };
-  const snapshot = JSON.stringify({ ...JSON.parse(reply.snapshot) as object, evaluatedAt: usageObservedAt,
+  const snapshot = JSON.stringify({ ...JSON.parse(reply.snapshot) as object, evaluatedAt: new Date(Date.parse(usageObservedAt) + 179_000).toISOString(),
     nextFreshnessInMs: null, providers: noSources, gemini: { status: "available", accounts: list, keys: list } });
   callbacks.onMessage({ data: JSON.stringify({ ...reply, snapshot }) } as MessageEvent);
   const stale = () => {
@@ -624,10 +624,10 @@ void test("old Gemini counts read as stale when no newer reply arrives", (contex
     return current.kind === "ready" && current.gemini?.status === "available" && current.gemini.keys.status === "read"
       && current.gemini.keys.stale;
   };
-  now = 179_999;
-  context.mock.timers.tick(179_999);
+  now = 999;
+  context.mock.timers.tick(999);
   assert.equal(stale(), false);
-  now = 180_000;
+  now = 1_000;
   context.mock.timers.tick(1);
   assert.equal(stale(), true);
 });

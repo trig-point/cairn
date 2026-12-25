@@ -497,7 +497,7 @@ export class MessageRouter {
     try {
       return this.options.readGeminiUsage?.();
     } catch (error) {
-      this.diagnostics("usage: the Gemini read failed", error instanceof Error ? error.name : "unknown");
+      this.diagnostics(`usage: the Gemini read failed (${error instanceof Error ? error.name : "unknown"})`);
       return undefined;
     }
   }

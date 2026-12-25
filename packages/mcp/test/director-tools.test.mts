@@ -33,8 +33,9 @@ const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:1
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
 		fiveHour: {status: "available", percentUsed: 42, resetAt: null, measuredAt: null, stale: false}, weekly: {status: "unavailable"}}]},
 	codex: {status: "unconfigured"},
-}, gemini: {status: "available", readAt: "2026-09-21T14:13:20.000Z", stale: false,
-	accounts: {status: "read", rows: [{state: "refused", pausedUntil: null, counts: null}]}, keys: {status: "read", rows: []}}} satisfies UsageSnapshot;
+}, gemini: {status: "available",
+	accounts: {status: "read", rows: [{state: "refused", pausedUntil: null, counts: null}], readAt: "2026-09-21T14:13:20.000Z", stale: false},
+	keys: {status: "read", rows: [], readAt: "2026-09-21T14:13:20.000Z", stale: false}}} satisfies UsageSnapshot;
 const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join("."), snapshot});
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};

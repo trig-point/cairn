@@ -49,5 +49,4 @@ export const geminiUsageSchema = zod.discriminatedUnion("status", [
 export type GeminiUsage = zod.infer<typeof geminiUsageSchema>;
 export type GeminiAccountUsage = zod.infer<typeof account>;
 export type GeminiKeyUsage = zod.infer<typeof key>;
-const lists = zod.strictObject(geminiListsShape);
-export type GeminiLists = zod.infer<typeof lists>;
+export type GeminiLists = zod.infer<zod.ZodObject<typeof geminiListsShape>>;
