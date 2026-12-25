@@ -20,7 +20,7 @@ At each run the installer tries the Operator's password and names a file whose p
 
 The install also writes the two settings that let Settings use these logins, `codex` in the `providerUsage` blocks of `connector` and `sidecar`, before it starts Cairn's services. If a member runs the gateway, its install writes the one in `connector`, and the host's install writes the one in `sidecar`. A new gateway needs no edits or restarts. Until the logins are finished, Settings says "no usable codex-lb login". Once the files exist, the list appears without a restart.
 
-The install writes the settings only in the run that makes a machine the Codex gateway, and the one in `connector` only if codex-lb is new or has Cairn's logins. On a machine where you made one yourself, it writes neither. Later runs never change them, so a setting you removed or turned off stays that way. With `--check`, the host's install prints a line only when it would add them.
+The install writes the settings only in the run that makes a machine the Codex gateway, and the one in `connector` only if codex-lb is new or has Cairn's logins. If you made codex-lb yourself on the host, the install writes neither. If you made it on a member, the host's install still writes the one in `sidecar`. Later runs never change them, so a setting you removed or turned off stays that way, until the gateway moves: that writes the settings again on the new machine. With `--check`, the host's install prints a line only when it would add them.
 
 Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Setup counts such a gateway as ready, but Settings can't show its Codex accounts until you set the logins up by hand, as described below.
 

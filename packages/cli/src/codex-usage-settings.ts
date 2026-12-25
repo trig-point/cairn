@@ -1,14 +1,17 @@
 import { DEFAULT_MODEL_BALANCER_IDS, type CairnConfigInput } from "@cairn/contract/config";
 import { CODEX_LB_VOLUME, codexLoginPaths } from "./codex-lb-logins.ts";
 import type { HostInstallContext, HostInstallRequest } from "./install-types.ts";
-import { inspectVolume } from "./model-gateway-install.ts";
+import { admissionClock } from "./admission-probe.ts";
+import type { InstallRecord } from "./host-install-record.ts";
+import { installWait } from "./install-progress.ts";
+import { inspectVolume, volumeLabelState } from "./model-gateway-install.ts";
 import { entryAt } from "./uninstall-files.ts";
 
 const CODEX_USAGE = "providerUsage.codex";
-export const HOST_CODEX_USAGE_PATH = `sidecar.${CODEX_USAGE}`;
-export const CODEX_USAGE_PATHS = `connector.${CODEX_USAGE} and ${HOST_CODEX_USAGE_PATH}`;
+const READER_PATH = `connector.${CODEX_USAGE}`;
+const SOURCE_PATH = `sidecar.${CODEX_USAGE}`;
 
-type UsageContext = Pick<HostInstallContext, "docker" | "modelGatewayRuntime">;
+type UsageContext = Pick<HostInstallContext, "docker" | "modelGatewayRuntime" | "clock" | "progress" | "phases">;
 type Connector = NonNullable<CairnConfigInput["connector"]>;
 type MemberConfig = Pick<CairnConfigInput, "connector">;
 
@@ -31,32 +34,42 @@ export async function addCodexUsageSettings(config: CairnConfigInput, existing: 
   // Only a run that installs the gateway here has Docker to ask.
   if (here && (request.modelGateway !== true || connector == null || !await addCodexReader(connector, context, cairnState, problems))) return undefined;
   sidecar.providerUsage = { ...sidecar.providerUsage, codex: { mode: "managed" } };
-  return here ? CODEX_USAGE_PATHS : HOST_CODEX_USAGE_PATH;
+  if (!here) return SOURCE_PATH;
+  return usage === undefined ? `${READER_PATH} and ${SOURCE_PATH}` : READER_PATH;
 }
 
-/** The member's half: the host names it as the source, by the same rule. */
-export async function addMemberCodexReader({ connector }: MemberConfig, before: MemberConfig, context: UsageContext, cairnState: string, problems: string[]): Promise<void> {
+/**
+ * The member's half: the host names it as the source, by the same rule. A member saves its config only after its gateway
+ * install, so `record` tells a rerun whose codex-lb an install that stopped has left.
+ */
+export async function addMemberCodexReader({ connector }: MemberConfig, before: MemberConfig, context: UsageContext, cairnState: string, problems: string[], record: InstallRecord): Promise<void> {
   const saved = before.connector?.modelGateway;
   if (connector == null || saved?.mode === "gateway" && saved.codex !== undefined) return;
-  await addCodexReader(connector, context, cairnState, problems);
+  await addCodexReader(connector, context, cairnState, problems, record);
 }
 
-async function addCodexReader(connector: Connector, context: UsageContext, cairnState: string, problems: string[]): Promise<boolean> {
+async function addCodexReader(connector: Connector, context: UsageContext, cairnState: string, problems: string[], record?: InstallRecord): Promise<boolean> {
   const { modelGateway: gateway, providerUsage } = connector, files = codexLoginPaths(cairnState);
   if (gateway?.mode !== "gateway" || gateway.codex === undefined || providerUsage?.codex !== undefined
-    || !await cairnHasLogins(files, connector.codexGatewayImage !== undefined, context, problems)) return false;
+    || !await cairnHasLogins(files, connector.codexGatewayImage !== undefined, context, problems, record)) return false;
   connector.providerUsage = { ...providerUsage, codex: { port: gateway.codex.port, guestPasswordPath: files.guest, adminLoginPath: files.operator } };
   return true;
 }
 
 /** Whether codex-lb has, or this install will give it, Cairn's own logins. One a person set up has neither. */
-async function cairnHasLogins(files: ReturnType<typeof codexLoginPaths>, ownersImage: boolean, { docker, modelGatewayRuntime }: UsageContext,
-  problems: string[]): Promise<boolean> {
+async function cairnHasLogins(files: ReturnType<typeof codexLoginPaths>, ownersImage: boolean, context: UsageContext,
+  problems: string[], record?: InstallRecord): Promise<boolean> {
   if (await entryAt(files.operator) !== undefined) return true;
   if (ownersImage) return false;
   // The install makes the Operator's file again from the saved logins.
   if (await entryAt(files.saved) !== undefined) return true;
-  const volume = await inspectVolume(docker, modelGatewayRuntime?.plan?.codexLbVolume ?? CODEX_LB_VOLUME);
+  const name = context.modelGatewayRuntime?.plan?.codexLbVolume ?? CODEX_LB_VOLUME, gateway = record?.modelGateway;
+  const recorded = gateway?.resources.find((entry) => entry.kind === "volume" && entry.name === name);
+  const volume = await installWait(context, "checking codex-lb volume", context.clock ?? admissionClock, async () => {
+    // Cairn made this one and never finished it, by the installer's own rule, so the install makes the logins now.
+    if (gateway?.unfinished?.includes("codex") && (recorded?.created ?? await volumeLabelState(context.docker, name) === "cairn")) return { exists: false };
+    return await inspectVolume(context.docker, name);
+  }, (result) => !("reason" in result));
   if (!("reason" in volume)) return !volume.exists;
   problems.push(volume.reason);
   return false;

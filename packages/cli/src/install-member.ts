@@ -509,7 +509,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   if (problems.length > 0) return settledRefusal(conflicts(problems), settleFleetMode);
   gateway ??= await qualifyGatewayBeforeReplacement(context, request, planned, materials.credential);
   const routed = planGatewayRoute(planned, request, gateway);
-  await addMemberCodexReader(routed.config, planned.config, context, planned.paths.cairnState, problems);
+  await addMemberCodexReader(routed.config, planned.config, context, planned.paths.cairnState, problems, planned.record);
   const plan = corpusNode === undefined ? routed : withCorpusNode(routed, corpusNode);
   const config = configSchema.parse(plan.config);
   const retainedAdmission = plan.record.member?.retainedAdmission !== undefined;
