@@ -5,15 +5,18 @@ import { constants } from "node:fs";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { isLoopbackBind, isValidAgentName, type AgentSpawnPlacementMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { isLoopbackBind, isValidAgentName, type AgentSpawnPlacementMessage, type AgentStateMessage } from "@cairn/contract";
 import { resolveAgentConfigToolingDirectory, type CairnConfig } from "@cairn/contract/config";
 import {
-  fleetParentRefFromWire, LANE_UPLINK_PATH, machineSubprotocols, resolveFleetParentRef,
-  type MachineCredential, type SpawnRelayReply,
+  findNamedParent, fleetParentRefFromWire, LANE_UPLINK_PATH, liveAgents, machineSubprotocols, readFleetRoster, resolveFleetParentRef,
+  type FleetAgent, type MachineCredential, type SpawnRelayReply,
 } from "@cairn/contract/fleet";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { openPlaneConnectionWithRetry, type PlaneConnection, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
+
+export { findNamedParent, readFleetRoster };
+export type { FleetAgent, FleetRoster, NamedParentSearch } from "@cairn/contract/fleet";
 
 const execute = promisify(execFile);
 const APPROVAL_TIMEOUT_MS = 45_000;
@@ -92,7 +95,6 @@ export async function checkLane(
   if (note !== "") warn?.(note);
 }
 
-export type FleetAgent = AgentStateMessage & { nodeId: string };
 type GroupingReceipt = NonNullable<AgentSpawnPlacementMessage["result"]>;
 type StartedLane = Extract<SpawnRelayReply, { agentId: string }>;
 type ObservedParent = Pick<FleetAgent, "name" | "nodeId">;
@@ -112,54 +114,6 @@ function parentChain(agents: readonly FleetAgent[], selected: FleetAgent): Fleet
     current = resolveFleetParentRef(agents, fleetParentRefFromWire(current.parentRef));
   }
   return chain;
-}
-
-function liveAgents(messages: readonly ServerMessage[]): FleetAgent[] {
-  const agents = new Map<string, FleetAgent>();
-  for (const message of messages) {
-    if (message.type === "agent.feed.status" && message.status === "feed-unavailable") {
-      for (const [key, agent] of agents) if (agent.nodeId === message.nodeId) agents.delete(key);
-    }
-    if ((message.type !== "agent.state" && message.type !== "agent.gone") || message.nodeId === undefined) continue;
-    const key = JSON.stringify([message.nodeId, message.occurrenceId]);
-    if (message.type === "agent.gone") agents.delete(key);
-    else agents.set(key, { ...message, nodeId: message.nodeId, name: message.agentName ?? message.name });
-  }
-  return [...agents.values()];
-}
-
-type FleetFeed = "available" | "pending" | "down" | "unknown";
-export type FleetRoster = Readonly<{ agents: FleetAgent[]; feed(node: string): FleetFeed }>;
-
-export function readFleetRoster(history: readonly ServerMessage[], localNode: string): FleetRoster {
-  const latest = new Map<string, "available" | "pending" | "down">();
-  for (const message of history) {
-    if (message.type !== "agent.feed.status" || message.nodeId === undefined) continue;
-    // Only an explicit false: an older sidecar sends no flag, and every named parent would be refused.
-    latest.set(message.nodeId, message.status !== "feed-available" ? "down" : message.rosterComplete === false ? "pending" : "available");
-  }
-  // The plane sends a status for every machine it holds, so any other machine without one is unknown to it.
-  // This machine, or an empty status stream, proves nothing and counts as down.
-  const feed = (node: string): FleetFeed => latest.get(node) ?? (node === localNode || latest.size === 0 ? "down" : "unknown");
-  return { agents: liveAgents(history), feed };
-}
-
-export type NamedParentSearch = Readonly<{ outcome: "found"; parent: FleetAgent }>
-  | Readonly<{ outcome: "ambiguous"; node: string }> | Readonly<{ outcome: "feed-unavailable"; node: string }>
-  | Readonly<{ outcome: "unknown-machine"; node: string }> | Readonly<{ outcome: "not-found" }>;
-
-/** Walks machines in order: the first holding the name decides; a down machine may hide the name, so it ends the walk. */
-export function findNamedParent({ agents, feed }: FleetRoster, name: string, order: readonly string[]): NamedParentSearch {
-  for (const node of order) {
-    if (agents.some(agent => agent.nodeId === node && agent.name === name)) {
-      const parent = resolveFleetParentRef(agents, { kind: "name", node, name });
-      return parent === undefined ? { outcome: "ambiguous", node } : { outcome: "found", parent };
-    }
-    const status = feed(node);
-    if (status === "down" || status === "pending") return { outcome: "feed-unavailable", node };
-    if (status === "unknown") return { outcome: "unknown-machine", node };
-  }
-  return { outcome: "not-found" };
 }
 
 function feedSignal(signal: AbortSignal | undefined, extraMilliseconds = 0): AbortSignal {

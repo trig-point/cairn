@@ -2422,7 +2422,14 @@ export type TranscriptPageMessage = {
     itemId: string;
     revision: number;
     recordedAt: string | null;
-    reason: "compaction" | "rewind";
+    reason: "compaction" | "rewind" | "tools-reconnected";
+    sender?: {
+      kind: "operator" | "director" | "orchestrator" | "lane" | "automation";
+      relation?: "your" | "other" | undefined;
+      name?: string | undefined;
+      machine?: string | undefined;
+      via?: "web" | "ask" | undefined;
+    } | undefined;
   })>;
   cursor: string;
   reachedEnd: boolean;

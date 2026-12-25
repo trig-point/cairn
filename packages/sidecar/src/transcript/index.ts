@@ -33,6 +33,8 @@ export type SessionTranscriptReaderOptions = Readonly<{
   departedSessionGraceMs: number;
   callDeadlineMs: number;
   clock?: MonotonicClock;
+  /** A promise only when this page should wait before it is annotated. */
+  awaitSenders?: (nodeId: string, sessionId: string, items: readonly UncheckedTranscriptItem[]) => Promise<void> | undefined;
   annotateItems?: (
     nodeId: string,
     sessionId: string,
@@ -306,7 +308,9 @@ export class SessionTranscriptReader {
     }
     dispatches.set(key, now);
     this.#forgetExpiredDispatches(dispatches, now);
-    return responseForSettlement(request, (await outcome.settled).settlement, connection, this.#options.annotateItems);
+    const { settlement } = await outcome.settled;
+    if (settlement.outcome === "ok") await this.#options.awaitSenders?.(request.nodeId, request.sessionId, settlement.result.items);
+    return responseForSettlement(request, settlement, connection, this.#options.annotateItems);
   }
 
   /**

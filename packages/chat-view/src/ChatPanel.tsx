@@ -173,7 +173,7 @@ function CentredEvent({
   children,
 }: {
   tone?: "quiet" | "caution";
-  divider?: "compaction" | "rewind" | undefined;
+  divider?: "compaction" | "rewind" | "tools-reconnected" | undefined;
   children: ReactNode;
 }): React.JSX.Element {
   return (
@@ -201,6 +201,10 @@ function ClipNote({ item }: { item: Extract<TranscriptItem, { kind: "tool" | "yo
 function DividerRow({ item }: { item: Extract<TranscriptItem, { kind: "divider" }> }): React.JSX.Element {
   const time = formatClockTime(item.recordedAt);
   const prefix = time.length === 0 ? "" : `${time} · `;
+  if (item.reason === "tools-reconnected") {
+    const by = item.sender?.name === undefined ? "" : ` by ${item.sender.name}`;
+    return <CentredEvent divider="tools-reconnected">{prefix}Tools reconnected{by}</CentredEvent>;
+  }
   return item.reason === "compaction" ? (
     <CentredEvent divider="compaction">{prefix}Context compacted · earlier messages remain here</CentredEvent>
   ) : (

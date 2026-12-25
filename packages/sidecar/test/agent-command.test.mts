@@ -6,6 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { AgentStateMessage, ServerMessage } from "@cairn/contract";
 
+import { itemIdFor } from "@cairn/connector";
+
 import { agentCommandDisposition, type AgentCommandOptions } from "../src/agent-command.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
@@ -35,6 +37,9 @@ type Setup = Readonly<{
   path?: string;
   roster?: typeof ROSTER;
   offline?: boolean;
+  settled?: Promise<unknown>;
+  nowMs?: () => number;
+  wait?: () => Promise<void>;
 }>;
 
 async function host(context: test.TestContext, setup: Setup = {}) {
@@ -49,7 +54,8 @@ async function host(context: test.TestContext, setup: Setup = {}) {
       await rm(directory, { recursive: true, force: true });
     });
   }
-  const identities = new SenderIdentityStore({ path, readDesignatedDirector: () => ({ ref: DIRECTOR_REF, label: "director" }) });
+  const identities = new SenderIdentityStore({ path, readDesignatedDirector: () => ({ ref: DIRECTOR_REF, label: "director" }),
+    nowMs: setup.nowMs, ...(setup.wait === undefined ? {} : { clock: { wait: setup.wait } }) });
   openStores.get(path)!.push(identities);
   const typed: unknown[] = [];
   const leases: string[] = [];
@@ -77,7 +83,7 @@ async function host(context: test.TestContext, setup: Setup = {}) {
       if (answer.type === "prompt.delivered") dispatch.idleEmpty.onMark(17);
       return answer;
     } },
-    authority: { dispatch: () => ({ kind: "dispatched", settled: Promise.resolve({ settlement: setup.proof ?? { outcome: "ok", result: { state: "done", entryId: "entry" } } }) }) },
+    authority: { dispatch: () => ({ kind: "dispatched", settled: setup.settled ?? Promise.resolve({ settlement: setup.proof ?? { outcome: "ok", result: { state: "done", entryId: "entry" } } }) }) },
     capabilitiesFor: () => setup.offline === true ? [] : ["agent.command.proof"],
     isConnected: () => setup.offline !== true,
     diagnostics: (error: unknown) => { diagnosed.push((error as Error).message); },
@@ -217,4 +223,82 @@ void test("an agent whose parent links are unavailable is not followed to its pa
   assert.equal(await send("lanes-orch", "lor-x-m1"), NOT_DIRECTED);
   assert.equal(await send("cairn-director", "lor-x-m1", "send-2"), NOT_DIRECTED);
   assert.deepEqual(typed, []);
+});
+
+let deliveries = 0;
+/** The notice on the next sender line typed into a lane, and that delivery's ID. */
+function deliver(identities: SenderIdentityStore, to = "lor-x-m1") {
+  const deliveryId = String(++deliveries).padStart(16, "0");
+  assert.equal(identities.recordDelivery({ deliveryId, nodeId: NODE, sessionId: `session-${to}`, sender: { kind: "operator", via: "web" } }), "recorded");
+  return { deliveryId, notice: identities.toolsNotice(deliveryId) };
+}
+
+void test("the next sender line tells the agent once after done and after not confirmed, and not after refused", async context => {
+  for (const [setup, notice] of [
+    [{}, { by: "lanes-orch", confirmed: true }],
+    [{ proof: { outcome: "ok", result: { state: "not-confirmed" } } }, { by: "lanes-orch", confirmed: false }],
+    [{ reply: () => ({ type: "error", requestId: "send-1", code: "operator-session-required", message: "why" } as ServerMessage) }, undefined],
+  ] as const) {
+    const { send, path } = await host(context, setup);
+    await send("lanes-orch", "lor-x-m1");
+    const restarted = await host(context, { path });
+    assert.equal(deliver(restarted.identities, "codex-lane").notice, undefined, "another session");
+    assert.deepEqual(deliver(restarted.identities).notice, notice);
+    assert.equal(deliver(restarted.identities).notice, undefined);
+  }
+});
+
+void test("a delivery that typed nothing gives the notice back, only the newest of two is told, and an old one is dropped", async context => {
+  let now = Date.parse("2026-12-24T12:00:00.000Z");
+  const { send, identities } = await host(context, { nowMs: () => now, crews: ["lanes-orch"] });
+  await send("lanes-orch", "lor-x-m1");
+  const failed = deliver(identities);
+  identities.deleteDelivery(failed.deliveryId);
+  assert.deepEqual(deliver(identities).notice, failed.notice);
+  await send("lanes-orch", "lor-x-m1", "send-2");
+  await send("cairn-director", "lor-x-m1", "send-3");
+  assert.equal(deliver(identities).notice?.by, "cairn-director");
+  assert.equal(deliver(identities).notice, undefined);
+  await send("lanes-orch", "lor-x-m1", "send-4");
+  now += 60 * 60 * 1_000 + 1;
+  assert.equal(deliver(identities).notice, undefined);
+});
+
+const reconnect = (entryId: string) => ({ kind: "divider", reason: "tools-reconnected", itemId: itemIdFor(`tools-reconnected:${entryId}`), revision: 0, recordedAt: null }) as const;
+const senderNames = (identities: SenderIdentityStore, ...items: ReturnType<typeof reconnect>[]) =>
+  identities.annotateTranscriptItems(NODE, "session-lor-x-m1", items, "after").map(item => (item.kind === "divider" ? item.sender?.name : "not a divider"));
+
+void test("the chat's reconnect row names the agent that sent it, and the operator's own names nobody", async context => {
+  const { send, identities } = await host(context);
+  await send("lanes-orch", "lor-x-m1");
+  assert.deepEqual(senderNames(identities, reconnect("entry"), reconnect("typed-by-the-operator")), ["lanes-orch", undefined]);
+});
+
+void test("a page read while the command runs waits for its sender, at most the wait, and no other page waits", async context => {
+  let settle!: (value: unknown) => void;
+  let dispatched!: () => void;
+  const proving = new Promise<void>(resolve => { dispatched = resolve; });
+  const settled = new Promise<unknown>(resolve => { settle = resolve; });
+  const ends: (() => void)[] = [];
+  const { send, identities } = await host(context, {
+    wait: () => new Promise<void>(resolve => { ends.push(resolve); }),
+    settled: { then: (...args: Parameters<Promise<unknown>["then"]>) => { dispatched(); return settled.then(...args); } } as Promise<unknown>,
+  });
+  const waitFor = (entryId: string, session = "session-lor-x-m1") => identities.awaitCommandSenders(NODE, session, [reconnect(entryId)]);
+  assert.equal(waitFor("entry"), undefined, "no command is running");
+  const answer = send("lanes-orch", "lor-x-m1");
+  await proving;
+  assert.equal(identities.awaitCommandSenders(NODE, "session-lor-x-m1", []), undefined);
+  assert.equal(waitFor("entry", "session-codex-lane"), undefined);
+  const gaveUp = waitFor("entry");
+  assert.ok(gaveUp);
+  ends[0]!();
+  await gaveUp;
+  assert.deepEqual(senderNames(identities, reconnect("entry")), [undefined]);
+  const saved = waitFor("entry");
+  settle({ settlement: { outcome: "ok", result: { state: "done", entryId: "entry" } } });
+  await saved;
+  assert.deepEqual(senderNames(identities, reconnect("entry")), ["lanes-orch"]);
+  assert.equal(await answer, "done");
+  assert.equal(waitFor("another"), undefined);
 });

@@ -1228,7 +1228,7 @@ type TranscriptItemReadActionPayload = Readonly<{
 
 const TRANSCRIPT_ITEM_KINDS = ["you", "agent", "tool", "divider"] as const;
 
-const TRANSCRIPT_DIVIDER_REASONS = ["compaction", "rewind"] as const;
+const TRANSCRIPT_DIVIDER_REASONS = ["compaction", "rewind", "tools-reconnected"] as const;
 
 type TranscriptDividerReason = (typeof TRANSCRIPT_DIVIDER_REASONS)[number];
 
