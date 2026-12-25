@@ -4,6 +4,7 @@ import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, keelSou
 import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
+  encodeBoardList,
   encodeReviewTokensList,
   encodeTrackedWorkPage,
   encodeTrackedWorkSlice,
@@ -15,7 +16,7 @@ import {
   type PageCodecResult,
   type TrackedWorkPage,
   type TrackedWorkPageRequest,
-  type TrackedWorkSummary,
+  type TrackedWorkSummary, type DirectorWait,
 } from "@cairn/contract/tracked-work-page";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
@@ -24,7 +25,7 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 import type { TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, type SliceDraft } from "./tracked-work-page.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput } from "./tracked-work-page.ts";
 import { buildRowReader } from "./tracked-work-build-tokens.ts";
 import { reviewTokensList } from "./tracked-work-review-tokens.ts";
 import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
@@ -297,7 +298,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[] }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; directorWait?: (() => DirectorWait) | undefined }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -465,6 +466,7 @@ export function createTrackedWorkDispositions(
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
       reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
       ...asks === undefined ? {} : { asks },
+      ...options.directorWait === undefined ? {} : { directorWait: options.directorWait() },
     };
   }
 
@@ -503,12 +505,22 @@ export function createTrackedWorkDispositions(
   function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
       if (request.list === "review-tokens") return readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context));
+      if (request.list === "board") return readBoard(requestId, store, request.project);
       const item = store.item(request.project);
       const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
         reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
         prStatusOf: storedPrStatus(store) });
-      return fitSlice(requestId, draft);
+      return fitSlice(requestId, draft, encodeTrackedWorkSlice);
     });
+  }
+
+  function readBoard(requestId: string, store: TrackedWorkStore, itemId: string | undefined): Reply {
+    const listed = store.boardList(itemId, reportUnreadSetting);
+    switch (listed.kind) {
+      case "read": return fitSlice(requestId, listed.draft, encodeBoardList);
+      case "not-found": return refuse(requestId, "not-found", "No tracked project has that item ID", "request");
+      case "setting-not-read": return refuse(requestId, "internal", "Board setting could not be read");
+    }
   }
 
   function readReviewTokensList(requestId: string, input: PageInput): Reply {
@@ -522,7 +534,8 @@ export function createTrackedWorkDispositions(
    * As many rows, up to the slice's row limit, as fit both the inner JSON cap and the reply frame cap, with the real next
    * cursor. One row that cannot fit alone is refused rather than answered with a cursor that would ask for it again.
    */
-  function fitSlice(requestId: string, draft: SliceDraft): Reply {
+  function fitSlice<Slice>(requestId: string, draft: Readonly<{ available: number; slice: (take: number) => Slice }>,
+    encode: (slice: Slice) => PageCodecResult<string>): Reply {
     const measure = (take: number) => {
       const slice = draft.slice(take);
       const inner = Buffer.byteLength(JSON.stringify(slice));
@@ -542,7 +555,7 @@ export function createTrackedWorkDispositions(
       diagnostics(`Tracked work slice row was too large (${fitted.inner} bytes, ${fitted.frame} frame bytes)`);
       return refuse(requestId, "reply-over-cap", "Tracked work row too large");
     }
-    const encoded = encodeTrackedWorkSlice(fitted.slice);
+    const encoded = encode(fitted.slice);
     if (encoded.ok) return { type: "tracked-work.slice.snapshot", requestId, slice: encoded.value };
     diagnostics(`Tracked work slice failed its schema: ${encoded.detail}`);
     return refuse(requestId, "internal", "Tracked work read failed");

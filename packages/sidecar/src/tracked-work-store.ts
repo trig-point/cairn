@@ -41,7 +41,7 @@ import {
   type TrackedState,
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
-import { BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardRecord, writePass, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
+import { BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardList, readBoardRecord, writePass, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
@@ -555,6 +555,29 @@ export class TrackedWorkStore {
     return readBoardRecord(this.#database);
   }
 
+  /** The next steps and stops of the projects the board setting names, or of one tracked project. Throws when the record cannot be read. */
+  public boardList(itemId: string | undefined, onError: (error: unknown) => void):
+    Readonly<{ kind: "read"; draft: BoardListDraft } | { kind: "not-found" | "setting-not-read" }> {
+    let settingRead = true;
+    const setting = this.boardSetting((error) => {
+      settingRead = false;
+      onError(error);
+    });
+    if (!settingRead) return { kind: "setting-not-read" };
+    const projects = (itemId === undefined ? setting.listed : [itemId]).flatMap((id) => {
+      const item = this.item(id);
+      if (item === undefined) return [];
+      const read = this.readObservation(item.projectRef, { role: "project" });
+      const name = ("latest" in read ? read.confirmed?.snapshot?.name : undefined) ?? item.words;
+      return [{ itemId: id, name, ref: item.projectRef, named: setting.projects.includes(id), overLimit: setting.listed.indexOf(id) >= setting.limit }];
+    });
+    if (itemId !== undefined && projects.length === 0) return { kind: "not-found" };
+    return { kind: "read", draft: readBoardList(this.#database, {
+      nowMs: this.#now().getTime(), projects, unreadable: setting.unreadable,
+      skipped: setting.skipped.filter((id) => itemId === undefined || id === itemId),
+    }) };
+  }
+
   /** Applies the patch only if the stored version still equals `expectedVersion`. */
   public updateInputs(itemId: string, expectedVersion: number, patch: unknown): UpdateResult {
     const parsed = itemPatchSchema.safeParse(patch);
@@ -627,7 +650,7 @@ export class TrackedWorkStore {
     const setting = this.#readBoardSettingRow(latest);
     const within = setting.listed.slice(0, setting.limit);
     const projects = within.filter((itemId) => this.#isTracked(itemId));
-    return { ...setting, projects, skipped: within.filter((itemId) => !projects.includes(itemId)), previous: before === undefined ? FIRST_BOARD_SETTING : this.#readBoardSettingRow(before) };
+    return { ...setting, projects, skipped: setting.listed.filter((itemId) => !this.#isTracked(itemId)), previous: before === undefined ? FIRST_BOARD_SETTING : this.#readBoardSettingRow(before) };
   }
 
   #readBoardSettingRow(row: Row): StoredBoardSetting {

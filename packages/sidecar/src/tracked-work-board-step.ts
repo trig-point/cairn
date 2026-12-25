@@ -1,4 +1,5 @@
 import type { AgentStateMessage } from "@cairn/contract";
+import type { BOARD_ACTION_WORDS, BOARD_STEP_WORDS, BOARD_STOP_WORDS } from "@cairn/contract/tracked-work-page";
 import type { ApproachCheck, ReviewRound, StoredSnapshot, TicketClass, WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { LaneDoubt, PullRequestDoubt } from "./tracked-work-ready-waits.ts";
 import { isOpen } from "./tracked-work-state.ts";
@@ -13,7 +14,7 @@ export const BOARD_STEPS = {
   "clear-to-merge": ["required-checks", "base-and-mergeability", "finding-outcomes", "unpushed-work"],
   "clean-up": ["unpushed-work"],
   "nothing-to-do": [],
-} as const;
+} as const satisfies Readonly<Record<keyof typeof BOARD_STEP_WORDS, readonly string[]>>;
 
 /** Every stop with its group and the one action that clears it. `unread` marks "could not check". */
 export const BOARD_STOPS = {
@@ -65,7 +66,7 @@ export const BOARD_STOPS = {
   "open-after-finish": { group: "decision", action: "merge-or-close", unread: false },
   "finished-without-merge": { group: "decision", action: "look-at-ticket", unread: false },
   "not-covered": { group: "decision", action: "judge-ticket", unread: false },
-} as const;
+} as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
 
 /** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
 export const BOARD_RULES_VERSION = 1;
