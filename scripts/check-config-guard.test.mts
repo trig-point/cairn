@@ -14,7 +14,7 @@ const cases = [
   ] },
   { name: "workflow text after a comment apostrophe", inputs: [
     { path: workflow, sourceText: `${workflowHead}    steps:\n${prefixedOpeners.map(control => `      - run: |\n          ${control}\n          echo ok;# the runner's relay is configurable\n          CAIRN_RELAY_HOST='${host}'\n`).join("")}`, lines: [10, 14, 18] },
-    { path: workflow, sourceText: `${workflowHead}    runs-on: \${{ fromJSON(inputs.machines == 'cloud' && vars.CAIRN_CLOUD_WINDOWS_HOST_LABELS || '["self-hosted","Windows","cairn-windows-install-guest"]') }}\n`, lines: [] },
+    { path: workflow, sourceText: `${workflowHead}    runs-on: \${{ fromJSON(inputs.machines == 'other' && vars.OTHER_RUNNER_LABELS || '["self-hosted","Windows","cairn-windows-install-guest"]') }}\n`, lines: [] },
   ] },
 ];
 for (const entry of cases) {

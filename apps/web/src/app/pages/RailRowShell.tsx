@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 
 import { RailRowMenu, type RailRowMenuItem } from "../../features/fleet/index.ts";
-import { RESTART_MENU_LABELS, useAgentRestart, type AgentRestartControl, type RestartSubject } from "../../features/restart/index.ts";
+import { RESTART_MENU_LABELS, restartSubjectOf, useAgentRestart, type AgentRestartControl } from "../../features/restart/index.ts";
 import { machineOffersRename } from "../../features/rename/index.ts";
 import { AgentNameHeading } from "../../features/rename/index.tsx";
 import { RenameField } from "../../features/rename/components/RenameField.tsx";
@@ -100,14 +100,7 @@ function RailRowShell({
   const stopEditing = useCallback(() => setEditing(false), []);
   const machineFeed = machineFeeds.find((feed) => feed.machine === row.machine);
   const canRename = rowCanRename(row, machineFeed);
-  const restartSubject = useMemo((): RestartSubject => ({
-    machine: row.machine,
-    id: row.id,
-    occurrenceId: row.occurrenceId,
-    sessionId: row.sessionId,
-    agentKind: row.agentKind,
-    name: row.name,
-  }), [row.agentKind, row.id, row.machine, row.name, row.occurrenceId, row.sessionId]);
+  const restartSubject = useMemo(() => restartSubjectOf(row), [row]);
   const restart = useAgentRestart(restartSubject);
   const role = useRoleMenu(row);
   // A lease claim raises the machine's fence, which withdraws its write capabilities until the

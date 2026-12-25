@@ -17,7 +17,7 @@ export const PAIR_STEPS = {
   joint: "Record the joint install and journey outcome",
   hostReinstalled: "Check the paired Windows host after reinstall",
 };
-/** The second pairing: the Mac host guest in install-runs.yml and the cloud Windows member it admits. */
+/** The second pairing: the Mac host guest in install-runs.yml and the Windows member guest it admits. */
 export const MAC_HOST_PAIR = {
   jobs: { host: "Mac host guest install", member: "windows-member / windows-member" },
   steps: { memberReady: "Publish Windows member readiness", decision: "Release paired installers", memberHeld: "Acknowledge the Mac host release" },

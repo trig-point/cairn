@@ -1537,6 +1537,7 @@ type SessionListEntry = Readonly<{
   profileStatus?: ClaudeResumeProfileStatus;
   /** The paid key a resume of this conversation bills. */
   paidKey?: string;
+  paidRecord?: "unreadable";
 }>;
 
 /**
@@ -3603,7 +3604,8 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
     if (profileStatus === undefined && entry.profileStatus !== undefined) throw new UplinkWireError("Unknown Claude profile status");
     return { sessionId: requiredString(entry, "sessionId"), title: requiredString(entry, "title"), lastActiveAt,
       ...(profileStatus === undefined ? {} : { profileStatus }),
-      ...(entry.paidKey === undefined ? {} : { paidKey: requiredString(entry, "paidKey") }) };
+      ...(entry.paidKey === undefined ? {} : { paidKey: requiredString(entry, "paidKey") }),
+      ...(entry.paidRecord === "unreadable" ? { paidRecord: "unreadable" as const } : {}) };
   });
   return {
     entries,

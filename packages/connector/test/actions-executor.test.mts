@@ -208,6 +208,10 @@ class FakeDaemonClient implements ActionDaemonRequestClient {
     this.scripts.clear();
   }
 
+  public drop(method: string): void {
+    this.scripts.delete(method);
+  }
+
   public enqueue(method: string, script: FakeDaemonScript): void {
     const methodScripts = this.scripts.get(method) ?? [];
     methodScripts.push(script);
@@ -777,6 +781,83 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
       const sample = diagnostics.find(line => line.includes("phase=sample"));
       assert.match(sample ?? "", /observation="terminal-unread"/u);
       assert.match(launcher, /^export CAIRN_AGENT_KIND='lane'; unset CLAUDE_CODE_AUTO_COMPACT_WINDOW$/mu);
+    }
+  });
+}
+
+const launchForeground = (pid: number, name: string, ...beside: number[]) => ({ shell_pid: 4242, foreground_process_group_id: pid,
+  foreground_processes: [{ pid, name }, ...beside.map(child => ({ pid: child, name: "sleep" }))] });
+
+// Each row ends on a reading of the claimed launcher's stranger, 999; a start that gave up earlier names another pid.
+for (const [name, before, claimed] of [
+  ["a forked shell without argv", [launchForeground(5001, "zsh")], false],
+  ["a hook's subshell beside the shell", [launchForeground(4242, "zsh", 5002)], false],
+  ["a hook's program in its own group", [launchForeground(5003, "sleep")], false],
+  ["a claim that lands while the shell is read", [launchForeground(4242, "zsh")], true],
+  ["a launcher nothing claims before the deadline", [], false],
+] as const) {
+  void test(`marked start waits past ${name}`, {
+    skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+  }, async context => {
+    const root = mkdtempSync(join(tmpdir(), "cairn-launch-wait-"));
+    const store = new StartAttempts(root, NODE_ID);
+    context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+    const attempt = { id: "attempt", terminalId: "term-a" };
+    const pane = { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" };
+    store.consumeCreate(attempt.id, DAEMON_GENERATION);
+    store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
+    const client = new FakeDaemonClient();
+    for (let read = 0; read < 5; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+    for (let read = 0; read < 5; read++) client.enqueue("pane.get", { result: { pane } });
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const sent = client.calls.findLast(call => call.method === "pane.send_input");
+      const path = /'([^']+[\\/]path)'/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("Missing executable probe");
+      writeFileSync(path, paneProbeFields(process.execPath, root).join("\0"));
+    } });
+    let script = "";
+    let owner = "";
+    client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const sent = client.calls.findLast(call => call.method === "pane.send_input");
+      script = readFileSync(/'([^']+\/launch)'$/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("missing launcher script"), "utf8");
+      owner = /\/bin\/ln "\$candidate" '([^']+)'/u.exec(script)?.[1] ?? assert.fail("missing claim line");
+      // The readings of the wait for the shell that are left over are dropped, so the launch's own come next.
+      client.drop("pane.process_info");
+      for (const info of before) {
+        client.enqueue("pane.process_info", { result: processInfoResult(info),
+          ...(claimed ? { afterAdmission: () => { writeFileSync(owner, "5150"); } } : {}) });
+      }
+      if (before.length === 0) {
+        for (let read = 0; read < 200; read++) client.enqueue("pane.process_info", { result: processInfoResult(launchForeground(5001, "zsh")) });
+        return;
+      }
+      client.enqueue("pane.process_info", { result: processInfoResult(launchForeground(999, "other")),
+        afterAdmission: () => { writeFileSync(owner, "5150"); } });
+      // The reading after the claim is the one that ends the wait.
+      client.enqueue("pane.process_info", { result: processInfoResult(launchForeground(999, "other")) });
+    } });
+    const diagnostics: string[] = [];
+    const clock = new FakeClock();
+    const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics, clock,
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs <= READINESS_SAMPLE_INTERVAL_MS) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      },
+      fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined }, isAdmittedLink: () => true,
+      launchClock: { readLaunchProcessClockMs: () => Promise.resolve(0) },
+      startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
+    world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "claude",
+      args: [], workingDirectory: root, attempt }, "launch-wait"), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    const sample = diagnostics.find(line => line.includes("phase=sample")) ?? "";
+    assert.match(sample, before.length === 0 ? /"foregroundPid":5001/u : /"foregroundPid":999/u, diagnostics.join("\n"));
+    assert.ok(!diagnostics.some(line => line.includes("read_error")), diagnostics.join("\n"));
+    if (before.length > 0) assert.ok(clock.nowMs < 5_000, `${clock.nowMs} ms`);
+    if (before.length === 0) {
+      assert.ok(clock.nowMs >= 5_000, `${clock.nowMs} ms`);
+      // The typed script claims by linking its file to the owner path, which fails once that path is taken or gone.
+      assert.ok(existsSync(owner) || !existsSync(dirname(owner)), "the launcher can still claim");
     }
   });
 }
