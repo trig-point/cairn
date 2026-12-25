@@ -93,7 +93,7 @@ export type RawAgentSnapshot = Readonly<{
   /** The paid key this pane's conversation is recorded on, whether or not its proxy port works. */
   paid_key?: string;
   /** The files that say whether the pane runs on a paid key could not be read. */
-  paid_record?: "unreadable";
+  paid_record?: "unreadable" | "unmatched";
   /** Present only for a Gemini lane on the gateway. */
   gemini_route?: "gateway";
   live_permission_mode?: LivePermissionMode;

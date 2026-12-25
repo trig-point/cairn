@@ -1028,7 +1028,7 @@ export type TrackedWorkDirectorResultMessage = {
       machine: string;
       agent: string;
       paidKey?: string | undefined;
-      paidRecord?: "unreadable" | undefined;
+      paidRecord?: "unreadable" | "unmatched" | undefined;
     }>;
   } | {
     kind: "board-setting";
@@ -2225,7 +2225,7 @@ export type AgentStateMessage = {
   livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
   geminiRoute?: "gateway" | undefined;
   paidKey?: string | undefined;
-  paidRecord?: "unreadable" | undefined;
+  paidRecord?: "unreadable" | "unmatched" | undefined;
   ticket?: ({
     status: "known";
     key: string;

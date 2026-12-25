@@ -501,6 +501,16 @@ function restoreTarget(cwd: string) {
     paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: THREAD } as const;
 }
 
+async function recordLaunch(path: string, kind: "claude" | "codex", paidKey: string | undefined): Promise<void> {
+  await recordAgentIdentity(path, keptIdentity(kind, { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID,
+    launchSettings: { permissionMode: "default", ...(paidKey === undefined ? {} : { paidKey }) } }), []);
+}
+
+async function savedKey(path: string): Promise<string | undefined> {
+  const stored = JSON.parse(await readFile(path, "utf8")) as { records: Record<string, { launchSettings?: { paidKey?: string } }> };
+  return Object.values(stored.records)[0]?.launchSettings?.paidKey;
+}
+
 const laneRepo = "trig-point/cairn";
 
 /** What the feed sends for the conversation when the resumed pane's terminal lists it. */
@@ -2839,14 +2849,17 @@ void test("the restart sweep's resume and an upgrade restore keep the paid key o
   for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old" }, {}]) {
     const target = (cwd: string) => ({ ...claudeResumeTarget(cwd), ...own });
     const harness = await paidWorld(context);
+    await recordLaunch(harness.path, "claude", "work");
     await harness.resume(target(harness.directory), 0);
     assert.deepEqual(await harness.launchedKeys(), ["work"]);
+    assert.equal(await savedKey(harness.path), "work", "the next restart still knows");
 
     const subscription = await paidWorld(context, { [NEW_SESSION]: "work" });
     await subscription.resume(target(subscription.directory), 0);
     assert.deepEqual(await subscription.launchedKeys(), [undefined], "a subscription conversation stays off the paid key");
 
     const unrouted = await paidWorld(context, { [SESSION]: "work" }, "missing");
+    await recordLaunch(unrouted.path, "claude", "work");
     await assert.rejects(unrouted.resume(target(unrouted.directory), 0), (error: Error) => {
       assert.ok(error instanceof LocalResumeRefusal);
       assert.equal(error.paid, true);
@@ -2854,6 +2867,36 @@ void test("the restart sweep's resume and an upgrade restore keep the paid key o
     });
     assert.deepEqual(unrouted.daemon.starts, []);
   }
+});
+
+void test("a resume that nobody chose a key for does not move an ordinary agent onto one", async (context) => {
+  type Harness = Awaited<ReturnType<typeof paidWorld>>;
+  const rows: readonly (readonly [string, (harness: Harness) => Promise<unknown>])[] = [
+    ["an agent started on the subscriptions", harness => recordLaunch(harness.path, "claude", undefined)],
+    ["an agent started on another key", harness => recordLaunch(harness.path, "claude", "other")],
+    ["an agent with no launch record", () => Promise.resolve()],
+    ["a launch record that cannot be read", harness => writeFile(harness.path, "not json")],
+  ];
+  for (const [name, prepare] of rows) {
+    for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old" }, {}]) {
+      const harness = await paidWorld(context);
+      await prepare(harness);
+      await assert.rejects(harness.resume({ ...claudeResumeTarget(harness.directory), ...own }, 0), (error: Error) => {
+        assert.ok(error instanceof LocalResumeRefusal, name);
+        assert.deepEqual([error.paid, /resume it in Cairn Web/u.test(error.message)], [true, true], `${name}: ${error.message}`);
+        return true;
+      });
+      assert.deepEqual(harness.daemon.starts, [], name);
+    }
+  }
+});
+
+void test("a paid start saves its key with the launch", async (context) => {
+  const harness = await paidWorld(context);
+  harness.receive(startPayload("claude", { paidKey: "work" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.equal(await savedKey(harness.path), "work");
 });
 
 void test("a paid record that cannot be read refuses the resume instead of billing the subscriptions", async (context) => {
@@ -3056,7 +3099,7 @@ void test("the restart sweep and an upgrade restore keep a paid Codex session on
   for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old",
     legacySettings: { permissionMode: "default" as const, model: "gpt-5.5" } }, {}]) {
     const paid = await paidCodexWorld(context, "work", "ordinary", "configured", true);
-    const saved = { launchSettings: { permissionMode: "default" as const, model: "gpt-5.5" } };
+    const saved = { launchSettings: { permissionMode: "default" as const, model: "gpt-5.5", paidKey: "work" } };
     await recordAgentIdentity(paid.path, keptIdentity("codex", { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID, ...saved }), []);
     await paid.resume({ ...restoreTarget(paid.directory), ...own }, 0).catch((error: unknown) => { paid.diagnostics.push(String(error)); });
     assert.match(paid.launched(), /cairn-gateway-paid/u, paid.diagnostics.join("\n"));

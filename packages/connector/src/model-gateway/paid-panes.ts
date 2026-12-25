@@ -12,8 +12,11 @@ export const PAID_MARKER_SETTING = "cairnPaidMarker";
 
 export type PaidPort = Readonly<{ key: string; marker: string }>;
 
-/** What a pane runs on, as far as this machine's files say: a key, unreadable, or (undefined) no paid key. */
-export type PaidPane = Readonly<{ key: string }> | "unreadable" | undefined;
+/**
+ * What a pane runs on, as far as this machine's files say: a key, unreadable, or (undefined) no paid key.
+ * Unmatched is a conversation recorded on a key that the pane was not started on.
+ */
+export type PaidPane = Readonly<{ key: string }> | "unreadable" | "unmatched" | undefined;
 
 type AgentRecord = Readonly<{ terminalId?: unknown; sessionId?: unknown; paneId?: unknown }>;
 
@@ -38,12 +41,19 @@ export class PaidPaneReader {
     return { ...event, agents: event.agents.map((agent, index) => {
       const mark = paid[index];
       if (mark === undefined) return agent;
-      return mark === "unreadable" ? { ...agent, paid_record: "unreadable" as const } : { ...agent, paid_key: mark.key };
+      return typeof mark === "string" ? { ...agent, paid_record: mark } : { ...agent, paid_key: mark.key };
     }) };
   }
 
   /** One answer for each agent, in the order given. */
   public read(agents: readonly RawAgentSnapshot[]): readonly PaidPane[] {
+    const held = this.#held(agents);
+    const recorded = this.#recorded();
+    return agents.map((agent, index) => held[index] ?? this.#unmatched(agent, recorded));
+  }
+
+  /** What the settings of each agent's pane say. */
+  #held(agents: readonly RawAgentSnapshot[]): readonly PaidPane[] {
     let names: readonly string[];
     try {
       names = readdirSync(this.#folder);
@@ -70,6 +80,29 @@ export class PaidPaneReader {
       }
       return answer;
     });
+  }
+
+  /** The conversations on record, listed once so that a pane with another one costs no read. */
+  #recorded(): ReadonlySet<string> | "unknown" {
+    try {
+      return new Set(readdirSync(this.#conversations));
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+      this.#report("the paid conversations could not be listed", error);
+      return "unknown";
+    }
+  }
+
+  // A switch resumes by the record, so it would move this agent onto the key.
+  #unmatched(agent: RawAgentSnapshot, recorded: ReadonlySet<string> | "unknown"): PaidPane {
+    const session = agent.agent_session;
+    if (agent.agent !== "claude" || session?.kind !== "id" || recorded !== "unknown" && !recorded.has(session.value)) return undefined;
+    try {
+      return paidAccount(this.#conversations, session.value) === null ? undefined : "unmatched";
+    } catch (error: unknown) {
+      this.#report("a paid conversation's record could not be read", error);
+      return "unreadable";
+    }
   }
 
   #paid(file: string, known: ReadonlyMap<string, PaidPort | null>): PaidPort | "unreadable" | null {

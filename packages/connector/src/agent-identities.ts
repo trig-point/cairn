@@ -2,7 +2,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -29,6 +29,8 @@ export type SavedLaunchSettings = Readonly<{
   permissionMode: "default" | "bypass";
   /** The start's role: null is a proven none, and an absent field is unknown. */
   agentRole?: AgentRole | null;
+  /** The paid key that this launch was started on. Absent is a launch on no key, or one that nobody saved. */
+  paidKey?: string;
 }>;
 
 /** What the person changed inside a session. An absent value means no change; "auto" means no effort flag. */
@@ -543,8 +545,9 @@ function storedOf(record: AgentIdentityRecord): StoredRecord {
 
 export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLaunchSettings | undefined {
   if (!isRecord(value) || (value.permissionMode !== "default" && value.permissionMode !== "bypass")) return undefined;
-  const { model, effort } = value;
+  const { model, effort, paidKey } = value;
   if (model !== undefined && !isText(model)) return undefined;
+  if (paidKey !== undefined && !paidKeyName.safeParse(paidKey).success) return undefined;
   if (effort !== undefined && (typeof effort !== "string" || (!isAgentEffortLevel(effort) || !agentKindAcceptsEffort(kind, effort)))) return undefined;
   const role = parseSavedRole(value);
   if (role === undefined) return undefined;
@@ -553,6 +556,7 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(value.effortAuto === true && effort === undefined ? { effortAuto: true } : {}),
+    ...(paidKey === undefined ? {} : { paidKey: paidKey as string }),
     ...role,
   };
 }

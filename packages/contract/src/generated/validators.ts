@@ -986,7 +986,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "machine": zod.string().min(1),
       "agent": zod.string().min(1),
       "paidKey": zod.string().min(1).optional(),
-      "paidRecord": zod.enum(["unreadable"]).optional(),
+      "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("board-setting"),
@@ -2312,7 +2312,7 @@ export const agentStateSchema = zod.object({
   "livePermissionMode": zod.enum(["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"]).optional(),
   "geminiRoute": zod.enum(["gateway"]).optional(),
   "paidKey": zod.string().min(1).optional(),
-  "paidRecord": zod.enum(["unreadable"]).optional(),
+  "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
   "ticket": zod.discriminatedUnion("status", [zod.object({
     "status": zod.literal("known"),
     "key": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),

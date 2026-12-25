@@ -74,6 +74,19 @@ void test("a paid record that cannot be read is said and carried, never read as 
 void test("a machine with no paid lane lists as before", async (t) => {
   const lane = await paidLane(t);
   await rm(lane.routes, { recursive: true });
+  await rm(join(lane.stateRoot, "paid-sessions"), { recursive: true });
   assert.deepEqual(lane.list(), { key: undefined, record: undefined });
   assert.deepEqual(lane.said, []);
+});
+
+void test("a paid conversation in an agent that was not started on its key is marked, so a switch can refuse it", async (t) => {
+  const lane = await paidLane(t);
+  const ordinary = { ...AGENT, terminal_id: "term-2", pane_id: "w2:p9" };
+  assert.deepEqual(lane.list(ordinary), { key: undefined, record: "unmatched" });
+  await writeFile(join(lane.stateRoot, "paid-sessions", SESSION_ID), "other");
+  assert.deepEqual(lane.list(), { key: undefined, record: "unmatched" }, "a paid pane on another key's conversation");
+  await rm(lane.routes, { recursive: true });
+  assert.deepEqual(lane.list(ordinary), { key: undefined, record: "unmatched" }, "with no paid lane left on the machine");
+  await writeFile(join(lane.stateRoot, "paid-sessions", SESSION_ID), "not a key name!");
+  assert.deepEqual(lane.list(ordinary), { key: undefined, record: "unreadable" });
 });

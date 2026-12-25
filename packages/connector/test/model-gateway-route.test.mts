@@ -1893,14 +1893,14 @@ void test("the feed marks a Claude as paid from its pane's settings and its reco
       ({ ...agentIn(pane), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value } })) };
     let carried: (string | undefined)[] = [];
     route.tapFeed({ nodeId: "node-a", subscribe: (listener) => { listener(listed); return () => undefined; } }).subscribe((event) => {
-      if (event.event === "agent.list") carried = event.agents.map((agent) => agent.paid_key);
+      if (event.event === "agent.list") carried = event.agents.map((agent) => agent.paid_key ?? agent.paid_record);
     }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
     return carried;
   };
-  assert.deepEqual(marks(), ["work", undefined, undefined], "before its marker: the record alone says which key");
+  assert.deepEqual(marks(), ["work", undefined, "unmatched"], "before its marker: the record alone says which key");
   mkdirSync(dirname(marker), { recursive: true });
   writeFileSync(marker, "");
-  assert.deepEqual(marks(), ["work", undefined, undefined]);
+  assert.deepEqual(marks(), ["work", undefined, "unmatched"]);
 
   paid.settle?.();
   for (const held of [true, false]) {
@@ -1911,7 +1911,7 @@ void test("the feed marks a Claude as paid from its pane's settings and its reco
     route = open();
     route.recover();
     await route.prepare();
-    assert.deepEqual(marks(), ["work", undefined, undefined], held ? "a port that cannot reopen keeps its key" : "reopened");
+    assert.deepEqual(marks(), ["work", undefined, "unmatched"], held ? "a port that cannot reopen keeps its key" : "reopened");
     if (held) await new Promise((done) => holder.close(done));
   }
 });

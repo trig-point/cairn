@@ -543,6 +543,8 @@ type PendingAction = {
   failureCause: string | undefined;
   /** An agent.start's role: the wire's, or a resume's saved one; undefined uses the role its name implies. */
   startRole?: AgentRole | null | undefined;
+  /** The paid key of this start, saved with its launch for a later resume that nobody watches. */
+  paidKey?: string;
   /** A resume whose session chose `/effort auto`, saved with the launch. */
   effortAuto?: boolean | undefined;
   startFailureDetail?: string;
@@ -887,10 +889,11 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
+const PAID_NOT_THIS_AGENT = "Paid conversation: resume it in Cairn Web";
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
-  if ("cause" in reason && reason.cause === PAID_RECORD_UNREADABLE) return reason.cause;
+  if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT)) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
     && Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause)) return reason.cause;
   if (reason.code === "gateway-unreachable") {
@@ -4067,6 +4070,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("not-authorized", "Attempt pane changed");
     }
     const account = this.noteStartAccount(entry, request.payload);
+    this.requirePaidAgent(request.requestId, account);
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
@@ -4167,7 +4171,19 @@ export class ActionExecutor {
     if (payload.kind === "codex" && payload.resumeSessionId !== undefined && !listed) {
       entry.codexSession = { sessionId: payload.resumeSessionId, listUnreadable: listed === undefined };
     }
+    if (listed) entry.paidKey = listed;
     return listed ?? null;
+  }
+
+  /**
+   * A resume in a pane has no person choosing a key, so it bills one only for an agent that was last
+   * started on that key. A conversation alone, opened with Claude's /resume, does not count.
+   */
+  private requirePaidAgent(requestId: string, account: LaunchAccount): void {
+    const local = this.localResumes.get(requestId);
+    if (local === undefined || account === null || local.settings?.paidKey === account) return;
+    local.paidRefused = true;
+    throw startRefusal(PAID_NOT_THIS_AGENT);
   }
 
   /** Undefined is a Codex resume whose list can't be read: its session file then decides. */
@@ -5992,6 +6008,7 @@ export class ActionExecutor {
       ...(attempt === undefined ? {} : { attemptTerminalId: attempt.terminalId }),
       ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
         permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
+        ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }),
       } }),
       identities,
       progress: launch,
@@ -6217,7 +6234,8 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}) },
+      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+        ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),

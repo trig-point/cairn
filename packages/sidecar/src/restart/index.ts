@@ -43,6 +43,10 @@ type ObservedRestartProcess = RestartProcess & Readonly<{
 const EXIT_COMMAND = "/exit";
 const GEMINI_GATEWAY_REFUSAL = "Gemini gateway cannot switch permissions";
 const RELAUNCH_ATTEMPTS = 3;
+const PAID_RECORD_REFUSALS = {
+  unreadable: "Paid record unreadable.",
+  unmatched: "This conversation is recorded on a paid key.",
+} as const;
 /** A relaunch is repeated only while this much of the start wait is left to resume in. */
 export const RELAUNCH_REPEAT_MIN_MS = 20_000;
 export const RESTART_OPERATOR_REQUIRED = "operator-session-required";
@@ -330,7 +334,7 @@ export class AgentRestartHandler {
     const progress: Progress = { enterSent: false, stopSeen: false, relaunchSent: false };
     try {
       // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
-      if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, "Paid record unreadable.");
+      if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, PAID_RECORD_REFUSALS[target.snapshot.paid_record]);
       const refusal = await this.#paidRowRefusal(target);
       if (refusal !== undefined) return this.#unavailable(message, refusal);
       return this.#noteStartFailure(target, await this.#run(target, admission, progress));
@@ -939,17 +943,17 @@ export class AgentRestartHandler {
     return { kind: "reply", reply: errorMessage(requestId, "internal", `Could not read the input box of agent ${agentId}: ${reason}`) };
   }
 
-  /** The agent's current record while it is still the same launch of the same conversation. */
   /** The agent as it is now: a paid record or key that changed, or work taken up, stops nothing. */
   #changedSinceAccepted(target: Switch): ServerMessage | undefined {
     const latest = this.#stillTheAgent(target);
     if (latest === undefined) return this.#gone(target.message);
-    if (latest.paid_record !== undefined) return this.#unavailable(target.message, "Paid record unreadable.");
+    if (latest.paid_record !== undefined) return this.#unavailable(target.message, PAID_RECORD_REFUSALS[latest.paid_record]);
     if (latest.paid_key !== target.snapshot.paid_key) return this.#unavailable(target.message, "Paid key changed.");
     // Gemini's rest is read from its screen, which the draft check has just done.
     return target.kind === "gemini" || isResting(latest) ? undefined : this.#unavailable(target.message, "The agent is working again.");
   }
 
+  /** The agent's current record while it is still the same launch of the same conversation. */
   #stillTheAgent(target: Switch): RawAgentSnapshot | undefined {
     const record = this.#options.feed.lookupKillTarget(target.message.nodeId, target.message.agentId);
     if (record?.sessionId !== target.sessionId || record.occurrenceId !== target.record.occurrenceId) {

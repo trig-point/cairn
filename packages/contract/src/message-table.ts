@@ -1683,7 +1683,7 @@ export const wireMessageTable = {
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
           "paid-agents": { agents: { kind: "array", items: { kind: "object", fields: {
             machine: nonEmptyStringField, agent: nonEmptyStringField, paidKey: { ...nonEmptyStringField, optional: true },
-            paidRecord: { kind: "enum", values: ["unreadable"], optional: true },
+            paidRecord: { kind: "enum", values: ["unreadable", "unmatched"], optional: true },
           } } } },
           "board-setting": { setting: boardSettingField },
           error: {
@@ -2786,8 +2786,8 @@ export const wireMessageTable = {
       geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
       // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.
       paidKey: { ...nonEmptyStringField, optional: true },
-      // The paid record cannot be read, so the key is not known and a switch is refused.
-      paidRecord: { kind: "enum", values: ["unreadable"], optional: true },
+      // A switch is refused: the record cannot be read, or names a key that this agent was not started on.
+      paidRecord: { kind: "enum", values: ["unreadable", "unmatched"], optional: true },
       // A lane's ticket from its machine's newest launched attempt. The host sends unknown when
       // that cannot be shown, including from a connector that predates the field.
       ticket: {
