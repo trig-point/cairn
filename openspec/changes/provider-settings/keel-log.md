@@ -41,3 +41,7 @@
 - 2026-12-24 | 7.47 | added | split | The patch of 7.34 is too large for one review.
 - 2026-12-24 | 7.34 | dependency | split | It starts after 7.47, the move of the key pool.
 - 2026-12-24 | 7.48 | added | missed | The old account watch runs nowhere, so Cairn sends the alert itself.
+- 2026-12-24 | 6.9 | added | operator | He wants Gemini agents through the gateway on every machine; two of them run Windows.
+- 2026-12-24 | 6.7 | dependency | operator | It waits for nothing any more: these agents hold Web V1.
+- 2026-12-24 | 4.3 | dependency | operator | It starts after 4.45, 6.7 and 6.9 and no longer needs 6.8.
+- 2026-12-24 | 4.45 | dependency | missed | The check-only install refused without the image line of 4.43.
