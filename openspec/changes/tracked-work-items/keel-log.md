@@ -24,3 +24,13 @@
 - 2026-12-24 | 9.8 | dependency | review | Without 9.12 the board would ask for checks that have passed.
 - 2026-12-24 | 9.13, 9.14 | added | split | An approach check found that 9.7 needs two facts nobody stores yet.
 - 2026-12-24 | 9.8 | dependency | split | It needs both facts before it records steps.
+- 2026-12-25 | 9.15 | added | review | The second review of 9.3 found that a ready ticket of no tracked project is passed over.
+- 2026-12-25 | 9.7 | dependency | review | It acts on the next step, so 9.15 comes first.
+- 2026-12-25 | 9.16 | added | operator | A split SHIP with a critical or security finding needs another round, so severity must be stored.
+- 2026-12-25 | 9.17 | added | operator | The recorder has to send what 9.16 stores.
+- 2026-12-25 | 9.18 | added | operator | Four live numbers are the basis for the stage B decision.
+- 2026-12-25 | 9.19 | added | operator | The board must see without a model that all requirements were copied.
+- 2026-12-25 | 9.7 | dependency | operator | It decides from severity, so 9.16 comes first.
+- 2026-12-25 | 9.8 | dependency | operator | Without 9.17 every round would be recorded as a stop.
+- 2026-12-25 | 9.9 | dependency | operator | It adds its numbers to the place 9.18 makes.
+- 2026-12-25 | 9.14 | dependency | operator | It compares the numbers that 9.19 stores.

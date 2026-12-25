@@ -107,7 +107,7 @@ The message about tickets outside the plan also names the ready tickets that wai
 
 | `kind` with `--json` | Meaning |
 |---|---|
-| `ready` | Every earlier task is finished. |
+| `ready` | Every earlier task is finished. `first`, with `ticket` and `title`, is there when the page's next step for the project is another ticket. |
 | `already-started`, `finished` | The ticket's own Linear status. The plan is not read. |
 | `waits-for-task` | The first open earlier task in plan order: `task`, `title`, and `ticket`, which is null when the task has none. |
 | `waits-for-event` | Every earlier task that could be read is finished, and the task waits for an outside `event`. |
