@@ -1137,7 +1137,7 @@ void test("a paid start carries the key's name to the connector, and only for th
     [claude, undefined, { ownerId: "lane", fromLane: true }, "Only the operator can start on a paid key."],
     [{ ...claude, kind: "codex" }, undefined, operator, "A paid key starts Claude only."],
   ] as const) {
-    const refused = await run(message as typeof claude, refusal, requester);
+    const refused = await run(message, refusal, requester);
     assert.partialDeepStrictEqual(refused.reply, { type: "error", message: said });
     assert.deepEqual(refused.port.calls, [], said);
   }

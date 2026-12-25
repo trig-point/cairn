@@ -1070,9 +1070,6 @@ export class SpawnHandler {
       if (approved === "unavailable") return this.profileFailure(message, new SpawnProfileFailure("profile-unverified"));
       spawnRequester = { ...requester, profile: approved === null ? null : { harness: message.kind, identity: approved } };
     }
-    if (message.paidKey !== undefined && spawnRequester.profile != null) {
-      return this.preSendError(message, "validation-failed", "A pinned profile cannot use a paid key.");
-    }
     const preflight = prepared ?? await this.preflightSpawn(message, spawnRequester);
     if (preflight.kind === "error") {
       return preflight.response;
@@ -1551,8 +1548,7 @@ export class SpawnHandler {
     if (message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute)) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
     }
-    const routeRefusal = message.paidKey === undefined
-      ? this.routeRefusal(message, route) : await this.paidRefusal(message, message.paidKey, requester);
+    const routeRefusal = await this.accountRefusal(message, route, requester);
     if (routeRefusal !== undefined) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", routeRefusal) };
     }
@@ -1595,10 +1591,13 @@ export class SpawnHandler {
       : this.#accountRefusalFor(message.nodeId, message.kind);
   }
 
-  private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
+  private async accountRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined, requester: SpawnRequester): Promise<string | undefined> {
+    const name = message.paidKey;
+    if (name === undefined) return this.routeRefusal(message, route);
     // Lane automation may start agents, but money is the operator's.
     if (requester.fromLane === true) return "Only the operator can start on a paid key.";
     if (message.kind !== "claude") return "A paid key starts Claude only.";
+    if (requester.profile != null) return "A pinned profile cannot use a paid key.";
     if (this.#paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
     return await this.#paidKeyRefusalFor(message.nodeId, name);
   }
