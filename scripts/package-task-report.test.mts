@@ -7,7 +7,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   packagesFromSelection,
-  macosTestPackages,
   emptyRun,
   parseTestCounts,
   renderHeader,
@@ -21,6 +20,7 @@ import {
   type RunOutput,
   type Launch,
 } from "./package-task-report.mts";
+import { macosTestPackages } from "./macos-test-packages.mts";
 
 const selection = JSON.stringify({
   tasks: [
