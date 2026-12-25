@@ -16,6 +16,7 @@ export const CLIPROXY_GEMINI_POOL_PATH = "/config/api-keys/gemini";
 export const CLIPROXY_CLIENT_KEYS_PATH = "/config/access/api-keys";
 export const CLIPROXY_PROVIDERS_PATH = "/config/api-keys";
 export const CLIPROXY_ENDPOINTS_PATH = "/config/api-keys/openai-compatibility";
+export const CLIPROXY_CODEX_KEYS_PATH = "/config/api-keys/codex";
 export const CLIPROXY_FORCE_PREFIX_PATH = "/config/routing/force-model-prefix";
 export const CLIPROXY_HELPER_FAILURE = "CLIProxyAPI management helper failed.";
 export const CLIPROXY_DEBUG_REFUSAL = "Disable NODE_DEBUG for CLIProxyAPI management.";
@@ -60,7 +61,8 @@ type ManagementRequest =
   | Readonly<{ method: "GET"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH | "/config.yaml" | "/observability/usage/api-keys" | "/credentials"
     | typeof CLIPROXY_PROVIDERS_PATH | typeof CLIPROXY_FORCE_PREFIX_PATH }>
   | Readonly<{ method: "PUT"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH
-    | typeof CLIPROXY_ENDPOINTS_PATH | typeof CLIPROXY_FORCE_PREFIX_PATH; ifMatch: string; body: unknown }>;
+    | typeof CLIPROXY_ENDPOINTS_PATH | typeof CLIPROXY_CODEX_KEYS_PATH
+    | typeof CLIPROXY_FORCE_PREFIX_PATH; ifMatch: string; body: unknown }>;
 
 type ManagementResponse = Readonly<{ status: number; etag?: string; body: string }>;
 

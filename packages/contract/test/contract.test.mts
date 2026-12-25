@@ -1048,5 +1048,6 @@ void test("each key field refuses the other provider's key", () => {
     ["neither", made("google"), "not-anthropic-key", undefined],
   ] as const) {
     assert.deepEqual([otherProvidersKey("claude", key), otherProvidersKey("gemini", key)], [claude, gemini], shape);
+    assert.equal(otherProvidersKey("codex", key), shape === "another provider" ? undefined : "not-openai-key", shape);
   }
 });

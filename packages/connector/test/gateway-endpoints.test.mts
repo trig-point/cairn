@@ -10,7 +10,7 @@ import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
 import { CLIPROXY_HELPER_FAILURE, CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { installedGeminiManagement } from "../src/model-gateway/gemini-keys.ts";
 import { createGatewayEndpoints } from "../src/uplink/gateway-endpoints.ts";
-import { createGatewayProviderKeys } from "../src/uplink/gateway-provider-keys.ts";
+import { createGatewayPaidKeys, createGatewayProviderKeys } from "../src/uplink/gateway-provider-keys.ts";
 
 const signal = new AbortController().signal;
 type Entry = Record<string, unknown>;
@@ -73,7 +73,7 @@ void test("an operator renames, turns off, turns on and removes an endpoint", as
   await send({ op: "on" });
   assert.equal((await list())[0]?.enabled, true);
   await send({ op: "remove" });
-  assert.deepEqual(config.openai, []);
+  assert.deepEqual(config.openai.map((left) => left.name), ["cairn-auto-guard"]);
 });
 
 void test("a remove is refused after the same name was added again with a new key", async () => {
@@ -270,4 +270,63 @@ void test("a second Gemini key add while one runs sends nothing", async () => {
   const both = await Promise.all([port.add(CANARY, signal), port.add(CANARY, signal)]);
   assert.deepEqual(both.map((result) => result.status === "unavailable" ? result.reason : result.status), ["added", "busy"]);
   assert.equal(puts.length, 1);
+});
+
+/** A balancer holding only what a paid key write touches; a refusal quotes what it was sent. */
+function paidStore() {
+  let codex: unknown[] = [];
+  let openai: unknown[] = [];
+  let version = 0;
+  const faults = { put: undefined as number | undefined, readsAfterKey: true, keySent: false, guard: false };
+  const manage: CliproxyManagement = (request) => new Promise((resolve, reject) => {
+    const etag = () => `"${String(version).padStart(64, "0")}"`;
+    if (request.path === "/config/routing/force-model-prefix") return resolve({ status: 200, etag: etag(), body: "true" });
+    if (request.method === "GET") {
+      if (faults.keySent && !faults.readsAfterKey) return reject(new Error(CLIPROXY_HELPER_FAILURE));
+      return resolve({ status: 200, etag: etag(), body: JSON.stringify({ codex, "openai-compatibility": openai }) });
+    }
+    if (request.path === "/config/api-keys/codex") {
+      faults.keySent = true;
+      if (faults.put !== undefined) return resolve({ status: faults.put, body: `refused ${JSON.stringify(request.body)}` });
+      codex = structuredClone(request.body) as unknown[];
+    } else if (faults.guard) return resolve({ status: 500, body: "" });
+    else openai = structuredClone(request.body) as unknown[];
+    version += 1;
+    resolve({ status: 200, etag: etag(), body: '{"status":"ok"}' });
+  });
+  const logged: string[] = [];
+  const port = createGatewayPaidKeys({ open: () => Promise.resolve(manage), onDiagnostic: (message) => { logged.push(message); } });
+  return { faults, logged, port, dropGuard: () => { openai = []; } };
+}
+
+void test("a paid OpenAI key is added, listed by name and removed, and appears in no reply or log", async () => {
+  const key = ["sk", "made", "up", randomBytes(12).toString("hex")].join("-");
+  const { logged, port } = paidStore();
+  const added = await port.add(key, signal, "work");
+  assert.equal(added.status, "added");
+  const listed = await port.list(signal);
+  assert.deepEqual(listed, { status: "paid", names: ["work"] });
+  assert.deepEqual(await port.remove!("work", signal), { status: "removed" });
+  assert.deepEqual(await port.list(signal), { status: "paid", names: [] });
+  assert.equal(JSON.stringify([added, listed, logged]).includes(key), false);
+});
+
+void test("a paid key that was sent is only ever added or not confirmed", async () => {
+  for (const fault of [{ put: 400 }, { put: 412 }, { put: 500 }, { put: 400, readsAfterKey: false }, { readsAfterKey: false }]) {
+    const key = ["sk", "made", "up", randomBytes(12).toString("hex")].join("-");
+    const { faults, logged, port } = paidStore();
+    Object.assign(faults, fault);
+    const result = await port.add(key, signal, "work");
+    assert.deepEqual(result, { status: "unconfirmed" }, JSON.stringify(fault));
+    assert.equal(JSON.stringify([result, logged]).includes(key), false, JSON.stringify(fault));
+  }
+});
+
+void test("a removal whose guard cannot be stored afterwards does not read as not removed", async () => {
+  const { faults, port, dropGuard } = paidStore();
+  await port.add(["sk", "made", "up", randomBytes(12).toString("hex")].join("-"), signal, "work");
+  dropGuard();
+  faults.guard = true;
+  assert.deepEqual(await port.remove!("work", signal), { status: "unconfirmed" });
+  assert.deepEqual(await port.list(signal), { status: "paid", names: [] });
 });

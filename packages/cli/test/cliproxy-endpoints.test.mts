@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import test from "node:test";
 import { CliproxyEndpointRefusal, ENDPOINT_INVALID, createCliproxyEndpoints, readCliproxyEndpointNames,
   type CliproxyEndpointChange } from "@cairn/host-service/cliproxy-endpoints";
+import { createCliproxyPaidKeys } from "@cairn/host-service/cliproxy-paid-keys";
 import { CLIPROXY_HELPER_FAILURE, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 
 const secret = () => randomBytes(24).toString("base64url");
@@ -10,10 +11,12 @@ type Entry = Record<string, unknown>;
 
 /** Behaves like the balancer: the ETag is a hash of the whole config, and reads add auth-index. */
 function balancer() {
-  const config = { gemini: [{ name: "cairn-pool", keys: [{ "api-key": secret() }] }], openai: undefined as Entry[] | undefined, forced: false };
+  const config = { gemini: [{ name: "cairn-pool", keys: [{ "api-key": secret() }] }], openai: undefined as Entry[] | undefined,
+    codex: undefined as Entry[] | undefined, oauth: { "model-alias": { antigravity: [{ name: "upstream", alias: "made-up" }] } }, forced: false };
   const writes: Array<{ path: string; ifMatch: string }> = [];
   const faults = { beforeWrite: undefined as (() => void) | undefined, lose: undefined as "applied" | "dropped" | undefined,
-    loseFlag: undefined as "applied" | "dropped" | undefined, status: {} as Record<string, number>, reads: Infinity };
+    loseFlag: undefined as "applied" | "dropped" | undefined,
+    loseKey: undefined as "applied" | "dropped" | undefined, status: {} as Record<string, number>, reads: Infinity };
   const etag = () => `"${createHash("sha256").update(JSON.stringify(config)).digest("hex")}"`;
   const answer = (request: Parameters<CliproxyManagement>[0]) => {
     const forced = faults.status[`${request.method} ${request.path}`];
@@ -23,15 +26,18 @@ function balancer() {
       if (request.path === "/config/routing/force-model-prefix") return { status: 200, etag: etag(), body: JSON.stringify(config.forced) };
       const openai = config.openai?.map(entry => ({ ...entry, "auth-index": "7",
         keys: (entry.keys as Entry[]).map(key => ({ ...key, auth_index: "8" })) }));
-      return { status: 200, etag: etag(), body: JSON.stringify({ gemini: config.gemini, ...(openai ? { "openai-compatibility": openai } : {}) }) };
+      return { status: 200, etag: etag(), body: JSON.stringify({ gemini: config.gemini, ...(openai ? { "openai-compatibility": openai } : {}),
+        ...(config.codex ? { codex: config.codex.map(entry => ({ ...entry, "auth-index": "9" })) } : {}) }) };
     }
     faults.beforeWrite?.();
     writes.push({ path: request.path, ifMatch: request.ifMatch });
     if (request.ifMatch !== etag()) return { status: 412, body: "" };
     const list = request.path === "/config/api-keys/openai-compatibility";
-    const lost = list ? faults.lose : faults.loseFlag;
+    const codex = request.path === "/config/api-keys/codex";
+    const lost = codex ? faults.loseKey : list ? faults.lose : faults.loseFlag;
     if (lost !== "dropped") {
-      if (list) config.openai = structuredClone(request.body) as Entry[];
+      if (codex) config.codex = structuredClone(request.body) as Entry[];
+      else if (list) config.openai = structuredClone(request.body) as Entry[];
       else config.forced = request.body as boolean;
     }
     if (lost !== undefined) throw new Error(CLIPROXY_HELPER_FAILURE);
@@ -43,6 +49,9 @@ function balancer() {
 
 const add = (name: string, key = secret()): CliproxyEndpointChange =>
   ({ action: "add", name, baseUrl: "http://127.0.0.1:1234/v1", models: ["vendor/model-a"], key });
+
+const GUARD = "cairn-auto-guard";
+const stored = (config: { openai: Entry[] | undefined }) => config.openai?.filter(entry => entry.name !== GUARD);
 
 const refusal = (problem: keyof typeof ENDPOINT_INVALID) => (error: unknown) =>
   error instanceof CliproxyEndpointRefusal && error.message === ENDPOINT_INVALID[problem];
@@ -56,7 +65,7 @@ void test("an endpoint is added, changed, turned off, turned on and removed", as
   await endpoints.change({ action: "on", name: "local" });
   assert.equal((await endpoints.list())[0]?.enabled, true);
   await endpoints.change({ action: "remove", name: "local" });
-  assert.deepEqual(config.openai, []);
+  assert.deepEqual(config.openai?.map(entry => entry.name), [GUARD]);
 });
 
 void test("an edit that changes nothing writes nothing", async () => {
@@ -96,7 +105,7 @@ void test("an endpoint is written under its own prefix, without cooldown, after 
   assert.deepEqual(writes.map(write => write.path), ["/config/routing/force-model-prefix",
     "/config/api-keys/openai-compatibility", "/config/api-keys/openai-compatibility"]);
   assert.equal(config.forced, true);
-  for (const entry of config.openai!) {
+  for (const entry of stored(config)!) {
     assert.equal(entry.prefix, entry.name);
     assert.equal(entry["disable-cooling"], true);
     assert.equal(entry["request-retry"], 0);
@@ -226,7 +235,7 @@ void test("a lost reply on the prefix flag is read back, and the write goes on",
   const applied = balancer();
   applied.faults.loseFlag = "applied";
   await applied.endpoints.change(add("local"));
-  assert.deepEqual(applied.config.openai?.map(entry => entry.name), ["local"]);
+  assert.deepEqual(stored(applied.config)?.map(entry => entry.name), ["local"]);
   const dropped = balancer();
   dropped.faults.loseFlag = "dropped";
   await assert.rejects(dropped.endpoints.change(add("local")), refusal("prefixes"));
@@ -276,8 +285,111 @@ void test("endpoint names come from the volume, and an unreadable config gives a
       return Promise.resolve({ exitCode });
     },
   }, { name: "cliproxyapi", volume: "cliproxyapi-data", image: "image" });
-  assert.deepEqual(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }] } })), ["local"]);
-  assert.deepEqual(await reading(JSON.stringify({ "api-keys": { gemini: [] } })), []);
+  assert.deepEqual(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }, { name: GUARD }],
+    codex: [{ prefix: "paid-work" }, { prefix: "handmade" }] } })), { endpoints: ["local"], paidKeys: ["work"] });
+  assert.deepEqual(await reading(JSON.stringify({ "api-keys": { gemini: [] } })), { endpoints: [], paidKeys: [] });
   assert.ok(await reading("x", 1) instanceof Error);
   assert.ok(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "a\nb" }] } })) instanceof Error);
+});
+
+void test("every endpoint write stores the entry that catches auto, and no list shows it", async () => {
+  const { config, endpoints } = balancer();
+  await endpoints.change(add("local"));
+  const guard = () => config.openai!.filter(entry => entry.name === GUARD);
+  assert.equal(guard().length, 1);
+  assert.equal(guard()[0]!.prefix, undefined);
+  assert.deepEqual(guard()[0]!.models, [{ name: "auto" }]);
+  assert.equal(guard()[0]!.disabled, false);
+  assert.equal(guard()[0]!["disable-cooling"], true);
+  guard()[0]!.disabled = true;
+  await endpoints.change({ action: "off", name: "local" });
+  assert.equal(guard()[0]!.disabled, false, "a guard that was switched off is switched on again");
+  assert.deepEqual((await endpoints.list()).map(entry => entry.name), ["local"]);
+  assert.deepEqual((await endpoints.listRevised(() => "r")).map(entry => entry.name), ["local"]);
+  await assert.rejects(endpoints.change({ action: "remove", name: GUARD }), refusal("missing"));
+});
+
+void test("new and renamed endpoints may not take the reserved names, and an older one can leave them", async () => {
+  const { config, endpoints } = balancer();
+  for (const name of ["auto", GUARD, "paid-work"]) {
+    await assert.rejects(endpoints.change(add(name)), refusal("reserved"), name);
+  }
+  await endpoints.change(add("local"));
+  await assert.rejects(endpoints.change({ action: "rename", name: "local", newName: "paid-x" }), refusal("reserved"));
+  config.openai = ["paid-old", "auto"].map(name => ({ name, prefix: name, keys: [], models: [] }));
+  await endpoints.change({ action: "rename", name: "paid-old", newName: "old" });
+  await endpoints.change({ action: "remove", name: "auto" });
+  assert.deepEqual(stored(config)!.map(entry => entry.name), ["old"]);
+});
+
+const paidSecret = () => ["sk", "made", "up", randomBytes(12).toString("hex")].join("-");
+
+void test("a paid key is written after the flag and the guard, under its own prefix, and removed by name", async () => {
+  const { config, writes, manage } = balancer();
+  const keys = createCliproxyPaidKeys(manage);
+  const mapping = structuredClone(config.oauth);
+  const key = paidSecret();
+  assert.equal(await keys.add("work", key, undefined), "added");
+  assert.deepEqual(writes.map(write => write.path),
+    ["/config/routing/force-model-prefix", "/config/api-keys/openai-compatibility", "/config/api-keys/codex"]);
+  assert.deepEqual(config.codex, [{ name: "paid-work", prefix: "paid-work", "base-url": "https://api.openai.com/v1", "disable-cooling": true,
+    "request-retry": 0, "disable-image-generation": "passthrough", keys: [{ "api-key": key, "proxy-url": "direct" }] }]);
+  assert.deepEqual(await keys.list(), ["work"]);
+  assert.equal(await keys.remove("work", undefined, () => undefined), "removed");
+  assert.deepEqual(config.codex, []);
+  assert.deepEqual(config.oauth, mapping);
+  assert.deepEqual(config.openai?.map(entry => entry.name), [GUARD]);
+});
+
+void test("a paid key name or key that is already held writes nothing", async () => {
+  const { config, writes, manage } = balancer();
+  const keys = createCliproxyPaidKeys(manage);
+  const key = paidSecret();
+  Object.assign(config.gemini[0]!, { keys: [{ "api-key": secret(), prefix: "Paid-Taken" }] });
+  assert.equal(await keys.add("taken", key, undefined), "name-taken");
+  assert.equal(writes.length, 0);
+  await keys.add("work", key, undefined);
+  const count = writes.length;
+  assert.equal(await keys.add("work", paidSecret(), undefined), "name-taken");
+  assert.equal(await keys.add("other", key, undefined), "already-added");
+  assert.equal(writes.length, count);
+});
+
+void test("after a paid key is sent the exact entry is compared, and nothing says it was not added", async () => {
+  const applied = balancer();
+  applied.faults.loseKey = "applied";
+  assert.equal(await createCliproxyPaidKeys(applied.manage).add("work", paidSecret(), undefined), "added");
+  const dropped = balancer();
+  dropped.faults.loseKey = "dropped";
+  assert.equal(await createCliproxyPaidKeys(dropped.manage).add("work", paidSecret(), undefined), "unconfirmed");
+  const refused = balancer();
+  refused.faults.status["PUT /config/api-keys/codex"] = 412;
+  assert.equal(await createCliproxyPaidKeys(refused.manage).add("work", paidSecret(), undefined), "unconfirmed");
+  // The same name stored with another entry is not the key that was sent.
+  const other = balancer();
+  other.faults.loseKey = "dropped";
+  const overtaken: CliproxyManagement = async (request, signal) => {
+    if (request.method === "PUT" && request.path === "/config/api-keys/codex") other.config.codex = [{ prefix: "paid-work", keys: [{ "api-key": paidSecret() }] }];
+    return await other.manage(request, signal);
+  };
+  assert.equal(await createCliproxyPaidKeys(overtaken).add("work", paidSecret(), undefined), "unconfirmed");
+});
+
+void test("a removal is confirmed by the list, and a change under the key write stops it", async () => {
+  const { config, faults, manage } = balancer();
+  const keys = createCliproxyPaidKeys(manage);
+  await keys.add("work", paidSecret(), undefined);
+  faults.loseKey = "dropped";
+  assert.equal(await keys.remove("work", undefined, () => undefined), "unconfirmed");
+  assert.equal(config.codex?.length, 1);
+  const flagged = balancer();
+  let turnedOff = false;
+  const manageOff: CliproxyManagement = async (request, signal) => {
+    const result = await flagged.manage(request, signal);
+    if (request.method === "PUT" && request.path === "/config/api-keys/openai-compatibility") { flagged.config.forced = false; turnedOff = true; }
+    return result;
+  };
+  assert.equal(await createCliproxyPaidKeys(manageOff).add("work", paidSecret(), undefined), "conflict");
+  assert.equal(turnedOff, true);
+  assert.equal(flagged.config.codex, undefined);
 });

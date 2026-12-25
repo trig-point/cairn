@@ -1,5 +1,5 @@
 import { parse } from "yaml";
-import { PROVIDER_ENDPOINT_NAME as NAME } from "@cairn/contract";
+import { PAID_KEY_PREFIX, paidKeyName, PROVIDER_ENDPOINT_NAME as NAME } from "@cairn/contract";
 import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
 import { readVolume } from "./cliproxy-install.ts";
 import { CLIPROXY_ENDPOINTS_PATH, CLIPROXY_FORCE_PREFIX_PATH, CLIPROXY_HELPER_FAILURE, CLIPROXY_PROVIDERS_PATH, CliproxyInvalidWriteReceipt,
@@ -16,6 +16,19 @@ export type CliproxyEndpointChange =
 const MODEL = /^[!-~]{1,200}$/u;
 const KEY = /^[!-~]{1,4096}$/u;
 const RESERVED = new Set<string>(["gemini", "claude", "codex", "models", ...GEMINI_GATEWAY_MODELS]);
+
+/**
+ * The balancer's model `auto` picks any model it serves, a paid key's included. This entry, without a prefix and at an
+ * address nothing answers, takes that name. Cooling stays off: a cooling entry would leave `auto` to the others.
+ */
+const AUTO_GUARD: Entry = {
+  name: "cairn-auto-guard", "base-url": "http://127.0.0.1:1", disabled: false, "disable-cooling": true, "request-retry": 0,
+  keys: [{ "api-key": "cairn-auto-guard", "proxy-url": "direct" }], models: [{ name: "auto" }],
+};
+const isGuard = (entry: unknown): boolean => isObject(entry) && entry.name === AUTO_GUARD.name;
+const userEntries = (entries: readonly Entry[]) => entries.filter(entry => !isGuard(entry));
+/** Names a new or renamed endpoint may not take. An older endpoint that has one can still be renamed or removed. */
+const newNameReserved = (name: string) => name === "auto" || name === AUTO_GUARD.name || name.startsWith(PAID_KEY_PREFIX);
 
 export const ENDPOINT_INVALID = {
   name: "Name: lowercase letters, digits and hyphens.",
@@ -55,10 +68,13 @@ const refuse = (problem: CliproxyEndpointProblem, cause?: unknown): CliproxyEndp
   new CliproxyEndpointRefusal(problem, { cause });
 
 /** Checks what can be checked before anyone is asked for a key. */
-export function validateCliproxyEndpoint(input: Readonly<{ name: string; baseUrl?: string; models?: readonly string[] }>): void {
+export function validateCliproxyEndpoint(input: Readonly<{
+  action?: string; name: string; baseUrl?: string; models?: readonly string[];
+}>): void {
   const { name, baseUrl, models } = input;
   if (!NAME.test(name)) throw refuse("name");
   if (RESERVED.has(name)) throw refuse("reserved");
+  if ((input.action === "add" && newNameReserved(name))) throw refuse("reserved");
   if (baseUrl !== undefined && !validBaseUrl(baseUrl)) throw refuse("url");
   // The balancer serves a model named like its prefix without the prefix.
   if (models !== undefined && (models.length === 0 || new Set(models).size !== models.length
@@ -72,26 +88,27 @@ function validBaseUrl(value: string): boolean {
 }
 
 type Entry = Record<string, unknown>;
-type Snapshot = Readonly<{ entries: readonly Entry[]; etag: string }>;
+type Snapshot = Readonly<{ entries: readonly Entry[]; etag: string; codex?: readonly Entry[]; prefixes?: ReadonlySet<string> }>;
 
 /** Turns a stored entry, key included, into something that may leave the machine. */
 export type CliproxyEndpointDigest = (storedEntry: string) => string;
 
 export function createCliproxyEndpoints(manage: CliproxyManagement) {
   return {
-    list: async (signal?: AbortSignal): Promise<readonly CliproxyEndpoint[]> => (await read(manage, signal)).entries.map(summary),
+    list: async (signal?: AbortSignal): Promise<readonly CliproxyEndpoint[]> => userEntries((await read(manage, signal)).entries).map(summary),
     listRevised: async (digest: CliproxyEndpointDigest, signal?: AbortSignal): Promise<ReadonlyArray<CliproxyEndpoint & { revision: string }>> =>
-      (await read(manage, signal)).entries.map(entry => ({ ...summary(entry), revision: digest(JSON.stringify(entry)) })),
+      userEntries((await read(manage, signal)).entries).map(entry => ({ ...summary(entry), revision: digest(JSON.stringify(entry)) })),
     /** `expected` refuses the change unless the entry it names is still the one the caller was shown. */
     change: async (change: CliproxyEndpointChange, signal?: AbortSignal,
       expected?: Readonly<{ digest: CliproxyEndpointDigest; revision: string }>): Promise<void> => {
       const before = await read(manage, signal);
-      const index = before.entries.findIndex(entry => entry.name === change.name);
-      const current = before.entries[index];
+      const shown = userEntries(before.entries);
+      const index = shown.findIndex(entry => entry.name === change.name);
+      const current = shown[index];
       // Judged first: an entry that is gone or already as asked is still a change the caller has not seen.
       if (expected && (current === undefined || expected.digest(JSON.stringify(current)) !== expected.revision)) throw refuse("changed");
-      const next = edit(current, change, before.entries);
-      const entries = [...before.entries];
+      const next = edit(current, change, shown);
+      const entries = [...shown];
       if (change.action === "add") entries.push(next!);
       else if (next === undefined) entries.splice(index, 1);
       else entries[index] = next;
@@ -100,7 +117,7 @@ export function createCliproxyEndpoints(manage: CliproxyManagement) {
       const etag = next === undefined ? before.etag : await forcePrefixes(manage, before, signal);
       // The list reads the same with either key, so only another run can tell.
       const keyOnly = change.action === "change" && change.key !== undefined && change.baseUrl === undefined && change.models === undefined;
-      await write(manage, { entries, etag }, {
+      await write(manage, { entries: [...entries, AUTO_GUARD], etag }, {
         name: change.action === "rename" ? change.newName : change.name, previous: change.name, intended: next, before: current,
         unknown: keyOnly ? "keyUnknown" : "unknown",
       }, signal);
@@ -135,7 +152,7 @@ function edit(current: Entry | undefined, change: CliproxyEndpointChange, entrie
 /** Only the name and prefix change, so a hand-made entry keeps everything else it holds. */
 function renamed(current: Entry, newName: string, entries: readonly Entry[]): Entry {
   if (newName === current.name) return current;
-  validateCliproxyEndpoint({ name: newName });
+  validateCliproxyEndpoint({ action: "add", name: newName });
   if (entries.some(entry => entry !== current && (entry.name === newName || entry.prefix === newName))) throw refuse("exists");
   const models = Array.isArray(current.models) ? current.models as unknown[] : [];
   if (models.some(model => isObject(model) && (model.name === newName || model.alias === newName))) throw refuse("models");
@@ -175,7 +192,21 @@ function same(left: Entry, right: Entry): boolean {
   return facts(left) === facts(right);
 }
 
-async function read(manage: CliproxyManagement, signal: AbortSignal | undefined): Promise<Snapshot> {
+/** Stores the entry that catches `auto` where it is missing or differs. */
+export async function setAutoGuard(manage: CliproxyManagement, signal?: AbortSignal): Promise<void> {
+  const before = await read(manage, signal);
+  if (guarded(before)) return;
+  await write(manage, { entries: [...userEntries(before.entries), AUTO_GUARD], etag: before.etag },
+    { name: AUTO_GUARD.name as string, previous: AUTO_GUARD.name as string, intended: AUTO_GUARD,
+      before: before.entries.find(isGuard), unknown: "unknown" }, signal);
+}
+
+export function guarded({ entries }: Snapshot): boolean {
+  const found = entries.filter(isGuard);
+  return found.length === 1 && found[0]!.prefix === undefined && same(found[0]!, AUTO_GUARD);
+}
+
+export async function read(manage: CliproxyManagement, signal: AbortSignal | undefined): Promise<Snapshot> {
   const result = await manage({ method: "GET", path: CLIPROXY_PROVIDERS_PATH }, signal);
   const invalid = () => refuse("invalidList");
   if (result.status !== 200) throw refuse("readRefused");
@@ -191,15 +222,25 @@ async function read(manage: CliproxyManagement, signal: AbortSignal | undefined)
     if (Array.isArray(entry.keys)) entry.keys = (entry.keys as unknown[]).map(key => isObject(key) ? withoutIndexes(key) : key);
     return entry;
   });
-  return { entries, etag: result.etag };
+  const codex = providers["codex"] ?? [];
+  if (!Array.isArray(codex) || !codex.every(isObject)) throw invalid();
+  // Every prefix in the balancer, whichever provider holds it, on the group or on one of its keys.
+  const prefixes = new Set(Object.values(providers).flatMap(groups => Array.isArray(groups) ? groups as unknown[] : [])
+    .flatMap(group => isObject(group) ? [group, ...(Array.isArray(group.keys) ? group.keys as unknown[] : [])] : [])
+    .flatMap(value => isObject(value) && typeof value.prefix === "string" ? [value.prefix.toLowerCase()] : []));
+  return { entries, etag: result.etag, codex: codex.map(group => {
+    const entry = withoutIndexes(group);
+    if (Array.isArray(entry.keys)) entry.keys = (entry.keys as unknown[]).map(key => isObject(key) ? withoutIndexes(key) : key);
+    return entry;
+  }), prefixes };
 }
 
 function withoutIndexes(value: Entry): Entry {
   return Object.fromEntries(Object.entries(value).filter(([field]) => field !== "auth-index" && field !== "auth_index"));
 }
 
-/** Forced prefixes keep a bare model name away from every endpoint, so they go on first. */
-async function forcePrefixes(manage: CliproxyManagement, before: Snapshot, signal: AbortSignal | undefined): Promise<string> {
+/** Forced prefixes keep a bare model name away from every endpoint and paid key, so they go on first. */
+export async function forcePrefixes(manage: CliproxyManagement, before: Snapshot, signal: AbortSignal | undefined): Promise<string> {
   if (await prefixesForced(manage, signal)) return before.etag;
   let failure: unknown;
   try {
@@ -222,6 +263,20 @@ async function forcePrefixes(manage: CliproxyManagement, before: Snapshot, signa
 async function prefixesForced(manage: CliproxyManagement, signal: AbortSignal | undefined): Promise<boolean> {
   const flag = await manage({ method: "GET", path: CLIPROXY_FORCE_PREFIX_PATH }, signal);
   return flag.status === 200 && parseJson(flag.body).value === true;
+}
+
+/** The names of the paid keys among stored groups, from their prefix. */
+export function paidKeyNames(groups: readonly unknown[]): string[] {
+  return [...new Set(groups.flatMap(group => {
+    const prefix = isObject(group) && typeof group.prefix === "string" ? group.prefix : "";
+    const name = prefix.startsWith(PAID_KEY_PREFIX) ? prefix.slice(PAID_KEY_PREFIX.length) : "";
+    return paidKeyName.safeParse(name).success ? [name] : [];
+  }))];
+}
+
+export async function prefixesForcedAt(manage: CliproxyManagement, etag: string, signal: AbortSignal | undefined): Promise<boolean> {
+  const flag = await manage({ method: "GET", path: CLIPROXY_FORCE_PREFIX_PATH }, signal);
+  return flag.status === 200 && flag.etag === etag && parseJson(flag.body).value === true;
 }
 
 function lostReply(error: unknown): boolean {
@@ -267,19 +322,23 @@ function confirmed(result: Readonly<{ status: number; etag?: string; body: strin
   return result.status === 200 && result.etag !== undefined && result.etag !== previous && isObject(receipt) && receipt.status === "ok";
 }
 
+export type CliproxyVolumeNames = Readonly<{ endpoints: readonly string[]; paidKeys: readonly string[] }>;
+
 /** Reads the volume, so it works with a stopped container. An Error means the names could not be read. */
 export async function readCliproxyEndpointNames(adapter: CliproxyDocker,
-  target: Readonly<{ name: string; volume: string; image: string }>, signal?: AbortSignal): Promise<readonly string[] | Error> {
+  target: Readonly<{ name: string; volume: string; image: string }>, signal?: AbortSignal): Promise<CliproxyVolumeNames | Error> {
   const unreadable = () => new Error("CLIProxyAPI endpoint names could not be read.");
   try {
     const { config } = await readVolume(adapter, target, signal);
-    if (config === "") return [];
+    if (config === "") return { endpoints: [], paidKeys: [] };
     const root = parse(config, { maxAliasCount: 0 }) as unknown;
     if (!isObject(root) || !isObject(root["api-keys"])) return unreadable();
     const list = root["api-keys"]["openai-compatibility"] ?? [];
-    if (!Array.isArray(list)) return unreadable();
-    const names = (list as unknown[]).map(entry => isObject(entry) ? entry.name : undefined);
-    return names.every((name): name is string => typeof name === "string" && NAME.test(name)) ? names : unreadable();
+    const codex = root["api-keys"]["codex"] ?? [];
+    if (!Array.isArray(list) || !Array.isArray(codex)) return unreadable();
+    const names = (list as unknown[]).filter(entry => !isGuard(entry)).map(entry => isObject(entry) ? entry.name : undefined);
+    return names.every((name): name is string => typeof name === "string" && NAME.test(name))
+      ? { endpoints: names, paidKeys: paidKeyNames(codex) } : unreadable();
   } catch (error) {
     // The removal goes on either way and says that any endpoints are deleted.
     return new Error(unreadable().message, { cause: error });

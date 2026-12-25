@@ -486,7 +486,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 7.31 and 7.34, whose way for a key it uses. The specs name this key as an exception, as they do the Gemini key. The key is saved as an account that is switched off and named `paid-<name>`, in one write: rotation skips it, and a request that names it still reaches it. Shown in a throwaway TeamClaude: with every subscription full, a request that names no key does not reach it, also after a restart and after `cairn model-gateway update`. A paid key never counts as an account, and it can always be removed. The installer is not changed. The page says that a spending limit is set at Anthropic.
 
-- [ ] 7.39 Settings adds and removes an OpenAI API key in the Gemini balancer, and a request reaches it only by that key's own model names (CAI-6927)
+- [x] 7.39 Settings adds and removes an OpenAI API key in the Gemini balancer, and a request reaches it only by that key's own model names (CAI-6927)
 
   Starts after 7.34 and 7.38. The key gets the prefix `paid-<name>`. First `force-model-prefix` is on and an entry that catches the model name `auto` is in, both read back; then the key is written. Shown on the pinned image: a plain model name, `auto`, an unknown prefix and an empty name do not reach it, even after a restart. New endpoint names may not start with `paid-`. The page says that a spending limit is set at OpenAI, and that a removed key is also deleted there. codex-lb was the first choice; there, a request that compacts a conversation goes to a subscription even with a tied client key.
 

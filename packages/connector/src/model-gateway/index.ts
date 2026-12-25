@@ -22,7 +22,7 @@ import { readPrivateClientKey } from "./client-key.ts";
 import { systemDockerRunner } from "./docker-exec.ts";
 import { installedGeminiKeys, installedGeminiManagement } from "./gemini-keys.ts";
 import { createGatewayEndpoints, type GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
-import { createGatewayProviderKeys, type BalancerKeys } from "../uplink/gateway-provider-keys.ts";
+import { createGatewayPaidKeys, createGatewayProviderKeys, type BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import { machineGatewayKeys, type GatewayKeyActions } from "./key-actions.ts";
 import { GatewayStreamPool } from "./gateway-pool.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
@@ -132,7 +132,8 @@ export class ModelGateway {
       (() => resolveHostInstallPaths({ ...process.env, HOME: process.env.HOME ?? homedir() }, options.nodeId).recordPath);
     if (config.mode === "gateway" && config.gemini !== undefined) {
       this.endpoints = createGatewayEndpoints({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic });
-      this.providerKeys = { gemini: createGatewayProviderKeys({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic }) };
+      const keyStore = { open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic };
+      this.providerKeys = { gemini: createGatewayProviderKeys(keyStore), codex: createGatewayPaidKeys(keyStore) };
     }
     this.keys = machineGatewayKeys({
       nodeId: options.nodeId,
