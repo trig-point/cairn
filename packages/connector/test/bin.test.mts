@@ -1588,19 +1588,18 @@ void test("buildConnector starts and leaves Muse unreported when its CLI throws"
   }
 });
 
-for (const startupFailure of ["timeout", "permission"] as const) void test(`a non-canonical connector recovers CLI presence after ${startupFailure} in heartbeat and re-probes unreported Muse`, {
-  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
-}, async (context) => {
-  await nonCanonicalConnector(context, startupFailure);
-});
+// One connector carries the gateway too: another one passes this file's PowerShell start allowance.
+for (const [startupFailure, paidGateway, also] of [["timeout", false, ""], ["permission", true, ", and answers the paid model question over the uplink"]] as const) {
+  void test(`a non-canonical connector recovers CLI presence after ${startupFailure} in heartbeat and re-probes unreported Muse${also}`, {
+    timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+  }, async (context) => {
+    await nonCanonicalConnector(context, startupFailure, false, false, paidGateway);
+  });
+}
 
 void test("a Windows connector reports unavailable GitHub setup and keeps its uplink healthy", {
   skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
 }, async context => await nonCanonicalConnector(context, "permission", false, true));
-
-void test("a connector with a model gateway offers the paid model question and answers it over the uplink", {
-  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
-}, async context => await nonCanonicalConnector(context, "permission", false, false, true));
 
 async function nonCanonicalConnector(context: TestContext, startupFailure: "timeout" | "permission", refuseDial = false, missingGitHub = false,
   paidGateway = false): Promise<void> {
