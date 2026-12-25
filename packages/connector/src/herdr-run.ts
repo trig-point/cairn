@@ -1,9 +1,10 @@
 import type { GeminiWaitingReason, RESTARTING_REASON, WAITING_REASON } from "@cairn/contract";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { GEMINI_GATEWAY_REFUSALS, RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
 import type { AgentIdentityRecord } from "./agent-identities.ts";
-import type { GeminiSentence } from "./gemini-restart.ts";
+
+export type GeminiSentence = (typeof GEMINI_GATEWAY_REFUSALS)[keyof typeof GEMINI_GATEWAY_REFUSALS];
 
 export type RestartReason =
   | typeof RESTARTING_REASON | typeof WAITING_REASON | "no pane" | "folder gone" | "another folder" | "another session"

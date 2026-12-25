@@ -2,6 +2,7 @@ import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 import { GATEWAY_UNREACHABLE_REASON, type GeminiWaitingReason } from "@cairn/contract";
 
 import type { StartAttempts } from "./actions/start-attempts.ts";
+import type { GeminiSentence } from "./herdr-run.ts";
 import { readHeldConversations, type GeminiLockOptions } from "./gemini-lock.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
 import { markedProcess } from "./managed-pane-launch.ts";
@@ -15,7 +16,6 @@ const PASSING: ReadonlyMap<string, GeminiWaitingReason> = new Map([
 ]);
 const SENTENCES: ReadonlySet<string> = new Set(Object.values(GEMINI_GATEWAY_REFUSALS));
 
-export type GeminiSentence = (typeof GEMINI_GATEWAY_REFUSALS)[keyof typeof GEMINI_GATEWAY_REFUSALS];
 export type GeminiRefusalVerdict =
   | Readonly<{ retry: true; reason: GeminiWaitingReason }>
   | Readonly<{ retry: false; reason: GeminiSentence }>;
