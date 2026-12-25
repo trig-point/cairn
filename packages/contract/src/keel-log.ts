@@ -156,7 +156,7 @@ function changesBetween(base: Pick<Plan, "tasks" | "next">, current: Pick<Plan, 
   return changes;
 }
 
-/** Only tasks still open and still in the plan count, so finishing or dropping one is not a new order. */
+/** Only tasks still open and in the plan count, so finishing or dropping one is not a new order. */
 function firstReordered(before: readonly string[], after: readonly string[], newId: ReadonlyMap<string, string>, tasks: ReadonlyMap<string, Task>): string | undefined {
   const open = (ids: readonly string[]): readonly string[] => ids.filter(id => tasks.get(id)?.checked === false);
   const earlier = open(before.flatMap(id => newId.get(id) ?? []));
