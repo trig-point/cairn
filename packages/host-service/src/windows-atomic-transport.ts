@@ -21,6 +21,8 @@ export function spawnAtomicTransport(options: AtomicSpawnOptions): AtomicClientT
     stdio: ["pipe", "pipe", "pipe"], env: options.env, windowsHide: true,
   });
   let exited = false;
+  // Only a real exit settles this one: a child error says nothing about the process.
+  const guardianExited = new Promise<void>((resolve) => { child.once("exit", () => resolve()); });
   const guardianExit = new Promise<number | null>((resolve) => {
     child.once("exit", (code) => {
       exited = true;
@@ -87,6 +89,7 @@ export function spawnAtomicTransport(options: AtomicSpawnOptions): AtomicClientT
     stdout: child.stdout,
     stderr: child.stderr,
     guardianExit,
+    guardianExited,
     killGuardian: () => {
       end(new Error("the guardian was ended"));
       socket?.destroy();

@@ -44,6 +44,7 @@ import { startSpawnRelayListener } from "../src/spawn-relay.ts";
 import { GITHUB_HOST, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { createTrustSeeder } from "../src/bin.ts";
 import { FleetConnector, readLegacyLaunchSettings } from "../src/index.ts";
+import type { FleetConnectorOptions } from "../src/connector.ts";
 import { claudeProjectKey } from "../src/sessions/claude.ts";
 import { CodexSessionElsewhere, createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
@@ -1641,9 +1642,10 @@ void test("a connector that cannot look sessions up refuses a resume rather than
   assert.equal(harness.daemon.starts.length, 0);
 });
 
-function helloResume(sessionLister: SessionLister | undefined): unknown {
+function helloConnector(sessionLister: SessionLister | undefined, windowsPrivacy?: FleetConnectorOptions["windowsPrivacy"]) {
   const socket = fakeSocket();
   const connector = new FleetConnector({
+    ...(windowsPrivacy === undefined ? {} : { windowsPrivacy }),
     uplinkUrl: "ws://127.0.0.1:1/connector",
     credential: { nodeId: NODE_ID, secret: "resume-secret-value-here" },
     daemon: {
@@ -1669,6 +1671,21 @@ function helloResume(sessionLister: SessionLister | undefined): unknown {
     daemonClient: { request: async () => await Promise.reject(new Error("no daemon in this test")) },
     ...(sessionLister === undefined ? {} : { sessionLister }),
   });
+  return { connector, socket };
+}
+
+void test("the connector hands its executor the proof of who may read a Windows launch", () => {
+  const windowsPrivacy = { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) };
+  const { connector } = helloConnector(undefined, windowsPrivacy);
+  try {
+    assert.equal(connector["actionExecutor"]?.["windowsPrivacy"], windowsPrivacy);
+  } finally {
+    void connector.stop();
+  }
+});
+
+function helloResume(sessionLister: SessionLister | undefined): unknown {
+  const { connector, socket } = helloConnector(sessionLister);
   try {
     connector.start();
     socket.open();

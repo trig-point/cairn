@@ -5,32 +5,8 @@ import { fileURLToPath } from "node:url";
 import { childEnvironment } from "./child-environment.ts";
 import { writeFileDurably } from "./durable-write.ts";
 import type { GeminiStarterRecord } from "./gemini-agent-proof.ts";
+import { GEMINI_ARGUMENTS_SUFFIX, takeGeminiArguments, type GeminiStarterArguments } from "./gemini-launch-claim.ts";
 import { argvDigest } from "./managed-pane-launch.ts";
-
-/** What the connector leaves for the starter in `<id>.args.json`. It holds values, so no error may quote it. */
-export type GeminiStarterArguments = Readonly<{
-  executable: string;
-  args: readonly string[];
-  set: Readonly<Record<string, string>>;
-  unset: readonly string[];
-}>;
-
-const ARGUMENTS_SUFFIX = ".args.json";
-
-/**
- * Whoever links the arguments file to its one `.taken` name owns it: the starter or a cancel. A rename
- * can't decide this, because Windows lets two renames of one file to two names both succeed.
- */
-export async function takeGeminiArguments(argumentsFile: string): Promise<boolean> {
-  try {
-    await link(argumentsFile, `${argumentsFile.slice(0, -ARGUMENTS_SUFFIX.length)}.taken`);
-    return true;
-  } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code === "EEXIST" || code === "ENOENT") return false;
-    throw error;
-  }
-}
 
 /**
  * Runs in the pane as agy's parent. It takes its arguments file first, so a cancelled or used file
@@ -43,12 +19,14 @@ export async function runGeminiStarter(argumentsFile: string, environment: NodeJ
     report(code === undefined ? message : `${message} (${code})`);
     return 1;
   };
-  if (!argumentsFile.endsWith(ARGUMENTS_SUFFIX)) return refuse("Cairn: this is not a Gemini arguments file.");
-  const stem = argumentsFile.slice(0, -ARGUMENTS_SUFFIX.length);
+  if (!argumentsFile.endsWith(GEMINI_ARGUMENTS_SUFFIX)) return refuse("Cairn: this is not a Gemini arguments file.");
+  const stem = argumentsFile.slice(0, -GEMINI_ARGUMENTS_SUFFIX.length);
   const claim = `${stem}.claim-${process.pid}`;
   try {
     if (!await takeGeminiArguments(argumentsFile)) return refuse("Cairn: this Gemini launch was already used or cancelled.");
     await rename(argumentsFile, claim);
+    // Whoever gave up on this launch holds this name already.
+    await link(claim, `${stem}.go`);
   } catch (error) { return refuse("Cairn: the Gemini arguments file could not be taken.", error); }
   let request: GeminiStarterArguments;
   try {

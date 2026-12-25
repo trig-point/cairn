@@ -48,3 +48,7 @@
 - 2026-12-25 | 9.8 | dependency | split | It reads the setting of 9.25 and the facts that 9.26 repairs.
 - 2026-12-25 | 9.27 | added | split | Split from 9.8: the storage of the record is a pull request of its own.
 - 2026-12-25 | 9.8 | dependency | split | It writes to the storage of 9.27.
+- 2026-12-25 | 9.28 | added | split | Split from 9.9: the host's answer, the command and the director tool are a pull request of their own.
+- 2026-12-25 | 9.29 | added | split | Split from 9.9: the director's waiting time comes from other stored facts than the board's record.
+- 2026-12-25 | 9.30 | added | split | Split from 9.9: the comparison needs its own approach check.
+- 2026-12-25 | 9.9 | dependency | split | The page shows what 9.28, 9.29 and 9.30 give.

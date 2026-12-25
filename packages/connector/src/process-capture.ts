@@ -117,6 +117,8 @@ export function captureProcessTree(options: Readonly<{
   rows: readonly ProcessTableRow[];
   agentKind: CaptureAgentKind;
   verifiedGeminiPid?: number | undefined;
+  /** A parent Herdr doesn't list, known from its launch claim. */
+  launcherPid?: number | undefined;
   platform: IdentityPlatform;
   maxProcesses: number;
   capturedAtMs: number;
@@ -172,6 +174,7 @@ export function captureProcessTree(options: Readonly<{
   const launcherPids = new Set(processInfo.foreground
     .filter((process) => isLauncher(process, options.agentKind, options.platform))
     .map((process) => process.pid));
+  if (options.launcherPid !== undefined && members.has(options.launcherPid)) launcherPids.add(options.launcherPid);
   const processes = walked.members.map((pid): CapturedProcess => {
     const row = rowsByPid.get(pid) as ProcessTableRow & { pid: number; parentPid: number };
     const foregroundName = processInfo.foreground.find((process) => process.pid === pid)?.name;
