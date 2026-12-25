@@ -628,8 +628,8 @@ void test("the Windows command lines are not read where a codex.exe shows none o
   const node = { name: "node.exe", line: "node codex.js" };
   assert.deepEqual(read(JSON.stringify([node, { name: "cmd.exe", line: null }])), ["node codex.js"]);
   assert.equal(read(JSON.stringify([node, { name: "Codex.exe", line: null }])), undefined);
-  assert.equal(read("sk-secret not json"), undefined);
-  assert.deepEqual([said.length, said.join().includes("secret")], [1, false]);
+  assert.equal(read("hidden-word not json"), undefined);
+  assert.deepEqual([said.length, said.join().includes("hidden")], [1, false]);
 });
 
 void test("on Windows a busy pane reads the process table once per pause", async (context) => {
