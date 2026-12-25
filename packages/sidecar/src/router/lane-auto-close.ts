@@ -238,7 +238,7 @@ export class LaneAutoClose {
     candidate.state = { kind: "awaiting-send", releaseLease };
     const reopen = () => {
       if (lane.candidate !== candidate) return;
-      if (this.options.reservations?.settleAutoClose(target.requestId, nodeId, candidate.sender.occurrenceId) !== true) {
+      if (this.options.reservations?.settleAutoClose(target.key, nodeId, candidate.sender.occurrenceId) !== true) {
         return this.clear(lane, "skip", "reopen-record-unavailable");
       }
       this.clear(lane, "close");
@@ -263,7 +263,7 @@ export class LaneAutoClose {
         admission: { admit: () => {
           const current = this.check(candidate);
           if (lane.candidate !== candidate || current.kind !== "reopenable" || current.raw.paneId !== target.raw.paneId
-            || current.requestId !== target.requestId) {
+            || current.key !== target.key) {
             if (lane.candidate === candidate) this.clear(lane, "skip", current.kind === "reopenable" ? "lane-changed" : current.kind);
             return { kind: "not-found" };
           }

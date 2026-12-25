@@ -6,7 +6,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { webConfig } from "../src/app/config.ts";
 import { bypassAvailability, spawnSubmitStep } from "../src/features/spawn/bypass.ts";
-import { agentSpawnMessage, emptySpawnDraft, readStoredSpawnDraft, updateSpawnDraft, type SpawnDraft } from "../src/features/spawn/state.ts";
+import { agentSpawnMessage, emptySpawnDraft, readStoredSpawnDraft, SpawnStateStore, updateSpawnDraft, type SpawnDraft } from "../src/features/spawn/state.ts";
+import type { FleetDashboardProps } from "../src/features/fleet/dashboard/FleetDashboard.tsx";
+import type { FleetOverviewProps } from "../src/features/fleet/overview/FleetOverview.tsx";
 import type { FleetRailProps } from "../src/features/fleet/types.ts";
 import type { AgentRow, MachineFeed } from "../src/shared/fleet/model.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -74,11 +76,15 @@ void test("changing the machine clears the box, and a stored draft never restore
 
 
 let railModule!: { FleetRail: ComponentType<FleetRailProps> };
+let dashboardModule!: { FleetDashboard: ComponentType<FleetDashboardProps> };
+let overviewModule!: { FleetOverview: ComponentType<FleetOverviewProps> };
 
 before(async function setupRailModule() {
-  [railModule] = await loadWebSsrModules([
+  [railModule, dashboardModule, overviewModule] = await loadWebSsrModules([
     "/src/features/fleet/components/FleetRail.tsx",
-  ]) as [{ FleetRail: ComponentType<FleetRailProps> }];
+    "/src/features/fleet/dashboard/FleetDashboard.tsx",
+    "/src/features/fleet/overview/FleetOverview.tsx",
+  ]) as [typeof railModule, typeof dashboardModule, typeof overviewModule];
 }, ceiling);
 
 function row(id: string, overrides: Partial<AgentRow> = {}): AgentRow {
@@ -115,7 +121,23 @@ void test("a start carries one-shot only when the box is checked, and a stored d
   assert.equal(agentSpawnMessage(checked, "request-1").oneShot, true, "a machine change keeps the box");
   assert.equal("oneShot" in agentSpawnMessage(draft, "request-2"), false);
   const storage = { getItem: () => JSON.stringify({ ...draft, oneShot: true }), setItem: () => undefined, removeItem: () => undefined };
+  assert.equal(readStoredSpawnDraft(storage).name, "lane-a", "the stored draft itself is read");
   assert.equal("oneShot" in readStoredSpawnDraft(storage), false);
+});
+
+void test("the one-shot mark survives route confirmation and a retry", () => {
+  const store = new SpawnStateStore();
+  const startId = (message: ReturnType<SpawnStateStore["prepareRequest"]>) => {
+    assert.equal(message?.type, "agent.spawn.managed");
+    assert.equal(message?.oneShot, true);
+    return message.placement.startId;
+  };
+  const id = startId(store.prepareRequest({ ...draft, oneShot: true }, "first"));
+  store.receive({ type: "agent.spawn.placement", requestId: "first", status: "confirm",
+    offer: { nodeId: "mac", startId: id, kind: "claude", route: { label: "Own login", revision: "a".repeat(64) } } });
+  startId(store.prepareRequest(draft, "confirmed", "first"));
+  store.receive({ type: "agent.spawn.placement", requestId: "confirmed", status: "reusable", message: "Request a new offer" });
+  startId(store.prepareRequest(draft, "retried", "confirmed"));
 });
 
 void test("the rail marks a one-shot lane and no other", ceiling, () => {
@@ -123,7 +145,21 @@ void test("the rail marks a one-shot lane and no other", ceiling, () => {
     rows: [row("once-lane", { oneShot: true, reviewPullRequest: 798 }), row("plain-lane")],
     machineFeeds: [liveFeed],
   }));
-  assert.equal(markup.match(/fleet-rail__one-shot-mark/gu)?.length, 1);
+  assert.equal(markup.match(/one-shot-mark"/gu)?.length, 1);
   const onceRow = markup.slice(markup.indexOf("once-lane"), markup.indexOf("plain-lane"));
   assert.match(onceRow, />One-shot</u);
+});
+
+void test("the dashboard card and the list row mark a one-shot lane and no other", ceiling, () => {
+  const rows = [row("boss", { role: "orchestrator" }), row("once-lane", { role: "lane", parentId: "name:boss", oneShot: true }),
+    row("plain-lane", { role: "lane", parentId: "name:boss" })];
+  const shared = { rows, machineFeeds: [liveFeed], onAgentSelect: () => undefined, onPreSessionSelect: () => undefined };
+  for (const markup of [
+    renderToStaticMarkup(createElement(dashboardModule.FleetDashboard, { ...shared, creatingGroup: false, onCreatingGroupChange: () => undefined,
+      railGroups: { snapshot: { read: { kind: "missing" }, writable: true, notSaved: false } } as unknown as FleetDashboardProps["railGroups"] })),
+    renderToStaticMarkup(createElement(overviewModule.FleetOverview, { ...shared, fragment: "" })),
+  ]) {
+    assert.equal(markup.match(/>One-shot</gu)?.length, 1);
+    assert.match(markup.slice(markup.indexOf("once-lane"), markup.indexOf("plain-lane")), />One-shot</u);
+  }
 });

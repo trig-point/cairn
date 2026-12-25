@@ -1,3 +1,4 @@
+import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
 import { waitingOnRun } from "@cairn/contract";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -210,16 +211,6 @@ function renderBypassMark(row: AgentRow): React.JSX.Element | null {
   // A launch flag cannot prove the mode after an agent changes it.
   const label = livePermissionLabel(row);
   return label === null ? null : <span className="fleet-rail__bypass-mark">{label}</span>;
-}
-
-/** Sits on the name's line, where the name gives it room, so the row keeps its size. */
-function renderOneShotMark(row: AgentRow): React.JSX.Element | null {
-  return row.oneShot !== true ? null : (
-    <>
-      <span aria-hidden="true" className="fleet-rail__one-shot-mark" title="One-shot">1×</span>
-      <span className="fleet-rail__hidden-text">One-shot</span>
-    </>
-  );
 }
 
 interface RowHover {
@@ -528,7 +519,7 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
     >
       <span className="fleet-rail__row-primary">
         {renderRowName(lane.name, context.band, "", hover.title)}
-        {renderOneShotMark(lane)}
+        <OneShotMark row={lane} />
       </span>
       <span className="fleet-rail__row-meta">
         {renderStatus(lane, context)}

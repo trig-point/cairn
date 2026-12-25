@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
-import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type ServerMessage } from "@cairn/contract";
+import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
+import { readLaneAttemptPage } from "@cairn/connector";
+import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
@@ -1549,4 +1551,99 @@ void test("a pane closes while another agent's lease is held, and not while its 
     if (closes) await close;
     else await assert.rejects(close, /not-authorized/u, held);
   }
+});
+
+const CLOSING_SESSION = "0d64dda8-17ab-4b62-85d7-726fb7ad7261";
+
+/** The real auto-close over the real store, told of one DONE; the feed, the pane close and the parent's prompt are the far side. */
+async function closeAfterDone(pool: LaneReservations, spawned: Extract<ServerMessage, { type: "agent.spawned" }>) {
+  const { nodeId, agentId, paneId, name } = spawned;
+  const sessionId = CLOSING_SESSION;
+  const lane = { type: "agent.state", nodeId, agentId, paneId, name, agentName: name, agentKind: spawnMessage().kind, sessionId,
+    occurrenceId: spawned.occurrenceId ?? "occurrence-new", role: "lane", state: "waiting", questionId: null,
+    parentAgentId: "parent-agent", parentRef: { kind: "name", node: nodeId, value: "parent-orch" } } as unknown as AgentStateMessage;
+  const parent = { nodeId, occurrenceId: "parent-occurrence", agentId: "parent-agent", sessionId: "parent-session", name: "parent-orch", role: "orchestrator" };
+  pool.observe(nodeId, { position: { sessionId: "feed", sequence: 1 }, agents: [lane], panes: new Set([paneId]), deferred: undefined, sessionWorkspaces: new Map([[paneId, "workspace-1"]]) });
+  const told = Promise.withResolvers<string>();
+  let queued!: (report: unknown) => void;
+  let written!: (id: string, occurrenceId: string) => void;
+  let listed!: (list: unknown) => void;
+  let departed!: (outcome: { kind: "confirmed" }) => void;
+  let due!: () => void;
+  const autoClose = new LaneAutoClose({
+    feed: { getRoster: () => [lane, parent].map(message => ({ nodeId, message })), laneCountInventory: () => [], subscribe: () => () => undefined,
+      locateOccurrence: () => ({ sessionId: parent.sessionId, agentStatus: "idle" }),
+      lookupKillTarget: () => ({ announced: true, occurrenceId: lane.occurrenceId, agentStatus: "idle", paneId, generation: 1 }),
+      onAuthoritativeList: (listener: typeof listed) => { listed = listener; return () => undefined; },
+      registerPendingKill: (_node: string, _target: unknown, _owner: string, watch: { onSettled: typeof departed }) => {
+        departed = watch.onSettled;
+        return { markWriteAttempted: () => undefined, remove: () => undefined };
+      } },
+    reports: { onReportAttempts: (listeners: { queued: typeof queued; written: typeof written }) => { ({ queued, written } = listeners); return () => undefined; },
+      submitNotice: (_target: unknown, text: string) => told.resolve(text) },
+    reservations: pool, leases: new LeaseRegistry({ ttlMs: 20_000 }), diagnostics: line => { if (line.includes('"action":"skip"')) told.resolve(line); },
+    input: { runInAgentOrder: (_node: string, _session: string, _occurrence: string, run: () => Promise<void>) => run() },
+    port: { closePane: (options: { onWriteAttempted: () => void }) => {
+      options.onWriteAttempted();
+      queueMicrotask(() => departed({ kind: "confirmed" }));
+      return Promise.resolve({ kind: "accepted" });
+    } }, departureDeadlineMs: 1000, timer: (callback: () => void, delay: number) => { if (delay === 30_000) due = callback; return () => undefined; },
+  } as unknown as ConstructorParameters<typeof LaneAutoClose>[0]);
+  queued({ attemptId: "attempt", sendId: "00000001", completionHeadline: "done", sender: lane,
+    target: { nodeId, sessionId: parent.sessionId, occurrenceId: parent.occurrenceId } });
+  written("attempt", parent.occurrenceId);
+  listed({ nodeId, complete: false, turns: [{ lane, status: "idle", completed: true, recovered: false }] });
+  due?.();
+  if (due === undefined) told.resolve("never armed");
+  const notice = await told.promise;
+  const command = pool.closedLaneCommand({ nodeId, sessionId, occurrenceId: lane.occurrenceId });
+  autoClose.close();
+  return { notice, command };
+}
+
+void test("a one-shot lane closes after its DONE and can be reopened, whichever message started it", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-one-shot-close-"));
+  context.after(async () => { await rm(folder, { recursive: true, force: true }); });
+  for (const mode of ["unplaced", "explicit", "automatic"] as const) await context.test(mode, async () => {
+    const path = join(folder, `${mode}.sqlite`);
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
+    harness.capabilities.add("agent.start.attempt");
+    const agent = spawnMessage().kind;
+    harness.dispatcher.queue("agent.start", { outcome: "ok", result: { agentId: "terminal-1", sessionId: CLOSING_SESSION, paneId: "pane-1" } });
+    harness.dispatcher.onDispatch = action => {
+      if (action === "agent.start") harness.records.emit(harness.observation({ agent,
+        agent_session: { source: `herdr:${agent}`, agent, kind: "id", value: CLOSING_SESSION } }));
+    };
+    const pool: LaneReservations = LaneReservations.open(path, mode === "automatic" ? { ceilings: { [SPAWN_NODE_ID]: 2 }, loadAllowsStart: () => true } : undefined,
+      () => ({ nodes: { [SPAWN_NODE_ID]: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    try {
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, reservations: pool,
+        startTimeoutMs: REMOTE_START_TIMEOUT_MS, readinessTimeoutMs: REMOTE_READINESS_TIMEOUT_MS, daemonCallTimeoutMs: REMOTE_DAEMON_CALL_TIMEOUT_MS,
+        directoryResolver: { resolve: () => Promise.resolve({ absolutePath: WORKING_DIRECTORY }) },
+        placement: { nodes: () => [SPAWN_NODE_ID], read: () => ({ leg: harness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+        parentRoster: () => [{ nodeId: SPAWN_NODE_ID, agentId: "parent-agent", name: "parent-orch", parentAgentId: null, role: "orchestrator" }] });
+      const { type, nodeId, ...fields } = spawnMessage();
+      const requester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", oneShot: true, profile: null };
+      const start = async () => {
+        if (mode === "unplaced") return await handler.handleClientMessage({ ...fields, type, nodeId }, requester);
+        const placement = { version: "1", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc", ...(mode === "explicit" ? { mode, nodeId } : { mode }) } as const;
+        const request = { ...fields, type: "agent.spawn.managed", workingDirectory: ".", parentAgentId: "parent-agent", parentNodeId: nodeId, placement } as const;
+        const preview = await handler.handleManagedMessage(request, requester, undefined, undefined, true);
+        assert.ok(preview.type === "agent.spawn.placement" && preview.offer, JSON.stringify(preview));
+        return await handler.handleManagedMessage({ ...request, placement: { ...placement, confirmation: preview.offer } }, requester, undefined, undefined, true);
+      };
+      const spawned = await start();
+      assert.ok(spawned.type === "agent.spawned", JSON.stringify([spawned, harness.diagnostics, harness.dispatcher.actions]));
+      const { notice, command } = await closeAfterDone(pool, spawned);
+      const reopen = `cairn lane reopen agent-one --machine ${SPAWN_NODE_ID} --brief <file>`;
+      assert.match(notice, /closed/u);
+      assert.equal(command, reopen);
+      const database = new DatabaseSync(path, { readOnly: true });
+      try {
+        assert.partialDeepStrictEqual(JSON.parse(String(database.prepare("SELECT state FROM lane_attempts").get()?.state)), { phase: "done", oneShot: true });
+        assert.partialDeepStrictEqual(readLaneAttemptPage(database, 0), { kind: "rows", rows: [{ phase: "done", name: "agent-one", managed: false }] });
+      } finally { database.close(); }
+    } finally { pool.close(); }
+  });
 });
