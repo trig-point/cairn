@@ -3570,6 +3570,20 @@ void test("only an unstarted judgment ticket approved with requirements is descr
   await run.refresher.stop();
 });
 
+void test("an unchanged ticket's description is read again once its answer has aged", async () => {
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: checkedReviews(new Map([["CAI-1", "run-1"]])) });
+  run.link("1", [], X, "unstarted");
+  run.members.at(-1)!.classLabels = ["judgment"];
+  await run.refresher.start();
+  run.fireDue(5);
+  await until(() => run.store.ticketRequirements("linear-work").size === 1);
+  await run.pass(10);
+  assert.equal(run.descriptions.asked.length, 1);
+  await run.pass(50);
+  assert.deepEqual(run.descriptions.asked, [["1"], ["1"]]);
+  await run.refresher.stop();
+});
+
 void test("one failed description read leaves the other answers and is asked again on the next pass", async () => {
   const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: checkedReviews(new Map([["CAI-1", "run-1"], ["CAI-2", "run-1"]])) });
   for (const id of ["1", "2"]) {
