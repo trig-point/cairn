@@ -1368,6 +1368,32 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
+void test("buildConnector reads agy's conversations from the configured Gemini folder", {
+  skip: process.platform === "win32",
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-gemini-home-"));
+  const credentialPath = join(root, "machine.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "gemini-home", secret: "gemini-home-test-secret" }));
+  const { DatabaseSync } = await import("node:sqlite");
+  const database = new DatabaseSync(join(root, "conversation_summaries.db"));
+  database.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
+  database.exec("INSERT INTO conversation_summaries VALUES ('02c4728f-ed12-48d3-a594-12a7e4beaf48', 1)");
+  database.close();
+  const input = connectorConfigInput(0, credentialPath, 22, undefined, join(root, "state"));
+  const config = configSchema.parse({ ...input, daemon: { ...input.daemon, nodeId: "gemini-home" },
+    connector: { ...input.connector, transcript: { geminiHome: root } } });
+  const connector = await buildConnector(config, () => undefined,
+    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, { ...process.env, PATH: LAUNCHD_SYSTEM_PATH.join(":"), CAIRN_INSTALLED_AGENT_KINDS: "codex" });
+  context.after(async () => {
+    await connector.stop();
+    closeOperationStore(connector);
+    await rm(root, { recursive: true, force: true });
+  });
+  const { saved } = (connector as unknown as { geminiSessions: { options: { saved: () => ReadonlySet<string> | undefined } } }).geminiSessions.options;
+  assert.deepEqual([...saved() ?? []], ["02c4728f-ed12-48d3-a594-12a7e4beaf48"]);
+});
+
 async function startupProbeFixture(context: TestContext, port = 0, presenceError?: Error, admissionAsked?: string[]) {
   const root = await mkdtemp(join(tmpdir(), "cairn-startup-probes-"));
   context.after(() => rm(root, { recursive: true, force: true }));
