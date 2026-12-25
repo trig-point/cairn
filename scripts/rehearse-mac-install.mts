@@ -9,7 +9,7 @@ import { isMainModule } from "./main-module.mts";
 
 const REHEARSAL_PREFIX = "cairn-rehearsal-";
 export const DEFAULT_BASE = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
-export const DOWNLOADS_URL = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/releases/latest`;
+const DOWNLOADS_URL = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/releases/latest`;
 export const CLEAN_COMMAND = "node scripts/rehearse-mac-install.mts clean";
 const USAGE = "Usage: node scripts/rehearse-mac-install.mts [--base <image>] [--pull] [--keep] [--vnc | --vnc-experimental] | clean";
 const REHEARSAL_NAME = /^cairn-rehearsal-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$/u;
