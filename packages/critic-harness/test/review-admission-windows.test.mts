@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { namesHoldingRun, provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
@@ -32,11 +34,12 @@ function scratch(context: TestContext, parent = tmpdir()) {
 }
 
 const admissionUrl = new URL("../src/review-admission/admission.ts", import.meta.url).href;
+const jobUrl = new URL("../src/review-job-windows.ts", import.meta.url).href;
 const hostUrl = new URL("../src/review-admission/admission-host.ts", import.meta.url).href;
 
 function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id: string, mode = "reserve", slots = 1) {
   const messages = new Map<string, ReturnType<typeof Promise.withResolvers<number>>>();
-  for (const event of ["queued", "waiting", "granted"]) messages.set(event, Promise.withResolvers<number>());
+  for (const event of ["queued", "waiting", "granted", "worker", "holder"]) messages.set(event, Promise.withResolvers<number>());
   let pending = "";
   const disconnected = Promise.withResolvers<Error>();
   const tool = startToolProcess({ command: process.execPath, cwd: fixture.root, env: process.env, signal: context.signal,
@@ -60,7 +63,7 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
       } else {
         const signal = new AbortController().signal;
         let now = 0;
-        const step = mode === "run" ? 40_000 : mode === "launch" ? 0 : 2_000;
+        const step = mode === "run" ? 40_000 : mode === "launch" || mode === "job" ? 0 : 2_000;
         const admission = await ReviewAdmission.open(directory, { boot, now: () => now += step,
           wall: () => 0, inspect: reviewProcessIdentity });
         admission.panelSlots = Number(slots);
@@ -77,6 +80,18 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
         await admission.grant(id, signal);
         if (mode === "launch" || mode === "run") await admission.launch(id, signal, record => record(process.pid, "win32job:2000000000"));
         if (mode === "run") admission.endBurst(id);
+        if (mode === "job") {
+          const { runWindowsReviewJob } = await import(${JSON.stringify(jobUrl)});
+          await admission.launch(id, signal, record => runWindowsReviewJob({
+            command: process.env.ComSpec, args: ["/d", "/c", "ping", "-n", "3600", "127.0.0.1"], cwd: process.cwd(),
+            deadline: Date.now() + 150_000, capture: ({ stdout, stderr }) => { stdout.resume(); stderr.resume(); },
+            record: Object.assign((pid, holder) => {
+              record(pid, holder);
+              send("worker", pid);
+              send("holder", Number(holder?.split(":")[1]));
+            }, { ended: record.ended }),
+          }, signal));
+        }
         send("granted");
         await finish;
         await admission.finish(id, true);
@@ -421,4 +436,76 @@ void test("Windows clears a launch whose end is confirmed after the round was ab
   context.mock.method(process.stderr, "write", (line: string) => { lines.push(line); return true; });
   assert.doesNotThrow(ended);
   assert.match(lines.join(""), /^Review launch end not recorded: .+\n$/u);
+});
+
+/** One PowerShell session for the native calls Node has no way to make. */
+function powershellSession(context: TestContext) {
+  const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"],
+    { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const run = async (command: string) => {
+    child.stdin.write(`${command}; [Console]::Out.WriteLine('<<done>>')\n`);
+    const output: string[] = [];
+    for (;;) {
+      const next = await Promise.race([lines.next(), new Promise<never>((_resolve, reject) =>
+        context.signal.addEventListener("abort", () => reject(new Error(`PowerShell did not answer: ${command}`)), { once: true }))]);
+      assert.equal(next.done, false, "PowerShell ended");
+      if (next.value === "<<done>>") return output.join("\n").trim();
+      output.push(next.value);
+    }
+  };
+  return { run, close: () => new Promise<void>(resolve => { child.once("close", () => resolve()); child.stdin.end(); }) };
+}
+
+const processById = (pid: number) => `[System.Diagnostics.Process]::GetProcessById(${pid})`;
+
+void test("Windows keeps a broken round's place while its holder lives and frees it once the holder ends", windows, async context => {
+  const fixture = scratch(context);
+  const shell = powershellSession(context);
+  const left: number[] = [];
+  // A failed step must still end the suspended holder.
+  context.after(async () => {
+    for (const pid of left) {
+      try { process.kill(pid, "SIGKILL"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    await shell.close();
+  });
+  await shell.run(`$ErrorActionPreference='Stop'; Add-Type -Namespace Cairn -Name Native -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr handle);'`);
+  await provisionReviewAdmission(nodeId, fixture.directory);
+  const review = contender(context, fixture, "broken", "job");
+  const worker = await review.next("worker");
+  const holder = await review.next("holder");
+  left.push(holder, worker);
+  const parent = (pid: number) => shell.run(`(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').ParentProcessId`);
+  const guardian = Number(await parent(holder));
+  assert.ok(guardian > 0);
+  left.push(guardian);
+  const grandchild = Number(await shell.run(
+    `do { $g = Get-CimInstance Win32_Process -Filter "ParentProcessId=${worker} AND Name='PING.EXE'" } until ($g); $g.ProcessId`));
+  assert.ok(grandchild > 0);
+  left.push(grandchild);
+  assert.equal(await shell.run(`[Cairn.Native]::NtSuspendProcess(${processById(holder)}.Handle)`), "0");
+  const end = (pid: number) => shell.run(`$p=${processById(pid)}; $null=$p.Handle; $p.Kill(); $p.WaitForExit()`);
+  await end(guardian);
+  review.tool.close();
+  await review.tool.exited;
+  await end(worker);
+  const admission = await ReviewAdmission.open(fixture.directory, host);
+  try {
+    assert.equal(reviewProcessIdentity(worker), "dead");
+    assert.equal(reviewProcessIdentity(holder), `win32pid:${holder}`);
+    assert.equal(reviewProcessIdentity(grandchild), `win32pid:${grandchild}`);
+    admission.admit("second", "fixture", "second");
+    await assert.rejects(admission.grant("second", context.signal),
+      /^Error: Review held by run broken \(process \d+\); it comes free when its programs end, restart only if it stays held$/u);
+    const outlived = Number(await shell.run(`$h=${processById(holder)}; $g=${processById(grandchild)}; $null=$h.Handle; $null=$g.Handle; `
+      + "$h.Kill(); $h.WaitForExit(); $clock=[System.Diagnostics.Stopwatch]::StartNew(); $g.WaitForExit(); $clock.Elapsed.TotalMilliseconds"));
+    assert.ok(Number.isFinite(outlived));
+    context.diagnostic(`Grandchild outlived its holder by ${outlived} ms`);
+    admission.admit("third", "fixture", "third");
+    await admission.grant("third", context.signal);
+    assert.equal(readPhase(fixture.directory, "broken"), undefined);
+    await admission.finish("third", true);
+  } finally { admission.close(); }
 });

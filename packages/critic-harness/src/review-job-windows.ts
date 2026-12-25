@@ -1,6 +1,8 @@
 import { basename, extname } from "node:path";
 import { finished } from "node:stream/promises";
 import { startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
+import { jobHolderRecord } from "./review-admission/job-holder.ts";
+import type { SeatLaunchRecord } from "./seat-cli-process.ts";
 
 type ReviewJob = {
   command: string;
@@ -10,7 +12,7 @@ type ReviewJob = {
   input?: string | undefined;
   deadline: number;
   now?: () => number;
-  record(pid: number | undefined): void;
+  record: SeatLaunchRecord;
   checkLaunch?: (() => void) | undefined;
   onStarted?: (() => void) | undefined;
   capture(streams: Pick<WindowsJobTool, "stdout" | "stderr">, fail: (error: unknown) => void): void;
@@ -46,7 +48,7 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
       beforeResume(identity, stopping) {
         signal.throwIfAborted();
         stopping.throwIfAborted();
-        options.record(identity.worker.pid);
+        options.record(identity.worker.pid, jobHolderRecord(identity.holder.pid));
         recorded = true;
         options.checkLaunch?.();
       },
@@ -75,6 +77,7 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
   }, () => false);
   const [exit, resumed] = await Promise.all([tool.exited, started, output]);
   if (!recorded) return refused(exit.failure);
+  if (exit.cleanup === true) options.record.ended?.();
   const workerFailed = exit.cleanup && exit.receipt !== undefined && exit.failure instanceof Error
     && "evidence" in exit.failure && exit.failure.evidence === exit.receipt
     && "outcome" in exit.failure && exit.failure.outcome === "worker-failed";
