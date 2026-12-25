@@ -623,7 +623,7 @@ void test("after a reconnect that no longer offers the key action, a key request
   let redial = (): void => assert.fail("no redial was scheduled");
   const connector = connectorOn(first, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined,
     () => sockets.shift()!, undefined, undefined, undefined, { providerKeys, reconnectDelayTimer: {
-      setTimeout: (callback: () => void) => { redial = callback; return 0 as never; }, clearTimeout: () => undefined,
+      setTimeout: (callback: () => void) => { redial = callback; return 0; }, clearTimeout: () => undefined,
     } });
   const ask = (socket: FakeSocket, requestId: string) => socket.receive(JSON.stringify({ type: "connector.action.request", requestId,
     nodeId: CREDENTIAL.nodeId, budgetMs: 30_000, fence: 0, daemonGeneration: 1, action: "balancer.providerKeys",
@@ -635,7 +635,7 @@ void test("after a reconnect that no longer offers the key action, a key request
     first.open();
     first.receive(ack);
     ask(first, "offered-request");
-    await waitUntil(() => replied(first, "offered-request"));
+    assert.ok(await waitUntil(() => replied(first, "offered-request"), CONNECTOR_TEST_HANG_CEILING_MS), "the offered request was not answered");
     assert.equal(listed, 1, "the offered link reaches the keys");
     process.env.NODE_DEBUG = "stream";
     first.remoteClose("gone", 1001);
@@ -647,7 +647,7 @@ void test("after a reconnect that no longer offers the key action, a key request
     // An action this connector refuses, sent afterwards: its reply shows the earlier request has been handled.
     second.receive(JSON.stringify({ type: "connector.action.request", requestId: "later-request", nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
       fence: 0, daemonGeneration: 1, action: "balancer.accounts", payload: { balancer: "codex", op: "list" } }));
-    await waitUntil(() => replied(second, "later-request"));
+    assert.ok(await waitUntil(() => replied(second, "later-request"), CONNECTOR_TEST_HANG_CEILING_MS), "the later request was not answered");
     assert.equal(listed, 1);
     assert.equal(replied(second, "unoffered-request"), false);
   } finally { await connector.stop(); }
