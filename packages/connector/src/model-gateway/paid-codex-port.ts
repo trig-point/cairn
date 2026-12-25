@@ -1,0 +1,112 @@
+import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { PAID_KEY_PREFIX, paidKeyName } from "@cairn/contract";
+import { transportDebugEnabled } from "@cairn/host-service";
+
+/** A request carries the whole conversation, images included. */
+export const PAID_CODEX_BODY_LIMIT = 32 * 1024 * 1024;
+const MODEL_LIST_LIMIT = 1024 * 1024;
+const TARGET = /^\/paid\/([^/]+)(\/v1\/(?:responses|responses\/compact|models))$/u;
+/** Headers of the lane's own connection or credential, which are not passed on. */
+const DROPPED = new Set(["authorization", "proxy-authorization", "host", "connection", "keep-alive", "content-length",
+  "transfer-encoding", "expect", "upgrade", "te", "trailer", "accept-encoding", "cookie"]);
+
+function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, detail: string): void {
+  if (response.destroyed || response.writableEnded) return;
+  if (response.headersSent) return void response.destroy();
+  response.writeHead(status, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+  response.end(detail);
+  incoming.resume();
+}
+
+/** The body as sent on: written again from what was checked, so the balancer can't read a second model name. */
+function checkedBody(raw: Buffer, name: string): string | undefined {
+  let body: unknown;
+  try { body = JSON.parse(raw.toString("utf8")); }
+  catch (error: unknown) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+  const model = (body as { model?: unknown } | null)?.model;
+  return typeof model === "string" && model.startsWith(`${PAID_KEY_PREFIX}${name}/`) ? JSON.stringify(body) : undefined;
+}
+
+/** Only this key's names leave the balancer's model list. */
+function ownModels(raw: Buffer, name: string): string {
+  const prefix = `${PAID_KEY_PREFIX}${name}/`;
+  const list = JSON.parse(raw.toString("utf8")) as { data?: unknown };
+  if (!Array.isArray(list.data)) throw new Error("the balancer's model list has no data");
+  const data = (list.data as { id?: unknown }[]).filter(model => typeof model.id === "string" && model.id.startsWith(prefix));
+  return JSON.stringify({ object: "list", data });
+}
+
+async function read(stream: IncomingMessage, limit: number): Promise<Buffer | undefined> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of stream as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > limit) return undefined;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * The one port of the paid Codex lanes, at /paid/<name>/v1. It passes a model request only when its model
+ * name carries that key's prefix, and the model list only with that key's names. Everything else is refused.
+ */
+export function createPaidCodexServer(upstreamPort: number, readKey: () => string | undefined) {
+  const server = createServer({ maxHeaderSize: 16 * 1024 }, (incoming, response) => {
+    incoming.on("error", () => undefined);
+    forward(incoming, response).catch((error: unknown) => {
+      refuse(incoming, response, 502, `Paid Codex request failed (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`);
+    });
+  });
+  const cut = (_incoming: IncomingMessage, socket: { on: (event: "error", listener: () => void) => unknown; destroy: () => void }): void => {
+    socket.on("error", () => undefined);
+    socket.destroy();
+  };
+  server.on("connect", cut);
+  server.on("upgrade", cut);
+
+  async function forward(incoming: IncomingMessage, response: ServerResponse): Promise<void> {
+    const [target = ""] = (incoming.url ?? "").split("?", 1);
+    const [, name = "", path = ""] = TARGET.exec(target) ?? [];
+    const listing = path === "/v1/models";
+    if (!paidKeyName.safeParse(name).success || incoming.method !== (listing ? "GET" : "POST")) {
+      return refuse(incoming, response, 403, "Paid Codex request refused");
+    }
+    if (incoming.headers["content-encoding"] !== undefined) return refuse(incoming, response, 415, "Paid Codex request is encoded");
+    if (transportDebugEnabled()) return refuse(incoming, response, 503, "Disable NODE_DEBUG for a paid key");
+    const key = readKey();
+    if (key === undefined) return refuse(incoming, response, 503, "Gateway client key unavailable");
+    let body: string | undefined;
+    if (!listing) {
+      const raw = await read(incoming, PAID_CODEX_BODY_LIMIT);
+      if (raw === undefined) return refuse(incoming, response, 413, "Paid Codex request too large");
+      body = checkedBody(raw, name);
+      if (body === undefined) return refuse(incoming, response, 403, `Only ${PAID_KEY_PREFIX}${name}/ models run on this key`);
+    }
+    const headers: OutgoingHttpHeaders = Object.fromEntries(Object.entries(incoming.headers).filter(([header]) => !DROPPED.has(header)));
+    Object.assign(headers, { authorization: `Bearer ${key}`, connection: "close" },
+      body === undefined ? {} : { "content-length": Buffer.byteLength(body) });
+    const upstream = request({ hostname: "127.0.0.1", port: upstreamPort, method: incoming.method, path, headers, agent: false });
+    response.once("close", () => { if (!response.writableFinished) upstream.destroy(); });
+    const reply = await new Promise<IncomingMessage>((resolve, reject) => {
+      upstream.once("response", resolve).on("error", reject);
+      upstream.end(body);
+    });
+    reply.on("error", () => response.destroy());
+    if (!listing) {
+      const kept = Object.fromEntries(Object.entries(reply.headers).filter(([header]) => !DROPPED.has(header) || header === "content-length"));
+      response.writeHead(reply.statusCode ?? 502, { ...kept, connection: "close" });
+      reply.pipe(response);
+      return;
+    }
+    const raw = await read(reply, MODEL_LIST_LIMIT);
+    if (reply.statusCode !== 200 || raw === undefined) return refuse(incoming, response, 502, "The balancer's model list is unreadable");
+    response.writeHead(200, { "content-type": "application/json", connection: "close" });
+    response.end(ownModels(raw, name));
+  }
+
+  return server;
+}

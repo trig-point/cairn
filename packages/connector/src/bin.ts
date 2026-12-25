@@ -53,6 +53,7 @@ import {
 } from "@cairn/contract/config";
 import { CONNECTOR_REVOKED_EXIT_CODE, CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_RELAY_REPLY_MARGIN_MS, sameAgentProfileIdentity, type DaemonFeedSource, type LaneCredential } from "@cairn/contract/fleet";
 import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
+import { codexSessionRoute } from "./codex-paid-session.ts";
 import { paidAccount, paidConversationsPath } from "./paid-conversations.ts";
 import { createAgentIdentities } from "./agent-identity-runtime.ts";
 import { createCommandProofReader } from "./claude-command-proof.ts";
@@ -807,6 +808,8 @@ export async function buildConnector(
     laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
     ownSignIn: () => fleetGateway.usesOwnSignIn(),
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
+    codexSessionRoute: (sessionId, signal) => codexSessionRoute(
+      resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, onDiagnostic),
     geminiMode: () => fleetGateway.geminiMode(),
     launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,

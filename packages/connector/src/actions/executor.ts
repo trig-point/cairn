@@ -1,5 +1,5 @@
 import { transportDebugEnabled } from "@cairn/host-service";
-import { CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
+import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
@@ -25,7 +25,8 @@ import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, gi
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
-import { paidAccount, type LaunchAccount } from "../paid-conversations.ts";
+import { paidAccount, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
+import type { CodexSessionRoute } from "../codex-paid-session.ts";
 import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
@@ -365,6 +366,8 @@ export type ActionExecutorOptions = Readonly<{
   /** `waitMs` is how long the route may take before the action's own reply would be late. */
   launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
   paidConversationsPath?: string;
+  /** Read for a Codex resume with no paid record. */
+  codexSessionRoute?: (sessionId: string, signal: AbortSignal) => Promise<CodexSessionRoute>;
   /** The canonical machine's publisher. Absent, corpus.write is neither offered nor run. */
   corpusPublisher?: CorpusPublisherPort;
   reviewRoundCheckpoint?: ReviewRoundCheckpointQuery | undefined;
@@ -941,6 +944,7 @@ export class ActionExecutor {
   private pendingManagedCreates = 0;
   private readonly launchRoute: ActionExecutorOptions["launchRoute"];
   private readonly paidConversationsPath: string | undefined;
+  private readonly codexSessionRoute: ActionExecutorOptions["codexSessionRoute"];
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
   private readonly geminiMode: ActionExecutorOptions["geminiMode"];
   private readonly identities: ActionExecutorOptions["identities"];
@@ -1036,6 +1040,7 @@ export class ActionExecutor {
     this.corpusMcpFlags = options.corpusMcpFlags;
     this.launchRoute = options.launchRoute;
     this.paidConversationsPath = options.paidConversationsPath;
+    this.codexSessionRoute = options.codexSessionRoute;
     this.ownSignIn = options.ownSignIn;
     this.geminiMode = options.geminiMode;
     this.agentCliPresence = options.agentCliPresence;
@@ -3985,6 +3990,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("not-authorized", "Attempt pane changed");
     }
     const account = this.startAccount(request.payload);
+    await this.requireRecordedCodexRoute(entry, request.payload, account);
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
@@ -4027,6 +4033,8 @@ export class ActionExecutor {
     const route = gemini ?? await resolveRoute();
     this.requirePaidRoute(account, route, request.requestId, resume !== undefined);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
+    const started = this.withPaidCodex(account, request.payload, { pinned: pinned !== undefined, resumed: resume !== undefined },
+      route, launchFlags.flags);
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
     let releaseProfile: (() => void) | undefined;
@@ -4037,7 +4045,7 @@ export class ActionExecutor {
       assertManagedRoute(route.managedRoute, request.payload.expectedRoute);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
-      const result = await this.launchWithIdentity(entry, launch, route, [...launchFlags.flags, ...permissionFlags,
+      const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
         ...settingsFlags.flags], corpusMcpFlags.flags, resume, github, pinned);
       mayHaveStarted = true;
       return result;
@@ -4089,10 +4097,42 @@ export class ActionExecutor {
       this.onDiagnostic(`paid record unreadable for ${resumeSessionId}`, error);
       throw startRefusal(PAID_RECORD_UNREADABLE);
     }
-    const refusal = paidKey !== undefined && (kind !== "claude" || paidKey !== listed) ? "This conversation does not run on that paid key."
+    const paidKind = kind === "claude" || kind === "codex";
+    const refusal = paidKey !== undefined && (!paidKind || paidKey !== listed) ? "This conversation does not run on that paid key."
       : relayed === true && listed !== null ? "Resume it in Cairn Web" : undefined;
     if (refusal !== undefined) throw startRefusal(refusal);
-    return kind === "claude" ? listed : null;
+    return paidKind ? listed : null;
+  }
+
+  /** A Codex resume with no paid record goes on only when its file shows that it never ran on a paid key. */
+  private async requireRecordedCodexRoute(entry: PendingAction, { kind, resumeSessionId }: AgentStartActionPayload,
+    account: LaunchAccount): Promise<void> {
+    if (kind !== "codex" || resumeSessionId === undefined || account !== null || this.codexSessionRoute === undefined) return;
+    const route = await this.codexSessionRoute(resumeSessionId, entry.abort.signal);
+    if (route === "ordinary") return;
+    const local = this.localResumes.get(entry.request.requestId);
+    if (local !== undefined) local.paidRefused = true;
+    throw startRefusal(route === "paid" ? "This Codex session ran on a paid key that has no record."
+      : "This Codex session's file was not found or cannot be read.");
+  }
+
+  /** For a paid Codex start: the model under the key's prefix, and the record a new agent needs before its pane. */
+  private withPaidCodex(account: LaunchAccount, payload: AgentStartActionPayload,
+    { pinned, resumed }: Readonly<{ pinned: boolean; resumed: boolean }>,
+    route: Extract<LaunchRouteOutcome, { accepted: true }>, launchFlags: readonly string[]) {
+    if (account === null || payload.kind !== "codex") return { route, launchFlags };
+    if (pinned || payload.profileHandoff !== undefined) throw startRefusal("A paid Codex agent cannot use a pinned profile.");
+    const folder = this.paidConversationsPath;
+    const model = payload.model === undefined ? undefined : paidModel(account, payload.model);
+    const launch = buildLaunchFlags(model === undefined ? payload : { ...payload, model });
+    if (model === undefined || model.includes("'") || !launch.accepted || folder === undefined
+      || !resumed && (payload.cairnAgentId === undefined || this.identities === undefined)) {
+      throw startRefusal("A paid Codex start needs a model and a recorded session.");
+    }
+    const recordSession = (sessionId: string) => recordPaidSession(folder, sessionId, account);
+    // A Codex start is never on the Gemini route, whose outcome is the other kind.
+    return { route: { ...route as StandardLaunchRoute, flags: [...route.flags, "-c", `model='${model}'`], recordSession },
+      launchFlags: launch.flags };
   }
 
   private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string, resumed: boolean): void {
@@ -5700,7 +5740,12 @@ export class ActionExecutor {
       ...(githubRepo === undefined ? {} : { githubRepo }),
       ...(profile === undefined ? {} : { journalCodexProfile: (sessionId: string) =>
         profile.journal(sessionId, request.payload.attempt?.id ?? request.requestId, effectiveFlags) }),
-      openThread: async (workingDirectory) => await this.openThread(entry, identities, workingDirectory, route.flags, profile),
+      openThread: async (workingDirectory) => {
+        const thread = await this.openThread(entry, identities, workingDirectory, route.flags, profile);
+        // Before the pane: a session that is not on the list is never started on a paid key.
+        route.recordSession?.(thread.threadId);
+        return thread;
+      },
       threadRefusal: (error) => {
         const refusal = codexThreadRefusal(error, this.isAdmittedLink?.(entry.link) === true, entry.deadline);
         if (refusal.code === "codex-app-server-start-timeout") {

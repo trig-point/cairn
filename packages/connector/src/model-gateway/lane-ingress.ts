@@ -6,6 +6,7 @@ import { systemClock, type RelayClock } from "@cairn/model-relay";
 import { PAID_HOOK_WAIT_MILLISECONDS } from "../paid-conversations.ts";
 import { teamClaudeConnectHead } from "./acceptance.ts";
 import { createGeminiIngressServer, GEMINI_BODY_LIMIT } from "./gemini-ingress.ts";
+import { createPaidCodexServer } from "./paid-codex-port.ts";
 
 /** A head that has not ended by this size is refused rather than buffered further. */
 const MAX_HEAD_BYTES = 16 * 1024;
@@ -32,7 +33,7 @@ export type LaneIngressOptions = Readonly<{
   /** A recovered lane's existing port; omitted picks a free one. */
   port?: number;
   /** The model API or CONNECT proxy served on this listener. */
-  protocol?: "connect" | "codex" | "gemini";
+  protocol?: "connect" | "codex" | "gemini" | "paid-codex";
   /** Told when a model tunnel could not reach the upstream port at all. */
   onUnreachable?: () => void;
   /** Times a refused upload; a test steps its own. */
@@ -54,13 +55,13 @@ export async function openLaneIngress(options: LaneIngressOptions): Promise<Lane
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   };
-  const server = options.protocol === "gemini"
-    ? createGeminiIngressServer(options.upstreamPort, options.readKey)
-    : createServer({ allowHalfOpen: true }, (lane) => {
+  const http = options.protocol === "gemini" ? createGeminiIngressServer(options.upstreamPort, options.readKey)
+    : options.protocol === "paid-codex" ? createPaidCodexServer(options.upstreamPort, options.readKey) : undefined;
+  const server = http ?? createServer({ allowHalfOpen: true }, (lane) => {
         track(lane);
         readHead(lane, options, track);
       });
-  if (options.protocol === "gemini") server.on("connection", track);
+  http?.on("connection", track);
   server.listen(options.port ?? 0, "127.0.0.1");
   await once(server, "listening");
   server.unref();
