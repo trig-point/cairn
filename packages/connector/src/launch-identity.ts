@@ -70,6 +70,10 @@ export type LaunchIdentityRequest = Readonly<{
   progress: LaunchProgress;
   githubRepo?: string;
   journalCodexProfile?: (sessionId: string) => string;
+  /** Present when only a recorded session may launch: the refusal for every other outcome. */
+  unrecordedRefusal?: () => Error;
+  /** Puts a new Codex thread on the caller's own list before anything launches; a throw refuses the launch. */
+  listThread?: (threadId: string) => void;
   /** Creates the Codex thread; the caller owns its deadline, cancellation and accounting. */
   openThread(workingDirectory: string): Promise<OpenCodexThread>;
   /** Maps a thread creation failure to the caller's own refusal. */
@@ -154,6 +158,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
   const bypass = request.bypass !== undefined;
   refuseMuseBypass(request.kind, bypass, request.name, request.refuse);
   const plain = (result: LaunchIdentity["result"]): LaunchIdentity => {
+    if (request.unrecordedRefusal !== undefined) throw request.unrecordedRefusal();
     if (request.githubRepo !== undefined) throw request.refuse("invalid-payload", "GitHub lane repository could not be recorded.");
     refuseUnrecordedProfile(request);
     if (bypass) {
@@ -174,7 +179,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
   }
   const existing = await identities.read();
   if (existing.kind === "unreadable") {
-    request.onDiagnostic(`agent.start ${request.name} launched unrecorded: identity store unreadable (${existing.reason})`);
+    request.onDiagnostic(`agent.start ${request.name} has no record: identity store unreadable (${existing.reason})`);
     return plain({ identity: "store-unreadable" });
   }
   if (existing.records.some((record) => record.cairnAgentId === cairnAgentId)) {
@@ -226,7 +231,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
   }
   // The store became unreadable under the lock, or the chosen session collides with one already
   // held or listed: either way the agent launches without a recorded session.
-  request.onDiagnostic(`agent.start ${request.name} launched unrecorded: ${outcome.kind}`);
+  request.onDiagnostic(`agent.start ${request.name} has no record: ${outcome.kind}`);
   return plain(outcome.kind === "store-unreadable"
     ? { identity: "store-unreadable" }
     : { identity: "unrecorded", identityReason: "session-already-listed" });
@@ -274,16 +279,23 @@ async function openThread(request: LaunchIdentityRequest): Promise<OpenCodexThre
   if (workingDirectory === undefined) {
     throw request.refuse("invalid-payload", "a Codex agent.start with a Cairn agent ID needs a working directory");
   }
+  let thread: OpenCodexThread;
   try {
-    const thread = await request.openThread(workingDirectory);
-    request.progress.threadId = thread.threadId;
-    return thread;
+    thread = await request.openThread(workingDirectory);
   } catch (error: unknown) {
     if (error instanceof CodexThreadError && error.threadId !== undefined) {
       request.progress.threadId = error.threadId;
     }
     throw request.threadRefusal(error);
   }
+  request.progress.threadId = thread.threadId;
+  try {
+    request.listThread?.(thread.threadId);
+  } catch (error: unknown) {
+    await thread.reap();
+    throw error;
+  }
+  return thread;
 }
 
 /**
