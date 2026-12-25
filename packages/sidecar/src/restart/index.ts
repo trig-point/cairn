@@ -884,7 +884,7 @@ export class AgentRestartHandler {
       name: target.name,
       kind: target.kind,
       args: [],
-      workingDirectory: (target.kind === "claude" && target.snapshot.foreground_cwd) || target.workingDirectory,
+      workingDirectory: target.workingDirectory,
       ...(parentName === undefined ? {} : { parentName }),
       ...(parentNode === undefined ? {} : { parentNode }),
       ...placementField("parentAgentId", parentPlacement({ source: "relaunch", row: snapshot, namedRows })),

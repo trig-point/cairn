@@ -41,8 +41,7 @@ import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLa
 import { randomUUID } from "node:crypto";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading, type PaneShellFamily } from "../pane-cli-probe.ts";
-import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { constants } from "node:fs";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
 import { sameCodexHome, type codexAppServerFromConfig } from "../transcript/codex/app-server.ts";
@@ -4577,9 +4576,7 @@ export class ActionExecutor {
     const directory = (path: string) => this.platform === "win32" && local.duringUpgrade === true
       ? win32.resolve(path).toLowerCase() : this.platform === "win32" ? win32.normalize(path).toLowerCase() : normalize(path);
     const absolute = this.platform !== "win32" || local.duringUpgrade !== true || typeof cwd === "string" && win32.isAbsolute(cwd);
-    // The setup line may already have moved the shell into the folder the agent starts in.
-    const expected = [local.cwd, ...(local.startFolder === undefined ? [] : [local.startFolder])].map(directory);
-    if (terminal !== local.terminalId || typeof cwd !== "string" || !absolute || !expected.includes(directory(cwd))) {
+    if (terminal !== local.terminalId || typeof cwd !== "string" || !absolute || directory(cwd) !== directory(local.cwd)) {
       throw new ActionRefusalError("not-authorized", "Resume pane changed.");
     }
   }
@@ -5017,19 +5014,6 @@ export class ActionExecutor {
     return this.writeMarkedLaunch(entry, request, launch, receipt, launcher, pinned, verify);
   }
 
-  /** An agent left in the wrong checkout shows nothing, so it is named here. */
-  private async reportUnreachableFolder(paneId: string, folder: string): Promise<void> {
-    let problem = "not a folder";
-    try {
-      await access(folder, constants.X_OK);
-      if ((await stat(folder)).isDirectory()) return;
-    } catch (error) { problem = (error as NodeJS.ErrnoException).code ?? "unreadable"; }
-    let shell = "(unread)";
-    try { shell = await this.paneFolder(paneId); }
-    catch (error) { this.onDiagnostic("resume: the pane's folder could not be read", error); }
-    this.onDiagnostic(`resume: pane ${paneId}: ${folder} cannot be entered (${problem}); starting in the pane's folder ${shell}`);
-  }
-
   /** An unreadable identity is no identity: the read must never end a start as internal. CAI-6259. */
   private daemonSocketIdentity(): string | undefined {
     try { return this.client.readSocketIdentity?.(); }
@@ -5267,12 +5251,7 @@ export class ActionExecutor {
       directory = await mkdtemp(shell?.kind === "cmd" ? join(commands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
       const ready = join(directory, "ready");
       const check = `: > ${shellArguments([ready])}`;
-      // The agent starts where this shell stands, so a resumed Claude is taken back to its own folder here.
-      const folder = entry.request.action === "agent.start" && entry.request.payload.kind === "claude" && entry.request.payload.resumeSessionId !== undefined
-        ? entry.request.payload.workingDirectory : undefined;
-      if (folder !== undefined && shell === undefined) await this.reportUnreachableFolder(paneId, folder);
-      const enter = folder === undefined ? "" : `cd ${shellArguments([folder])} || echo 'Cairn: cannot enter that folder; starting here'; `;
-      const posixEnvironment = `${enter}${environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `}`;
+      const posixEnvironment = `${this.enterStartFolder(entry.request.requestId)}${environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `}`;
       const text = shell !== undefined ? await prepareWindowsGitHubShell(commands, ready, shell.kind, repo, claude, announce, environment)
         : repo === undefined ? `${posixEnvironment}${skipGitHubLaneSetup(commands)}; ${check}`
           : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; [ "$(command -v gh)" = ${shellArguments([commands])}/gh ] && ${check}`;
@@ -5298,6 +5277,18 @@ export class ActionExecutor {
       else if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
         .catch((error: unknown) => this.onDiagnostic("GitHub lane shell setup cleanup failed", error));
     }
+  }
+
+  /**
+   * A one-time `claude` function for the command Herdr types next: only the agent goes to the folder, so the pane's shell
+   * keeps its own and Herdr can restore the pane after that folder is removed. An alias is set aside while it is defined.
+   */
+  private enterStartFolder(requestId: string): string {
+    const folder = this.localResumes.get(requestId)?.target.startFolder;
+    if (folder === undefined) return "";
+    const enter = `cd ${shellArguments([folder])} || echo 'Cairn: cannot enter that folder; starting here'`;
+    const define = `claude() { unset -f claude; (${enter}; exec claude "$@"); }`;
+    return `_cairn=$(alias claude 2>/dev/null); unalias claude 2>/dev/null; eval ${shellArguments([define])}; [ -z "$_cairn" ] || eval "alias \${_cairn#alias }"; `;
   }
 
   /** A resume has this one end for the whole setup: its budget but for the reserve, and never under the ceiling. */

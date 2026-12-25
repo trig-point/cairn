@@ -253,22 +253,23 @@ for (const row of ROWS) {
   });
 }
 
-for (const [name, exists, startFolder] of [["there", true, "/work/one/wt"], ["gone", false, undefined]] as const) {
-  void test(`a restart starts an agent in the folder its own process was in: ${name}`, async (context) => {
-    const made = await rig(context, [record(1, { attached: { cwd: FOLDER, working: true, agentFolder: "/work/one/wt" } })],
-      { folderExists: (folder) => Promise.resolve(folder === FOLDER || exists) });
-    await made.list([pane(1)]);
-    assert.deepEqual(made.state.started.map((target) => [target.cwd, target.startFolder]), [[FOLDER, startFolder]]);
-    assert.equal(made.state.lines.includes(`restart sweep: pane w1:p1: /work/one/wt is gone; starting in the pane's folder ${FOLDER}`), !exists);
-  });
-}
-
-for (const [name, folder, started] of [["the record's", FOLDER, true], ["the agent's", "/work/one/wt", true], ["a third", "/work/two", false]] as const) {
-  void test(`a restart accepts a pane in ${name} folder: ${String(started)}`, async (context) => {
-    const made = await rig(context, [record(1, { attached: { cwd: FOLDER, working: true, agentFolder: "/work/one/wt" } })]);
-    await made.list([pane(1, { cwd: folder })]);
-    assert.deepEqual(made.state.started.map((target) => target.cwd), started ? [folder] : []);
-    assert.deepEqual(made.reasons().filter((reason) => reason === "another folder").length, started ? 0 : 1);
+const WORKTREE = "/work/one/wt";
+type Folders = Readonly<{ name: string; at?: string; shut?: string; started: readonly (readonly [string, string | undefined])[]; codex?: true }>;
+const FOLDERS: readonly Folders[] = [
+  { name: "the agent's own folder wins over the shell's", started: [[FOLDER, WORKTREE]] },
+  { name: "an agent folder that cannot be entered gives way to the shell's", shut: WORKTREE, started: [[FOLDER, undefined]] },
+  { name: "a pane in the agent's folder is not the recorded pane", at: WORKTREE, started: [] },
+  { name: "a Codex is started in the shell's folder", started: [[FOLDER, undefined]], codex: true },
+];
+for (const row of FOLDERS) {
+  void test(`a restart's folder: ${row.name}`, async (context) => {
+    const attached = { cwd: FOLDER, working: true, agentFolder: WORKTREE };
+    const made = await rig(context, [row.codex ? codex({ attached }) : record(1, { attached })],
+      { folderExists: (folder) => Promise.resolve(folder !== row.shut) });
+    const at = { cwd: row.at ?? FOLDER };
+    await made.list([row.codex ? codexPane(at) : pane(1, at)]);
+    assert.deepEqual(made.state.started.map((target) => [target.cwd, target.startFolder]), row.started);
+    assert.equal(made.state.lines.some((line) => line.includes(`${String(row.shut)} cannot be entered; starting in ${FOLDER}`)), row.shut !== undefined);
   });
 }
 

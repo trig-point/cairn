@@ -5,7 +5,8 @@ import { mkdir, symlink, mkdtemp, readdir, readFile, realpath, rm, writeFile } f
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { inspect } from "node:util";
+import { execFile } from "node:child_process";
+import { inspect, promisify } from "node:util";
 import fc from "fast-check";
 import { parseConnectorFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
 import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
@@ -553,25 +554,24 @@ async function launchWithoutWorktreeIdentity(context: test.TestContext, unset: r
   return { harness, result: await harness.start() };
 }
 
-for (const [name, standsIn, entered, outcome] of [
-  ["the shell goes to the agent's folder", "wt", true, "launched"],
-  ["the agent's folder is gone, so the shell stays and the log says so", "", false, "launched"],
-  ["a pane in a third folder is refused", "other", true, "not-authorized"],
-] as const) {
-  void test(`a resumed Claude starts in its own folder: ${name}`, posixLane, async context => {
+for (const alias of [false, true]) {
+  void test(`a restart into another folder defines a one-time claude that goes there: ${alias ? "over an alias" : "plain"}`, posixLane, async context => {
     const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true });
-    const startFolder = join(harness.directory, "wt");
-    if (entered) await mkdir(startFolder);
+    const startFolder = join(harness.directory, "w t'$x");
+    const shell = join(harness.directory, "shell");
+    await mkdir(startFolder);
+    await mkdir(shell);
+    await writeFile(join(shell, "claude"), "#!/bin/sh\npwd > \"$1\"\n", { mode: 0o755 });
     harness.daemon.cwd = harness.directory;
-    harness.daemon.runShellSetup = async text => {
-      harness.daemon.cwd = join(harness.directory, standsIn);
-      await writeFile(/'([^']+\/ready)'/u.exec(text)![1]!, "");
-    };
-    const reply = await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, startFolder }, 0)
-      .then(() => "launched", (error: Error) => error.message);
-    assert.match(reply, new RegExp(outcome, "u"), harness.diagnostics.join("\n"));
-    assert.ok(harness.daemon.shellInputs[0]?.startsWith(`cd '${startFolder}' || echo `), harness.daemon.shellInputs[0]);
-    assert.equal(harness.diagnostics.some(line => line.includes(`${startFolder} cannot be entered (ENOENT)`)), !entered);
+    await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, startFolder }, 0);
+    const typed = harness.daemon.shellInputs[0]!.split("; export ")[0]!.split("; PATH=")[0]!;
+    const definition = typed.slice(0, typed.indexOf('eval "alias ')) + 'eval "alias ${_cairn#alias }"';
+    const script = [...(alias ? ["shopt -s expand_aliases", `alias claude='claude "${join(harness.directory, "seen")}"'`] : []), definition,
+      alias ? "claude; pwd; alias claude" : `claude "${join(harness.directory, "seen")}"; pwd`].join("\n");
+    const out = await promisify(execFile)("bash", ["-c", script], { cwd: shell, env: { PATH: `${shell}:/usr/bin:/bin` } });
+    assert.equal((await readFile(join(harness.directory, "seen"), "utf8")).trim(), await realpath(startFolder));
+    assert.equal(out.stdout.split("\n")[0], await realpath(shell), "the shell stays in its folder");
+    if (alias) assert.match(out.stdout, /alias claude=/u);
   });
 }
 

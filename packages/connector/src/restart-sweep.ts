@@ -86,7 +86,8 @@ type Attempt = Readonly<{ terminalId: string }> & (
 
 type Assessment =
   | Readonly<{ kind: "reason"; reason: RestartReason; paneId: string | undefined }>
-  | Readonly<{ kind: "candidate"; pane: ListedPane }>;
+  /** `folder` is where the agent is to be started; `shut` are the better ones that cannot be entered. */
+  | Readonly<{ kind: "candidate"; pane: ListedPane; folder: string; shut: readonly string[] }>;
 
 /**
  * Brings back, once, the agents a Herdr restart ended. It runs only off complete lists, and its
@@ -381,12 +382,13 @@ export class RestartSweep {
     const assessed = await this.assess(record, records, pane, lists);
     if (epoch !== this.epoch) return entry(WAITING_REASON, pane?.paneId);
     if (assessed.kind === "reason") return entry(assessed.reason, assessed.paneId);
-    return await this.startWhenEmpty(record, assessed.pane, attempt, epoch);
+    return await this.startWhenEmpty(record, assessed, attempt, epoch);
   }
 
   /** The last conditions, with the process read behind the ones that cost nothing. */
-  private async startWhenEmpty(record: AgentIdentityRecord, pane: ListedPane, attempt: Attempt | undefined,
+  private async startWhenEmpty(record: AgentIdentityRecord, candidate: Extract<Assessment, { kind: "candidate" }>, attempt: Attempt | undefined,
     epoch: number): Promise<RestartEntry> {
+    const { pane } = candidate;
     const { cairnAgentId } = record;
     const { paneId, terminalId } = pane;
     const entry = (reason: RestartReason): RestartEntry => ({ cairnAgentId, paneId, reason });
@@ -405,7 +407,7 @@ export class RestartSweep {
     }
     this.attempts.set(cairnAgentId, { terminalId, phase: "starting" });
     this.inFlight += 1;
-    const started: Promise<void> = this.start(record, pane)
+    const started: Promise<void> = this.start(record, candidate)
       .catch((error: unknown) => this.options.log("restart sweep: start failed", error))
       .finally(() => {
         this.inFlight -= 1;
@@ -461,11 +463,16 @@ export class RestartSweep {
     if (agentKind === "codex" && record.codexProfileDigest !== undefined) return reason("pinned profile");
     // The record's own launch terminal means someone started it here; a refused start puts the old one back.
     if (record.attached?.tried === pane.terminalId || record.launchTerminalId === pane.terminalId) return reason("started but not seen");
-    if (!await this.options.folderExists(record.attached!.cwd)) return reason("folder gone");
+    // Decided once: the GitHub check, the setup line and the pane check all use this folder.
+    const folders = startFolders(record);
+    let folder: string | undefined;
+    for (const candidate of folders) {
+      if (await this.options.folderExists(candidate)) { folder = candidate; break; }
+    }
+    if (folder === undefined) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
     if (pane.cwd === undefined) return reason(WAITING_REASON);
-    // A start that entered the agent's folder and then failed leaves the pane there.
-    if (pane.cwd !== record.attached!.cwd && pane.cwd !== record.attached!.agentFolder) return reason("another folder");
+    if (pane.cwd !== record.attached!.cwd) return reason("another folder");
     if (record.lastName === undefined || !isValidAgentName(record.lastName) || record.launchSettings === undefined) {
       return reason("no name or settings recorded");
     }
@@ -475,7 +482,7 @@ export class RestartSweep {
       this.logOnce(`restart sweep: pane ${pane.paneId}: pinned Claude profile`, error);
       return reason("pinned profile");
     }
-    return { kind: "candidate", pane };
+    return { kind: "candidate", pane, folder, shut: folders.slice(0, folders.indexOf(folder)) };
   }
 
   /** "not proved empty" is a pane the process table did not show empty, so it is not read again until a pause ends. */
@@ -504,18 +511,17 @@ export class RestartSweep {
     this.upgradeLock = undefined;
   }
 
-  private async start(record: AgentIdentityRecord, pane: ListedPane): Promise<void> {
+  private async start(record: AgentIdentityRecord, { pane, folder, shut }: Extract<Assessment, { kind: "candidate" }>): Promise<void> {
     const { cairnAgentId } = record;
+    const startFolder = folder === pane.cwd ? undefined : folder;
     const { terminalId, paneId } = pane;
     const epoch = this.epoch;
     let next: Attempt | undefined;
     try {
       // Read once, just before the start: it may run in a pane Herdr lists no session for, or outside Herdr.
       const elsewhere = await this.runningElsewhere(record);
-      const own = record.agentKind === "claude" ? record.attached!.agentFolder : undefined;
-      const startFolder = own !== undefined && await this.options.folderExists(own) ? own : undefined;
-      if (own !== startFolder) this.options.log(`restart sweep: pane ${paneId}: ${own} is gone; starting in the pane's folder ${record.attached!.cwd}`);
       if (epoch !== this.epoch) return;
+      if (shut.length > 0) this.options.log(`restart sweep: pane ${paneId}: ${shut.join(", ")} cannot be entered; starting in ${folder}`);
       if (elsewhere !== false) {
         next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId);
       } else if (!await this.markTried(cairnAgentId, terminalId)) {
@@ -528,7 +534,7 @@ export class RestartSweep {
           return;
         }
         await this.options.resume({ type: "session.resume", kind: record.agentKind === "codex" ? "codex" : "claude", unasked: true, name: record.lastName!, paneId, terminalId,
-          cwd: pane.cwd!, sessionId: record.tuple.value,
+          cwd: record.attached!.cwd, sessionId: record.tuple.value,
           ...(startFolder === undefined ? {} : { startFolder }) });
         next = { terminalId, phase: "started" };
       }
@@ -588,6 +594,12 @@ export class RestartSweep {
   }
 }
 
+/** Where to start the agent, best first. Only Claude is taken back to a folder of its own. */
+function startFolders({ agentKind, attached }: AgentIdentityRecord): readonly string[] {
+  const own = agentKind === "claude" ? attached!.agentFolder : undefined;
+  return own === undefined ? [attached!.cwd] : [own, attached!.cwd];
+}
+
 function resumableKind(agentKind: string): "claude" | "codex" | "gemini" | undefined {
   return agentKind === "claude" || agentKind === "codex" || agentKind === "gemini" ? agentKind : undefined;
 }
@@ -605,9 +617,9 @@ function resumeCommand(record: AgentIdentityRecord, records: readonly AgentIdent
   const { lastName, attached, tuple, codexProfileDigest } = record;
   if (!BY_HAND.has(reason) || kind === undefined || attached === undefined || codexProfileDigest !== undefined
     || lastName === undefined || !isValidAgentName(lastName) || !isResumeSessionId(tuple.value)
-    || pane?.cwd === undefined || (pane.cwd !== attached.cwd && pane.cwd !== attached.agentFolder) || heldElsewhere(record, records, pane, lists, run) !== undefined) return undefined;
+    || pane?.cwd !== attached.cwd || heldElsewhere(record, records, pane, lists, run) !== undefined) return undefined;
   return shellCommandLine(platform, ["cairn", "lane", "resume", lastName, "--kind", kind, "--pane", pane.paneId,
-    "--terminal", pane.terminalId, "--cwd", pane.cwd, "--session", tuple.value]);
+    "--terminal", pane.terminalId, "--cwd", attached.cwd, "--session", tuple.value]);
 }
 
 /** The Windows shell's pid, while it alone is in front. */

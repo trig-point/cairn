@@ -2674,3 +2674,9 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
     "conversations-unreadable": "Conversation records cannot be read.",
   });
 });
+
+void test("a connector's agent list keeps the shell's folder and the agent's own", () => {
+  const listed = { terminal_id: "term-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", cwd: "/work/one", foreground_cwd: "/work/one/wt" };
+  const event = parseRawFeedEvent({ event: "agent.list", agents: [listed] });
+  assert.deepEqual(event.event === "agent.list" ? [event.agents[0]?.cwd, event.agents[0]?.foreground_cwd] : [], ["/work/one", "/work/one/wt"]);
+});
