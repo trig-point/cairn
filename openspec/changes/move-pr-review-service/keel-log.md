@@ -36,3 +36,5 @@
 - 2026-12-24 | 10.107 | added | bug | A round on the Windows host broke off, and its place stayed locked although every program was gone.
 - 2026-12-24 | 10.108 | added | split | The line that names the failure ships before the change that frees the place.
 - 2026-12-24 | 10.50 | dependency | other | The relay now lists the Windows host, and a model answered it through the gateway, so the build can start.
+- 2026-12-24 | 10.43 | dependency | other | The full round on the Windows host needs the installed build with #777; the next fleet update brings it.
+- 2026-12-24 | 10.49 | dependency | other | Its proof, one gateway seat reviewed on the Windows host, needs the same update.
