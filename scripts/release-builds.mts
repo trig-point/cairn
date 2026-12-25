@@ -130,28 +130,37 @@ async function deleteFile(github: GitHub, file: ReleaseFile): Promise<void> {
   await response.body?.cancel();
 }
 
+function refuseOtherBytes(uploaded: ReadonlyMap<string, ReleaseFile>, saved: ReadonlyMap<string, Buffer>): void {
+  for (const [name, bytes] of saved) {
+    if (uploaded.has(name) && uploaded.get(name)!.digest !== sha256(bytes)) throw new Error(`${name} is already published with other bytes. The published file stays.`);
+  }
+}
+
+/** Sends the files one by one and stops at the first that fails. Empty when GitHub took them all, otherwise what went wrong. */
+async function uploadInOrder(github: GitHub, release: Release, names: readonly string[], saved: ReadonlyMap<string, Buffer>, files: readonly ReleaseFile[]): Promise<string> {
+  for (const name of names) {
+    // One run at a time publishes a commit, so an unfinished file is left over from a stopped upload.
+    const unfinished = files.find(file => file.name === name);
+    if (unfinished) await deleteFile(github, unfinished);
+    const problem = await upload(github, release, name, saved.get(name)!);
+    if (problem !== "") return problem;
+  }
+  return "";
+}
+
 /** Uploads what is missing, in order, until GitHub lists all four files. An uploaded file is never replaced. */
 async function uploadMissing(github: GitHub, release: Release, commit: string, saved: Map<string, Buffer> | undefined): Promise<ReleaseFile[]> {
   let problem = "";
   for (let attempt = 1; ; attempt += 1) {
     const files = (await readFiles(github, release)).filter(file => buildFileNames(commit).includes(file.name));
     const uploaded = new Map(files.filter(file => file.state === "uploaded").map(file => [file.name, file]));
-    for (const [name, bytes] of saved ?? []) {
-      if (uploaded.has(name) && uploaded.get(name)!.digest !== sha256(bytes)) throw new Error(`${name} is already published with other bytes. The published file stays.`);
-    }
+    if (saved !== undefined) refuseOtherBytes(uploaded, saved);
     const missing = buildFileNames(commit).filter(name => !uploaded.has(name));
     if (missing.length === 0) return files;
     if (saved === undefined) throw new Error(`Not published: ${missing.join(", ")}. This run has no saved build to upload.`);
     if (attempt > 3) throw new Error(`Upload failed: ${problem || `GitHub does not list ${missing.join(", ")}`}`);
     if (attempt > 1) await pause(github);
-    problem = "";
-    for (const name of missing) {
-      // One run at a time publishes a commit, so an unfinished file is left over from a stopped upload.
-      const unfinished = files.find(file => file.name === name);
-      if (unfinished) await deleteFile(github, unfinished);
-      problem = await upload(github, release, name, saved.get(name)!);
-      if (problem !== "") break;
-    }
+    problem = await uploadInOrder(github, release, missing, saved, files);
   }
 }
 
