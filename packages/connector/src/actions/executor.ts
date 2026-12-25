@@ -1189,7 +1189,9 @@ export class ActionExecutor {
     if (reason.code === "stale-fence" && unwritten) throw new UnwrittenResumeFenceError();
     const refusal = resumeRefusalLine(target.kind, reason);
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing);
+    const argumentsRefused = reason.code === "daemon-refused"
+      && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.

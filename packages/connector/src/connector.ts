@@ -94,9 +94,12 @@ import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
+import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
+import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { HerdrRun } from "./herdr-run.ts";
 import { RestartSweep } from "./restart-sweep.ts";
+import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
   TranscriptReaderRegistry,
@@ -355,6 +358,8 @@ export type FleetConnectorOptions = Readonly<{
   allowBypass?: boolean;
   /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
   restartResume?: HerdrConfigBinding | undefined;
+  /** The state root that holds the install's upgrade lock; no agent is started without it. */
+  herdrUpgradeStateRoot?: string;
   processTable?: ActionExecutorOptions["processTable"];
   maxObservationActions?: number;
   corpusMcpFlags?: ActionExecutorOptions["corpusMcpFlags"];
@@ -1047,11 +1052,12 @@ export class FleetConnector {
   private placementAck: { link: OwnedSocket | undefined; version: number | undefined } | undefined;
 
   private createRestartSweep(): RestartSweep | undefined {
-    const { restartResume: binding, agentIdentities: identities, daemonClient, agentProfileStateRoot } = this.options;
-    if (binding === undefined || identities === undefined || daemonClient === undefined) return undefined;
+    const { restartResume: binding, herdrUpgradeStateRoot: lockRoot, agentIdentities: identities, daemonClient, agentProfileStateRoot } = this.options;
+    if (binding === undefined || lockRoot === undefined || identities === undefined || daemonClient === undefined) return undefined;
     const nodeId = this.options.credential.nodeId;
     return new RestartSweep({
-      gate: new HerdrRestoreGate(() => binding),
+      gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)),
+      takeUpgradeLock: async () => await takeHerdrUpgradeLock(lockRoot),
       herdrSession: identities.port.herdrSession,
       read: async () => await identities.port.read(),
       write: (decision) => identities.hintWriter.write([decision]),
@@ -1085,6 +1091,14 @@ export class FleetConnector {
     if (port === undefined) return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
     if (port.read !== undefined) return await port.read(PANE_SHELL_TABLE_TIMEOUT_MS);
     return await readWindowsProcessTable(PANE_SHELL_TABLE_TIMEOUT_MS, port.maxBufferBytes, this.localReviewStop.signal);
+  }
+
+  /**
+   * The not-back list for a caller on this machine. After a dropped host link it is the last one known;
+   * a connector that has not reached the host since it started has none and answers waiting.
+   */
+  public async agentRestarts(): Promise<AgentRestartsResult> {
+    return await this.restartSweep?.lastAnswer() ?? { state: "off" };
   }
 
   public resumeReady(): boolean {
@@ -2065,7 +2079,7 @@ export class FleetConnector {
     this.latestAgentList = undefined;
     this.listedPanes = undefined;
     this.goneCounts = { since: new Map() };
-    this.restartSweep?.reset();
+    this.restartSweep?.linkLost();
     this.slashCommandsUnsubscribe = undefined;
     this.options.agentIdentities?.processes?.reader.resetFeed();
     try {

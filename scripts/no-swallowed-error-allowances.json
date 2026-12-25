@@ -1016,8 +1016,8 @@
     "reason": "forward: catch without a binding."
   },
   "packages/connector/src/model-gateway/herdr-restore-gate.ts": {
-    "count": 5,
-    "reason": "checkHerdrConfig: catch without a binding; backupAbsent: caught error not rethrown, returned or recorded; read: catch without a binding (x2); read: silent rejection handler."
+    "count": 3,
+    "reason": "noOpenBackup: caught error not rethrown, returned or recorded; read: catch without a binding; read: silent rejection handler."
   },
   "packages/connector/src/model-gateway/index.ts": {
     "count": 1,
