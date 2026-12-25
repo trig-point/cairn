@@ -74,7 +74,7 @@ void test("the paid Codex port refuses every other model, method, path and upgra
     assert.equal((await send(method, path, paid)).status, 403, `${method} ${path}`);
   }
   assert.equal((await send("POST", POSTS[0]!, paid, { "content-encoding": "gzip" })).status, 415);
-  assert.equal((await send("POST", POSTS[0]!, paid, { origin: "https://example.com", "content-type": "text/plain" })).status, 403);
+  assert.equal((await send("POST", POSTS[0]!, paid, { origin: "null", "content-type": "text/plain" })).status, 403);
   await assert.rejects(send("GET", "/paid/work/v1/responses", undefined, { connection: "Upgrade", upgrade: "websocket" }));
   assert.deepEqual(seen, []);
   assert.ok(port > 0);
