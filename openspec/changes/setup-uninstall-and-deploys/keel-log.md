@@ -55,3 +55,4 @@
 - 2026-12-24 | 2.19 | added | bug | An update refused on a Mac that got start scripts for Claude and Codex
 - 2026-12-24 | 10.14 | added | split | 10.8 was larger than one pull request: setup without a sign-in first, then the Codex usage settings
 - 2026-12-24 | 2.20 | added | split | Moving to another Herdr version is its own task; 2.18 now only keeps the running one
+- 2026-12-24 | 2.21 | added | bug | On a clean Windows machine the guide and setup did not say how to use Docker in WSL
