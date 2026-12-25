@@ -15,6 +15,7 @@ import type {
 } from "../src/features/corpus/inbox-state.ts";
 import type * as LinkedDocumentModule from "../src/features/corpus/linked-document.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { corpusScriptedFeedStatus } from "./corpus-scripted-server.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -318,7 +319,7 @@ void test("an unreachable host connector is named above the open document, which
     const page = await browser.newPage();
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     await page.goto(`${sharedWebTestServerUrl()}/`);
-    const seen = await page.evaluate(async (origin) => {
+    const seen = await page.evaluate(async ({ origin, feed }) => {
       const harness = await import(`${origin}/linked-document-browser-harness.js`) as unknown as PageHarness;
       const path = "notes/written-later.md";
       const store = new harness.CorpusStateStore();
@@ -353,7 +354,7 @@ void test("an unreachable host connector is named above the open document, which
       const reader = (): Element | null => container.querySelector('[data-walk="corpus-reader-content"]');
       const before = reader();
       const connector = (state: string | null): void => harness.act(() => {
-        source.receive({ type: "agent.feed.status", nodeId: "member", status: "feed-available", corpusHost: state === null ? null : { nodeId: "node-a", state } });
+        source.receive({ ...feed, corpusHost: state === null ? null : { nodeId: "node-a", state } });
       });
       const look = () => {
         const line = [...container.querySelectorAll('[role="status"]')].find((node) => node.textContent === "host-unreachable · node-a");
@@ -367,7 +368,7 @@ void test("an unreachable host connector is named above the open document, which
       const gone = look();
       connector(null);
       return [gone, look()];
-    }, sharedWebTestServerUrl());
+    }, { origin: sharedWebTestServerUrl(), feed: corpusScriptedFeedStatus("member", false) });
     assert.deepEqual(seen, [{ sameReader: true, line: "above" }, { sameReader: true, line: "none" }]);
   } finally {
     await browser.close();
