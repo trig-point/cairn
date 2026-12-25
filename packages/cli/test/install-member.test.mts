@@ -1189,4 +1189,3 @@ void test("CAI-4909: an uninstall that stopped early does not block the one afte
   // Left as it was: a rewrite frees an inode the plan still protects.
   assert.match(await readFile(saved, "utf8"), /externalHerdr/u);
 });
-

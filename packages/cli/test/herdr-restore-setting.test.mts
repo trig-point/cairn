@@ -181,6 +181,11 @@ void test("a put-back that fails says why and what to do, and an unreadable conf
   assert.equal(lines.length, 1);
   assert.match(lines[0] ?? "", /^Herdr's restore setting was not put back: .*TOML.*\. Set resume_agents_on_restore in .*config\.toml by hand; the earlier value is in /u);
   assert.doesNotMatch(lines[0] ?? "", /Retry|\n/u);
+  // The same parser error on the way to "off" is cut to its first line too.
+  await written(made.paths.configPath, true);
+  await settleRestartPair(made.paths, saying);
+  assert.match(lines[1] ?? "", /^Herdr still restores agents itself: .*TOML/u);
+  assert.doesNotMatch(lines[1] ?? "", /\n/u);
 });
 
 void test("an unreadable config is spoken of only where a value was kept, and by the error's code", async (context) => {
