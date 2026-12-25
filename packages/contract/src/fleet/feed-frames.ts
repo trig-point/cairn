@@ -201,8 +201,8 @@ function parseLivePermissionMode(record: Record<string, unknown>): Pick<RawAgent
 }
 
 function parsePaid(record: Record<string, unknown>): Pick<RawAgentSnapshot, "paid_key" | "paid_record"> {
-  const mark = record.paid_record;
-  const unkeyed = mark === "unreadable" || mark === "unmatched" ? { paid_record: mark } : {};
+  const mark = (["unreadable", "unmatched"] as const).find((known) => known === record.paid_record);
+  const unkeyed = mark === undefined ? {} : { paid_record: mark };
   const value = record.paid_key;
   if (value === undefined) return unkeyed;
   if (typeof value !== "string") throw new UplinkWireError("paid_key is not a string");
