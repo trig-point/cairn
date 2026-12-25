@@ -548,6 +548,16 @@ While the board has an open pull request, the host SHALL ask the review store ev
 - **THEN** the last good answer stays with its age, and the failure is recorded
 - **AND** a pull request that the last good read did not ask for reads "not read yet"
 
+### Requirement: The board shows each pull request's last review round
+
+The page and `cairn tracked-work show` SHALL show the stored last round of each open pull request in the same words: its number and result, that it judged another commit than the current one, or that the current commit is unknown. "Not read yet", "No review yet" and "Could not be read" SHALL be different texts. A merged or closed pull request SHALL show none of them.
+
+#### Scenario: A read fails after a good one
+
+- **WHEN** the latest review read fails after a good one
+- **THEN** each open pull request keeps its last round, with "(could not be read again)"
+- **AND** a finished ticket's pull request still reads "current commit unknown"
+
 #### Scenario: A new commit arrives after the round
 
 - **WHEN** the confirmed head commit is not the commit the last round judged

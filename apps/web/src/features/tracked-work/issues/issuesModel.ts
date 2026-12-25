@@ -86,7 +86,6 @@ interface Joins {
   readonly taskWaits: ReadonlyMap<string, string>;
   readonly taskUnread: ReadonlyMap<string, UnreadTickets>;
   readonly asks: ProjectDetail["asks"];
-  readonly pullRequests: ProjectDetail["pullRequests"];
   readonly assignments: readonly Assignment[];
   readonly laneView: (lane: Lane) => LaneView;
 }
@@ -101,7 +100,6 @@ function joins(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null)
     taskWaits: new Map((keel?.tasks ?? []).flatMap((task) => (task.waitsFor === undefined ? [] : [[task.task, task.waitsFor] as const]))),
     taskUnread: new Map((keel?.tasks ?? []).flatMap((task) => (task.afterUnread === undefined ? [] : [[task.task, task.afterUnread] as const]))),
     asks: detail.asks,
-    pullRequests: detail.pullRequests,
     assignments: detail.assignments,
     laneView: (lane) => laneView(fleetAgents, lane),
   };
@@ -166,13 +164,7 @@ function checksChip(member: PageMember | null): ChipTarget {
   return pull?.url ? { kind: "external", url: `${pull.url}/checks`, label: `Open the checks of ${pull.name}` } : { kind: "none" };
 }
 
-function reviewChip(joined: Joins, issueRef: ExternalRef | null): ChipTarget {
-  const key = issueRef === null ? null : refKey(issueRef);
-  const reviewed = joined.pullRequests.find((pull) => refKey(pull.issueRef) === key && pull.review !== null);
-  return reviewed?.review ? { kind: "external", url: reviewed.review.url, label: `Open ${reviewed.name} in PR review` } : { kind: "none" };
-}
-
-/** Where a row's chip leads. Asks, blockers, checks, reviews and lanes link only when the input names a verified target. */
+/** Where a row's chip leads. Asks, blockers, checks and lanes link only when the input names a verified target. */
 function chipTarget(rowState: IssueRowState, lane: LaneView | null, issueRef: ExternalRef | null, member: PageMember | null, joined: Joins): ChipTarget {
   const key = issueRef === null ? null : refKey(issueRef);
   switch (rowState) {
@@ -186,7 +178,7 @@ function chipTarget(rowState: IssueRowState, lane: LaneView | null, issueRef: Ex
     case "in-ci":
       return checksChip(member);
     case "in-review":
-      return reviewChip(joined, issueRef);
+      return { kind: "none" };
     case "working":
     case "waiting-on-run":
     case "idle":

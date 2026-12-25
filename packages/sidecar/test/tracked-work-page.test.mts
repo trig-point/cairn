@@ -505,6 +505,54 @@ void test("open PRs rank ahead of closed PRs at the started member's row cap", (
   assert.deepEqual(detail(built).members?.[0]?.pullRequests?.map(({ state }) => state), ["open", "closed", "closed"]);
 });
 
+const HEAD = "a".repeat(40);
+const reviewsScope = { role: "reviews" } as const;
+const lastRound = (number: number, commit = HEAD) => ({ repository: "trig-point/cairn", number: 1, round: { number, result: "SHIP" as const, commit, at: iso(0) } });
+const reviews = (...pullRequests: StoredSnapshot<"reviews">["pullRequests"]) => row(reviewsScope, { pullRequests });
+const lastReadFailed = (stored: StoredObservation<"reviews">): StoredObservation<"reviews"> => ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure: "offline" } });
+const prRef = ref("trig-point/cairn#1", "github");
+const prStatus = (state: "open" | "merged") => row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"), state, draft: false, checks: "none", headOid: HEAD });
+/** CAI-1 is started and CAI-2 finished, and both link the one pull request. */
+const reviewInput = (stored?: StoredObservation<"reviews">, state: "open" | "merged" = "open", evaluatedAt = T0) => ({
+  request: ALL, evaluatedAt, policyFor: () => policy, neglectWindowMs: new Map<string, number>(), claims: [], reviews: stored,
+  items: [{ item: item("a"), evidence: evidence([member("CAI-1", "doing"), member("CAI-2", "done")], [["CAI-2", [prRef.externalId]]],
+    [[prRef.externalId, { state, repositoryRef: ref("trig-point/cairn", "github"), ...state === "merged" ? { deliveredRevision: HEAD } : {} } as StoredSnapshot<"merge">]]) }],
+  startedPrReads: new Map([[JSON.stringify(["linear", "CAI-1"]), [{ prRef, row: prStatus(state) }]]]),
+});
+const rounds = (input: ReturnType<typeof reviewInput>) => {
+  const built = detail(buildTrackedWorkPage(input));
+  return [built.members?.[0]?.pullRequests?.[0]?.reviewRound, built.pullRequests[0]?.reviewRound];
+};
+
+void test("a started ticket's open pull request is judged against its head, a finished one's against none", () => {
+  assert.deepEqual(rounds(reviewInput(reviews(lastRound(2)))), ["Round 2: SHIP", "Round 2: SHIP, current commit unknown"]);
+  assert.deepEqual(rounds(reviewInput(reviews(lastRound(2, "b".repeat(40))))), ["Round 2: SHIP, not the current commit", "Round 2: SHIP, current commit unknown"]);
+  assert.deepEqual(rounds(reviewInput()), ["Not read yet", "Not read yet"]);
+  assert.deepEqual(rounds(reviewInput(reviews(lastRound(2)), "merged")), [undefined, undefined]);
+  assert.deepEqual(detail(buildTrackedWorkPage(reviewInput(reviews(lastRound(2))))).members?.[0]?.pullRequests?.[0]?.shortName, "cairn#1");
+  const summary = buildTrackedWorkSummary(reviewInput(reviews(lastRound(2))));
+  assert.equal(encodeTrackedWorkSummary(summary).ok, true);
+  assert.deepEqual(summary.selection.kind === "project" && summary.selection.detail.openPullRequests,
+    [{ name: "trig-point/cairn#1", reviewRound: "Round 2: SHIP, current commit unknown" }]);
+});
+
+void test("a list opened after its summary is not stale when the clock moved and the last review read failed", () => {
+  const stored = lastReadFailed(reviews(lastRound(2)));
+  const summary = buildTrackedWorkSummary(reviewInput(stored));
+  const listed = summary.selection.kind === "project" ? summary.selection.detail.pullRequests!.list : assert.fail("no project");
+  const later = reviewInput(stored, "open", T0 + 3_600_000);
+  const slice = buildTrackedWorkSlice({ request: { directors: ALL.directors, project: "a", list: "pull-requests", revision: listed.revision },
+    evaluatedAt: later.evaluatedAt, found: later.items[0], reviews: stored }).slice(1);
+  assert.deepEqual(slice.result.kind === "pull-requests" && slice.result.rows.map(({ reviewRound }) => reviewRound),
+    ["Round 2: SHIP, current commit unknown (could not be read again)"]);
+});
+
+void test("Review rounds leaves Not set up only once a good answer is stored", () => {
+  const notSetUp = (stored?: StoredObservation<"reviews">) => buildTrackedWorkPage(reviewInput(stored)).notSetUp?.includes("reviewRounds");
+  const neverRead: StoredObservation<"reviews"> = { ...lastReadFailed(reviews()), confirmed: null, lastGood: null };
+  assert.deepEqual([notSetUp(), notSetUp(neverRead), notSetUp(reviews()), notSetUp(lastReadFailed(reviews()))], [true, true, false, false]);
+});
+
 void test("a confirmed draft PR counts as work for the keel warning", () => {
   const members = [member("CAI-1", "done"), member("CAI-2", "doing")];
   const prRef = ref("trig-point/cairn#1", "github");

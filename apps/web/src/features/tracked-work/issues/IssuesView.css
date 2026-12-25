@@ -99,6 +99,14 @@
   overflow-wrap: anywhere;
 }
 
+.tracked-issues__review {
+  grid-column: 2 / -1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .tracked-issues__stalled {
   color: var(--diagram-chip-warning);
   font-size: var(--step--1);

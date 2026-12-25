@@ -176,6 +176,9 @@ A project on the Tracked work page has two views, **Issues** and **Map**. Map dr
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
 (`apps/web/src/features/tracked-work/map/MapView.tsx`). Map is disabled for a project with no keel.
 
+In Issues, each open pull request shows its last review round, such as `Round 2: SHIP`, or says that it
+has none or could not be read. `cairn tracked-work show <item id>` prints the same words.
+
 - Each task shows **Done**, **In flight**, **Ready**, **Waiting**, **Not read** or **Not found**
   ([what they mean](tracked-work-states.md#tasks-whose-ticket-is-not-read-or-not-found)). In a
   section or wave view, click a task with a linked ticket to open its panel.

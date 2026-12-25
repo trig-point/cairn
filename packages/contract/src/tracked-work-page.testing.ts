@@ -68,9 +68,9 @@ const trackerDetail: ProjectDetail = {
   ],
   nextStep: { issueRef: linear("CAI-5412"), identifier: "CAI-5412" },
   pullRequests: [
-    { ...pullRequest(2650, "CAI-5410"), url: prUrl(2650), merge: openPr, review: { round: 1, url: prUrl(2650) } },
-    { ...pullRequest(2650, "CAI-5411"), url: prUrl(2650), merge: openPr, review: null },
-    { ...pullRequest(2651, "CAI-5411"), url: null, merge: { state: "missing" }, review: null },
+    { ...pullRequest(2650, "CAI-5410"), url: prUrl(2650), merge: openPr, reviewRound: "Round 1: SHIP, current commit unknown" },
+    { ...pullRequest(2650, "CAI-5411"), url: prUrl(2650), merge: openPr, reviewRound: "Round 1: SHIP, current commit unknown" },
+    { ...pullRequest(2651, "CAI-5411"), url: null, merge: { state: "missing" } },
   ],
   asks: [{ askId: "ask_sample", title: "Approve the rail layout?", issueRef: linear("CAI-5411"), createdAt: readAt }],
 };
