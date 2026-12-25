@@ -1,4 +1,5 @@
 import { z as zod } from "zod";
+import { PAID_KEY_PREFIX } from "../provider-keys.ts";
 
 export const PROVIDER_USAGE_VERSION = 2;
 export const MAX_PROVIDER_USAGE_ACCOUNTS = 256;
@@ -9,6 +10,12 @@ export const TEAMCLAUDE_PLACEHOLDER_ACCOUNT = "cairn-placeholder";
 /** The name alone does not make a row the placeholder: a person's own account may carry it. */
 export function isPlaceholderAccount(account: Record<string, unknown>): boolean {
   return account.name === TEAMCLAUDE_PLACEHOLDER_ACCOUNT && account.type === "apikey" && account.disabled === true;
+}
+/** An API key billed per use: nothing that counts subscriptions reads its row, switched on or off. */
+export function isPaidKeyAccount(account: Record<string, unknown>): boolean {
+  return account.type === "apikey" && typeof account.name === "string" && account.name.startsWith(PAID_KEY_PREFIX)
+    // A company account has an upstream of its own, whatever its name.
+    && !account.upstream;
 }
 export const MAX_USAGE_FRESHNESS_MS = 180_000;
 /** A window measured longer ago than this no longer describes the account. */

@@ -4105,6 +4105,7 @@ const oldBack = (gateway: Movable) => [["teamclaude", gateway.server.containerId
 const newServing = [["teamclaude", newServerId, "always", true]];
 
 const PLACEHOLDER = { name: "cairn-placeholder", status: "active", type: "apikey", disabled: true };
+const PAID_KEY = { name: "paid-work", status: "active", type: "apikey", disabled: true };
 const NO_ACCOUNT_LINE = () => `TeamClaude now runs ${current().split(":").at(-1)}. It has no account yet.`;
 const counted = (count: number) => `TeamClaude now runs ${current().split(":").at(-1)} with ${count} account${count === 1 ? "" : "s"}.`;
 
@@ -4113,6 +4114,8 @@ for (const [label, accounts, last] of [
   ["an empty list", [], NO_ACCOUNT_LINE],
   ["the placeholder beside two accounts", [PLACEHOLDER, ...MOVE_ACCOUNTS], () => counted(2)],
   ["no usable account before the move", [PLACEHOLDER, MOVE_ACCOUNTS[1]!], () => counted(1)],
+  ["only a paid key", [PAID_KEY], NO_ACCOUNT_LINE],
+  ["a paid key, switched on, beside two accounts", [{ ...PAID_KEY, disabled: false }, ...MOVE_ACCOUNTS], () => counted(2)],
   ["a person's signed-in account under the placeholder's name", [{ ...PLACEHOLDER, type: "oauth" }], () => counted(1)],
   ["a person's switched-on key under the placeholder's name", [{ ...PLACEHOLDER, disabled: false }], () => counted(1)],
 ] as const) {

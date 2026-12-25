@@ -1,14 +1,14 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { claudeSignInUrl, PAID_KEY_PREFIX, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable, type ProviderAccountsWrite, type ProviderKeysResult, type ProviderKeysUnavailable } from "@cairn/contract";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { isPlaceholderAccount, MAX_PROVIDER_USAGE_ACCOUNTS, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { isPaidKeyAccount, isPlaceholderAccount, MAX_PROVIDER_USAGE_ACCOUNTS, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { DockerRunner } from "../model-gateway/docker-exec.ts";
 import { TEAMCLAUDE_ACCOUNTS_SCRIPT } from "../model-gateway/scripts/teamclaude-accounts.ts";
 import type { ProviderAccountsPort } from "./codex-lb-accounts.ts";
 import type { GatewayProviderKeysPort } from "./gateway-provider-keys.ts";
 import type { GoogleAccountsPort } from "./google-accounts.ts";
-import { isPaidKeyAccount, placeholderAccountRow, teamClaudeAccountRow } from "./teamclaude-usage.ts";
+import { placeholderAccountRow, teamClaudeAccountRow } from "./teamclaude-usage.ts";
 import { record, sortByDisplayLabel, usageDisplayLabel } from "./usage-source.ts";
 
 type ClaudeAccountsPort = Pick<ProviderAccountsPort, "list" | "write"> & Readonly<{
