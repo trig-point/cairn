@@ -12,7 +12,7 @@ import { HOST_INSTALL_BUILT_FILES } from "../packages/contract/src/install-confi
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { TAG_PREFIX, archiveName, bootstrapName, bootstrapKeys, bootstrapDownloads, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
-import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
+import { confirmedPageReleases, publicReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
 import { COMPARISONS, isWorkflowBuild, pageStep, type BuildRelease, type Comparison, type PageStep } from "./build-release-rules.mts";
 
@@ -31,6 +31,8 @@ const PLATFORMS = ["--os", "darwin", "--os", "win32", "--os", "linux", "--cpu", 
 export const KEEP_NEWEST = 20;
 /** Install runs download their build long after it is published, so busy days outrun the count alone (CAI-6462). */
 export const KEEP_HOURS = 24;
+/** A published release's downloaded installer fetches its own build, so that build stays. */
+const KEEP_RELEASED = 30;
 
 /** Required files missing from an archive listing under `root/`. */
 export function missingFiles(entries: readonly string[], root: string): string[] {
@@ -57,9 +59,9 @@ function buildsToDelete(builds: readonly Build[], pinned: ReadonlySet<string>, k
     .slice(keep).filter(build => now - build.created >= KEEP_HOURS * 3_600_000 && !pinned.has(build.commit)).map(build => build.commit);
 }
 
-export function releasesToDelete(releases: readonly BuildRelease[], keep = KEEP_NEWEST, now = Date.now()): string[] {
+export function releasesToDelete(releases: readonly BuildRelease[], keep = KEEP_NEWEST, now = Date.now(), pinned: ReadonlySet<string> = new Set()): string[] {
   const builds = releases.filter(isWorkflowBuild).map(release => ({ commit: release.tag.slice(TAG_PREFIX.length), createdAt: release.createdAt }));
-  return buildsToDelete(builds, new Set(), keep, now).map(commit => `${TAG_PREFIX}${commit}`);
+  return buildsToDelete(builds, pinned, keep, now).map(commit => `${TAG_PREFIX}${commit}`);
 }
 
 const BUCKET = "cairn-downloads";
@@ -283,9 +285,13 @@ export function buildBootstrap(checkout: string, commit: string, out: string, do
 
 /** Deletes build releases outside the retention rule and prints each tag it removes. */
 export function pruneReleases(repository: string, keep = KEEP_NEWEST, command = gh, now = Date.now()): string[] {
-  const releases = (JSON.parse(command(["api", "--paginate", "--slurp", `repos/${repository}/releases?per_page=100`])) as { tag_name: string; published_at: string | null; author: { login: string } | null }[][])
+  const listing = command(["api", "--paginate", "--slurp", `repos/${repository}/releases?per_page=100`]);
+  const releases = (JSON.parse(listing) as { tag_name: string; published_at: string | null; author: { login: string } | null }[][])
     .flat().map(release => ({ tag: release.tag_name, createdAt: release.published_at ?? "", author: release.author?.login ?? "" }));
-  const doomed = releasesToDelete(releases, keep, now);
+  const released = publicReleases(() => listing, repository).slice(0, KEEP_RELEASED);
+  const unreadable = released.find(release => !/^[a-f0-9]{40}$/u.test(release.target_commitish));
+  if (unreadable !== undefined) throw new Error(`Nothing pruned: release ${unreadable.tag_name} names no full commit id (${unreadable.target_commitish || "(empty)"})`);
+  const doomed = releasesToDelete(releases, keep, now, new Set(released.map(release => release.target_commitish)));
   for (const tag of doomed) {
     try {
       command(["release", "delete", tag, "--repo", repository, "--cleanup-tag", "--yes"], "pipe");
