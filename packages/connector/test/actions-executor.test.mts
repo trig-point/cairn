@@ -5936,7 +5936,7 @@ void test("the saved Gemini mode picks a new start's route and leaves a conversa
     const world = actionWorld(client, {
       geminiMode: () => row.mode,
       startAttempts: { geminiConversationRoute: () => "own-login", geminiFolderDecides: () => false, hasGeminiGatewayLane: () => false } as unknown as StartAttempts,
-      launchRoute: (_kind, _paneId, _waitMs, _folder, _managed, requireGateway) => {
+      launchRoute: (_account, _kind, _paneId, _waitMs, _folder, _managed, requireGateway) => {
         gatewayAsked.push(requireGateway);
         return { accepted: false, reason: "route stop" };
       },
