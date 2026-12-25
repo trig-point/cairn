@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { TestContext } from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { REVIEWS_SUBJECT, type ApproachCheck, type ExternalRef, type RefreshScope, type WorkflowCategory } from "@cairn/contract/tracked-work";
@@ -51,7 +52,9 @@ export function host(context: TestContext, members: Readonly<Record<string, Work
   const pool = LaneReservations.open(":memory:", { ceilings: { box: 9, laptop: 9 }, loadAllowsStart: () => true },
     () => ({ nodes: { box: { slotOccupancy: 0, launchCredits: [] }, laptop: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<typeof readFleetOccupancy>);
   const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false, blocker: undefined as string | undefined, classes: ["standard"], check: undefined as ApproachCheck | undefined, changed: START, readTakes: 0, renamed: {} as Readonly<Record<string, string>> };
-  context.after(() => { run.sessions.close(); if (!run.refuses) pool.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
+  // Windows cannot remove a folder while a database in it is open, and these hooks run in the order they were added.
+  const readers: DatabaseSync[] = [];
+  context.after(() => { for (const reader of readers) reader.close(); run.sessions.close(); if (!run.refuses) pool.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
   const commit = (subject: ExternalRef, scope: RefreshScope, result: object) => {
     const begun = store.beginRefresh(subject, scope, at(run.now));
     assert.ok(begun.kind === "begun");
@@ -101,5 +104,7 @@ export function host(context: TestContext, members: Readonly<Record<string, Work
     questions: [], staleAfterMs: () => 60 * MINUTE, now: run.now, startedAt: START - 60 * MINUTE, ...sources });
   const facts = (key = "CAI-1", sources?: Partial<BoardSources>): BoardInput => load(sources).inputs.find((input) => input.key === key) ?? assert.fail(`${key} has no input`);
   const reopenSessions = () => { run.sessions.close(); run.sessions = openSessions(); };
-  return Object.assign(run, { path, poll, links, status, reviews, merged, commit, fail, outside, see, start, loseStart, refuseStarts, load, facts, reopenSessions });
+  /** A second connection to the stored rows, closed with the host. */
+  const openRows = () => { const reader = new DatabaseSync(path); readers.push(reader); return reader; };
+  return Object.assign(run, { openRows, poll, links, status, reviews, merged, commit, fail, outside, see, start, loseStart, refuseStarts, load, facts, reopenSessions });
 }

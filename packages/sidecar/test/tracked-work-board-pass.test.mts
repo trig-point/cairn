@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import type { WorkflowCategory } from "@cairn/contract/tracked-work";
 import { BoardPasses, type BoardPassReaders } from "../src/tracked-work-board-pass.ts";
@@ -14,8 +13,7 @@ const DIRECTOR = { kind: "host-command" } as const;
 /** Passes over the listed projects with the real stores and rules. Each pass is a minute after the last one, and `reads` land just before it. */
 function board(context: TestContext, members: Members = { "CAI-1": "started" }, planned: readonly string[] = ["CAI-1"]) {
   const run = host(context, members, planned);
-  const raw = new DatabaseSync(run.path);
-  context.after(() => raw.close());
+  const raw = run.openRows();
   const state = { questions: [] as { id: string; ticket: string }[] | undefined, store: run.store, starts: run.pool as BoardPassReaders["starts"], passes: undefined as unknown as BoardPasses,
     signal: new AbortController(), reported: [] as string[], reads: () => { run.poll(); run.links("CAI-1"); } };
   const itemOf = (ref = PROJECT) => run.store.listItems().find(({ projectRef }) => projectRef.externalId === ref.externalId)!.itemId;
