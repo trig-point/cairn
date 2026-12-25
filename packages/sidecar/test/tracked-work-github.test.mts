@@ -7,7 +7,7 @@ import type { OwnerAccess } from "../src/github-access.ts";
 import { RATE_LIMIT_FALLBACK_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "../src/tracked-work-limits.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { refKey } from "../src/tracked-work-state.ts";
-import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
+import { blob, KEEL_EXPRESSION, KEEL_ROWS, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
 
 type Fields = Record<string, unknown>;
 type Pull = { number: number; title?: unknown; state: string; merged: boolean; mergedAt: string | null; closedAt: string | null; mergeCommit: { oid: string } | null };
