@@ -5016,6 +5016,7 @@ async function endedGatewayLane(context: TestContext) {
       : { process_info: shellAloneProcessInfo() }),
   });
   const world = actionWorld(client, { ...options, startAttempts: store, unroutedGemini, identities,
+    rosterMutation: { clearParent: () => Promise.resolve(), setParent: () => Promise.resolve() } as unknown as ActionRosterMutation,
     launchRoute: () => ({ accepted: true, flags: ["--no-server", "--settings", settings],
       managedRoute: { label: "Gemini gateway", revision: "fixture" }, childEnv, verify: () => Promise.resolve(undefined) }),
     sessionLister: { list: () => assert.fail(), find: () => Promise.resolve(true) },

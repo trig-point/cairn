@@ -489,6 +489,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const launch = this.trackStart(entry, requester.reservation === undefined);
     try {
       await recheckSpawnWorkspace(requester.recheckWorkspace);
+      // Read before the send: a machine whose link drops can no longer say which route it was on.
+      const onGateway = this.startsOnGateway(entry.nodeId, requester, options.kind);
+      let sent = false;
       const result = await this.dispatch(
         entry,
         "agent.start",
@@ -509,8 +512,12 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           requester.reservation?.beforeStart(options);
           launch?.arm(options.cairnAgentId);
         },
-        options.onSent,
-      );
+        (requestId) => { sent = true; options.onSent?.(requestId); },
+      ).catch(async (error: unknown) => {
+        // A dropped link throws after the send, so its answer is as lost as a missing one.
+        if (!sent || !onGateway || !(error instanceof SpawnAdapterFailure)) throw error;
+        throw await this.lostGeminiStart(entry, requester, error.dispatch, error);
+      });
       if (result.outcome === "unknown") {
         const fenced = await this.readFencedStart(entry, requester, handlerDeadline);
         if (fenced !== undefined) throw new SpawnLaunchFenced(fenced.proof, result.dispatch);
@@ -518,7 +525,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       // A legacy resume can settle from the feed. A pinned resume needs the connector's verification.
       if (result.outcome !== "ok" && !(result.outcome === "unknown" && !needsSessionProof && options.resumeSessionId !== undefined
         && entry.claudeProfilePinned !== true)) {
-        throw await this.failedStart(result, entry, requester, options, forbiddenOccurrences, handlerDeadline);
+        throw result.outcome === "unknown" && onGateway ? await this.lostGeminiStart(entry, requester, result.dispatch)
+          : this.startRefusal(result, entry, requester, options.name, forbiddenOccurrences, options.kind === "gemini");
       }
       const acknowledged = result.outcome === "ok" ? result.result : undefined;
       requirePinnedClaudeAcknowledgement(entry, options, acknowledged, result.dispatch);
@@ -603,34 +611,31 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     }
   }
 
-  private async failedStart(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
-    options: StartAgentOptions, forbidden: ReadonlySet<string>, deadline: Deadline): Promise<SpawnAdapterFailure> {
-    // A machine applies the saved mode itself, so a start that named no route can be on the gateway too.
-    const reported = options.kind === "gemini" ? this.#geminiRouteFor?.(entry.nodeId) : undefined;
-    const onGateway = requester.expectedRoute?.route.label === "Gemini gateway"
-      || (reported?.route === "configured" && reported.label === "Gemini gateway");
-    if (result.outcome === "unknown" && onGateway) {
-      return await this.lostGeminiStart(entry, requester, deadline, result.dispatch);
-    }
-    return this.startRefusal(result, entry, requester, options.name, forbidden, options.kind === "gemini");
+  /** A machine applies the saved mode itself, so a start that named no route can be on the gateway too. */
+  private startsOnGateway(nodeId: string, requester: SpawnRequester, kind: string): boolean {
+    if (requester.expectedRoute?.route.label === "Gemini gateway") return true;
+    const reported = kind === "gemini" ? this.#geminiRouteFor?.(nodeId) : undefined;
+    return reported?.route === "configured" && reported.label === "Gemini gateway";
   }
 
   /** A lost answer is read back and never resent: revoking first means a late delivery types nothing. */
-  private async lostGeminiStart(entry: RemoteEntry, requester: SpawnRequester, deadline: Deadline,
-    dispatch: string): Promise<SpawnAdapterFailure> {
+  private async lostGeminiStart(entry: RemoteEntry, requester: SpawnRequester, dispatch: string | undefined,
+    cause?: unknown): Promise<SpawnAdapterFailure> {
     const attemptId = requester.reservation?.id;
-    const proof = attemptId === undefined || deadline.expired() ? undefined
-      : await this.recoverAttempt(entry.nodeId, attemptId, true, deadline.earliest(this.callDeadline()))
+    // Its own time: the start's may be all gone by now.
+    const proof = attemptId === undefined ? undefined
+      : await this.recoverAttempt(entry.nodeId, attemptId, true, this.callDeadline())
         .catch((error: unknown) => {
-          this.retainOrphan(entry.nodeId, entry.marker, entry.paneId, `Lost Gemini start could not be read: ${String(error)}`);
+          this.retainOrphan(entry.nodeId, entry.marker, entry.paneId,
+            `Lost Gemini start could not be read: ${String(error)}${cause === undefined ? "" : ` (${String(cause)})`}`);
           return undefined;
         });
     const outcome = proof?.outcome;
     const untyped = proof?.isCurrent?.() === true && (outcome?.kind === "revoked" || outcome?.kind === "bound"
       && (outcome.settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true));
     return untyped
-      ? new SpawnAdapterFailure("Gemini start was not sent.", { code: GEMINI_REFUSED_FAILURE, agentPresent: false, dispatch })
-      : new SpawnAdapterFailure("Gemini start is unconfirmed", { dispatch });
+      ? new SpawnAdapterFailure("Gemini start was not sent.", { code: GEMINI_REFUSED_FAILURE, agentPresent: false, ...(dispatch === undefined ? {} : { dispatch }) })
+      : new SpawnAdapterFailure("Gemini start is unconfirmed", dispatch === undefined ? {} : { dispatch });
   }
 
   private startRefusal(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,

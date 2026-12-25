@@ -805,7 +805,11 @@ function launcherEnded(folder: string): boolean {
   const pid = Number(claim);
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); }
-  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+    // Another user's process holds the number; anything else is unexpected.
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+  }
   return false;
 }
 
