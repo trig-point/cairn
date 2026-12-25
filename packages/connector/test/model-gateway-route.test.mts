@@ -1049,7 +1049,7 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
   let clean = true;
   const restore = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
-    () => Promise.resolve(clean));
+    (path) => Promise.resolve({ path }), () => Promise.resolve(clean));
   const options = { ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
     geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port") };
   const route = new GatewayLaunchRoute({ ...options, geminiRestoreGate: restore });

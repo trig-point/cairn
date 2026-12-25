@@ -202,6 +202,7 @@ export {
   type ConnectorCorpusServeFrame,
   type ConnectorCorpusServeReplyFrame,
   type CorpusReadResult,
+  parseAgentRestartsResult,
   parseCorpusApprovalResult,
   type CorpusApprovalReadPayload,
   type CorpusApprovalSavePayload,

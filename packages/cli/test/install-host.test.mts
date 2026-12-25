@@ -524,6 +524,8 @@ void test("the host check reads Herdr restore coverage without changing files or
   const config = join(fixture.paths.herdr, "config.toml");
   await mkdir(fixture.paths.herdr, { recursive: true });
   await writeFile(config, "[session]\nresume_agents_on_restore = true\n");
+  // A kept backup stays for uninstall and must not read as an unfinished upgrade.
+  await writeFile(join(fixture.paths.herdr, "config.toml.cairn-member-restore.json"), JSON.stringify({ kept: true }), { mode: 0o600 });
   const before = await treeBytes(fixture.root);
   const stops = herdrStopCount(fixture);
   assert.deepEqual(await runHostInstall(upgrade, context, "check"), { status: "checked" });
