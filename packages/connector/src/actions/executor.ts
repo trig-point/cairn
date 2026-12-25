@@ -467,7 +467,7 @@ export type ActionExecutorOptions = Readonly<{
   }> | undefined;
   /** True only on a machine known to run agents on its own logins. */
   ownSignIn?: (() => boolean) | undefined;
-  /** The fleet's saved Gemini mode, from the last hello acknowledgement. */
+  /** What a new Gemini start does on this machine now, as its gateway serves. */
   newGeminiStart?: (() => NewGeminiStart) | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
