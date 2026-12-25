@@ -14,7 +14,7 @@ import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-d
 
 const bounded = { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS };
 
-type Seen = Readonly<{ method: string; url: string; authorization: string | undefined; body: string }>;
+type Seen = Readonly<{ method: string; url: string; authorization: string | undefined; keys: unknown[]; body: string }>;
 
 async function fixture(context: TestContext) {
   const seen: Seen[] = [];
@@ -22,7 +22,8 @@ async function fixture(context: TestContext) {
     let body = "";
     incoming.on("data", chunk => { body += String(chunk); });
     incoming.on("end", () => {
-      seen.push({ method: incoming.method!, url: incoming.url!, authorization: incoming.headers.authorization, body });
+      seen.push({ method: incoming.method!, url: incoming.url!, authorization: incoming.headers.authorization,
+        keys: [incoming.headers["x-api-key"], incoming.headers["x-goog-api-key"]], body });
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.end(incoming.url === "/v1/models"
         ? JSON.stringify({ data: ["gemini-4-neon", "paid-work/gpt-5.5", "paid-other/gpt-5.5", "paid-workshop/x"].map(id => ({ id })) })
@@ -51,7 +52,9 @@ const POSTS = ["/paid/work/v1/responses", "/paid/work/v1/responses/compact"];
 
 void test("the paid Codex port passes this key's models with the machine's key in place of the lane's", bounded, async context => {
   const { seen, send } = await fixture(context);
-  for (const path of POSTS) assert.deepEqual(await send("POST", path, JSON.stringify({ model: "paid-work/gpt-5.5" })), { status: 200, text: "data: ok\n\n" });
+  const own = { "x-api-key": "the-lanes-own", "x-goog-api-key": "the-lanes-own" };
+  for (const path of POSTS) assert.deepEqual(await send("POST", path, JSON.stringify({ model: "paid-work/gpt-5.5" }), own), { status: 200, text: "data: ok\n\n" });
+  assert.deepEqual(seen.flatMap(hit => hit.keys), [undefined, undefined, undefined, undefined]);
   assert.deepEqual(seen.map(hit => [hit.method, hit.url, hit.authorization]),
     [["POST", "/v1/responses", "Bearer machine-key"], ["POST", "/v1/responses/compact", "Bearer machine-key"]]);
   const listed = await send("GET", "/paid/work/v1/models?client_version=1");
@@ -71,6 +74,7 @@ void test("the paid Codex port refuses every other model, method, path and upgra
     assert.equal((await send(method, path, paid)).status, 403, `${method} ${path}`);
   }
   assert.equal((await send("POST", POSTS[0]!, paid, { "content-encoding": "gzip" })).status, 415);
+  assert.equal((await send("POST", POSTS[0]!, paid, { origin: "https://example.com", "content-type": "text/plain" })).status, 403);
   await assert.rejects(send("GET", "/paid/work/v1/responses", undefined, { connection: "Upgrade", upgrade: "websocket" }));
   assert.deepEqual(seen, []);
   assert.ok(port > 0);
@@ -78,9 +82,8 @@ void test("the paid Codex port refuses every other model, method, path and upgra
 
 void test("a body over the paid port's limit is refused unsent", bounded, async context => {
   const { seen, send } = await fixture(context);
-  const reply = await send("POST", POSTS[0]!, JSON.stringify({ model: "paid-work/gpt-5.5", input: "x".repeat(PAID_CODEX_BODY_LIMIT) }))
-    .then(answer => answer.status, (error: NodeJS.ErrnoException) => error.code);
-  assert.ok(reply === 413 || reply === "ECONNRESET" || reply === "EPIPE", String(reply));
+  const reply = await send("POST", POSTS[0]!, JSON.stringify({ model: "paid-work/gpt-5.5", input: "x".repeat(2 * PAID_CODEX_BODY_LIMIT) }));
+  assert.deepEqual(reply, { status: 413, text: "Paid Codex request too large" });
   assert.deepEqual(seen, []);
 });
 
@@ -107,6 +110,7 @@ void test("a session file says it ran on a paid key by its provider or its last 
   for (const [contents, expected] of [
     [lines("cairn-gateway", "gpt-5.5"), "ordinary"],
     [lines("openai"), "ordinary"],
+    [lines("cairn-gateway", "paid-tier-model"), "ordinary"],
     [lines("cairn-gateway-paid", "gpt-5.5"), "paid"],
     [lines("cairn-gateway", "gpt-5.5", "paid-work/gpt-5.5"), "paid"],
     ["not json\n", "unreadable"],

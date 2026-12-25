@@ -7,7 +7,7 @@ export const PAID_CODEX_BODY_LIMIT = 32 * 1024 * 1024;
 const MODEL_LIST_LIMIT = 1024 * 1024;
 const TARGET = /^\/paid\/([^/]+)(\/v1\/(?:responses|responses\/compact|models))$/u;
 /** Headers of the lane's own connection or credential, which are not passed on. */
-const DROPPED = new Set(["authorization", "proxy-authorization", "host", "connection", "keep-alive", "content-length",
+const DROPPED = new Set(["authorization", "x-api-key", "x-goog-api-key", "proxy-authorization", "host", "connection", "keep-alive", "content-length",
   "transfer-encoding", "expect", "upgrade", "te", "trailer", "accept-encoding", "cookie"]);
 
 function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, detail: string): void {
@@ -39,15 +39,16 @@ function ownModels(raw: Buffer, name: string): string {
   return JSON.stringify({ object: "list", data });
 }
 
+/** Read to its end even past the limit: a stream left early closes the connection before the refusal arrives. */
 async function read(stream: IncomingMessage, limit: number): Promise<Buffer | undefined> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of stream as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > limit) return undefined;
-    chunks.push(chunk);
+    if (size <= limit) chunks.push(chunk);
+    else chunks.length = 0;
   }
-  return Buffer.concat(chunks);
+  return size <= limit ? Buffer.concat(chunks) : undefined;
 }
 
 /**
@@ -75,6 +76,8 @@ export function createPaidCodexServer(upstreamPort: number, readKey: () => strin
     if (!paidKeyName.safeParse(name).success || incoming.method !== (listing ? "GET" : "POST")) {
       return refuse(incoming, response, 403, "Paid Codex request refused");
     }
+    // A web page can send here without asking first; Codex never sends an origin.
+    if (incoming.headers.origin !== undefined) return refuse(incoming, response, 403, "Paid Codex request refused");
     if (incoming.headers["content-encoding"] !== undefined) return refuse(incoming, response, 415, "Paid Codex request is encoded");
     if (transportDebugEnabled()) return refuse(incoming, response, 503, "Disable NODE_DEBUG for a paid key");
     const key = readKey();

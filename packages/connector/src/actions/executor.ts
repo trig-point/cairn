@@ -4143,9 +4143,16 @@ export class ActionExecutor {
     const launch = buildLaunchFlags(model === undefined ? payload : { ...payload, model });
     if (model === undefined || model.includes("'") || !launch.accepted || folder === undefined
       || !resumed && (payload.cairnAgentId === undefined || this.identities === undefined)) {
-      throw startRefusal("A paid Codex start needs a model and a recorded session.");
+      throw startRefusal("A paid Codex agent needs a model and a recorded session.");
     }
-    const recordSession = (sessionId: string) => recordPaidSession(folder, sessionId, account);
+    const recordSession = (sessionId: string): void => {
+      try {
+        recordPaidSession(folder, sessionId, account);
+      } catch (error: unknown) {
+        this.onDiagnostic(`paid record not written for ${sessionId}`, error);
+        throw startRefusal("This paid agent's session could not be recorded.");
+      }
+    };
     // A Codex start is never on the Gemini route, whose outcome is the other kind.
     return { route: { ...route as StandardLaunchRoute, flags: [...route.flags, "-c", `model='${model}'`], recordSession },
       launchFlags: launch.flags };
@@ -4895,7 +4902,7 @@ export class ActionExecutor {
     // A second listing could fail and drop the switch-off the first one passed with, and Codex would ask.
     const unaskedArgs = local?.unasked === true && checked !== undefined ? [...args, ...checked] : undefined;
     const launchArgs = unaskedArgs ?? (kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args);
-    await this.checkCodexSession(entry, undefined);
+    await this.checkCodexSession(entry, probe?.reading.cliHome || undefined);
     const fallback = attempt === undefined || receipt === undefined ? undefined : {
       requestId: request.requestId, attemptId: attempt.id, generation: request.daemonGeneration,
       paneId, terminalId: attempt.terminalId, name, receipt,
@@ -5759,12 +5766,9 @@ export class ActionExecutor {
       ...(githubRepo === undefined ? {} : { githubRepo }),
       ...(profile === undefined ? {} : { journalCodexProfile: (sessionId: string) =>
         profile.journal(sessionId, request.payload.attempt?.id ?? request.requestId, effectiveFlags) }),
-      openThread: async (workingDirectory) => {
-        const thread = await this.openThread(entry, identities, workingDirectory, route.flags, profile);
-        // Before the pane: a session that is not on the list is never started on a paid key.
-        route.recordSession?.(thread.threadId);
-        return thread;
-      },
+      ...(route.recordSession === undefined ? {} : { listThread: route.recordSession,
+        unrecordedRefusal: () => startRefusal("This paid agent's session could not be recorded.") }),
+      openThread: async (workingDirectory) => await this.openThread(entry, identities, workingDirectory, route.flags, profile),
       threadRefusal: (error) => {
         const refusal = codexThreadRefusal(error, this.isAdmittedLink?.(entry.link) === true, entry.deadline);
         if (refusal.code === "codex-app-server-start-timeout") {

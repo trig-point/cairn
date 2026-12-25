@@ -136,6 +136,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   private geminiIngress: Promise<LaneIngress> | undefined;
   private claudeIngress: Promise<LaneIngress> | undefined;
   private paidCodexIngress: Promise<LaneIngress> | undefined;
+  private geminiUpstreamIsOurs = false;
   private geminiPort: number | undefined;
 
   public constructor(options: GatewayLaunchRouteOptions) {
@@ -375,11 +376,17 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return this.codexIngress;
   }
 
+  /** This machine's own Gemini port is bound, so what answers there is the balancer. */
+  public geminiUpstreamBound(): void {
+    this.geminiUpstreamIsOurs = true;
+  }
+
   /** One listener for every paid Codex lane, on the number its file holds or not at all. */
   public openPaidCodexIngress(): Promise<LaneIngress> {
     const upstreamPort = this.gatewayOptions.ports.gemini;
     const portPath = this.gatewayOptions.paidCodexIngressPortPath;
     if (upstreamPort === undefined || portPath === undefined) return Promise.reject(new Error("no paid Codex port"));
+    if (!this.geminiUpstreamIsOurs) return Promise.reject(new Error("this machine's Gemini port is not bound"));
     this.paidCodexIngress ??= this.listenRemembered("paid Codex", { upstreamPort, protocol: "paid-codex", readKey: this.ingressKey }, portPath, true)
       .catch((error: unknown) => {
         this.paidCodexIngress = undefined;
@@ -517,6 +524,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     this.codexIngress = undefined;
     this.claudeIngress = undefined;
     this.paidCodexIngress = undefined;
+    this.geminiUpstreamIsOurs = false;
     const geminiOpening = this.geminiIngress;
     this.geminiIngress = undefined;
     this.geminiPort = undefined;

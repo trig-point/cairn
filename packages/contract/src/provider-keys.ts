@@ -29,7 +29,7 @@ const reason = z.enum([
 /** A paid key's TeamClaude row, or its model prefix in the Gemini balancer: this and the operator's name. No account row passes as one. */
 export const PAID_KEY_PREFIX = "paid-";
 export const paidKeyName = z.string().regex(/^[a-z0-9-]{1,32}$/u);
-const PAID_MODEL_PREFIX = /^paid-[a-z0-9-]{1,32}\//u;
+export const PAID_MODEL_PREFIX = /^paid-[a-z0-9-]{1,32}\//u;
 /** The model a person chose: what every reader of a Codex launch or session saves and shows. */
 export const unpaidModel = (model: string): string => model.replace(PAID_MODEL_PREFIX, "");
 /** The model name that reaches a paid key and no other. */

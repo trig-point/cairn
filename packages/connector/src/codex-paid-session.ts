@@ -1,6 +1,6 @@
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { PAID_KEY_PREFIX } from "@cairn/contract";
+import { PAID_MODEL_PREFIX } from "@cairn/contract";
 import { PAID_CODEX_PROVIDER } from "./model-gateway/codex-default.ts";
 import { codexRolloutSettings } from "./session-settings.ts";
 import { codexSessionFile } from "./sessions/tokens.ts";
@@ -50,7 +50,7 @@ export async function codexSessionRoute(codexHome: string, sessionId: string, si
     }
     if (await sessionProvider(path) === PAID_CODEX_PROVIDER) return "paid";
     const { model } = await codexRolloutSettings(path, codexHome, { sessionId, signal });
-    return model?.startsWith(PAID_KEY_PREFIX) === true ? "paid" : "ordinary";
+    return model !== undefined && PAID_MODEL_PREFIX.test(model) ? "paid" : "ordinary";
   } catch (error: unknown) {
     // The code alone: a parse error quotes the file.
     onDiagnostic(`the Codex session file of ${sessionId} could not be read (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`);
