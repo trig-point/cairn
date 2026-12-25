@@ -28,7 +28,7 @@ import {
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
-import { isMarkedGeminiAgent } from "../src/gemini-agent-proof.ts";
+import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
 import { geminiChildEnvironment, type GeminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import type { LaunchMarker } from "../src/managed-pane-launch.ts";
 import type { ProcessTableRead, ProcessTableRow } from "../src/process-table.ts";
@@ -1382,6 +1382,13 @@ void test("Windows Gemini proof accepts only the process of the starter's record
   // Every call reads the files again, as a restarted connector does.
   assert.equal(await prove(11, 11_200), true);
   assert.equal(await prove(11, 11_201), false);
+  // The start time kept beside it does not stand in for a removed record.
+  await rm(marker.record);
+  assert.equal(await prove(11, 11_200), false);
+  const shell = row(10, 5, "pwsh.exe");
+  assert.equal(windowsHerdrIdentity([row(5, 1, "herdr.exe"), shell], 10), "windows:5:5000");
+  assert.equal(windowsHerdrIdentity([row(5, 1, "other.exe", 10_001), shell], 10), undefined);
+  assert.equal(windowsHerdrIdentity([shell], 10), undefined);
 });
 
 void test("Windows Gemini capture proves the pane's agent after a connector restart", {
@@ -1403,11 +1410,13 @@ void test("Windows Gemini capture proves the pane's agent after a connector rest
   const table = tableOk([row(5, 1, "herdr.exe"), row(10, 5, "pwsh.exe"), row(11, 10, "agy.exe")]);
   let identityReadable = false;
   let reads = 0;
+  const clock = new StepClock();
   const capture = async () => {
     const reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
     const link: ActionControlLink = { send: text => reply.resolve(parseConnectorFrame(text)) };
     const executor = new ActionExecutor({
       nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 1, platform: "win32", startAttempts: attempts,
+      clock: clock.clock, timer: clock.timer,
       isCurrentLink: candidate => candidate === link, currentLaunchConnection: () => ({ link, generation: 7 }),
       client: { request: (_node, method) => Promise.resolve(method === "pane.get"
         ? { pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } } : { process_info: info }) },

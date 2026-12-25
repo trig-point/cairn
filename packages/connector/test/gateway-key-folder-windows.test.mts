@@ -109,7 +109,8 @@ void test("on Windows, the Gemini proof reads a real child process and the paren
   const clockBeforeStartMs = Date.now();
   await withSharedPowerShell(async () => {
     const readTable = async () => {
-      const table = await readWindowsProcessTable(CONNECTOR_TEST_HANG_CEILING_MS, 8_388_608, new AbortController().signal);
+      // A fraction, as a deadline's remaining time is.
+      const table = await readWindowsProcessTable(CONNECTOR_TEST_HANG_CEILING_MS - 0.5, 8_388_608, new AbortController().signal);
       assert.ok(table.kind === "ok");
       return table.rows;
     };
@@ -118,7 +119,7 @@ void test("on Windows, the Gemini proof reads a real child process and the paren
     const child = rows.find((row) => row.kind === "valid" && row.parentPid === process.pid && row.startedAtMs >= clockBeforeStartMs);
     const pid = child?.pid;
     assert.ok(pid !== undefined);
-    const startedAtMs = await readWindowsProcessStartedAtMs(pid, CONNECTOR_TEST_HANG_CEILING_MS);
+    const startedAtMs = await readWindowsProcessStartedAtMs(pid, CONNECTOR_TEST_HANG_CEILING_MS - 0.5);
     assert.ok(startedAtMs !== undefined);
     const record = join(folder, "start.json");
     const argvDigest = "a".repeat(64);
