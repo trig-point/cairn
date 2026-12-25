@@ -40,6 +40,7 @@ export { LAUNCH_DAEMONS_DIRECTORY } from "./launchd-daemon.ts";
 export { connectorAgentKinds, keepAgentWinners, launchdPathStillServes, launchdPriorAgents, launchdRecordedEnvironment, priorPathLookups, type PriorAgents } from "./launchd-agent-winners.ts";
 export { launchdPlistDifferences, readLaunchdPlist, type PlistValue } from "./launchd-plist.ts";
 export { resolveDarwinExecutable } from "./darwin-executable.ts";
+export { programPastLaunchShim } from "./agent-launch-shim.ts";
 export { qualifyDarwinConnector, readDarwinJobArguments, verifyDarwinHerdrOwner, verifyDarwinStandalonePublisher, verifyQualifiedHerdr, darwinProcessGone, darwinOwnerAlive, runDarwinLaunchctl, type QualifiedDarwinConnector, type DarwinHerdrVerificationTools, type DarwinConnectorQualification, type DarwinConnectorQualificationRequest, type DarwinConnectorInspectionOptions } from "./darwin-connector-qualification.ts";
 export type {
   ScheduledTaskReading,
