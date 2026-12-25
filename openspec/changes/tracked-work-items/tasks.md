@@ -254,12 +254,12 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
 
 ## 9. The board says what it would do next
 
-- [ ] 9.1 agent-config: the plan reader accepts a `next` list (CAI-6963)
+- [x] 9.1 agent-config: the plan reader accepts a `next` list (CAI-6963) (merged: agent-config #771)
   It ships in trig-point/agent-config, like `waitsFor` in 6.24. 9.1 and 9.2 may land in either order; no plan uses the list before both run on every machine.
-- [ ] 9.2 A plan can hold a `next` list, and changing it needs a line in the plan's log (CAI-6964)
+- [x] 9.2 A plan can hold a `next` list, and changing it needs a line in the plan's log (CAI-6964) (merged: #805)
   The list only overrides the order the board works out in 9.3. Tests: a task twice or a task not in the plan is refused; a changed order without a line is refused; a tick needs none.
 - [ ] 9.3 The board works out which ready ticket comes next (CAI-6965)
-  First the list, then the ticket with the most unfinished work waiting behind it, then the larger class, then the plan's own order. It does not wait for a whole wave to finish. The hours for each class are measured. Tests: a ticket that waits for an earlier task is never next; an unreadable plan names no ticket.
+  First the list, then the ticket with the longest chain of unfinished tasks waiting behind it, then the larger class, then the plan's own order. It does not wait for a whole wave to finish. The chain is counted in tasks: with measured durations, counting hours gave the same result. Tests: a ticket that waits for an earlier task is never next; an unreadable plan names no ticket.
 - [ ] 9.4 The check before a lane start also says when another ticket comes first (CAI-6966)
   The answer stays "ready". It uses the function from 9.3.
 - [ ] 9.5 agent-config: a lane start that passes over the next ticket is noted and goes on (CAI-6967)
@@ -411,7 +411,7 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.3", "ticket": "CAI-6965", "noPr": null, "dependsOn": ["9.2"], "complexity": "standard", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-6966", "noPr": null, "dependsOn": ["9.3"], "complexity": "standard", "gate": "none" },
     { "task": "9.5", "ticket": "CAI-6967", "noPr": null, "dependsOn": ["9.4"], "complexity": "standard", "gate": "none" },
-    { "task": "9.6", "ticket": "CAI-6968", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.6", "ticket": "CAI-6968", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.7", "ticket": "CAI-6969", "noPr": null, "dependsOn": ["9.3", "9.6", "9.10"], "complexity": "judgment", "gate": "none" },
     { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
     { "task": "9.9", "ticket": "CAI-6971", "noPr": null, "dependsOn": ["9.4", "9.8"], "complexity": "standard", "gate": "none" },
