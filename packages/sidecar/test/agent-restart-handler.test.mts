@@ -835,6 +835,34 @@ void test("a working agent is asked once to wrap up, and stopped only after rest
   assert.equal(resultOf(await pending).outcome, "restarted");
 });
 
+void test("a paid key removed during the wrap-up refuses the switch before the stop", async () => {
+  let asked = 0;
+  const target = world({ snapshot: agent({ agent_status: "working", paid_key: "work" }),
+    paidKeyRefusalFor: () => Promise.resolve(++asked === 1 ? undefined : "Paid key work is not in Settings.") });
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "prompt"), "the wrap-up prompt");
+  target.feed.apply(agent({ agent_status: "done", state_change_seq: 12, paid_key: "work" }));
+  target.feed.roster();
+  await new Promise((resolve) => setImmediate(resolve));
+  let answer: ServerMessage | undefined;
+  void pending.then(reply => { answer = reply; });
+  target.feed.roster();
+  // A switch that goes on would wait for the agent for ever, so its exit text ends the wait too.
+  await until(() => answer !== undefined || target.port.writes().length > 1, "the refusal or the exit text");
+  assert.deepEqual([asked, target.port.writes().map((call) => call.write)], [2, ["prompt"]]);
+  assert.equal(errorOf(answer!).message, "Paid key work is not in Settings.");
+});
+
+void test("a paid switch that could not relaunch is raised as paid", async () => {
+  const failed: FailedSwitch[] = [];
+  const target = world({ snapshot: agent({ paid_key: "work" }), paidKeyRefusalFor: () => Promise.resolve(undefined), onStartFailed: (entry) => failed.push(entry) });
+  target.port.startStep = { kind: "refused", code: "unsupported" };
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await leave(target);
+  await pending;
+  assert.deepEqual(failed.map((entry) => entry.paid), [true]);
+});
+
 void test("an agent that does not leave after its exit is reported, and nothing is started", async () => {
   const target = world();
   const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
@@ -1643,6 +1671,18 @@ void test("a switch of a paid agent asks for its exact row, not for a subscripti
   const response = errorOf(answer!);
   assert.deepEqual([response.code, response.message], ["spawn-failed", "Paid key work is not in Settings."]);
   assert.deepEqual([asked, target.port.calls], [["work"], []]);
+});
+
+void test("a failed paid switch whose name cannot go into a command names no resume by hand", async () => {
+  const posted: string[] = [];
+  const asks = { postCommandAsk: (ask: unknown) => { posted.push(JSON.stringify(ask)); return undefined; }, openAskIds: () => [] };
+  const watch = new FailedSwitchAsks({ feed: { getRoster: () => [], subscribe: () => () => undefined }, rootFolder: () => Promise.resolve("/work"),
+    asks: asks as unknown as ConstructorParameters<typeof FailedSwitchAsks>[0]["asks"], owner: () => undefined, crew: () => undefined, onError: () => undefined });
+  await watch.post({ nodeId: NODE_ID, paneId: PANE, terminalId: TERMINAL, occurrenceId: "occurrence-1", cwd: "/work/scratch",
+    name: "not a command name!", kind: "claude", sessionId: SESSION_ID, permissionMode: "bypass", reason: "unsupported", paid: true });
+  assert.equal(posted.length, 1);
+  assert.match(posted[0]!, /Paid conversation: resume it in Cairn Web\./u);
+  assert.doesNotMatch(posted[0]!, /by hand|cairn lane resume/u);
 });
 
 void test("a switch that could not start the agent raises one ask with the resume command, withdrawn once the session is listed again", async (context) => {

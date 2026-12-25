@@ -137,8 +137,8 @@ function geminiRouteField(geminiRoute: AgentStateMessage["geminiRoute"]): Pick<A
   return geminiRoute === undefined ? {} : { geminiRoute };
 }
 
-function paidKeyField(paidKey: AgentStateMessage["paidKey"]): Pick<AgentRow, "paidKey"> {
-  return paidKey === undefined ? {} : { paidKey };
+function paidFields({ paidKey, paidRecord }: AgentStateMessage): Pick<AgentRow, "paidKey" | "paidRecord"> {
+  return { ...(paidKey === undefined ? {} : { paidKey }), ...(paidRecord === undefined ? {} : { paidRecord }) };
 }
 
 function questionFields(
@@ -215,7 +215,7 @@ export function mapAgentStateMessage(
     ...bypassMarkField(message.permissionMode),
     ...livePermissionModeField(message.livePermissionMode),
     ...geminiRouteField(message.geminiRoute),
-    ...paidKeyField(message.paidKey),
+    ...paidFields(message),
     ...backgroundField(message.background),
     ...activeRunField(message, receivedAtMs),
   };

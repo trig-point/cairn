@@ -507,7 +507,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("paid_agents_read", {
 		roles: ROLES,
 		title: "Read the agents on a paid key",
-		description: `Returns as JSON each running agent on a paid API key: machine, agent and key name. ${FOR_WHOM} ` +
+		description: `Returns as JSON each running agent on a paid API key: machine, agent and key name, or that its paid record cannot be read. ${FOR_WHOM} ` +
 			"An agent on a machine that is not connected is left out.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "paid-agents"}, {undoable: true}, options));

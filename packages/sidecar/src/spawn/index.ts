@@ -158,6 +158,8 @@ export type SpawnRequester = Readonly<{
   /** "unmanaged" covers a fresh direct Codex start or a fresh profile-less Claude or Codex relay start. */
   profileException?: "setup" | "resume" | "relay-resume" | "muse" | "gemini" | "unmanaged";
   fromLane?: true;
+  /** A live operator asked, which a paid start needs. */
+  operator?: true;
   claudeResume?: ClaudeResumeSelection;
   codexResumeSessionId?: string;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
@@ -1595,7 +1597,7 @@ export class SpawnHandler {
 
   private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
     // Lane automation may start agents, but money is the operator's.
-    if (requester.fromLane === true) return "Only the operator can start on a paid key.";
+    if (requester.operator !== true) return "Only the operator can start on a paid key.";
     if (message.kind !== "claude") return "A paid key starts Claude only.";
     if (requester.profile != null) return "A pinned profile cannot use a paid key.";
     if (this.#paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";

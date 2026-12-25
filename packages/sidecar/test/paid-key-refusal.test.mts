@@ -21,6 +21,8 @@ void test("a paid start needs that exact paid row on a machine whose Claude goes
     ["the list is unavailable", gateway, { status: "unavailable", reason: "unreachable" } as const, unread],
     ["the list was not asked", gateway, undefined, unread],
     ["no gateway on that machine", {}, listed(row("paid-work", true)), "This machine has no gateway for a paid key."],
+    ["a gateway route that cannot be used", { claude: { route: "unusable", reason: "key file missing" } } as const, listed(row("paid-work", true)),
+      "The claude launch route on machine member is unusable: key file missing"],
   ] as const) {
     const refusal = createPaidKeyRefusal({ launchRoutesFor: () => routes, listAccounts: () => Promise.resolve(accounts) });
     assert.equal(await refusal("member", "work"), expected, name);

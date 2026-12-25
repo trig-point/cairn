@@ -94,6 +94,11 @@ function failureWords(errorCode: RestartRecord["errorCode"]): string {
 }
 
 /** The one short label beside the row, or null while there is nothing to say. */
+/** A row whose key is named, or cannot be read, never gets a resume-by-hand line. */
+export function onPaidKey(subject: Readonly<{ paidKey?: string | undefined; paidRecord?: "unreadable" | undefined }> | undefined): boolean {
+  return subject?.paidKey !== undefined || subject?.paidRecord !== undefined;
+}
+
 export function restartNotice(record: RestartRecord | undefined): string | null {
   if (record === undefined) {
     return null;

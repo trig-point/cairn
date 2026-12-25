@@ -32,6 +32,7 @@ export function createPaidKeyRefusal({ launchRoutesFor, listAccounts }: Readonly
 }>): (nodeId: string, name: string) => Promise<string | undefined> {
   return async (nodeId, name) => {
     const route = launchRoutesFor(nodeId)?.claude;
+    if (route?.route === "unusable") return `The claude launch route on machine ${nodeId} is unusable: ${route.reason}`;
     if (route?.route !== "configured" || route.label !== GATEWAY_ROUTE_LABEL) return "This machine has no gateway for a paid key.";
     const listed = await listAccounts();
     if (listed?.status !== "available") return "Paid keys could not be read. Try again.";

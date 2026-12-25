@@ -330,13 +330,9 @@ export class AgentRestartHandler {
     const progress: Progress = { enterSent: false, stopSeen: false, relaunchSent: false };
     try {
       // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
-      const paid = target.snapshot.paid_key;
       if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, "Paid record unreadable.");
-      if (paid !== undefined) {
-        const refusal = this.#options.paidKeyRefusalFor === undefined ? "Paid keys could not be read. Try again."
-          : await this.#options.paidKeyRefusalFor(message.nodeId, paid);
-        if (refusal !== undefined) return this.#unavailable(message, refusal);
-      }
+      const refusal = await this.#paidRowRefusal(target);
+      if (refusal !== undefined) return this.#unavailable(message, refusal);
       return this.#noteStartFailure(target, await this.#run(target, admission, progress));
     } catch (error) {
       this.#options.onDiagnostic?.(error);
@@ -363,6 +359,12 @@ export class AgentRestartHandler {
     if (progress.stopSeen) return this.#result(message, "start-failed", { sessionId, startCode: "internal" });
     if (progress.enterSent) return this.#result(message, "stop-timeout", { sessionId });
     return errorMessage(message.requestId, "internal", "Restart evidence unavailable");
+  }
+
+  async #paidRowRefusal({ message, snapshot }: Switch): Promise<string | undefined> {
+    if (snapshot.paid_key === undefined) return undefined;
+    if (this.#options.paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
+    return await this.#options.paidKeyRefusalFor(message.nodeId, snapshot.paid_key);
   }
 
   // A paid conversation needs its key, which is asked for before the stop, and no subscription.
@@ -477,6 +479,9 @@ export class AgentRestartHandler {
             return this.#unavailable(message);
           }
         }
+        // Asked again after the wrap-up: a row removed meanwhile would stop an agent that cannot come back.
+        const removed = await this.#paidRowRefusal(target);
+        if (removed !== undefined) return this.#unavailable(message, removed);
         releaseHold = this.#options.holdManagedRestart?.(message.nodeId, message.occurrenceId);
         const stopped = await this.#stop(target, watch, admission, prior, progress);
         if (stopped.kind === "reply") return stopped.reply;

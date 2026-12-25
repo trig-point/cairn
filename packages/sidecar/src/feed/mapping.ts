@@ -345,10 +345,11 @@ function githubRepoField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "g
   return snapshot.github_repo === undefined ? {} : { githubRepo: snapshot.github_repo };
 }
 
-function permissionModeField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "permissionMode" | "livePermissionMode" | "geminiRoute" | "paidKey"> {
+function permissionModeField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "permissionMode" | "livePermissionMode" | "geminiRoute" | "paidKey" | "paidRecord"> {
   return {
     ...(snapshot.gemini_route === undefined ? {} : { geminiRoute: snapshot.gemini_route }),
     ...(snapshot.paid_key === undefined ? {} : { paidKey: snapshot.paid_key }),
+    ...(snapshot.paid_record === undefined ? {} : { paidRecord: snapshot.paid_record }),
     ...(snapshot.permission_mode === undefined ? {} : { permissionMode: snapshot.permission_mode }),
     ...(snapshot.live_permission_mode === undefined ? {} : { livePermissionMode: snapshot.live_permission_mode }),
   };

@@ -35,7 +35,7 @@ import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./trac
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the routes need from the running tracked-work reads. `store()` is undefined once shutdown begins. */
-type PaidAgent = Readonly<{ machine: string; agent: string; paidKey: string }>;
+type PaidAgent = Readonly<{ machine: string; agent: string; paidKey?: string; paidRecord?: "unreadable" }>;
 
 export type TrackedWorkAccess = Readonly<{
   store: () => TrackedWorkStore | undefined;

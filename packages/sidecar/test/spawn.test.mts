@@ -1117,7 +1117,7 @@ void test("an automatic lane start says why no machine takes it when the gateway
 
 void test("a paid start carries the key's name to the connector, and only for the operator and Claude", async () => {
   const claude = { ...SPAWN_MESSAGE, kind: "claude", paidKey: "work" } as const;
-  const run = async (message: typeof claude | typeof SPAWN_MESSAGE, refusal: string | undefined, requester: Readonly<{ ownerId: string; fromLane?: true }>) => {
+  const run = async (message: typeof claude | typeof SPAWN_MESSAGE, refusal: string | undefined, requester: Readonly<{ ownerId: string; fromLane?: true; operator?: true }>) => {
     const port = new FakeSpawnPort();
     const asked: string[] = [];
     const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port,
@@ -1129,13 +1129,14 @@ void test("a paid start carries the key's name to the connector, and only for th
     const reply = await handler.handleClientMessage(message, requester);
     return { reply, port, asked };
   };
-  const operator = { ownerId: "operator" };
+  const operator = { ownerId: "operator", operator: true } as const;
   const started = await run(claude, undefined, operator);
   assert.deepEqual([started.asked, started.port.startOptions.map((options) => options.paidKey)], [[`${claude.nodeId} work`], ["work"]]);
   for (const [message, refusal, requester, said] of [
     [claude, "Paid key work is not in Settings.", operator, "Paid key work is not in Settings."],
     [claude, undefined, { ownerId: "lane", fromLane: true }, "Only the operator can start on a paid key."],
     [{ ...claude, kind: "codex" }, undefined, operator, "A paid key starts Claude only."],
+    [claude, undefined, { ownerId: "setup-host" }, "Only the operator can start on a paid key."],
   ] as const) {
     const refused = await run(message, refusal, requester);
     assert.partialDeepStrictEqual(refused.reply, { type: "error", message: said });

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import { errorText } from "../durable-write.ts";
@@ -12,7 +12,7 @@ export const PAID_MARKER_SETTING = "cairnPaidMarker";
 export type PaidPort = Readonly<{ key: string; marker: string }>;
 
 /** What a pane runs on, as far as this machine's files say: a key, unreadable, or (undefined) no paid key. */
-export type PaidPane = Readonly<{ key: string; file: string }> | "unreadable" | undefined;
+export type PaidPane = Readonly<{ key: string }> | "unreadable" | undefined;
 
 type AgentRecord = Readonly<{ terminalId?: unknown; sessionId?: unknown; paneId?: unknown }>;
 
@@ -63,7 +63,7 @@ export class PaidPaneReader {
       let answer: PaidPane;
       for (const { file, pane, paid } of paneFiles) {
         if (!runsIn(agent, pane, records.get(file))) continue;
-        const mark = paid === "unreadable" ? paid : this.#mark(file, paid!, agent);
+        const mark = paid === "unreadable" ? paid : this.#mark(paid!, agent);
         if (mark === "unreadable") return mark;
         answer ??= mark;
       }
@@ -96,10 +96,11 @@ export class PaidPaneReader {
     }
   }
 
-  #mark(file: string, paid: PaidPort, agent: RawAgentSnapshot): PaidPane {
-    if (agent.agent_session?.kind !== "id" || !existsSync(paid.marker)) return undefined;
+  #mark(paid: PaidPort, agent: RawAgentSnapshot): PaidPane {
+    // The record alone says so: the paid hook removes the marker when it cannot read it.
+    if (agent.agent_session?.kind !== "id") return undefined;
     try {
-      return paidAccount(this.#conversations, agent.agent_session.value) === paid.key ? { key: paid.key, file } : undefined;
+      return paidAccount(this.#conversations, agent.agent_session.value) === paid.key ? { key: paid.key } : undefined;
     } catch (error: unknown) {
       this.#report("a paid conversation's record could not be read", error);
       return "unreadable";

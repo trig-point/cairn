@@ -1886,8 +1886,9 @@ async function composeStartedSidecar(
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
         directedCrews: () => asks.readDirectedCrews(),
-        paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey } }) =>
-          paidKey === undefined ? [] : [{ machine: nodeId, agent: name, paidKey }]),
+        paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
+          paidKey === undefined && paidRecord === undefined ? []
+            : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: "unreadable" as const } : { paidKey }) }]),
         diagnostics, fleet: readLanes,
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {

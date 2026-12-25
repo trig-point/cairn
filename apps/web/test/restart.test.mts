@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
 
-import {
+import { onPaidKey,
   restartDetail,
   restartNotice,
   RestartStateStore,
@@ -84,6 +84,10 @@ void test("a paid agent gets no line that would resume it on the subscriptions",
     fixture.deliver({ type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode: "bypass", outcome, sessionId: SESSION_ID });
     assert.equal(restartDetail(store.get(target)), "Paid conversation: resume it in Cairn Web", outcome);
   }
+});
+
+void test("a row's paid key, or its unreadable record, reaches the restart state as paid", () => {
+  assert.deepEqual([onPaidKey({ paidKey: "work" }), onPaidKey({ paidRecord: "unreadable" }), onPaidKey({}), onPaidKey(undefined)], [true, true, false, false]);
 });
 
 void test("a stop not confirmed says only that, and tells how to resume if the agent is gone", () => {

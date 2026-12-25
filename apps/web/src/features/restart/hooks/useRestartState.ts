@@ -13,7 +13,7 @@ import {
 
 import { useLeaseKeepalive, useLeaseTransport, type LeaseKey, type LeaseTransportContextValue } from "../../lease/index.ts";
 import { renameLeaseStep } from "../../rename/index.ts";
-import {
+import { onPaidKey,
   restartDetail,
   restartInFlight,
   restartNotice,
@@ -145,6 +145,7 @@ export interface RestartSubject {
   readonly agentKind?: SupportedAgentKind | undefined;
   readonly name: string;
   readonly paidKey?: string | undefined;
+  readonly paidRecord?: "unreadable" | undefined;
 }
 
 export interface AgentRestartControl {
@@ -171,7 +172,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const sessionId = subject?.sessionId ?? null;
   const agentKind = subject?.agentKind;
   const agentName = subject?.name ?? "";
-  const paid = subject?.paidKey !== undefined;
+  const paid = onPaidKey(subject);
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
       ? undefined

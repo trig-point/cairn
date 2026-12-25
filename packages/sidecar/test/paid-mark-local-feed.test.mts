@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import type { DaemonFeedSource, FeedEventListener, FeedSourceLifecycle, RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
+import type { DaemonFeedSource, FeedEventListener, FeedSourceLifecycle, RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import { LocalMetadataFeedSource } from "../src/compose.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
@@ -33,21 +33,15 @@ async function paidLane(t: TestContext) {
     subscribe: (next: FeedEventListener, lifecycle: FeedSourceLifecycle) => { listener = next; lifecycle.open(1); return () => undefined; },
   };
   const said: string[] = [];
-  const seen: RawAgentSnapshot[] = [];
   const source = new LocalMetadataFeedSource({ source: daemon, connectorStateRoot: stateRoot, diagnostics: (message) => said.push(String(message)) });
-  const consumer = new FeedConsumer([{
-    nodeId: source.nodeId, heartbeatIntervalMs: source.heartbeatIntervalMs,
-    subscribe: (next, lifecycle) => source.subscribe((event: RawFeedEvent, position) => {
-      if (event.event === "agent.list") seen.push(...event.agents);
-      next(event, position);
-    }, lifecycle),
-  }], { heartbeatSilenceMs: 60_000 });
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 60_000 });
   consumer.start();
   t.after(() => consumer.close());
   const list = (agent: RawAgentSnapshot = AGENT) => {
-    seen.length = 0;
     listener?.({ event: "agent.list", agents: [agent] });
-    return { key: consumer.getRoster()[0]?.message.paidKey, record: seen[0]?.paid_record };
+    // What the page gets, not the raw listing.
+    const row = consumer.getRoster()[0]?.message;
+    return { key: row?.paidKey, record: row?.paidRecord };
   };
   return { stateRoot, routes, marker, said, list };
 }
@@ -59,14 +53,17 @@ void test("a paid agent on the host's own machine is marked from the connector's
   assert.equal(lane.list({ ...AGENT, pane_id: "w2:p9" }).key, "work", "moved to another pane, by its terminal");
   assert.equal(lane.list({ ...AGENT, terminal_id: "term-2", pane_id: "w2:p9" }).key, undefined, "another agent");
   await rm(lane.marker);
-  assert.equal(lane.list().key, undefined, "a session that was never recorded in this pane");
+  assert.equal(lane.list().key, "work", "the record says which key, marker or not");
+  await rm(join(lane.stateRoot, "paid-sessions", SESSION_ID));
+  assert.equal(lane.list().key, undefined, "a session that was never recorded");
 });
 
 void test("a paid record that cannot be read is said and carried, never read as no key", async (t) => {
   const lane = await paidLane(t);
   await writeFile(join(lane.stateRoot, "paid-sessions", SESSION_ID), "not a key name!");
   assert.deepEqual(lane.list(), { key: undefined, record: "unreadable" });
-  lane.list();
+  await rm(lane.marker);
+  assert.deepEqual(lane.list(), { key: undefined, record: "unreadable" }, "with the marker gone too");
   assert.equal(lane.said.filter((message) => message.includes("record could not be read")).length, 1);
   await writeFile(join(lane.routes, SETTINGS), "{");
   await rm(join(lane.routes, SETTINGS));
