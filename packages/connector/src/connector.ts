@@ -1,3 +1,4 @@
+import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
@@ -46,6 +47,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
 import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
+import { refusingSignIn } from "./uplink/google-accounts.ts";
 import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
 import {
   DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
@@ -357,6 +359,7 @@ export type FleetConnectorOptions = Readonly<{
   promptAttachments?: ActionExecutorOptions["promptAttachments"];
   /** Lists a directory's past conversations; absent, the hello does not offer agent.sessions.list. */
   sessionLister?: ActionExecutorOptions["sessionLister"];
+  sessionTokens?: ActionExecutorOptions["sessionTokens"];
   /** The machine config's `connector.allowBypass`; absent refuses every bypass start. */
   allowBypass?: boolean;
   /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
@@ -497,10 +500,15 @@ function processTableOptions(
   };
 }
 
+/** A Google sign-in's paste holds a code, so it travels only where a key may. */
+function heldToSafeLink(accounts: BalancerAccounts, uplinkUrl: string): BalancerAccounts {
+  return accounts.gemini === undefined || isSecretSafeLink(uplinkUrl) ? accounts : { ...accounts, gemini: refusingSignIn(accounts.gemini) };
+}
+
 function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
-    ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
+    ...(options.providerAccounts === undefined ? {} : { providerAccounts: heldToSafeLink(options.providerAccounts, options.uplinkUrl) }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
     // A key travels only where it cannot be read on the way.
     ...(options.providerKeys === undefined || !isSecretSafeLink(options.uplinkUrl) ? {} : { providerKeys: options.providerKeys }),
@@ -813,6 +821,7 @@ export class FleetConnector {
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
+          sessionTokens: options.sessionTokens,
           commandProof: options.commandProof,
           ...processTableOptions(options),
           ...launchOptions(options),
@@ -1958,12 +1967,19 @@ export class FleetConnector {
     };
   }
 
+  /** Said only where a pasted code cannot be read on the way, so the host holds the step back otherwise. */
+  private googleSignInHello(control: boolean): Readonly<{ googleSignIn?: true }> {
+    return control && this.options.providerAccounts?.gemini !== undefined && isSecretSafeLink(this.options.uplinkUrl) && !transportDebugEnabled()
+      ? { googleSignIn: true } : {};
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
       ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
+      ...this.googleSignInHello(control),
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: this.options.daemon.forkCommit,
       daemonProtocolVersion: this.options.daemon.protocolVersion,
@@ -2011,7 +2027,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.sessionTokensHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -2028,6 +2044,7 @@ export class FleetConnector {
       ...agentParentSet,
       ...this.ticketHello(),
       ...this.restartsHello(),
+      ...this.sessionTokensHello(),
       ...this.commandProofHello(),
       ...bypass,
       ...resume,
@@ -2141,6 +2158,10 @@ export class FleetConnector {
   private restartsHello(): Readonly<{ agentRestarts?: true; agentSettingsRead?: true }> {
     return this.options.daemonClient === undefined ? {}
       : { agentRestarts: true, ...(this.options.sessionSettings === undefined ? {} : { agentSettingsRead: true }) };
+  }
+
+  private sessionTokensHello(): Readonly<{ agentSessionsTokens?: true }> {
+    return this.options.daemonClient === undefined || this.options.sessionTokens === undefined ? {} : { agentSessionsTokens: true };
   }
 
   private commandProofHello(): Readonly<{ agentCommandProof?: true }> {

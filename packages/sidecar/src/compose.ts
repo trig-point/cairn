@@ -23,6 +23,7 @@ import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-up
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
@@ -49,7 +50,7 @@ import {
   DEFAULT_CONNECTOR_PROCESS_TABLE_MAX_BUFFER_BYTES,
   DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS,
   DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS,
-  resolveFleetStateLockPath,
+  resolveFleetStateLockPaths,
   resolveFleetStatePath,
   resolveArchitectureStorePath,
   resolveDispatchRosterPath,
@@ -879,6 +880,14 @@ export async function composeSidecar(
   }
 }
 
+// Only a sidecar that holds the run lock removes the old text lock; backup and restore leave it.
+async function deleteOldTextLock(path: string | undefined, diagnostics: (message: string) => void): Promise<void> {
+  if (path === undefined) return;
+  await rm(path, { force: true }).catch((error: unknown) => {
+    diagnostics(`could not delete the old lock file ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  });
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -911,6 +920,7 @@ async function composeStartedSidecar(
   const injectedStore = options.revocationStore;
   let revocationStore: RevocationStore;
   let closeRevocationStore: () => Promise<void>;
+  let leftOverLockPath: string | undefined;
   if (injectedStore === undefined && configuredUplink === undefined) {
     // No fleet uplink means no machine can be admitted here, so there is no revocation to remember.
     // Opening a store anyway would take the shared state lock, and every sidecar composed
@@ -918,20 +928,19 @@ async function composeStartedSidecar(
     revocationStore = new MemoryRevocationStore();
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   } else if (injectedStore === undefined) {
-    const durableStore = new DurableRevocationStore({
-      statePath,
-      lockPath: resolveFleetStateLockPath(statePath),
-    });
+    const durableStore = new DurableRevocationStore({ statePath, command: "cairn sidecar" });
     // The lock before anything else: a second sidecar on this state directory must refuse to start
     // rather than reach the point where two processes replace one document.
     await durableStore.open();
     revocationStore = durableStore;
     closeRevocationStore = (): Promise<void> => durableStore.close();
+    leftOverLockPath = resolveFleetStateLockPaths(statePath).textLockPath;
   } else {
     revocationStore = injectedStore;
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   }
   startup.close = () => closeRevocationStore();
+  await deleteOldTextLock(leftOverLockPath, diagnostics);
   // Read before the uplink listens. A document this sidecar cannot read must never become a
   // listening socket, because the reload would then be deciding admission from a revoked set it
   // could not load. The browser is unaffected: only the fleet leg is closed.
@@ -1517,7 +1526,6 @@ async function composeStartedSidecar(
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     accountRefusalFor,
-    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
     launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
     ...composeRestartLaunches(reservations, launchTarget),
@@ -1956,7 +1964,8 @@ async function composeStartedSidecar(
           usage: config.sidecar.providerUsage?.codex,
           authority: () => machineAuthority,
           uplink: () => uplink,
-          onAccountsAdded: (balancer) => providerUsage.discard(balancer),
+          // The Gemini balancer has no usage reading to drop.
+          onAccountsAdded: (balancer) => { if (balancer !== "gemini") providerUsage.discard(balancer); },
         }),
         onDiagnostic: diagnostics,
       },

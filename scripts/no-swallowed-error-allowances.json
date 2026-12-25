@@ -239,10 +239,6 @@
     "count": 1,
     "reason": "writeInitialCliproxyConfig: catch without a binding."
   },
-  "packages/host-service/src/cliproxy-gemini-pool.ts": {
-    "count": 1,
-    "reason": "parseJson: catch without a binding."
-  },
   "packages/cli/src/cliproxy-usage-command.ts": {
     "count": 2,
     "reason": "runGeminiUsageCommand: catch without a binding; readUsage: silent rejection handler."
@@ -744,8 +740,8 @@
     "reason": "reviewHookSources: catch without a binding; inspectInventory: catch without a binding."
   },
   "packages/connector/src/actions/executor.ts": {
-    "count": 15,
-    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; markedEnvironmentMatches: silent rejection handler; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; verifyCodexProfile: catch without a binding; admitProfile: catch without a binding; runGitHubLaneShellSetup: silent rejection handler; resolvePaneExecutable: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
+    "count": 14,
+    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; verifyCodexProfile: catch without a binding; admitProfile: catch without a binding; runGitHubLaneShellSetup: silent rejection handler; resolvePaneExecutable: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
   },
   "packages/connector/src/actions/launch-flags.ts": {
     "count": 3,
@@ -1647,6 +1643,10 @@
     "count": 3,
     "reason": "mint: catch without a binding; read: silent rejection handler; parseJson: catch without a binding."
   },
+  "packages/host-service/src/cliproxy-gemini-pool.ts": {
+    "count": 1,
+    "reason": "parseJson: catch without a binding."
+  },
   "packages/host-service/src/cliproxy-install.ts": {
     "count": 3,
     "reason": "volumeCommand: silent rejection handler; verifyConfig: catch without a binding; verifyConfig: silent rejection handler."
@@ -1900,8 +1900,8 @@
     "reason": "readMachineRegistryCredential: catch without a binding (x2); enqueue: silent rejection handler."
   },
   "packages/sidecar/src/connector-uplink/revocation-store.ts": {
-    "count": 5,
-    "reason": "readLockHolder: catch without a binding; classifyStaleLock: caught error not rethrown, returned or recorded; documentOnDiskMatches: catch without a binding; versionToWrite: catch without a binding; discardQuietly: catch without a binding."
+    "count": 3,
+    "reason": "documentOnDiskMatches: catch without a binding; versionToWrite: catch without a binding; discardQuietly: catch without a binding."
   },
   "packages/sidecar/src/connector-uplink/self-revoke.ts": {
     "count": 3,

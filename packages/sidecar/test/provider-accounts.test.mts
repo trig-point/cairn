@@ -309,3 +309,25 @@ void test("Codex's paid key goes to the gateway machine only where it has the Ge
   assert.deepEqual(await dispatch(["gemini"])({ balancer: "codex", op: "remove", name: "work" }, () => true), { status: "unconfirmed" });
   assert.equal(sent.length, 2);
 });
+
+void test("the host sends a Google sign-in only to a connector that can take it, with debug off, and still lists and removes", async () => {
+  const steps = [{ balancer: "gemini", op: "add" }, { balancer: "gemini", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up-pasted-address" }] as const;
+  for (const [debug, takes] of [[true, true], [false, false]] as const) {
+    let sent = 0;
+    const dispatch = createProviderAccountsDispatch({
+      relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never, usage: undefined, debugEnabled: () => debug, onAccountsAdded: () => undefined,
+      authority: () => ({ dispatch: () => { sent += 1; return { kind: "refused" }; } }) as never,
+      uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never, takesGoogleSignIn: () => takes }),
+    });
+    for (const request of steps) assert.deepEqual(await dispatch(request, () => true), { status: "unavailable", reason: "unsafe-link" });
+    assert.equal(sent, 0);
+    await dispatch({ balancer: "gemini", op: "list" }, () => true);
+    await dispatch({ balancer: "gemini", op: "remove", handle: "h".repeat(43) }, () => true);
+    assert.equal(sent, 2);
+  }
+  const away = createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never, usage: undefined, debugEnabled: () => true, onAccountsAdded: () => undefined,
+    authority: () => assert.fail("nothing is sent"), uplink: () => ({ actionCapabilitiesFor: () => [] }),
+  });
+  assert.deepEqual(await away(steps[0], () => true), { status: "unavailable", reason: "unreachable" });
+});

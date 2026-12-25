@@ -89,7 +89,8 @@ export async function readWindowsProcessTable(
     return { kind: "failed", reason: "timeout", detail: "no time left to read the process table", durationMs: 0 };
   }
   const started = performance.now();
-  const timeout = AbortSignal.timeout(timeoutMs);
+  // Node refuses a fraction, and a deadline's remaining time is one.
+  const timeout = AbortSignal.timeout(Math.floor(timeoutMs));
   let queueWaitMs: number | undefined;
   let dispatchedAtMs: number | undefined;
   const outcome = await runScript(undefined, "read-process-table",
@@ -214,8 +215,10 @@ function parseStatusRows(pids: readonly number[], rawRows: unknown, log?: Status
 }
 
 /** One process's start time, or undefined when it has gone or cannot be read. */
-export async function readWindowsProcessStartedAtMs(pid: number, timeoutMs: number): Promise<number | undefined> {
-  const status = await readWindowsProcessStatuses([pid], AbortSignal.timeout(timeoutMs));
+export async function readWindowsProcessStartedAtMs(pid: number, timeoutMs: number, signal?: AbortSignal): Promise<number | undefined> {
+  if (timeoutMs < 1 || signal?.aborted) return undefined;
+  const timeout = AbortSignal.timeout(Math.floor(timeoutMs));
+  const status = await readWindowsProcessStatuses([pid], signal === undefined ? timeout : AbortSignal.any([signal, timeout]));
   const row = status.status === "read" ? status.rows[0] : undefined;
   return row?.kind === "identity" ? row.startedAtMs : undefined;
 }

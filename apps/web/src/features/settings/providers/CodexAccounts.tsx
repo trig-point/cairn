@@ -38,6 +38,8 @@ export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   "wrong-account": "Wrong account",
   "duplicate-account": "Duplicate account",
   "sign-in-failed": "Sign-in failed",
+  "unsafe-link": "Not sent over this link",
+  "key-present": "Remove the Gemini keys first",
 };
 
 const queryKey = ["settings", "provider-accounts", "codex"];
@@ -59,7 +61,7 @@ function signInNotice(op: Start["op"], result: ProviderAccountsResult | undefine
 export type Open = Readonly<{ handle: string; op: ProviderAccountsWrite["op"] }>;
 
 export function AccountActions({ balancer, account, name, open, pending, starting, onOpen, onWrite, onSignIn }: Readonly<{
-  balancer: ProviderAccountsWrite["balancer"]; account: ProviderAccount; name: string; open: Open | undefined; pending: boolean; starting: boolean;
+  balancer: "claude" | "codex"; account: ProviderAccount; name: string; open: Open | undefined; pending: boolean; starting: boolean;
   onOpen: (open: Open | undefined) => void; onWrite: (request: ProviderAccountsWrite) => void; onSignIn: () => void;
 }>): React.JSX.Element {
   const { handle } = account;

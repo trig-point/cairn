@@ -7,6 +7,7 @@ import type { DockerRunner } from "../model-gateway/docker-exec.ts";
 import { TEAMCLAUDE_ACCOUNTS_SCRIPT } from "../model-gateway/scripts/teamclaude-accounts.ts";
 import type { ProviderAccountsPort } from "./codex-lb-accounts.ts";
 import type { GatewayProviderKeysPort } from "./gateway-provider-keys.ts";
+import type { GoogleAccountsPort } from "./google-accounts.ts";
 import { isPaidKeyAccount, isPlaceholderAccount, placeholderAccountRow, teamClaudeAccountRow } from "./teamclaude-usage.ts";
 import { record, sortByDisplayLabel, usageDisplayLabel } from "./usage-source.ts";
 
@@ -16,7 +17,7 @@ type ClaudeAccountsPort = Pick<ProviderAccountsPort, "list" | "write"> & Readonl
   keys?: GatewayProviderKeysPort;
 }>;
 /** The accounts this gateway serves, by balancer. */
-export type BalancerAccounts = Readonly<{ claude?: ClaudeAccountsPort; codex?: ProviderAccountsPort }>;
+export type BalancerAccounts = Readonly<{ claude?: ClaudeAccountsPort; codex?: ProviderAccountsPort; gemini?: GoogleAccountsPort }>;
 
 const DOCKER_CAP_MILLISECONDS = 5_000;
 const SCRIPT_CAP_MILLISECONDS = 15_000;

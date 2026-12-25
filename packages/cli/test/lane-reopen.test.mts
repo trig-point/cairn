@@ -49,11 +49,12 @@ async function makeSandbox(context: test.TestContext, role: "host" | "member" = 
 }
 
 function closedRow(overrides: Readonly<{ name?: string; machine?: string; session?: string; folder?: string; parent?: string; ended?: string | null; phase?: string;
-  managed?: boolean; bypass?: boolean; kind?: string; parentNode?: string | null; pinless?: boolean }> = {}) {
+  managed?: boolean; ticket?: string | null; bypass?: boolean; kind?: string; parentNode?: string | null; pinless?: boolean }> = {}) {
   return {
     request: { requestId: "row", nodeId: overrides.machine ?? "node-alpha", name: overrides.name ?? "fix-lane", kind: overrides.kind ?? "claude" },
     phase: overrides.phase ?? "done",
     ...(overrides.folder === undefined ? {} : { workingDirectory: overrides.folder }),
+    ...(overrides.ticket === undefined ? {} : { ticket: overrides.ticket }),
     ...(overrides.ended === null ? {} : { endedAt: overrides.ended ?? "2026-12-12T08:00:00.000Z" }),
     ...(overrides.managed === true ? { placement: { startId: "start", route: { label: "Own login", revision: "a".repeat(64) } } } : {}),
     reply: { sessionId: overrides.session ?? sessionId, ...(overrides.pinless === true ? {} : { model: "opus", effort: "high" }),
@@ -116,6 +117,17 @@ void test("reopen of a lane saved without a model or effort resumes it without p
   assert.deepEqual([result.exitCode, result.warnings], [0, []]);
   const start = parseLaneStartArguments(result.starts[0]!);
   assert.deepEqual([start.resumeSessionId, "model" in start, "effort" in start], [sessionId, false, false]);
+});
+
+void test("a placed lane started without a ticket reopens, and one started with a ticket is managed", async context => {
+  const seen: unknown[] = [];
+  for (const ticket of [null, "CAI-6996"]) {
+    const sandbox = await makeSandbox(context);
+    sandbox.writeRows([closedRow({ folder: sandbox.folder, managed: true, ticket })]);
+    const result = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
+    seen.push([result.warnings, result.starts.length]);
+  }
+  assert.deepEqual(seen, [[[], 1], [["cairn: managed lanes cannot be reopened yet"], 0]]);
 });
 
 void test("reopen restores the recorded parent and resumes the saved session with the new brief", async context => {

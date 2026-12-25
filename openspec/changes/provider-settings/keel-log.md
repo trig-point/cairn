@@ -63,3 +63,6 @@
 - 2026-12-25 | 6.10 | dependency | other | The record it compares with is on main.
 - 2026-12-25 | 4.48 | dependency | other | It shows accounts too, and 7.50 reads them.
 - 2026-12-25 | 7.6 | dependency | other | It needs the lasting account handle of 7.48.
+- 2026-12-25 | 4.55 | added | bug | A moved pane lost its gateway connection.
+- 2026-12-25 | 6.11, 6.12 | added | split | The Windows start of Gemini is too big for one pull request.
+- 2026-12-25 | 6.9 | dependency | split | It comes after 6.12.

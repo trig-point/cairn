@@ -22,6 +22,7 @@ function balancer() {
     const forced = faults.status[`${request.method} ${request.path}`];
     if (forced !== undefined) return { status: forced, body: "" };
     if (request.method === "GET") return get(request.path);
+    if (request.method !== "PUT") throw new Error("unexpected method");
     faults.beforeWrite?.();
     writes.push({ path: request.path, ifMatch: request.ifMatch });
     if (request.ifMatch !== etag()) return { status: 412, body: "" };

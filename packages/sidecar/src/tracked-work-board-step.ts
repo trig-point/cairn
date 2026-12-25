@@ -1,5 +1,5 @@
 import type { AgentStateMessage } from "@cairn/contract";
-import type { ApproachCheck, ReviewRound, TicketClass, WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { ApproachCheck, ReviewRound, StoredSnapshot, TicketClass, WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { LaneDoubt, PullRequestDoubt } from "./tracked-work-ready-waits.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
@@ -82,9 +82,9 @@ type Judged =
 export type BoardAnswer = Judged & Readonly<{ oldestReadMs: number | null }>;
 
 /** A value with the time it was read, null for a live list, or why it could not be read. */
-type Read<Value, Doubt = string> = Readonly<{ value: Value; readAt: string | null }> | Readonly<{ doubt: Doubt }>;
-type PlanTask = Readonly<{ task: string; ticketClass: TicketClass | null; noPr: boolean; hold: Readonly<{ task: string; ticket: string | null }> | Readonly<{ event: string }> | "not-read" | null }>;
-type PullRequest = Readonly<{ id: string; head: string; draft: boolean; checks: "pending" | "failed" | "passed" | "none" | "unknown"; readAt: string; review: Read<ReviewRound | null, "not-read" | "failed" | "too-old"> }>;
+export type Read<Value, Doubt = string> = Readonly<{ value: Value; readAt: string | null }> | Readonly<{ doubt: Doubt }>;
+export type PlanTask = Readonly<{ task: string; ticketClass: TicketClass | null; noPr: boolean; hold: Readonly<{ task: string; ticket: string | null }> | Readonly<{ event: string }> | "not-read" | null }>;
+type PullRequest = Readonly<{ id: string; head: string; draft: boolean; checks: StoredSnapshot<"pr-status">["checks"]; readAt: string; review: Read<ReviewRound | null, "not-read" | "failed" | "too-old"> }>;
 
 /** One ticket's facts. "not-recorded" is no answer: an open start may lack its ticket, and nobody looked for the requirements. */
 export type BoardInput = Readonly<{

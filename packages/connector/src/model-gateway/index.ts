@@ -23,6 +23,7 @@ import { systemDockerRunner } from "./docker-exec.ts";
 import { installedGeminiKeys, installedGeminiManagement } from "./gemini-keys.ts";
 import { createGatewayEndpoints, type GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import { createGatewayPaidKeys, createGatewayProviderKeys, type BalancerKeys } from "../uplink/gateway-provider-keys.ts";
+import { createGoogleAccounts, type GoogleAccountsPort } from "../uplink/google-accounts.ts";
 import { machineGatewayKeys, type GatewayKeyActions } from "./key-actions.ts";
 import { GatewayStreamPool } from "./gateway-pool.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
@@ -101,6 +102,7 @@ export class ModelGateway {
   public readonly keys: GatewayKeyActions;
   public readonly endpoints: GatewayEndpointsPort | undefined;
   public readonly providerKeys: BalancerKeys | undefined;
+  public readonly googleAccounts: GoogleAccountsPort | undefined;
   private readonly options: ModelGatewayOptions;
   private clientPorts: GatewayClientPorts | undefined;
   private geminiClientPort: GatewayClientPorts | undefined;
@@ -138,6 +140,7 @@ export class ModelGateway {
     if (config.mode === "gateway" && config.gemini !== undefined) {
       this.endpoints = createGatewayEndpoints({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic });
       const keyStore = { open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic };
+      this.googleAccounts = createGoogleAccounts(keyStore);
       this.providerKeys = { gemini: createGatewayProviderKeys(keyStore), codex: createGatewayPaidKeys(keyStore) };
     }
     this.keys = machineGatewayKeys({

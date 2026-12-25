@@ -1,11 +1,10 @@
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import { herdrSessionSourceFor, isResumeSessionId } from "@cairn/contract";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { Deadline, type DaemonRequestOptions, type MonotonicClock } from "@cairn/herdr-client";
 import type { ProcessIdentity } from "../agent-identities.ts";
 import type { ProcessReadBounds } from "../agent-process-reader.ts";
 import { readGeminiChildEnvironment } from "../gemini-launch-env.ts";
+import { isMarkedGeminiAgent } from "../gemini-agent-proof.ts";
 import { agentProcessId, harnessArgv, programName } from "../launch-readback.ts";
 import { markedProcess } from "../managed-pane-launch.ts";
 import type { GeminiGatewayLane, StartAttempts } from "./start-attempts.ts";
@@ -195,10 +194,12 @@ export class UnroutedGemini {
     request: DaemonRequestOptions & { deadline: Deadline }, signal?: AbortSignal): Promise<"verified" | "unmarked" | "stale" | "unread"> {
     const expected = lane.marker.childEnv;
     if (expected === undefined || markedProcess(info, lane.marker) !== pid) return "unmarked";
-    const claim = await readFile(join(dirname(lane.marker.link), "pid"), "utf8");
-    if (claim.trim() !== String(pid)) return "unmarked";
-    const matches = await (this.options.readEnvironment ?? readGeminiChildEnvironment)(pid, expected,
-      { timeoutMs: request.deadline.remainingMs(), signal });
+    // This detector runs on macOS and Linux only, where the proof takes no start time.
+    const matches = await isMarkedGeminiAgent({ ...lane.marker, childEnv: expected }, { pid, startedAtMs: Number.NaN }, {
+      platform: "linux", readEnvironment: this.options.readEnvironment ?? readGeminiChildEnvironment,
+      windowsPrivacy: undefined, onDiagnostic: this.options.diagnose,
+      bounds: { timeoutMs: request.deadline.remainingMs(), signal },
+    });
     if (matches === undefined || request.deadline.expired() || this.options.generation() !== generation) return "unread";
     if (!matches) return "unmarked";
     const reread = await this.options.read("pane.process_info", { pane_id: lane.paneId }, "pane_process_info", request);

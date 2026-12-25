@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { launchPartsForRow, launchTitleForRow } from "../../../shared/fleet/launchText.ts";
 import { inputUnknownShortReason } from "../../../shared/fleet/inputUnknownCopy.ts";
 import type { AgentRow, MachineFeed } from "../../../shared/fleet/model.ts";
@@ -111,7 +112,10 @@ function AgentRowView({
       <span className="fleet-overview__cell fleet-overview__cell--agent" data-overview-cell="agent">
         <span aria-hidden="true" className={`overview-dot ${needsYou ? `overview-dot--${status}` : `overview-dot--tone-${shown.tone}`}`} />
         <span className="fleet-overview__name-stack">
-          <span className="fleet-overview__name" title={head?.label ?? row.name}>{head?.label ?? row.name}</span>
+          <span className="fleet-overview__name-line">
+            <span className="fleet-overview__name" title={head?.label ?? row.name}>{head?.label ?? row.name}</span>
+            <OneShotMark row={row} />
+          </span>
           {head === undefined ? null : (
             <span className="fleet-overview__sub">
               <span>{countNoun(head.lanes.length, "lane")}</span>

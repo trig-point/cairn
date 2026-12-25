@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { storedFindingMarks, type FindingMarks, type ReviewsInput } from "@cairn/contract/review-history-tools";
 import { REVIEW_TOUCHES, type ReviewRound, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
-import { judgeRun, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
+import { judgeRun, pullRequestTokens, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
@@ -131,8 +131,11 @@ function tokenRuns(payload: StoredPayload, selected: readonly string[], judges: 
   return [...seats, ...judges.filter((run) => run.status !== "skipped").flatMap((run) => judgeRun(run) ?? [])];
 }
 
+const selectedSeats = (payload: StoredPayload): string[] =>
+  (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId);
+
 function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, judges: readonly Run[]): RoundDetail {
-  const selected = (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId);
+  const selected = selectedSeats(payload);
   return {
     selected,
     runs: tokenRuns(payload, selected, judges),
@@ -242,20 +245,43 @@ function readOpenFindings(database: DatabaseSync, rounds: readonly ReportRound[]
   }));
 }
 
-/** Each asked pull request's last round. Its number counts the rounds no later record replaced, in the order they started. */
-export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"]): SourceSnapshot<"reviews">["pullRequests"] {
-  if (pullRequests.length === 0) return [];
+/** The panel rounds of the asked pull requests' repositories, and each asked one's own, without the rounds a later record replaced, in the order they started. */
+function readAskedRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"]) {
   const spellings = new Map([...new Set(pullRequests.map(({ repository }) => repository))].map((repository) => [repository, selectRepo(database, repository)]));
   const display = repoDisplaySpellings(storedRepoCounts(database));
   const keyOf = (repo: string | undefined, pr: number | null) => JSON.stringify([repo, pr]);
   const times = seatTimes(database);
-  const rounds = Map.groupBy(readRounds(database, times, [...new Set([...spellings.values()].flat())])
-    .map(completeCorrection(database, times, display)).sort(inOrder), (round) => keyOf(round.repo, round.pr));
-  const asked = pullRequests.map(({ repository, number }) => {
+  const rounds = readRounds(database, times, [...new Set([...spellings.values()].flat())])
+    .map(completeCorrection(database, times, display)).sort(inOrder);
+  const byPullRequest = Map.groupBy(rounds, (round) => keyOf(round.repo, round.pr));
+  return { rounds, asked: pullRequests.map(({ repository, number }) => {
     const [stored] = spellings.get(repository) ?? [];
-    const own = stored === undefined ? [] : rounds.get(keyOf(display.get(stored), number)) ?? [];
-    return { repository, number, count: own.length, last: own.at(-1) };
-  });
+    return { repository, number, own: stored === undefined ? null : byPullRequest.get(keyOf(display.get(stored), number)) ?? [] };
+  }) };
+}
+
+/** What the seats of each asked pull request took over all its rounds, and the rounds since `since` that name none. The judge is left out: the store has no counts for it. */
+export function queryReviewTokens(database: DatabaseSync, { pullRequests, since }: NonNullable<ReviewsInput["tokens"]>): SourceSnapshot<"review-tokens"> {
+  const { rounds, asked } = readAskedRounds(database, pullRequests);
+  const payloads = database.prepare("SELECT round_key, payload_json FROM review_round WHERE round_key IN (SELECT value FROM json_each(?))")
+    .iterate(JSON.stringify(asked.flatMap(({ own }) => own?.map(({ key }) => key) ?? [])));
+  const runs = new Map<string, TokenRun[]>();
+  for (const row of payloads as IterableIterator<{ round_key: string; payload_json: string }>) {
+    const payload = JSON.parse(row.payload_json) as StoredPayload;
+    runs.set(row.round_key, tokenRuns(payload, selectedSeats(payload), []));
+  }
+  const unnamed = rounds.filter(({ pr, at }) => pr === null && at >= instant(since));
+  return {
+    pullRequests: asked.map(({ repository, number, own }) => ({ repository, number, rounds: own?.length ?? null,
+      ...pullRequestTokens((own ?? []).flatMap(({ key }) => runs.get(key)!)) })),
+    unnamedRounds: [...Map.groupBy(unnamed, ({ repo }) => repo)].map(([repository, own]) => ({ repository, rounds: own.length })),
+  };
+}
+
+/** Each asked pull request's last round. Its number counts the rounds no later record replaced. */
+export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"]): SourceSnapshot<"reviews">["pullRequests"] {
+  if (pullRequests.length === 0) return [];
+  const asked = readAskedRounds(database, pullRequests).asked.map(({ repository, number, own }) => ({ repository, number, count: own?.length ?? 0, last: own?.at(-1) }));
   const open = readOpenFindings(database, asked.flatMap(({ last }) => last ?? []));
   return asked.map(({ repository, number, count, last }) => ({ repository, number, round: last === undefined ? null
     : { number: count, result: last.result ?? "not-recorded", commit: commitOf(last.commit), at: new Date(last.at).toISOString(),

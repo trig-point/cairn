@@ -236,8 +236,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/connector/test/gateway-key-folder-windows.test.mts": {
-    "count": 16,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 21,
+    "reason": "the Gemini proof test adds its private folder, its ACL reads and the session it reads real processes in"
   },
   "packages/connector/test/gateway-key-retention.test.mts": {
     "count": 33,
