@@ -70,7 +70,8 @@ void test("a host update leaves a managed Herdr of another version running, with
   await writeFile(join(repositoryRoot, ".nvmrc"), "22.23.4\n");
   const environment = { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const fixture = await prepareHostFixture({ docker: ABSENT_DOCKER, platform: "darwin", repositoryRoot, runningNodeVersion: "v22.23.4", environment, host: { servicePrefix: "cairn-kept." } });
-  const request: HostInstallRequest = { role: "host", nodeId: "host-node", browserOrigin: "https://browser.example.test", uplinkHostname: "uplink.example.test",
+  const DOMAIN = ["example", "test"].join(".");
+  const request: HostInstallRequest = { role: "host", nodeId: "host-node", browserOrigin: `https://browser.${DOMAIN}`, uplinkHostname: `uplink.${DOMAIN}`,
     corpusRepository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/corpus.git`, reviewResearchHost: "research-node", overwrite: false };
   const rerun: HostInstallRequest = { role: "host", nodeId: request.nodeId, overwrite: false };
   const first = await runInstall(request, fixture.context);

@@ -422,19 +422,24 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   if (!(await regularFile(nodeProgram))) problems.push(`invalid pinned node executable at ${nodeProgram}`);
   const programs = new Map<string, string>();
   const commands = ["herdr", "cloudflared", "codex", "claude"];
-  // A recorded job is asked before PATH; keptHostPrograms checks it against the live service.
-  const saved = request.herdr === undefined && request.restartHerdr !== true ? await savedHerdrProgram(context) : undefined;
-  if (saved !== undefined) programs.set("herdr", saved);
-  for (const command of commands) {
-    if (command === "herdr" && saved !== undefined) continue;
-    const path = await resolveHostProgram(command, request, context, command === "codex" || command === "claude" ? [] : problems);
-    if (path !== undefined) programs.set(command, path);
-  }
+  const saved = await lookUpHostPrograms(request, context, programs, problems);
   const herdr = programs.get("herdr");
   const cloudflared = programs.get("cloudflared");
   if (!programs.has("codex") && !programs.has("claude")) problems.push(NO_AGENT_CLI);
   if (problems.length > 0 || herdr === undefined || cloudflared === undefined) return { reason: `${problems.join("; ")}; nothing was written` };
   return { herdr, cloudflared, ...(saved === undefined ? {} : { herdrFromRecord: true as const }) };
+}
+
+// A recorded job is asked before PATH; keptHostPrograms checks it against the live service.
+async function lookUpHostPrograms(request: HostInstallRequest, context: HostInstallContext, programs: Map<string, string>, problems: string[]): Promise<string | undefined> {
+  const saved = request.herdr === undefined && request.restartHerdr !== true ? await savedHerdrProgram(context) : undefined;
+  if (saved !== undefined) programs.set("herdr", saved);
+  for (const command of ["herdr", "cloudflared", "codex", "claude"]) {
+    if (command === "herdr" && saved !== undefined) continue;
+    const path = await resolveHostProgram(command, request, context, command === "codex" || command === "claude" ? [] : problems);
+    if (path !== undefined) programs.set(command, path);
+  }
+  return saved;
 }
 
 async function resolveHostProgram(command: string, request: HostInstallRequest, context: HostInstallContext, problems: string[]): Promise<string | undefined> {
