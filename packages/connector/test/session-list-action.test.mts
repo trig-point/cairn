@@ -185,3 +185,18 @@ void test("a listed Claude conversation on a paid key carries its name", async (
   assert.ok(reply.outcome === "ok" && reply.action === "agent.sessions.list");
   assert.deepEqual(reply.result.entries, [{ ...entries[0], paidKey: "work", profileStatus: "unpinned" }]);
 });
+
+void test("a listed conversation whose paid record cannot be read says so", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "paid-list-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const paid = paidConversationsPath(directory);
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  await mkdir(paid, { recursive: true });
+  await writeFile(join(paid, sessionId), "Not A Name");
+  const entries = [{ ...LIST_RESULT.entries[0]!, sessionId }];
+  const resolver = resolverFor({ absolutePath: "/private/tmp/project" });
+  const { lister } = listerReturning(() => Promise.resolve({ ...LIST_RESULT, entries }));
+  const reply = await replyTo(executorWith({ resolver, lister, paid }), listRequest("/tmp/project"));
+  assert.ok(reply.outcome === "ok" && reply.action === "agent.sessions.list");
+  assert.deepEqual(reply.result.entries, [{ ...entries[0], paidRecord: "unreadable" }]);
+});

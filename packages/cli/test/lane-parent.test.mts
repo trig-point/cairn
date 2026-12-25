@@ -55,7 +55,7 @@ async function machine(context: TestContext, roster: Record<string, unknown> = {
   const parentLinks = new AgentParentLinks({ path: join(directory, "agent-parent-links.json"), nodeId: NODE, onDiagnostic: () => undefined });
   const dispatchRoster = new DispatchRosterReader({ path: rosterPath, nodeId: NODE });
   const rows = (agents: RawAgentSnapshot[]): AgentStateMessage[] => {
-    const stamped = stampAgentReadings({ event: "agent.list", agents }, { unroutedGemini: undefined, identities: undefined, laneTickets: undefined,
+    const stamped = stampAgentReadings({ event: "agent.list", agents }, { unroutedGemini: undefined, identities: undefined, laneTickets: undefined, paidPanes: undefined,
       dispatchRoster, parentLinks, launchReadback: undefined, claudeSessionStatus: undefined, livePermissionMode: undefined, slashCommands: undefined, activeRuns: undefined });
     assert.equal(stamped.event, "agent.list");
     return stamped.agents.map(agent => wireRow(agent, stamped.agents));

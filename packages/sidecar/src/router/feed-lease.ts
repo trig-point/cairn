@@ -184,7 +184,7 @@ function isSetupSpawn(message: AgentSpawnMessage): boolean {
     && message.workingDirectory === SETUP_PROBE_DIRECTORY
     && message.parentAgentId === null && message.parentNodeId === undefined
     && message.resumeSessionId === undefined && message.model === undefined
-    && message.effort === undefined && message.permissionMode === undefined;
+    && message.effort === undefined && message.permissionMode === undefined && message.paidKey === undefined;
 }
 
 type PaneAttachment = {
@@ -1399,6 +1399,7 @@ export class FeedLeaseRouterController {
       ...(message.oneShot === true ? { oneShot: true } : {}),
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
+      ...(!setup && !isAutomationConnection(context) && this.hasMutationCredential(context) ? { operator: true as const } : {}),
       ...(read === undefined ? { profile: null } : { readApprovedProfile: () => read(this.connectionSignal(context)) }),
       isCurrent: () => setup
         ? this.isLiveConnection(context) && context.setupHostCurrent?.() === true
