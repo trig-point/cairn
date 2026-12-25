@@ -272,6 +272,14 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       const flags = await this.codexLaneFlags(account);
       return flags === undefined ? refuse("route-target-unreadable") : { accepted: true, flags, ...routeField(key.key) };
     }
+    const outcome = await this.claudeLaneLaunch(port, account, paneId, profileSettings, refuse);
+    return outcome.accepted ? { ...outcome, ...routeField(key.key) } : outcome;
+  }
+
+  private async claudeLaneLaunch(
+    port: number, account: LaunchAccount, paneId: string, profileSettings: Readonly<Record<string, unknown>> | undefined,
+    refuse: (reason: LaunchRouteUnusableReason) => LaunchRouteOutcome,
+  ): Promise<LaunchRouteOutcome> {
     if (!await this.ensurePrivateDirectory()) return refuse("route-target-unreadable");
     const file = this.settingsName(paneId);
     const paid = account === null ? undefined : { key: account, marker: join(`${this.gatewayOptions.routeDirectory}.ran`, file) };
@@ -301,7 +309,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (paid !== undefined) this.openPaid.set(name, paid);
     const outcome = await this.settingsOutcome(name, profileSettings === undefined ? undefined : settings);
     if (outcome === undefined) return refuse("route-target-unreadable");
-    return { ...outcome, ...routeField(key.key), ...(paid === undefined ? {} : { resumesRecorded: () => leaveMarker(paid.marker) }) };
+    return { ...outcome, ...(paid === undefined ? {} : { resumesRecorded: () => leaveMarker(paid.marker) }) };
   }
 
   private async codexLaneFlags(account: LaunchAccount): Promise<readonly string[] | undefined> {

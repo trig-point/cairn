@@ -552,8 +552,10 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.80 CAI-7030 The install says "is back" only for agents Cairn restarted itself, not for ones Herdr restores when its config can't be edited (depends on: 12.6)
 - [ ] 12.81 CAI-7031 After Herdr restarts on Windows, attached Codex agents come back too (depends on: 12.6, 12.32)
   - 12.32 left Windows out because Codex's hook trust could not be read there. New starts can read it since 4.9.
-- [ ] 12.82 CAI-7032 agent-config: herdr-reap keeps the pane of an agent that has not come back after a restart (depends on: 12.6)
+- [x] 12.82 CAI-7032 agent-config: herdr-reap keeps the pane of an agent that has not come back after a restart (depends on: 12.6)
   - Closing that pane would take the agent off the list of 12.33, with its resume command.
+- [ ] 12.83 CAI-7035 A lane start waits until the pane's shell is back at its prompt after Cairn's setup line
+  - On the host Mac a slow prompt hook makes Herdr refuse the start as busy, and each new try types the line again.
 
 ## Keel
 
@@ -803,7 +805,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.79", "ticket": "CAI-7028", "noPr": null, "dependsOn": ["12.71"], "complexity": "judgment", "gate": "none" },
     { "task": "12.80", "ticket": "CAI-7030", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
     { "task": "12.81", "ticket": "CAI-7031", "noPr": null, "dependsOn": ["12.6", "12.32"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.82", "ticket": "CAI-7032", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" }
+    { "task": "12.82", "ticket": "CAI-7032", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
+    { "task": "12.83", "ticket": "CAI-7035", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
