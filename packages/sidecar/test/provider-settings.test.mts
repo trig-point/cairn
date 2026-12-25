@@ -8,6 +8,7 @@ import { buildInstallConfig } from "@cairn/contract/install-config";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
 import { assertOwnerOnly, privateTempDirectory } from "./private-file-fixtures.mts";
+import { readGeminiMode } from "../src/provider-settings.ts";
 
 void test("the authenticated settings API saves and reloads one provider mode", async (context) => {
   const root = await privateTempDirectory(join(tmpdir(), "cairn-providers-"));
@@ -90,4 +91,27 @@ void test("a refused provider save keeps the prior modes and an unconfirmed one 
       [503, { error: outcome === "confirmed-refused" ? "Provider settings not saved" : "Provider settings save unconfirmed" }]);
     if (outcome === "confirmed-refused") assert.equal(await readFile(settingsPath, "utf8"), '{"codex":"api"}');
   }
+});
+
+void test("each publication attempt is announced and the Gemini mode is read back from the file", async (context) => {
+  const root = await privateTempDirectory(join(tmpdir(), "cairn-providers-gemini-"));
+  const settingsPath = join(root, "provider-modes.json");
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const unreadable: unknown[] = [];
+  const read = () => readGeminiMode(settingsPath, error => unreadable.push(error));
+  const announced: string[] = [];
+  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { providerSettingsPaths: {
+    settingsPath, lockPath: join(root, "install-lock.db"), onSaved: () => announced.push(read()) } });
+  context.after(() => closeTestSidecar(handle));
+  assert.equal(read(), "cli");
+  const saved = await fetch(`http://${handle.address.host}:${handle.address.port}/settings/providers`, {
+    method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" },
+    body: JSON.stringify({ provider: "antigravity", mode: "api" }),
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(announced, ["api"]);
+  assert.equal(unreadable.length, 0);
+  await writeFile(settingsPath, '{"antigravity":"gateway"}');
+  assert.equal(read(), "unreadable");
+  assert.equal(unreadable.length, 1);
 });

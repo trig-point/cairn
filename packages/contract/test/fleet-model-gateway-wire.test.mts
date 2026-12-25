@@ -155,3 +155,14 @@ void test("review credential heartbeat drops calibration and raw auth output", (
     assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...base, reviewCredentials: [{ ...reading, ...extra }] })), base);
   }
 });
+
+void test("a Gemini mode this build cannot read arrives as unreadable, never as the default", () => {
+  const read = (sent: unknown) => {
+    const frame = parseSidecarFrame(JSON.stringify({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+      nodeId: "member-node", fence: 0, ...(sent === undefined ? {} : { geminiMode: sent }) }));
+    assert.equal(frame.type, "connector.hello.ack");
+    return (frame as { geminiMode?: unknown }).geminiMode;
+  };
+  assert.deepEqual([undefined, "cli", "api", "unreadable", "gateway", 7].map(read),
+    [undefined, "cli", "api", "unreadable", "unreadable", "unreadable"]);
+});

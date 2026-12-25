@@ -58,12 +58,18 @@ export class FleetGatewayFollower {
   readonly #options: FleetGatewayFollowerOptions;
   readonly #logged = new Set<string>();
   #acknowledgedGateway: FleetModelGateway | undefined;
+  #geminiMode: ConnectorHelloAckFrame["geminiMode"];
 
   public constructor(options: FleetGatewayFollowerOptions) {
     this.#options = options;
   }
 
-  public acknowledged(fleet: FleetModelGateway | undefined): void {
+  public geminiMode(): ConnectorHelloAckFrame["geminiMode"] {
+    return this.#geminiMode;
+  }
+
+  public acknowledged(fleet: FleetModelGateway | undefined, geminiMode?: ConnectorHelloAckFrame["geminiMode"]): void {
+    this.#geminiMode = geminiMode;
     try { this.#acknowledge(fleet); }
     catch (error) { this.#options.onDiagnostic(`model gateway: the acknowledgment's gateway choice was not applied (${error instanceof Error ? error.message : String(error)})`); }
   }

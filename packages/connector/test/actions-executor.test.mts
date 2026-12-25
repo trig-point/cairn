@@ -306,6 +306,7 @@ function actionWorld(
     omitAgentPresence?: boolean;
     isAdmittedLink?: ActionExecutorOptions["isAdmittedLink"];
     launchRoute?: ActionExecutorOptions["launchRoute"];
+    geminiMode?: ActionExecutorOptions["geminiMode"];
     wallClock?: ActionExecutorOptions["wallClock"];
     launchClock?: Pick<ActionExecutorOptions, "readLaunchProcessClockMs" | "hasGeminiChildEnvironment">;
     workspaceEnvironment?: ActionExecutorOptions["workspaceEnvironment"];
@@ -368,6 +369,7 @@ function actionWorld(
     probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    ...(options.geminiMode === undefined ? {} : { geminiMode: options.geminiMode }),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
     ...options.launchClock,
@@ -4515,6 +4517,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
   const attempt = { id: "attempt", terminalId: "term-a" };
   const cases = [
     { label: "route missing", result: own, payload: { expectedRoute: managedRoute }, cause: "Gateway route missing." },
+    { label: "unserved model", result: current, payload: { attempt, model: "gemini-2.5-pro", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
     { label: "unadmitted link", result: current, payload: { attempt }, admitted: false, cause: "Gemini gateway marked launch unavailable" },
     { label: "win32", result: current, payload: { attempt }, platform: "win32" as const, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
@@ -5857,4 +5860,33 @@ void test("a Claude account change reaches the Claude port and not codex-lb", as
   world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "remove", handle: "a".repeat(43) }, "claude-remove"), world.link);
   await until(() => replies(world.link).length > 0, context.signal);
   assert.deepEqual(asked, ["remove"]);
+});
+
+void test("the saved Gemini mode picks a new start's route and leaves a conversation on its own", async () => {
+  const gatewayAsked: (boolean | undefined)[] = [];
+  const resumed = "22222222-2222-4222-8222-222222222222";
+  const rows = [
+    { mode: "api", asked: true }, { mode: "cli", asked: false }, { mode: undefined, asked: false },
+    { mode: "api", asked: false, resumeSessionId: resumed },
+    { mode: "unreadable", asked: undefined, cause: "Provider mode cannot be read." },
+  ] as const;
+  for (const [index, row] of rows.entries()) {
+    const client = new FakeDaemonClient();
+    client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", workspace_id: "work-a" } } });
+    const before = gatewayAsked.length;
+    const world = actionWorld(client, {
+      geminiMode: () => row.mode,
+      startAttempts: { geminiConversationRoute: () => "own-login", geminiFolderDecides: () => false, hasGeminiGatewayLane: () => false } as unknown as StartAttempts,
+      launchRoute: (_kind, _paneId, _waitMs, _folder, _managed, requireGateway) => {
+        gatewayAsked.push(requireGateway);
+        return { accepted: false, reason: "route stop" };
+      },
+      githubLane: { supportsStartRefusalCause: () => true },
+    });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "gemini", args: [],
+      ...("resumeSessionId" in row ? { resumeSessionId: row.resumeSessionId } : {}) }, `mode-${index}`), world.link);
+    await until(() => replies(world.link).length > 0);
+    assert.deepEqual(gatewayAsked.slice(before), row.asked === undefined ? [] : [row.asked], String(index));
+    if ("cause" in row) assert.equal((refusalReason(world.link) as { cause?: string } | undefined)?.cause, row.cause);
+  }
 });

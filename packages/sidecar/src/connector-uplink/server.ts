@@ -247,6 +247,7 @@ export type ConnectorUplinkServerOptions = Readonly<{
   saveMachineName?: (nodeId: string, generation: number, name: string, isDefault: boolean) => Promise<void>;
   /** The fleet's gateway choice for every hello acknowledgment, read at each one. */
   modelGatewayFor?: () => ConnectorHelloAckFrame["modelGateway"];
+  geminiModeFor?: () => ConnectorHelloAckFrame["geminiMode"];
   /** This host's corpus.canonicalNodeId, named on every hello acknowledgment so members learn it. */
   canonicalCorpusNodeId?: string | undefined;
   reviewDataHostNodeId?: string | undefined;
@@ -849,6 +850,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly onGatewayCa: ConnectorUplinkServerOptions["onGatewayCa"];
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
+  private readonly geminiModeFor: ConnectorUplinkServerOptions["geminiModeFor"];
   private readonly reviewHistory: ReviewHistoryRouter;
   private readonly canonicalCorpusNodeId: string | undefined;
   private readonly feedSources = new Map<string, MachineFeedSource>();
@@ -922,6 +924,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.onGatewayCa = options.onGatewayCa;
     this.saveMachineName = options.saveMachineName;
     this.modelGatewayFor = options.modelGatewayFor;
+    this.geminiModeFor = options.geminiModeFor;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
     this.reviewHistory = new ReviewHistoryRouter(options.reviewDataHostNodeId, (nodeId) => {
       const leg = this.connections.get(nodeId)?.leg;
@@ -1659,8 +1662,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       .catch(error => this.onDiagnostic(`Cannot save machine name for ${leg.nodeId}.`, error));
   }
 
+  public restateHelloAcks(): void {
+    for (const leg of this.legs) if (leg.helloAccepted) this.sendHelloAck(leg);
+  }
+
   private sendHelloAck(leg: AdmittedLeg): void {
     const modelGateway = this.modelGatewayFor?.();
+    const geminiMode = this.geminiModeFor?.();
     leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
     leg.geminiGatewayAcknowledged = modelGateway?.mode === "gateway" && modelGateway.balancers?.includes("gemini") === true;
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
@@ -1689,6 +1697,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       fence: this.authority?.announcedFence(leg.nodeId) ?? 0,
       ...(this.incarnation === undefined ? {} : { incarnation: this.incarnation }),
       ...(modelGateway === undefined ? {} : { modelGateway }),
+      ...(geminiMode === undefined ? {} : { geminiMode }),
       ...(this.canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId: this.canonicalCorpusNodeId }),
     });
     if (sent && judgeHistory) leg.judgeHistoryAcknowledged = true;
