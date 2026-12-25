@@ -253,8 +253,9 @@ async function directorFleet(context: TestContext) {
   const read = (at: number) => {
     minute = at;
     const wait = store.directorWait();
-    assert.equal(wait.state, "read");
-    const { state: _state, detail, ...counts } = wait as Extract<typeof wait, { state: "read" }>;
+    if (wait.state !== "read") assert.fail("the records were not read");
+    const { state, detail, ...counts } = wait;
+    assert.equal(state, "read");
     assert.match(detail, /may be about something else/u);
     return counts;
   };
