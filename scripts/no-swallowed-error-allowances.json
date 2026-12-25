@@ -1032,8 +1032,8 @@
     "reason": "module scope: catch without a binding."
   },
   "packages/connector/src/model-gateway/launch-route.ts": {
-    "count": 11,
-    "reason": "recover: caught error not rethrown, returned or recorded; launchArgs: catch without a binding (x2); verify: catch without a binding; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
+    "count": 10,
+    "reason": "recover: caught error not rethrown, returned or recorded; launchArgs: catch without a binding; verify: catch without a binding; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
   },
   "packages/connector/src/model-gateway/probe.ts": {
     "count": 1,

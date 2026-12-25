@@ -1126,3 +1126,11 @@ void test("a moved agent is listed with its command under the pane's new ID, and
   await made.list(moved, [], 2);
   assert.deepEqual([await answered(made), await marked(made, 1)], [[], false]);
 });
+
+void test("a paid conversation with no way to stay paid is refused once, not tried again", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, false, false, false, true));
+  await made.list([pane(1)]);
+  await made.list([pane(1)]);
+  assert.deepEqual([made.reasons(), made.state.started.length], [["start refused"], 1]);
+});
