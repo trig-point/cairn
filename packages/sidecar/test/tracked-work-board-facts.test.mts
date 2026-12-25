@@ -26,6 +26,7 @@ const at = (epoch: number) => new Date(epoch).toISOString();
 const issue = (key: string): ExternalRef => ({ connectionId: "linear", externalId: `id-${key}` });
 const pull = (number: number): ExternalRef => ({ connectionId: "github", externalId: `o/r#${number}` });
 const PROJECT: ExternalRef = { connectionId: "linear", externalId: "board" };
+const nameOf = (input: BoardInput) => { const answer = boardStep(input, SETTINGS); return answer.kind === "step" ? answer.step : answer.type; };
 const SETTINGS = { operatorFromRound: 4, operatorSteps: new Set<never>(), clearedCauses: new Set<string>() };
 
 type Off = Readonly<Record<string, NotReportingReason>>;
@@ -45,19 +46,19 @@ function host(context: TestContext, members: Readonly<Record<string, WorkflowCat
   const openSessions = () => new SessionTicketStore({ path: join(folder, "session-tickets.sqlite") });
   const pool = LaneReservations.open(":memory:", { ceilings: { box: 9, laptop: 9 }, loadAllowsStart: () => true },
     () => ({ nodes: { box: { slotOccupancy: 0, launchCredits: [] }, laptop: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<typeof readFleetOccupancy>);
-  const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false };
+  const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false, blocker: undefined as string | undefined };
   context.after(() => { run.sessions.close(); if (!run.refuses) pool.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
   const commit = (subject: ExternalRef, scope: RefreshScope, result: object) => {
     const begun = store.beginRefresh(subject, scope, at(run.now));
     assert.ok(begun.kind === "begun");
     assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", readAt: at(run.now), sourceChangedAt: null, ...result } as never).kind, "accepted");
   };
-  assert.ok(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" }, keelSource: KEEL_SOURCE }).kind === "registered");
+  assert.ok(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
   const poll = () => {
-    commit(PROJECT, { role: "project" }, { snapshot: { name: "board", url: `${LINEAR}/cai/project/board` } });
+    commit(PROJECT, { role: "project" }, { snapshot: { name: "board", url: `${LINEAR}/cai/project/board`, keelSource: KEEL_SOURCE } });
     commit(PROJECT, { role: "membership" }, { snapshot: { members: Object.entries(members).map(([key, category]) => ({
       issueRef: issue(key), presence: "present", identifier: key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category, category,
-      priorityRank: null, transitions: [], blockedBy: [], classLabels: ["standard"], sourceChangedAt: at(START), completedAt: category === "completed" ? at(START) : null })) } });
+      priorityRank: null, transitions: [], blockedBy: run.blocker === undefined ? [] : [{ issueRef: issue(run.blocker), identifier: run.blocker, category: "started", stateName: "started" }], classLabels: ["standard"], sourceChangedAt: at(START), completedAt: category === "completed" ? at(START) : null })) } });
     commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: planned.map((ticket, index) =>
       ({ task: `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard" })) } });
   };
@@ -74,6 +75,9 @@ function host(context: TestContext, members: Readonly<Record<string, WorkflowCat
     commit(pull(number), { role: "merge", memberRef: issue(key), completion, linkGeneration: store.listObservations("links", issue(key))[0]!.confirmed!.snapshot!.links[0]!.linkGeneration },
       { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state, ...state === "merged" ? { deliveredRevision: HEAD } : {} } });
   };
+  const fail = (subject: ExternalRef, scope: RefreshScope) => commit(subject, scope, { outcome: "failed", failure: "source-error" });
+  const outside = (key: string, category: WorkflowCategory, failed = false) => store.saveOutsideTickets("linear", new Map([[key, {
+    answer: { readAt: at(run.now), ticket: { issueId: `id-${key}`, key, url: `${LINEAR}/cai/issue/${key}`, statusName: category, category } }, failure: failed ? { at: at(run.now), reason: "source-error" } : null }]]));
   /** The lanes as they are now, as the host's own pass stores them. */
   const see = (fleet: FleetReading) => { run.fleet = fleet; run.sessions.record(fleet, run.now); };
   const start = (nodeId: string, ticket?: string) => { pool.claim({ requestId: `${nodeId}-${ticket}`, nodeId, name: "lane", kind: "claude" }, { admissionOwner: "operator", ...ticket === undefined ? {} : { ticket } }); };
@@ -82,7 +86,7 @@ function host(context: TestContext, members: Readonly<Record<string, WorkflowCat
     questions: [], staleAfterMs: () => 60 * MINUTE, now: run.now, startedAt: START - 60 * MINUTE, ...sources });
   const facts = (key = "CAI-1", sources?: Partial<BoardSources>): BoardInput => load(sources).inputs.find((input) => input.key === key) ?? assert.fail(`${key} has no input`);
   const reopenSessions = () => { run.sessions.close(); run.sessions = openSessions(); };
-  return Object.assign(run, { poll, links, status, reviews, merged, see, start, refuseStarts, load, facts, reopenSessions });
+  return Object.assign(run, { poll, links, status, reviews, merged, fail, outside, see, start, refuseStarts, load, facts, reopenSessions });
 }
 
 void test("each ticket of the plan or the project gives one input, and a finished one is listed while something is left on it", (context) => {
@@ -92,7 +96,7 @@ void test("each ticket of the plan or the project gives one input, and a finishe
   const { inputs, incomplete, finishedNotRead } = run.load();
   assert.deepEqual(inputs.map(({ key }) => key).sort(), ["CAI-1", "CAI-2", "CAI-3", "CAI-4", "CAI-5"]);
   assert.deepEqual([incomplete, finishedNotRead], [null, ["CAI-7"]]);
-  assert.deepEqual(["CAI-4", "CAI-5"].map((key) => { const answer = boardStep(run.facts(key), SETTINGS); return answer.kind === "step" ? answer.step : answer.type; }), ["clean-up", "open-after-finish"]);
+  assert.deepEqual(["CAI-4", "CAI-5"].map((key) => nameOf(run.facts(key))), ["clean-up", "open-after-finish"]);
   run.now += 121 * MINUTE;
   assert.deepEqual(run.load().incomplete, "tickets-not-read");
   run.poll();
@@ -127,7 +131,7 @@ void test("a machine that is off is named for a ticket only while a session of i
   });
 });
 
-void test("an old, failed or never read fact says so and is never handed over as none", (context) => {
+void test("an old or never read fact says so and is never handed over as none", (context) => {
   const run = host(context, { "CAI-1": "started" });
   assert.equal(run.facts().pullRequests.doubt, "pull-requests-not-read");
   run.links("CAI-1", 7);
@@ -143,6 +147,55 @@ void test("an old, failed or never read fact says so and is never handed over as
   assert.deepEqual(run.facts("CAI-1", { questions: undefined, fleet: undefined }).questions, { doubt: "not-read" });
   assert.equal(run.facts("CAI-1", { fleet: undefined }).lanes.doubt, "lanes-not-read");
   assert.deepEqual(run.facts("CAI-1", { questions: [{ id: "ask-1", ticket: "cai-1" }, { id: "ask-2", ticket: "CAI-2" }] }).questions, { value: ["ask-1"], readAt: null });
+});
+
+void test("a read that failed after a good one leaves no clear answer standing", async (context) => {
+  const rows: Readonly<Record<string, readonly [stop: string, fail: (run: ReturnType<typeof host>) => void]>> = {
+    "the pull request": ["checks-not-read", (run) => run.fail(pull(7), { role: "pr-status" })],
+    "the ticket's links": ["pull-requests-not-read", (run) => run.fail(issue("CAI-1"), { role: "open-links" })],
+    "the reviews": ["review-not-read", (run) => run.fail(REVIEWS_SUBJECT, { role: "reviews" })],
+    "the project's tickets": ["tickets-not-read", (run) => run.fail(PROJECT, { role: "membership" })],
+    "the plan": ["plan-not-read", (run) => run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE })],
+    "the project, whose link names the plan": ["plan-not-read", (run) => run.fail(PROJECT, { role: "project" })],
+  };
+  for (const [name, [stop, fail]] of Object.entries(rows)) await context.test(name, (inner) => {
+    const run = host(inner, { "CAI-1": "started" });
+    run.links("CAI-1", 7);
+    run.status(7);
+    run.reviews(7);
+    assert.equal(nameOf(run.facts()), "clear-to-merge");
+    fail(run);
+    assert.equal(nameOf(run.facts()), stop);
+    assert.deepEqual(run.facts().pullRequests.open.map(({ id }) => id), ["o/r#7"]);
+  });
+  const run = host(context, { "CAI-1": "unstarted", "CAI-3": "completed" }, ["CAI-1", "CAI-3", "CAI-8"]);
+  run.merged("CAI-3", 3, "merged");
+  run.blocker = "CAI-8";
+  run.poll();
+  run.links("CAI-1");
+  run.now += MINUTE;
+  run.outside("CAI-8", "completed");
+  assert.deepEqual([nameOf(run.facts()), nameOf(run.facts("CAI-3")), "value" in run.facts("CAI-8").ticket], ["start-build", "nothing-to-do", true]);
+  run.outside("CAI-8", "completed", true);
+  const row = run.store.listObservations("links", issue("CAI-3"))[0]!;
+  run.fail(issue("CAI-3"), row.scope);
+  assert.deepEqual([nameOf(run.facts()), nameOf(run.facts("CAI-3")), run.facts("CAI-8").ticket], ["waits-for-blocker", "merge-not-read", { doubt: "failed" }]);
+});
+
+void test("a finished ticket outside the plan stays listed when the machine of its open session goes offline", (context) => {
+  const run = host(context, { "CAI-1": "unstarted", "CAI-4": "completed" });
+  run.merged("CAI-4", 4, "merged");
+  run.see(fleetOf([laneOn("laptop", "CAI-4", "waiting")], {}, ["box", "laptop"]));
+  assert.equal(nameOf(run.facts("CAI-4")), "clean-up");
+  run.fleet = fleetOf([], { laptop: "offline" });
+  assert.equal(nameOf(run.facts("CAI-4")), "lane-not-visible");
+  run.sessions.close();
+  assert.equal(run.load().incomplete, "sessions-not-read");
+  run.fleet = fleetOf();
+  assert.equal(run.load().incomplete, null);
+  run.fleet = fleetOf([], { laptop: "offline" });
+  run.fail(PROJECT, { role: "membership" });
+  assert.equal(run.load().incomplete, "tickets-not-read");
 });
 
 void test("a start that nobody confirmed holds its ticket, and one that may be its own is not recorded", async (context) => {
