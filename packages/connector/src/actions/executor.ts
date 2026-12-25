@@ -522,6 +522,8 @@ type PendingAction = {
   settled: boolean;
   sent: boolean;
   fallbackBusy?: FallbackStartWrite | undefined;
+  /** Cairn typed into the pane, and its shell has not been seen alone in front since. */
+  shellTyped?: boolean;
   finishAfterFallbackCleanup?: (() => void) | undefined;
   madeStart?: { id: string; bound: boolean; release(): void };
   cancelled: boolean;
@@ -624,6 +626,7 @@ const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
 export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // What a resume keeps of its budget for the launch, its proof and the answer once the shell has confirmed.
 const RESUME_AFTER_SHELL_RESERVE_MS = 20_000;
+const TYPED_SHELL_SETTLE_CEILING_MS = 5_000;
 const LANE_SHELL_UNIDENTIFIED = "Could not identify a supported lane shell.";
 const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
 const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
@@ -4825,10 +4828,8 @@ export class ActionExecutor {
     const setupBeforeTarget = repo === undefined || (useManagedProbe && pinned === undefined);
     if (setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const daemonIdentity = this.daemonSocketIdentity();
-    let probeTyped = false;
     const target = useManagedProbe
-      ? await this.managedLaunchTarget(entry, paneId, kind,
-        { pinned, gateway: route.gateway, onProbeWritten: () => { probeTyped = true; } })
+      ? await this.managedLaunchTarget(entry, paneId, kind, { pinned, gateway: route.gateway })
       : undefined;
     if (target !== undefined && attempt !== undefined && receipt !== undefined && (kind === "codex" || kind === "claude")) {
       const result = await this.writeResolvedMarkedStart(entry, request, launch, args, target, {
@@ -4837,9 +4838,6 @@ export class ActionExecutor {
       return { result, unmarked: false };
     }
     if (pinned !== undefined) throw new ActionRefusalError("profile-unverified", "A pinned Codex launch needs the marked launcher.");
-    if (probeTyped && attempt !== undefined) {
-      await this.waitForFallbackShell(entry, paneId, attempt.terminalId);
-    }
     // Herdr's own agent.start inherits the pane shell, so an unmarked start carries its environment there.
     if (!setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const local = this.localResumes.get(request.requestId)?.target;
@@ -4853,6 +4851,7 @@ export class ActionExecutor {
       requestId: request.requestId, attemptId: attempt.id, generation: request.daemonGeneration,
       paneId, terminalId: attempt.terminalId, name, receipt,
     };
+    await this.settleTypedShell(entry, paneId);
     const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
@@ -5010,6 +5009,7 @@ export class ActionExecutor {
     try {
       await this.runGitHubLaneShellSetup(entry, paneId, repo, terminalId, claude, announce, environment);
       this.onDiagnostic(`GitHub lane shell setup confirmed after ${elapsed()} ms`);
+      entry.shellTyped = true;
     } catch (error) {
       this.onDiagnostic(`GitHub lane shell setup refused after ${elapsed()} ms: ${(error as Error).message}`);
       throw error;
@@ -5203,9 +5203,9 @@ export class ActionExecutor {
   }
 
   private async managedLaunchTarget(entry: PendingAction, paneId: string,
-    kind: "codex" | "claude", options: Readonly<{ pinned: CheckedCodexLaunch | undefined; gateway?: true | undefined; onProbeWritten?: () => void }>) {
-    const { pinned, gateway, onProbeWritten } = options;
-    const pane = pinned === undefined ? await this.resolvePaneExecutable(entry, paneId, kind, { gateway, onWritten: onProbeWritten }) : undefined;
+    kind: "codex" | "claude", options: Readonly<{ pinned: CheckedCodexLaunch | undefined; gateway?: true | undefined }>) {
+    const { pinned, gateway } = options;
+    const pane = pinned === undefined ? await this.resolvePaneExecutable(entry, paneId, kind, { gateway }) : undefined;
     const executable = pinned?.launch.executable ?? pane?.executable;
     const target = executable === undefined ? undefined : await nativeLaunchTarget(executable, kind === "codex" && pinned === undefined);
     if (target?.kind === "script") {
@@ -5224,12 +5224,18 @@ export class ActionExecutor {
   }
 
   private async resolvePaneExecutable(entry: PendingAction, paneId: string, kind: "codex" | "claude",
-    { gateway, onWritten }: Readonly<{ gateway?: true | undefined; onWritten?: (() => void) | undefined }> = {}) {
+    { gateway }: Readonly<{ gateway?: true | undefined }> = {}) {
     const params = { pane_id: paneId };
     const deadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
     try {
-      const info = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", deadline, { readOnly: true });
+      let info = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", deadline, { readOnly: true });
+      // A prompt hook of the setup line just typed may still be in front; the first idle reading is enough to type.
+      while (entry.shellTyped === true && this.platform !== "win32" && foregroundShellVerdict(info.process_info) !== "qualified"
+        && !deadline.expired()) {
+        await this.waitForLaunchPoll(deadline);
+        info = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", deadline, { readOnly: true });
+      }
       const family = paneCliFamily(this.platform, info.process_info);
       if (family !== "posix" || foregroundShellVerdict(info.process_info) !== "qualified") return undefined;
       directory = await mkdtemp(join(tmpdir(), "cairn-command-"));
@@ -5238,8 +5244,9 @@ export class ActionExecutor {
       const local = this.localResumes.get(entry.request.requestId)?.target;
       await this.requestDaemon(entry, "pane.send_input", {
         ...params, text: probe.text, keys: ["Enter"],
-      }, "ok", deadline, { readOnly: true, ...(onWritten === undefined ? {} : { onWritten }),
+      }, "ok", deadline, { readOnly: true,
         ...(local === undefined ? {} : { beforeWrite: () => this.checkLocalResumePane(entry, local) }) });
+      entry.shellTyped = true;
       while (!deadline.expired()) {
         const reading = readPaneCliProbe(family, kind, await readPaneProbeFile(output, "utf8"));
         if (reading !== undefined) {
@@ -5363,12 +5370,37 @@ export class ActionExecutor {
         if (stable?.shellPid !== shellPid) {
           stable = { shellPid, sinceMs: observedAtMs };
         } else if (observedAtMs - stable.sinceMs >= READINESS_STABLE_WINDOW_MS) {
+          entry.shellTyped = false;
           return shell;
         }
       }
       await this.waitForReadinessSample(entry, deadline);
     }
     throw readinessDeadlineExceeded();
+  }
+
+  /**
+   * Herdr refuses a start while a prompt hook is in front of the shell. A shell never seen alone is left to
+   * Herdr's own answer, so no start that works today is refused here. Not on Windows, where Herdr counts
+   * every child of the shell, which this sample does not show.
+   */
+  private async settleTypedShell(entry: PendingAction, paneId: string): Promise<void> {
+    if (entry.shellTyped !== true || this.platform === "win32") return;
+    const local = this.localResumes.get(entry.request.requestId)?.target;
+    const attempt = entry.request.action === "agent.start" ? entry.request.payload.attempt : undefined;
+    const terminal = local?.terminalId ?? attempt?.terminalId ?? await this.readPaneTerminalId(entry, paneId);
+    // A resume keeps what its start needs: Herdr's shortest readiness wait, or the whole restart-sweep reserve.
+    const resumes = entry.request.action === "agent.start" && entry.request.payload.resumeSessionId !== undefined;
+    const reserve = local !== undefined ? RESUME_AFTER_SHELL_RESERVE_MS
+      : LAUNCH_ROUTE_REPLY_RESERVE_MS + (resumes ? RESUME_REPLY_MARGIN_MS + HERDR_MIN_READINESS_TIMEOUT_MS : 0);
+    const spare = entry.deadline.remainingMs() - reserve;
+    const deadline = Deadline.after(Math.max(0, Math.min(TYPED_SHELL_SETTLE_CEILING_MS, spare)), this.clock);
+    try {
+      await this.waitForFallbackShell(entry, paneId, terminal, deadline);
+    } catch (error) {
+      if (!deadline.expired() || error instanceof ActionRefusalError) throw error;
+      this.onDiagnostic("The lane shell was not seen alone in front after Cairn typed into it; starting anyway", error);
+    }
   }
 
   private async checkMarkedLaunchPane(entry: PendingAction, paneId: string, terminalId: string, name: string) {
@@ -5379,6 +5411,7 @@ export class ActionExecutor {
     if (listed.some(agent => agent.name === name)) {
       throw new ActionRefusalError("name-taken", "Agent name is taken");
     }
+    await this.settleTypedShell(entry, paneId);
     const rows = listed.filter(agent => agent.pane_id === paneId || agent.terminal_id === terminalId);
     const baseline = rows.length === 0 ? null : rows.length === 1 ? rows[0]!.state_change_seq : undefined;
     const runtime = await this.readLaunchRuntime(entry, paneId, terminalId);

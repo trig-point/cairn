@@ -696,7 +696,8 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
     store.consumeCreate(attempt.id, DAEMON_GENERATION);
     store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
     const client = new FakeDaemonClient();
-    for (let read = 0; read < 2; read++) {
+    // The samples of the wait for the shell, ahead of the two readings around the probe.
+    for (let read = 0; read < 2 + MAX_WINDOW_SAMPLES; read++) {
       client.enqueue("pane.get", { result: { pane } });
       client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
     }
@@ -715,7 +716,7 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
       launcher = readFileSync(path, "utf8");
     } });
     const diagnostics: string[] = [];
-    const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics,
+    const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics, ...sampledClock(),
       fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
       isAdmittedLink: () => true,
       launchClock: { readLaunchProcessClockMs: () => Promise.resolve(scenario === "clock unavailable" ? undefined : 0) },
@@ -868,6 +869,18 @@ void test("a PowerShell fallback whose winner has another ending keeps the promp
 
 const nativeGitHubPane = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 
+/** A fake clock that steps itself through shell samples, so a wait for an idle shell needs no hand stepping. */
+function sampledClock(): Readonly<{ clock: FakeClock; timer: ActionTimer }> {
+  const clock = new FakeClock();
+  return { clock, timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs > 50 && delayMs <= READINESS_SAMPLE_INTERVAL_MS) {
+      setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    }
+    return cancel;
+  } };
+}
+
 function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   read?: NonNullable<ActionExecutorOptions["processTable"]>["read"], cwd?: string, budgetMs = MAX_BUDGET_MILLISECONDS, refusalCause = false,
   diagnostics: string[] = []) {
@@ -879,7 +892,12 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   client.enqueue("pane.send_input", { deferAdmission: true });
   client.enqueue("agent.start", { result: { agent: pane } });
   client.enqueue("agent.list", { result: { agents: [] } });
-  const world = actionWorld(client, { platform: shell === "-zsh" ? "darwin" : "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
+  // A POSIX start waits for its shell after the setup line, one reading for each sample of the stable window.
+  for (let sample = 0; shell === "-zsh" && sample <= MAX_WINDOW_SAMPLES; sample++) {
+    client.enqueue("pane.process_info", { result: processInfoResult({ ...process, foreground_process_group_id: shellPid }) });
+    client.enqueue("pane.get", { result: { pane } });
+  }
+  const world = actionWorld(client, { ...(shell === "-zsh" ? sampledClock() : {}), platform: shell === "-zsh" ? "darwin" : "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
     list: () => assert.fail("Unexpected session list"), find: () => Promise.resolve(true),
   }, identities: {
     herdrSession: "default", read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }),
@@ -1021,7 +1039,10 @@ for (const [system, shell, scenario] of [
     await stepUntilReply();
     if (scenario === "confirms after 4 s") {
       assert.equal(replies(world.link)[0]?.outcome, "ok");
-      return assert.deepEqual(setupLines(), [`GitHub lane shell setup confirmed after ${world.clock.nowMs} ms`]);
+      // The logged time is the setup's own; a POSIX start then waits at least one stable window for its shell.
+      const settled = system === "macOS" ? READINESS_STABLE_WINDOW_MS : 0;
+      const logged = Number(/^GitHub lane shell setup confirmed after (\d+) ms$/u.exec(setupLines().join())?.[1]);
+      return assert.ok(logged >= 5_000 && logged <= world.clock.nowMs - settled, `${setupLines().join()}; done at ${world.clock.nowMs}`);
     }
     assert.deepEqual(setupLines(), [`GitHub lane shell setup refused after ${world.clock.nowMs} ms: GitHub lane shell did not confirm setup.`]);
     assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!),

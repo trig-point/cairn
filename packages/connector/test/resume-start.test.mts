@@ -49,6 +49,7 @@ import { CodexSessionElsewhere, createSessionLister, SessionListRefusal, type Se
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
+import { READINESS_SAMPLE_INTERVAL_MS } from "@cairn/contract/config";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { isolateProbeGit } from "./support/probe-git-isolation.mts";
 import { waitUntil } from "./support/settle.mts";
@@ -387,7 +388,16 @@ async function world(t: test.TestContext, options: Readonly<{
     isCurrentLink: (candidate) => options.staleLeg !== true && candidate === link,
     // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
     ...admission(options, () => frames.length === 0),
-    timer: (callback, delayMs) => { timers.set(callback, nowMs + delayMs); return () => timers.delete(callback); },
+    timer: (callback, delayMs) => {
+      timers.set(callback, nowMs + delayMs);
+      // A shell sample steps the clock by itself, so a start that waits for its shell needs no hand stepping.
+      if (delayMs > POLL_STEP_MS && delayMs <= READINESS_SAMPLE_INTERVAL_MS) setImmediate(() => {
+        if (!timers.delete(callback)) return;
+        nowMs += delayMs;
+        callback();
+      });
+      return () => timers.delete(callback);
+    },
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
       setParent: async (entry) => await setDispatchRosterParent({ rosterPath }, entry),
@@ -2677,4 +2687,25 @@ void test("a paid record that cannot be read refuses the resume instead of billi
     assert.match(JSON.stringify(harness.reply().reason), /paid record for this conversation cannot be read/u, name);
     assert.deepEqual(harness.daemon.starts, [], name);
   }
+});
+
+for (const [name, hookMs] of [
+  ["waits for the prompt hooks after the setup line and starts once", 500],
+  ["starts anyway, saying why, where the shell is never seen alone", Number.POSITIVE_INFINITY],
+] as const) void test(`a start ${name}`, posixLane, async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true, budgetMs: 60_000 });
+  let typedAtMs: number | undefined;
+  const hookRuns = (): boolean => typedAtMs !== undefined && harness.clock.now() < typedAtMs + hookMs;
+  harness.daemon.beforeShellSetup = () => { typedAtMs = harness.clock.now(); };
+  context.mock.method(harness.daemon, "processInfo" as never, (() => ({ type: "pane_process_info", process_info: {
+    shell_pid: 4242, foreground_process_group_id: hookRuns() ? 5000 : 4242,
+    foreground_processes: [hookRuns() ? { pid: 5000, name: "jenv" } : { pid: 4242, name: "zsh" }],
+  } })) as never);
+  let startedDuringHook: boolean | undefined;
+  harness.daemon.runStart = () => { startedDuringHook = hookRuns(); return Promise.resolve(); };
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.deepEqual([harness.daemon.shellSetups, harness.daemon.starts.length, startedDuringHook], [1, 1, hookMs === Number.POSITIVE_INFINITY]);
+  assert.equal(harness.diagnostics.some(line => line.includes("not seen alone")), hookMs === Number.POSITIVE_INFINITY);
 });
