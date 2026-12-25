@@ -1,0 +1,29 @@
+import { spawnSync } from "node:child_process";
+import { changedPaths, readPackages, selectPlatforms, type WorkspacePackage } from "./ci-package-selection.mts";
+
+function pullRequestPaths(environment: NodeJS.ProcessEnv): string[] | null {
+  // The checkout holds one commit, so the merge commit's first parent has to be fetched; a failed fetch leaves the diff unreadable.
+  if (environment.GITHUB_SHA) spawnSync("git", ["fetch", "--no-tags", "--depth=2", "origin", environment.GITHUB_SHA], { stdio: "inherit", windowsHide: true });
+  return changedPaths(process.cwd(), environment.GITHUB_EVENT_NAME);
+}
+
+/** A macOS pull request has time only for the packages it changed, those holding a file that starts the job first. */
+export function macosTestPackages(
+  selected: readonly string[],
+  task: string,
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  readPaths: () => string[] | null = () => pullRequestPaths(environment),
+  readWorkspace: () => WorkspacePackage[] = () => readPackages(process.cwd()),
+): readonly string[] {
+  if (task !== "test" || platform !== "darwin" || environment.GITHUB_EVENT_NAME !== "pull_request" || environment.CAIRN_TEST_SELECTION !== "pr") return selected;
+  const paths = readPaths();
+  if (paths === null) throw new Error("Cannot read the files this pull request changed, so macOS cannot choose which packages to test");
+  const workspace = readWorkspace();
+  const changed = selected.flatMap(name => {
+    const directory = workspace.find(entry => entry.name === name)?.directory;
+    const own = paths.filter(path => path.startsWith(`${String(directory)}/`));
+    return own.length > 0 ? [{ name, trigger: selectPlatforms(own).macos }] : [];
+  });
+  return changed.sort((left, right) => Number(right.trigger) - Number(left.trigger)).map(entry => entry.name);
+}

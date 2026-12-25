@@ -278,7 +278,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.6: the page and the command, and the old empty field goes. Tests: a result for an older commit says so; "not read yet", "no review yet" and "could not be read" are three texts.
 - [ ] 9.12 agent-config: an approach check sends its result to Cairn (CAI-6979)
   Split from 9.10: the skill that runs the checks never calls Cairn today, so the table would stay empty.
-- [ ] 9.13 A lane start that nobody confirmed can be found by its ticket (CAI-6986)
+- [x] 9.13 A lane start that nobody confirmed can be found by its ticket (CAI-6986) (merged: #830)
   Split from 9.7: the host keeps the start but not its ticket, so the board could start a second lane. Tests: a start without an answer is found after a restart; a late confirmation lifts it; an old row reads "ticket not recorded".
 - [ ] 9.14 The host reads whether a ticket holds the requirements of its approach check (CAI-6987)
   Split from 9.7: a heading in the ticket names the check, and the host stores only whether it is there. Tests: another check's heading, an empty list and a failed read are three different answers.
