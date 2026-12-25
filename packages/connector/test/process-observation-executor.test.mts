@@ -418,7 +418,7 @@ void test("a second conversation is recorded as a gateway one only inside a veri
     coverage: () => ({ served: true, baseUrl }), daemonIdentity: () => "daemon", listedAgent: () => undefined,
     readBirth: pid => Promise.resolve({ pid, startedAtMs: 1 }), readEnvironment: () => Promise.resolve(marked),
     diagnose: () => {}, signal: () => { throw new Error("nothing is stopped"); },
-    readTable: () => Promise.resolve({ kind: "ok", rows: [{ kind: "valid", pid: 10, parentPid: 1, basename: "zsh" },
+    readTable: () => Promise.resolve({ kind: "ok", durationMs: 0, rows: [{ kind: "valid", pid: 10, parentPid: 1, basename: "zsh" },
       { kind: "valid", pid: 12, parentPid: 10, basename: child }] }),
     read: (method) => Promise.resolve(method === "pane.get"
       ? { pane: { pane_id: current.paneId, terminal_id: current.terminalId, workspace_id: current.workspaceId, ...(shellOnly ? {} : { agent: "agy" }),
