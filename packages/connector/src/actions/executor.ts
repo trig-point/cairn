@@ -882,7 +882,7 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
-const PAID_START_UNROUTED = "A paid start needs its launch route.";
+const PAID_START_UNROUTED = "A paid Codex start needs its launch route.";
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
@@ -4122,7 +4122,7 @@ export class ActionExecutor {
 
   /** Undefined is a Codex resume whose list can't be read: its session file then decides. */
   private startAccount({ kind, resumeSessionId, paidKey, relayed, expectedRoute }: AgentStartActionPayload): LaunchAccount | undefined {
-    const unrouted = paidKey !== undefined && expectedRoute === undefined;
+    const unrouted = kind === "codex" && paidKey !== undefined && expectedRoute === undefined;
     if (resumeSessionId === undefined) {
       if (relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
       if (unrouted) throw startRefusal(PAID_START_UNROUTED);

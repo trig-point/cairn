@@ -448,11 +448,11 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     return result.result;
   }
 
-  private requireManagedRoute(nodeId: string, { expectedRoute: expected, paidKey }: SpawnRequester): void {
+  private requireManagedRoute(nodeId: string, { expectedRoute: expected, paidCodexKey }: SpawnRequester): void {
     // A paid route is not among those the machine reports, so its machine compares it.
-    if (paidKey !== undefined) {
+    if (paidCodexKey !== undefined) {
       if (expected !== undefined) return;
-      throw new SpawnAdapterFailure("A paid start needs its launch route", { agentPresent: false, dispatch: "not dispatched" });
+      throw new SpawnAdapterFailure("A paid Codex start needs its launch route", { agentPresent: false, dispatch: "not dispatched" });
     }
     if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {
       const line = expected.route.label === "Gemini gateway" ? GEMINI_GATEWAY_REFUSALS["route-changed"] : "Launch route changed";
@@ -505,7 +505,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           ...agentStartPayload(entry, options),
           ...laneTicketField(requester, nodeId, this.#protocolFor?.(nodeId) ?? 0),
           ...expectedRouteField(requester.expectedRoute?.route),
-          ...(requester.paidKey === undefined ? {} : { paidKey: requester.paidKey }),
+          ...(requester.paidCodexKey === undefined ? {} : { paidKey: requester.paidCodexKey }),
           ...expectedRepositoryField(requester, nodeId, this.#protocolFor?.(nodeId)),
           ...(requester.reservation === undefined ? {} : { attempt: { id: requester.reservation.id, terminalId: entry.terminalId } }),
         },

@@ -1674,11 +1674,11 @@ void test("a gateway Gemini start whose route changed says so in the table's sen
   assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
 });
 
-void test("a paid start skips the machine's route comparison and sends its key and route, and without a route it makes no pane", async () => {
+void test("a paid Codex start skips the machine's route comparison and sends its key and route, and without a route it makes no pane", async () => {
   const route = { label: "paid-work", revision: "a".repeat(64) };
   const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => ({ label: "Cairn gateway", revision: "b".repeat(64) }) });
-  const unrouted: SpawnRequester = { ...SPAWN_REQUESTER, paidKey: "work" };
-  await assert.rejects(harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, unrouted), { message: /A paid start needs its launch route/u });
+  const unrouted: SpawnRequester = { ...SPAWN_REQUESTER, paidCodexKey: "work" };
+  await assert.rejects(harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, unrouted), { message: /A paid Codex start needs its launch route/u });
   assert.deepEqual(harness.dispatcher.actions, []);
   const requester: SpawnRequester = { ...unrouted, expectedRoute: { kind: "codex", route } };
   const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);

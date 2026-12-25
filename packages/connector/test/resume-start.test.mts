@@ -2626,9 +2626,6 @@ const paidWorld = async (context: test.TestContext, listed: Readonly<Record<stri
   }
   return harness;
 };
-/** The payload as the host sends it, with the machine's route. */
-const routed = (harness: Awaited<ReturnType<typeof world>>, payload: Readonly<Record<string, unknown>>,
-  route = harness.gateway?.managedRoute("claude")) => ({ ...payload, expectedRoute: route ?? { label: "Cairn gateway", revision: "0".repeat(64) } });
 const claudeResumeTarget = (cwd: string, sessionId = SESSION) => ({ ...restoreTarget(cwd), kind: "claude" as const, sessionId });
 
 void test("every path that launches a paid conversation bills its key, and a subscription one stays off it", async (context) => {
@@ -2645,9 +2642,9 @@ void test("every path that launches a paid conversation bills its key, and a sub
   ];
   for (const [name, payload, listed, keys] of rows) {
     const harness = await paidWorld(context, listed);
-    harness.receive(payload.paidKey === undefined ? payload : routed(harness, payload));
+    harness.receive(payload);
     await harness.replied();
-    assert.equal(harness.reply().outcome, "ok", `${name} ${harness.diagnostics.join("\n")}`);
+    assert.equal(harness.reply().outcome, "ok", name);
     assert.deepEqual(await harness.launchedKeys(), keys, name);
     const records = await readdir(paidConversationsPath(harness.directory)).catch(() => []);
     assert.deepEqual(records.sort(), Object.keys(listed).sort(), name);
@@ -2668,7 +2665,7 @@ void test("a paid conversation is refused rather than billed anywhere else", asy
   ];
   for (const [name, payload, gatewayMember, cause] of rows) {
     const harness = await paidWorld(context, { [SESSION]: "work" }, gatewayMember);
-    harness.receive(payload.paidKey === undefined ? payload : routed(harness, payload));
+    harness.receive(payload);
     await harness.replied();
     assert.equal(harness.reply().outcome, "refused", name);
     assert.match(JSON.stringify(harness.reply().reason), cause, name);
@@ -2753,7 +2750,7 @@ const paidCodexWorld = async (context: test.TestContext, listed: string | undefi
   const paidStart = async (extra: Readonly<Record<string, unknown>> = {}) => {
     const { route } = await question("work", "gpt-5.5");
     assert.ok(route);
-    return routed(harness, startPayload("codex", { paidKey: "work", model: "gpt-5.5", ...extra }), route);
+    return { ...startPayload("codex", { paidKey: "work", model: "gpt-5.5", ...extra }), expectedRoute: route };
   };
   return { ...harness, balancer, question, paidStart, asked, homes, launched, listedKeys: async () => await Promise.all((await readdir(records).catch(() => []))
     .map(async name => await readFile(join(records, name), "utf8"))) };
@@ -2860,7 +2857,7 @@ void test("a paid Codex start without a model or a thread to record starts nothi
   for (const extra of [{ paidKey: "work" }, { paidKey: "work", model: "gpt-5.5", cairnAgentId: undefined }]) {
     const harness = await paidCodexWorld(context, undefined);
     const { route } = await harness.question("work", "gpt-5.5");
-    harness.receive(routed(harness, startPayload("codex", extra), route));
+    harness.receive({ ...startPayload("codex", extra), expectedRoute: route });
     await harness.replied(2);
     assert.equal(harness.reply(1).outcome, "refused");
     assert.match(JSON.stringify(harness.reply(1).reason), /needs a model and a recorded session/u);
@@ -2903,8 +2900,8 @@ void test("a paid Codex start asks again, so a key removed or unreadable since t
   }
 });
 
-void test("a start with the route of another key, or a paid start with no route, is refused", async (context) => {
-  const unrouted = /A paid start needs its launch route/u;
+void test("a start with the route of another key, or a paid Codex start with no route, is refused, and a paid Claude start needs none", async (context) => {
+  const unrouted = /A paid Codex start needs its launch route/u;
   const rows: readonly (readonly [string, Readonly<Record<string, unknown>>, boolean, RegExp])[] = [
     ["another key's route", startPayload("codex", { paidKey: "other", model: "gpt-5.5" }), true, /invalid-payload/u],
     ["no paid key, a paid route", startPayload("codex", { model: "gpt-5.5" }), true, /invalid-payload/u],
@@ -2914,12 +2911,17 @@ void test("a start with the route of another key, or a paid start with no route,
   for (const [name, payload, sendRoute, cause] of rows) {
     const harness = await paidCodexWorld(context, name.startsWith("a resume") ? "work" : undefined);
     const { route } = await harness.question("work", "gpt-5.5");
-    harness.receive(sendRoute ? routed(harness, payload, route) : payload);
+    harness.receive(sendRoute ? { ...payload, expectedRoute: route } : payload);
     await harness.replied(2);
     assert.equal(harness.reply(1).outcome, "refused", name);
     assert.match(JSON.stringify(harness.reply(1).reason), cause, name);
     assert.deepEqual(harness.daemon.starts, [], name);
   }
+  const claude = await paidWorld(context, {});
+  claude.receive(startPayload("claude", { paidKey: "work" }));
+  await claude.replied();
+  assert.equal(claude.reply().outcome, "ok", claude.diagnostics.join("\n"));
+  assert.deepEqual(await claude.launchedKeys(), ["work"]);
 });
 
 void test("the restart sweep and an upgrade restore keep a paid Codex session on its key or keep it closed", async (context) => {
