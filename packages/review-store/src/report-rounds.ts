@@ -107,6 +107,8 @@ type StoredPayload = {
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
+/** Starts the seat ID of the caller's own review, which is no panel seat. */
+const callerSeat = "caller:";
 const nonVoting = new Set(reviewPanelRoster.filter((seat) => seat.voteWeight === 0).map((seat) => seat.id));
 
 function reportSeat(seatId: string, outcome: Record<string, unknown>): ReportSeat {
@@ -124,7 +126,7 @@ function tokenRuns(payload: StoredPayload, selected: readonly string[], judges: 
   const outcomes = new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), entry.outcome]));
   // A caller's own review is counted only when its tokens were recorded.
   const seats = [...new Set([...selected, ...outcomes.keys()])]
-    .filter((seat) => !seat.startsWith("caller:") || Boolean(outcomes.get(seat)?.usage))
+    .filter((seat) => !seat.startsWith(callerSeat) || Boolean(outcomes.get(seat)?.usage))
     .map((seat) => seatRun(seat, outcomes.get(seat)));
   return [...seats, ...judges.filter((run) => run.status !== "skipped").flatMap((run) => judgeRun(run) ?? [])];
 }
@@ -192,9 +194,9 @@ const inOrder = (left: ReportRound, right: ReportRound) => left.at - right.at ||
 /** A target may be stored as `<ref>@<commit>`. */
 const commitOf = (target: string) => /@([0-9a-f]{40})$/u.exec(target)?.[1] ?? target;
 
-/** Gives a correction what it does not say itself: the pull request of the nearest round it replaced, and the time of the first. */
-function completeCorrection(database: DatabaseSync, times: Times): (round: ReportRound) => ReportRound {
-  const replaced = database.prepare(`SELECT round_key, correlation_id, recorded_at, supersedes_round_key,
+/** Gives a correction what it does not say itself: the pull request of the nearest round it replaced in its repository, and the time of the first. */
+function completeCorrection(database: DatabaseSync, times: Times, display: ReadonlyMap<string, string>): (round: ReportRound) => ReportRound {
+  const replaced = database.prepare(`SELECT round_key, correlation_id, repo, recorded_at, supersedes_round_key,
     json_extract(payload_json, '$.pr') AS pr FROM review_round WHERE round_key = ?`);
   return (round) => {
     if (round.replaces === null || (round.pr !== null && round.started)) return round;
@@ -204,7 +206,7 @@ function completeCorrection(database: DatabaseSync, times: Times): (round: Repor
     for (let key: string | null = round.replaces; key !== null;) {
       const row = replaced.get(key) as Row | undefined;
       if (row === undefined) throw new Error("Review round replaces a round that is not stored");
-      pr ??= prNumber(row.pr, row.correlation_id);
+      if ((display.get(row.repo) ?? row.repo) === round.repo) pr ??= prNumber(row.pr, row.correlation_id);
       starts.push(...times.has(key) ? [times.get(key)!.first] : []);
       recorded.push(instant(row.recorded_at));
       key = row.supersedes_round_key;
@@ -229,7 +231,8 @@ function openFindings(findings: FindingMarks, checked: boolean): Pick<ReviewRoun
 function readOpenFindings(database: DatabaseSync, rounds: readonly ReportRound[]) {
   const judged = new Set(rounds.filter(({ result }) => result !== null).map(({ key }) => key));
   const rows = database.prepare(`SELECT round_key, payload_json -> '$.findings' AS findings, EXISTS (SELECT 1 FROM review_seat seat
-      WHERE seat.round_key = round.round_key AND seat.outcome_status = 'reviewed') AS reviewed
+      WHERE seat.round_key = round.round_key AND seat.outcome_status = 'reviewed'
+        AND instr(seat.seat_id, '${callerSeat}') <> 1) AS reviewed
     FROM review_round round WHERE round_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(rounds.map(({ key }) => key)));
   return new Map((rows as { round_key: string; findings: string | null; reviewed: number }[]).map((row) => {
     // Only an absent list reads as not recorded; a list that cannot be read fails, without its text.
@@ -247,7 +250,7 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
   const keyOf = (repo: string | undefined, pr: number | null) => JSON.stringify([repo, pr]);
   const times = seatTimes(database);
   const rounds = Map.groupBy(readRounds(database, times, [...new Set([...spellings.values()].flat())])
-    .map(completeCorrection(database, times)).sort(inOrder), (round) => keyOf(round.repo, round.pr));
+    .map(completeCorrection(database, times, display)).sort(inOrder), (round) => keyOf(round.repo, round.pr));
   const asked = pullRequests.map(({ repository, number }) => {
     const [stored] = spellings.get(repository) ?? [];
     const own = stored === undefined ? [] : rounds.get(keyOf(display.get(stored), number)) ?? [];

@@ -371,6 +371,7 @@ void test("a pull request's last round answers its worst open finding and what t
     ["no result, all closed", { findings: [finding({ assessment: "false_positive" })] }, "not-recorded", unread],
     ["no result, an open finding that touches nothing", { findings: [finding({ severity: "high" })] }, "high", unread],
     ["no seat reviewed", { verdict: "SHIP", seats: [{ id: "codex", status: "no_output", reason: "empty" }] }, "not-recorded", unread],
+    ["only the caller's own review", { verdict: "SHIP", seats: [{ id: "caller:model" }, { id: "codex", status: "no_output", reason: "empty" }] }, "not-recorded", unread],
     ["no stored list", { verdict: "SHIP", findings: undefined }, "not-recorded", unread],
     ["checked and nothing found", { verdict: "SHIP" }, "none", []],
   ];
@@ -407,12 +408,16 @@ void test("a correction takes a missing pull request and start from the rounds i
   add({ pr: 1, commit: "second", verdict: "SHIP", seats: [{ id: "codex", start: at(12) }] });
   chain({ pr: 2, recordedAt: at(13) }, { pr: 3, recordedAt: at(14) }, last);
   chain({ pr: 4, seats: [{ id: "codex", start: at(10) }] }, { seats: [{ id: "codex", start: at(11) }] }, last);
+  chain({ pr: 6, recordedAt: at(13) }, { repo: "owner/other", pr: 5, recordedAt: at(14) }, last);
+  chain({ pr: 7, seats: [{ id: "codex", start: at(10) }] }, { ...last, pr: 7 });
   const round = (hour: number) => ({ number: 1, result: "SHIP", commit: "last", at: at(hour), worst: "medium", touches: ["money"] });
   const cases: [string, number, unknown][] = [
     ["the corrected first round stays before the second", 1, { number: 2, result: "SHIP", commit: "second", at: at(12), worst: "none", touches: [] }],
     ["the nearest replaced round names the pull request", 2, null],
     ["no start anywhere: the earliest record time", 3, round(13)],
     ["the first start, with the correction's own result, commit and findings", 4, round(10)],
+    ["a replaced round of another repository names no pull request", 6, round(13)],
+    ["a correction with its own number still takes the first start", 7, round(10)],
   ];
   const answer = lastRounds(...cases.map(([, number]): [string, number] => ["owner/repo", number])).pullRequests;
   for (const [index, [name, , expected]] of cases.entries()) assert.deepEqual(answer[index]!.round, expected, name);
