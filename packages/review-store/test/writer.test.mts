@@ -14,7 +14,8 @@ import { Worker } from "node:worker_threads";
 import { dispatchBackfillPreview, dispatchReviewHistoryTool, dispatchScorecardVerify, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight, writeReviewMutation } from "../src/index.ts";
 import { subscriptionJudgeIdentities } from "@cairn/critic-harness/judge-identity-node";
 import { judgeLeaseMilliseconds } from "../src/judge-owner.ts";
-import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type SubscriptionJudgeAdmission } from "../src/judge-round.ts";
+import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type SubscriptionJudgeAdmission,
+  type SubscriptionJudgeChoice } from "../src/judge-round.ts";
 import { refusedMutations } from "../src/mutation-refusal.ts";
 import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
@@ -135,7 +136,6 @@ void test("subscription scoring uses a live grant and replays its exact receipt"
 
   const admission: SubscriptionJudgeAdmission = {
     identity: sonnet,
-    settled: () => assert.fail("A completed replay must only read receipts"),
     withSeat(runId, count, run) {
       attempts.push("reserved");
       return run(round => {
@@ -183,7 +183,6 @@ void test("subscription scoring returns the existing judge without scoring", asy
   };
   const admission: SubscriptionJudgeAdmission = {
     identity: sonnet,
-    settled: () => assert.fail("The request does not own this claim"),
     withSeat(_runId, _count, run) {
       return run(() => assert.fail("An existing judge does not authorize scoring"), context.signal);
     },
@@ -241,7 +240,6 @@ void test("a fresh subscription scores after a connector restart on the same boo
     };
     const admission: SubscriptionJudgeAdmission = {
     identity: sonnet,
-      settled: () => Promise.resolve(!seatActive),
       async withSeat(runId, _count, run) {
         assert.equal(seatActive, false, "A previous seat is still active");
         try {
@@ -257,7 +255,7 @@ void test("a fresh subscription scores after a connector restart on the same boo
       },
     };
     const request = { roundKey: expected.roundKey, repoRoot: "/fixture" };
-    const options = { callerNodeId: "member", invocationId: "original", admission, waitForHistoryRetry: () => Promise.resolve() };
+    const options = { callerNodeId: "member", invocationId: "original", admission, settled: () => Promise.resolve(!seatActive), waitForHistoryRetry: () => Promise.resolve() };
     const run = (invocationId: string, signal = context.signal) =>
       recoverSubscriptionJudgeRound(request, call, { ...options, invocationId, signal });
     assert.equal(await run("original", callerStopping.signal), undefined, interruption);
@@ -302,7 +300,6 @@ void test("an unverified subscription drain keeps an expired claim uncertain unt
   const options = { callerNodeId: "member", invocationId: "drain-replay", waitForHistoryRetry: async () => {} };
   const admission: SubscriptionJudgeAdmission = {
     identity: sonnet,
-    settled: () => Promise.resolve(false),
     withSeat(_runId, _count, run) {
       return run(() => Promise.reject(new Error("Paid review drain unverified")), context.signal);
     },
@@ -1256,6 +1253,25 @@ void test("records each round's adjudicated verdict and returns it on every row 
   assert.throws(() => read().queryRounds({ roundId: "round-ship" }, timestamp), /invalid round verdict/u);
 });
 
+void test("a round recorded with critical and touches stores them in one order and answers them to the host's read", (context) => {
+  const { options, open, read } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const store: ReviewToolStore = { ...read(), write: (request) => writer.writeWithReceipt({ callerNodeId: "private-node", operationId: "marks" }, request) };
+  const finding = { severity: "high", summary: "Found", locations: [], foundBy: "codex", corroboratedBy: [] };
+  const round = { ...verdictRound("marks", "SHIP"), pr: 7, findings: [
+    { ...finding, id: "a", critical: true, touches: ["data-migration", "security"] }, { ...finding, id: "b", critical: false, touches: [] }, { ...finding, id: "c", assessment: "false_positive" }] };
+  const recorded = dispatchReviewHistoryTool({ name: "review_record", operationId: "marks", arguments: round as unknown as ReviewHistoryOperation["arguments"] }, store, timestamp);
+  assert.ok(recorded.outcome === "tool-result" && recorded.result.isError === undefined, JSON.stringify(recorded));
+  const { payload_json: payload } = read().readRows("review_round").find((row) => row.correlation_id === "marks")!;
+  assert.deepEqual((JSON.parse(payload) as { findings: object[] }).findings.map((stored) => JSON.stringify(stored).split('"assessment":')[1]),
+    ['"unadjudicated","critical":true,"touches":["security","data-migration"]}', '"unadjudicated","critical":false,"touches":[]}', '"false_positive"}']);
+  const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { pullRequests: [{ repository: round.repo, number: 7 }], tickets: [] } }, store, timestamp);
+  assert.ok(reply.outcome === "tool-result");
+  const { pullRequests } = JSON.parse(reply.result.content[0]!.text as string) as { pullRequests: { round: { worst: string; touches: string[] } }[] };
+  assert.deepEqual([pullRequests[0]!.round.worst, pullRequests[0]!.round.touches], ["critical", ["security", "data-migration"]]);
+});
+
 void test("keeps a recorded round verdict when a later record for the same round tries to change it", (context) => {
   const { open, read } = fixture(context);
   const writer = open();
@@ -1623,12 +1639,13 @@ function memberJudge(context: TestContext) {
   };
   const judge = (admission: SubscriptionJudgeAdmission) => recoverSubscriptionJudgeRound(
     { roundKey: expected.roundKey, repoRoot: "/fixture" }, call,
-    { callerNodeId: "member", invocationId: "refusal", waitForHistoryRetry: () => Promise.resolve(), admission });
+    { callerNodeId: "member", invocationId: "refusal", waitForHistoryRetry: () => Promise.resolve(), admission,
+      settled: () => Promise.resolve(true) });
   return { judge, reader, writes, loseClaimReceipt: () => { claimUnconfirmed = true; } };
 }
 
 const refusingSeat = (error: Error): SubscriptionJudgeAdmission =>
-  ({ identity: sonnet, settled: () => Promise.resolve(true), withSeat: () => Promise.reject(error) });
+  ({ identity: sonnet, withSeat: () => Promise.reject(error) });
 const versionRefusal = "Subscription judge needs Claude Code 2.1.330 or later, found 2.1.320";
 
 void test("a subscription seat refused before its claim answers with a failed run and writes nothing", async context => {
@@ -1652,7 +1669,7 @@ void test("a subscription seat refused before its claim answers with a failed ru
 void test("a subscription claim sent without a receipt stays in doubt when the seat then fails", async context => {
   const world = memberJudge(context);
   world.loseClaimReceipt();
-  const outcome = await world.judge({ identity: sonnet, settled: () => Promise.resolve(true), async withSeat(_runId, _count, run) {
+  const outcome = await world.judge({ identity: sonnet, async withSeat(_runId, _count, run) {
     await run(() => assert.fail("No receipt authorizes scoring"), context.signal);
     throw new JudgeSeatFailure("transport_failed", versionRefusal);
   } });
@@ -1663,7 +1680,7 @@ void test("a subscription claim sent without a receipt stays in doubt when the s
 void test("a seat refusal after the claim is stored on the run and returned with its code and text", async context => {
   const world = memberJudge(context);
   const message = "Subscription judge output was invalid: unexpected event system/hook_started";
-  const outcome = await world.judge({ identity: sonnet, settled: () => Promise.resolve(true), withSeat: (_runId, _count, run) =>
+  const outcome = await world.judge({ identity: sonnet, withSeat: (_runId, _count, run) =>
     run(() => Promise.reject(new JudgeSeatFailure("invalid_scorer_output", message)), context.signal) });
   assert.ok(outcome?.receipt?.status === "failed" && outcome.result.status === "failed");
   assert.deepEqual([outcome.result.code, outcome.result.message], ["invalid_scorer_output", message]);
@@ -1683,20 +1700,27 @@ function judgingMember(context: TestContext) {
     result: operation.name === "judge.preflight"
       ? readJudgePreflight({ ...world.options, ...world.enabled }, callerNodeId, operation.arguments)
       : operation.name === "judge.runs" ? { ok: true, runs: reader.queryJudgeRuns(expected.roundKey, timestamp) }
-        : store.writeJudge(callerNodeId, operation) });
+        : operation.name === "judge.routing-counts" ? { ok: true, ...reader.queryJudgeRoutingCounts(expected.roundKey) }
+          : store.writeJudge(callerNodeId, operation) });
   const judge = (options: Partial<Parameters<typeof recoverSubscriptionJudgeRound>[2]>, callerNodeId = "member") =>
     recoverSubscriptionJudgeRound({ roundKey: expected.roundKey, repoRoot: "/fixture" }, call(callerNodeId),
       { callerNodeId, invocationId: "one-request", waitForHistoryRetry: () => Promise.resolve(),
         onJudge: identity => { named.push(identity); }, ...options });
   const restart = () => { store.close(); store = world.open(world.enabled); };
   const runs = () => reader.queryJudgeRuns(expected.roundKey, timestamp);
-  return { judge, named, restart, runs, expireLease: () => world.advance(judgeLeaseMilliseconds + 1) };
+  const latestRun = () => {
+    const rows = reader.queryRounds({ roundKey: expected.roundKey }, timestamp);
+    assert.ok(Array.isArray(rows));
+    return rows[0]!.judgeState.latestRun as { model?: string; choice?: unknown };
+  };
+  const tables = () => world.sql.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name);
+  return { judge, named, restart, runs, latestRun, tables, expireLease: () => world.advance(judgeLeaseMilliseconds + 1) };
 }
 
 /** A stand-in seat that scores every finding under its own identity's version. */
 const scoringSeat = (identity: SubscriptionJudgeAdmission["identity"], version: string,
   signal: AbortSignal): SubscriptionJudgeAdmission => ({
-  identity, settled: () => Promise.resolve(true),
+  identity,
   withSeat: (runId, _count, run) => run(round => {
     const { judgments, recommendations } = completeJudge({ ...judgeOwner, judgeRunId: runId },
       round.findings.map(finding => finding.id), version).arguments.details;
@@ -1707,7 +1731,7 @@ const scoringSeat = (identity: SubscriptionJudgeAdmission["identity"], version: 
 
 /** Claims the round, then ends as a process that died with its seat still running. */
 const dyingSeat = (identity: SubscriptionJudgeAdmission["identity"], signal: AbortSignal): SubscriptionJudgeAdmission => ({
-  identity, settled: () => Promise.resolve(false),
+  identity,
   withSeat: (_runId, _count, run) => run(() => Promise.reject(new Error("Process ended")), signal),
 });
 
@@ -1741,10 +1765,11 @@ void test("each grant refuses a completion that carries the other judge's versio
 });
 
 void test("a retry after a restart with the Codex judge or none settles the Sonnet run and scores nothing", async parent => {
-  const codexSeat: SubscriptionJudgeAdmission = { identity: codex, settled: () => Promise.resolve(true),
+  const codexSeat: SubscriptionJudgeAdmission = { identity: codex,
     withSeat: () => assert.fail("A claimed round must not be scored again") };
   for (const [name, stillRunning, after] of [
-    ["the Codex judge", { admission: { ...codexSeat, settled: () => Promise.resolve(false) } }, { admission: codexSeat }],
+    ["the Codex judge", { admission: codexSeat, settled: () => Promise.resolve(false) },
+      { admission: codexSeat, settled: () => Promise.resolve(true) }],
     ["no judge", { settled: () => Promise.resolve(false) }, { settled: () => Promise.resolve(true) }],
   ] as const) await parent.test(name, async context => {
     const member = judgingMember(context);
@@ -1759,6 +1784,86 @@ void test("a retry after a restart with the Codex judge or none settles the Sonn
     assert.deepEqual(member.runs().map(({ status, model }) => [status, model]), [["failed", "claude-sonnet-5-6"]]);
     assert.deepEqual(await member.judge(after), settled);
   });
+});
+
+/** Two judges to choose between; counts each read a choice would make. */
+function choosingSeats(signal: AbortSignal, seat: (identity: SubscriptionJudgeAdmission["identity"], version: string) => SubscriptionJudgeAdmission =
+(identity, version) => scoringSeat(identity, version, signal)) {
+  const judges = [seat(sonnet, sonnetVersion), seat(codex, codexVersion)] as const;
+  const picked: number[] = [];
+  const admission: SubscriptionJudgeChoice = { judges, choose: () => {
+    picked.push(1);
+    return Promise.resolve({ judge: judges[1], choice: { claude: 4, codex: null } });
+  } };
+  return { admission, picked };
+}
+
+void test("a claim stores the room behind its choice, shows it in the query and reads back", async context => {
+  const member = judgingMember(context);
+  const { admission, picked } = choosingSeats(context.signal);
+  const first = await member.judge({ admission });
+  assert.equal(first?.receipt?.status, "completed");
+  assert.deepEqual(member.latestRun().choice, { claude: 4, codex: null });
+  assert.equal(member.latestRun().model, codex.model);
+  member.restart();
+  assert.deepEqual(await member.judge({ admission }), first, "a retry of the request");
+  assert.equal(picked.length, 1, "the retry chooses nothing more");
+});
+
+void test("a request retried after its claim settles the run and keeps the recorded choice", async context => {
+  const member = judgingMember(context);
+  const dying = choosingSeats(context.signal, identity => dyingSeat(identity, context.signal));
+  assert.equal(await member.judge({ admission: dying.admission }), undefined);
+  member.restart();
+  member.expireLease();
+  const settled = await member.judge({ admission: dying.admission, settled: () => Promise.resolve(true) });
+  assert.equal(settled?.receipt?.status, "failed");
+  assert.equal(dying.picked.length, 1, "the retry chooses nothing more");
+  assert.deepEqual(member.latestRun().choice, { claude: 4, codex: null });
+});
+
+void test("a claim without a choice adds no table, and the store still opens", async context => {
+  const member = judgingMember(context);
+  await member.judge({ admission: scoringSeat(codex, codexVersion, context.signal) });
+  member.restart();
+  assert.equal("choice" in member.latestRun(), false);
+  assert.equal(member.tables().includes("review_judge_choice"), false);
+});
+
+void test("a new request over a live or completed round keeps the recorded judge and chooses nothing", async context => {
+  const member = judgingMember(context);
+  assert.equal(await member.judge({ admission: dyingSeat(sonnet, context.signal) }), undefined);
+  const { admission, picked } = choosingSeats(context.signal);
+  const held = await member.judge({ admission, invocationId: "second" }, "second");
+  assert.equal(held?.result.status, "noop", JSON.stringify(held));
+  assert.deepEqual(picked, []);
+  member.expireLease();
+  assert.equal((await member.judge({ admission, invocationId: "third" }))?.receipt?.status, "completed");
+  assert.equal(picked.length, 1, "a stale claim counts as none");
+  assert.equal((await member.judge({ admission, invocationId: "fourth" }))?.result.status, "noop");
+  assert.equal(picked.length, 1, "a completed round chose a judge");
+});
+
+void test("every failure after a choice names the chosen judge, stored and replied", async context => {
+  const member = judgingMember(context);
+  const failing = choosingSeats(context.signal, identity => ({ identity, withSeat: (_runId, _count, run) =>
+    run(() => Promise.reject(new JudgeSeatFailure("invalid_scorer_output", "Bad output")), context.signal) }));
+  const outcome = await member.judge({ admission: failing.admission, settled: () => Promise.resolve(true) });
+  assert.equal(outcome?.result.status === "failed" && outcome.result.message, "Codex judge: Bad output");
+  assert.deepEqual(member.runs().map(run => run.message), ["Codex judge: Bad output"]);
+  const refusing = choosingSeats(context.signal,
+    identity => ({ ...refusingSeat(new JudgeSeatFailure("transport_failed", `${identity.model} seat refused`)), identity }));
+  const refused = await member.judge({ admission: refusing.admission, invocationId: "second" });
+  assert.equal(refused?.result.status === "failed" && refused.result.message, `Codex judge: ${codex.model} seat refused`);
+});
+
+void test("a choice that finds no judge fails the request and claims nothing", async context => {
+  const member = judgingMember(context);
+  const { admission } = choosingSeats(context.signal);
+  const outcome = await member.judge({ admission: { ...admission,
+    choose: () => Promise.reject(new JudgeSeatFailure("transport_failed", "Account usage could not be read")) } });
+  assert.equal(outcome?.result.status === "failed" && outcome.result.message, "Account usage could not be read");
+  assert.deepEqual(member.runs(), []);
 });
 
 void test("a second member asking while a Codex round is held gets no score and no judge", async context => {
@@ -1795,10 +1900,101 @@ void test("a fresh round does not accept a grant that names the other judge", as
         // A data host that drops the judge from the claim answers with a Sonnet grant.
         : world.writer.writeJudge("member", operation.name === "judge.claim" ? claim({ ...judgeOwner,
           judgeRunId: operation.arguments.judgeRunId, claimOperationId: operation.operationId }) : operation) });
-  const admission: SubscriptionJudgeAdmission = { identity: codex, settled: () => Promise.resolve(true),
+  const admission: SubscriptionJudgeAdmission = { identity: codex,
     withSeat: (_runId, _count, run) => run(() => assert.fail("Scored under another judge's grant"), context.signal) };
   const outcome = await recoverSubscriptionJudgeRound({ roundKey: expected.roundKey, repoRoot: "/fixture" }, call,
     { callerNodeId: "member", invocationId: "other-grant", admission, waitForHistoryRetry: () => Promise.resolve() });
   assert.equal(outcome, undefined);
   assert.deepEqual(reader.queryJudgeRuns(expected.roundKey, timestamp).map(run => run.status), ["claimed"]);
+});
+
+const word = (seatId: string, answer = "APPROVE") => ({ seatId, word: answer });
+const noWord = (seatId: string, reason: string) => ({ seatId, noWord: reason });
+
+function approachStore(context: TestContext) {
+  const { open, options, sql } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const run = (operation: Parameters<typeof dispatchReviewHistoryTool>[0]) => {
+    const reader = openReviewHistory(options);
+    try {
+      const reply = dispatchReviewHistoryTool(operation, { ...reader, write: (request) => writer.writeWithReceipt(
+        { callerNodeId: "caller", operationId: "operationId" in operation ? operation.operationId! : assert.fail("a read wrote") }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, unknown>;
+    } finally {
+      reader.close();
+    }
+  };
+  let operations = 0;
+  const record = (check: object, operationId = `approach-${operations += 1}`) => run({ name: "approach_record", operationId,
+    arguments: { tickets: ["CAI-1"], runId: "approach-run", round: "R2", complete: true, endedAt: timestamp, seats: [word("codex")], ...check } });
+  const stored = (...tickets: string[]) => (run({ name: "host_reviews", arguments: { pullRequests: [], tickets } }).tickets as
+    { check: { runId: string; result: string; approved: number; asked: number; requirements?: unknown } | null }[]).map(({ check }) => check);
+  const checks = (...tickets: string[]) => stored(...tickets).map(check => check && [check.runId, check.result, check.approved, check.asked]);
+  return { sql, record, checks, stored };
+}
+
+void test("an approach check is approved only when every asked seat approved in a complete run", (context) => {
+  const { record, checks } = approachStore(context);
+  assert.deepEqual(checks("CAI-1"), [null], "a store without the table answers none");
+  const cases: [string, object, [string, number, number]][] = [
+    ["all approve", { seats: [word("codex"), word("muse-wonder"), word("claude-fable")] }, ["approved", 3, 3]],
+    ["one has requirements", { seats: [word("codex"), word("claude-fable", "APPROVE WITH REQUIREMENTS")] }, ["approved-with-requirements", 2, 2]],
+    ["one asks for a revision", { seats: [word("codex"), word("claude-fable", "REVISE")] }, ["not-approved", 1, 2]],
+    ["a missing seat", { seats: [word("codex"), word("muse-wonder"), noWord("claude-fable", "unavailable")] }, ["not-approved", 2, 3]],
+    ["one seat run of three asked", { seats: [word("codex"), noWord("muse-wonder", "not-run"), noWord("claude-fable", "not-run")] }, ["not-approved", 1, 3]],
+    ["a stopped run", { complete: false, seats: [word("codex"), word("claude-fable")] }, ["not-approved", 2, 2]],
+  ];
+  for (const [index, [name, check, expected]] of cases.entries()) {
+    const [ticket, runId] = [`CAI-${index + 1}`, `run-${index}`];
+    assert.equal(record({ ...check, tickets: [ticket], runId }).status, "recorded", name);
+    assert.deepEqual(checks(ticket), [[runId, ...expected]], name);
+  }
+});
+
+void test("one write stores a run for all its tickets, a repeat changes nothing, other content is an error, and the run that ended last counts", (context) => {
+  const { sql, record, checks } = approachStore(context);
+  const run = { tickets: ["cai-2", "CAI-1", "CAI-2"], runId: "run-1", endedAt: "2026-12-24T12:00:00+01:00" };
+  const recorded = { ok: true, status: "recorded", runId: "run-1", tickets: ["CAI-1", "CAI-2"] };
+  assert.deepEqual(record(run, "first"), recorded);
+  assert.deepEqual(record(run, "first"), recorded, "the receipt answers");
+  const rows = () => sql.prepare("SELECT * FROM review_approach_check ORDER BY ticket").all();
+  const stored = rows();
+  assert.deepEqual(stored.map(({ ticket, ended_at }) => [ticket, ended_at]), [["CAI-1", "2026-12-24T11:00:00.000Z"], ["CAI-2", "2026-12-24T11:00:00.000Z"]]);
+  assert.equal(record(run).status, "already_recorded");
+  for (const other of [{ endedAt: "2026-12-24T13:00:00Z" }, { tickets: ["CAI-1"] }, { complete: false }, { seats: [word("codex", "REJECT")] }]) {
+    assert.equal(record({ ...run, ...other }).code, "RUN_CONFLICT", JSON.stringify(other));
+  }
+  assert.deepEqual(rows(), stored);
+  // The IDs sort the other way round, so only the end time can pick the last run.
+  record({ runId: "run-2", endedAt: "2026-12-24T10:59:59Z" });
+  assert.deepEqual(checks("CAI-1", "CAI-3"), [["run-1", "approved", 1, 1], null]);
+});
+
+void test("an approach check keeps each seat's number of requirements, and says when a stored seat has none", (context) => {
+  const { record, stored } = approachStore(context);
+  const withRequirements = (seatId: string, requirements?: unknown) => ({ ...word(seatId, "APPROVE WITH REQUIREMENTS"), requirements });
+  assert.equal(record({ seats: [withRequirements("codex", 3), withRequirements("muse-wonder", "not-numbered"), withRequirements("claude-fable"), word("qwen3.8")] }).status, "recorded");
+  assert.deepEqual(stored("CAI-1").map(check => check?.requirements), [[{ seatId: "codex", count: 3 },
+    { seatId: "muse-wonder", count: "not-numbered" }, { seatId: "claude-fable", count: "not-recorded" }]]);
+  for (const seat of [{ ...word("codex"), requirements: 1 }, { ...word("codex", "REVISE"), requirements: 1 }, { ...noWord("codex", "not-run"), requirements: 1 },
+    withRequirements("codex", 0), withRequirements("codex", 1.5), withRequirements("codex", "not-recorded")]) {
+    assert.equal(record({ runId: "refused", seats: [seat] }).code, "BAD_INPUT", JSON.stringify(seat));
+  }
+});
+
+void test("an approach record outside round two, with text or with a wrong ticket key stores nothing", (context) => {
+  const { sql, record } = approachStore(context);
+  for (const [check, message] of [
+    [{ round: "R1" }, /R1 no seat has read the others' findings/u], [{ round: "R3" }, /R3 chooses between options/u],
+    [{ tickets: ["CAI 1"] }, /ticket key such as ABC-12/u], [{ tickets: [] }, /ticket key such as ABC-12/u],
+    [{ seats: [{ ...word("codex", "APPROVE WITH REQUIREMENTS"), requirements: "text" }] }, /Invalid/u], [{ seats: [word("codex", "REVISE the plan")] }, /Invalid/u],
+    [{ seats: [word("codex"), word("codex")] }, /each asked seat once/u],
+  ] as const) {
+    const refused = record(check);
+    assert.equal(refused.code, "BAD_INPUT", JSON.stringify(check));
+    assert.match(String(refused.message), message);
+  }
+  assert.equal(sql.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'review_approach_check'").get(), undefined);
 });

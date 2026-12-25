@@ -8,7 +8,7 @@ import { installWait } from "./install-progress.ts";
 import { readLiveHerdrAgents, reopenCommand, reopenSettings, type LiveHerdrAgents } from "./lane-recent.ts";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
 
-export const LANE_REOPEN_USAGE = "  cairn lane reopen <name> [--machine <node>] --brief <file> [--parent <name>] [--bypass] [--keep-open]\n"
+export const LANE_REOPEN_USAGE = "  cairn lane reopen <name> [--machine <node>] --brief <file> [--parent <name>] [--bypass] [--one-shot]\n"
   + "  Resumes a closed lane's saved session with a new brief.";
 
 export type LaneReopenOptions = LaneHistoryOptions & Readonly<{
@@ -16,7 +16,7 @@ export type LaneReopenOptions = LaneHistoryOptions & Readonly<{
   readLiveAgents?: (config: CairnConfig) => Promise<LiveHerdrAgents>;
 }>;
 
-type ReopenArguments = Readonly<{ name: string; machine?: string | undefined; briefPath: string; parent?: string | undefined; bypass: boolean; keepOpen: boolean }>;
+type ReopenArguments = Readonly<{ name: string; machine?: string | undefined; briefPath: string; parent?: string | undefined; bypass: boolean; oneShot: boolean }>;
 type ReopenableLane = AttemptRow & Readonly<{ kind: "claude" | "codex" | "gemini"; workingDirectory: string }>;
 type Refusal = Readonly<{ refusal: string; pinned?: readonly (AttemptRow & Readonly<{ openAs?: OpenAttempt | undefined }>)[] }>;
 
@@ -24,14 +24,14 @@ function parseReopenArguments(args: readonly string[]): ReopenArguments | undefi
   try {
     const { values, positionals, tokens } = parseArgs({
       args: [...args], strict: true, allowPositionals: true, tokens: true,
-      options: { machine: { type: "string" }, brief: { type: "string" }, parent: { type: "string" }, bypass: { type: "boolean" }, "keep-open": { type: "boolean" } },
+      options: { machine: { type: "string" }, brief: { type: "string" }, parent: { type: "string" }, bypass: { type: "boolean" }, "one-shot": { type: "boolean" } },
     });
     const options = tokens.filter(token => token.kind === "option");
     const name = positionals[1]?.trim();
     if (new Set(options.map(token => token.name)).size !== options.length || positionals.length !== 2 || positionals[0] !== "reopen"
       || name === undefined || name === "" || values.brief === undefined
       || Object.values(values).some(value => typeof value === "string" && value.trim() === "")) return undefined;
-    return { name, machine: values.machine, briefPath: values.brief, parent: values.parent, bypass: values.bypass === true, keepOpen: values["keep-open"] === true };
+    return { name, machine: values.machine, briefPath: values.brief, parent: values.parent, bypass: values.bypass === true, oneShot: values["one-shot"] === true };
   } catch { return undefined; }
 }
 
@@ -117,12 +117,13 @@ export async function resolveLaneReopen(args: readonly string[], options: LaneRe
   const local = await localRefusal(lane, config, options);
   if (local !== undefined) return refuse(local);
   const { parentName, parentNode } = reopenParent(lane);
+  options.print(`One-shot: ${command.oneShot ? "yes" : "no"}`);
   return [
     "start", lane.name, "--machine", lane.machine, "--kind", lane.kind, "--cwd", lane.workingDirectory, "--resume", lane.sessionId, "--brief", command.briefPath,
     ...reopenSettings(lane).flags,
     ...(parentName === undefined ? [] : ["--parent", parentName]),
     ...(parentNode === undefined ? [] : ["--parent-machine", parentNode]),
     ...(command.bypass ? ["--bypass"] : []),
-    ...(command.keepOpen ? ["--keep-open"] : []),
+    ...(command.oneShot ? ["--one-shot"] : []),
   ];
 }

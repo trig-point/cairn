@@ -117,3 +117,12 @@ void test("every complete sender ID is found with its place, and an incomplete o
   const many = Array.from({ length: 65 }, (_, index) => index.toString(16).padStart(16, "0"));
   assert.deepEqual(findSentIds(many.map(line).join("\n")).ids.map(({ id }) => id), many.slice(0, 64), "the limit");
 });
+
+void test("a reconnect notice rides in the sender line, which still reads as one", () => {
+  const sender = { kind: "lane", name: "lane-one", machine: "laptop" } as const;
+  for (const [confirmed, word] of [[true, "tools-reconnected-by"], [false, "tools-reconnect-unconfirmed-by"]] as const) {
+    const line = formatPromptSenderLine(sender, "0123456789ab", { by: "lanes orch]", confirmed });
+    assert.equal(line, `[cairn-sender: lane name=lane-one machine=laptop ${word}=lanes-orch id=0123456789ab]`);
+    assert.equal(parsePromptSenderHeaders(`${line}\nhello`)?.leading.deliveryId, "0123456789ab");
+  }
+});

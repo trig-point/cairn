@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { herdrSessionSourceFor } from "@cairn/contract";
-import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 import { runScript, withSharedPowerShell } from "@cairn/host-service";
 import {
   parseConnectorFrame,
@@ -28,7 +28,9 @@ import {
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
-import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
+import { geminiChildEnvironment, type GeminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import type { LaunchMarker } from "../src/managed-pane-launch.ts";
 import type { ProcessTableRead, ProcessTableRow } from "../src/process-table.ts";
 import { readWindowsProcessStatuses, type WindowsStatusRead } from "../src/windows-process-end.ts";
 import { expectedGetterRows, statusScriptWithUncertainGetters } from "./support/windows-status-fixture.mts";
@@ -301,6 +303,150 @@ void test("a permission switch is told which login began the Gemini conversation
   assert.equal(await capture({ startAttempts: attempts }, conversationId), "unreadable");
 });
 
+void test("a permission switch matches an unsaved gateway start by the pane's folder", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-conversation-folder-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  attempts.consumeCreate("start", 7);
+  attempts.bind("start", 7, { workspaceId: "w1", paneId: "w9:p9", terminalId: "term-9" });
+  attempts.consumeStart("start", 7, "w9:p9", "term-9", { result: { sessionId: null },
+    launch: { childEnv: { set: {}, unset: [] }, folder: "/work/repo" } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  const { executor, link, replies, tableReads, client } = world({ windows: true, startAttempts: attempts });
+  executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16,
+    conversationId: "22222222-2222-4222-8222-222222222222" }, 1_000), link);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+  tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
+  await turns(20);
+  client.calls[1]?.resolve({ pane: { pane_id: "w1:p1", terminal_id: "term-1", cwd: "/work/./repo" } });
+  await turns(20);
+  const reply = replies[0];
+  assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+  assert.equal(reply.result.geminiConversation, "unreadable");
+});
+
+for (const outcome of ["refused", "fenced", "no-write"] as const) void test(`a gateway start that was ${outcome} refuses no resume`, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-agy-unrun-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  attempts.consumeCreate("start", 7);
+  attempts.bind("start", 7, { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" });
+  attempts.journalLaunch("request", 7, "w1:p1", "test", () => attempts.consumeStart("start", 7, "w1:p1", "term-1",
+    { result: { sessionId: null }, launch: { childEnv: { set: {}, unset: [] } } } as unknown as
+      Parameters<StartAttempts["consumeStart"]>[4]), "start");
+  const route = () => attempts.geminiConversationRoute("22222222-2222-4222-8222-222222222222", "w1:p1");
+  assert.equal(route(), "unrecorded");
+  if (outcome === "refused") attempts.refuse("start", 7, false, "invalid-payload");
+  else attempts.settleLaunch("request", outcome);
+  assert.equal(route(), "own-login");
+});
+
+void test("a failed pane read in the capture is bounded and named", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-conversation-pane-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  attempts.consumeCreate("start", 7);
+  attempts.bind("start", 7, { workspaceId: "w1", paneId: "w9:p9", terminalId: "term-9" });
+  attempts.consumeStart("start", 7, "w9:p9", "term-9", { result: { sessionId: null },
+    launch: { childEnv: { set: {}, unset: [] }, folder: "/work/repo" } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  const { executor, link, replies, tableReads, client, diagnostics } = world({ windows: true, startAttempts: attempts });
+  executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16,
+    conversationId: "22222222-2222-4222-8222-222222222222" }, 1_000), link);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+  tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
+  await turns(20);
+  assert.equal(client.calls[1]?.options.deadline?.remainingMs(), 500);
+  client.calls[1]?.reject(new Error("pane unavailable"));
+  await turns(20);
+  const reply = replies[0];
+  assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+  assert.equal(reply.result.geminiConversation, "unreadable");
+  assert.deepEqual(diagnostics, ["Gemini capture could not read the pane's folder"]);
+});
+
+void test("a recorded gateway conversation is captured without reading the pane", async context => {
+  const conversationId = "22222222-2222-4222-8222-222222222222";
+  const root = await mkdtemp(join(tmpdir(), "cairn-conversation-known-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  for (const [id, paneId, sessionId] of [["known", "w8:p8", conversationId], ["unsaved", "w9:p9", null]] as const) {
+    attempts.consumeCreate(id, 7);
+    attempts.bind(id, 7, { workspaceId: "w1", paneId, terminalId: `term-${id}` });
+    attempts.consumeStart(id, 7, paneId, `term-${id}`, { result: { sessionId },
+      launch: { childEnv: { set: {}, unset: [] } } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  }
+  const { executor, link, replies, tableReads, client } = world({ windows: true, startAttempts: attempts });
+  executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16, conversationId }, 1_000), link);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+  tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
+  await turns(20);
+  client.calls[1]?.reject(new Error("pane unavailable"));
+  await turns(20);
+  const reply = replies[0];
+  assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+  assert.equal(reply.result.geminiConversation, "gateway");
+});
+
+void test("a second conversation is recorded as a gateway one only inside a verified gateway lane", async context => {
+  const [first, second, unverified, ownLogin, unread] = [1, 2, 3, 4, 5].map(n => `${n}1111111-1111-4111-8111-111111111111`) as [string, string, string, string, string];
+  const root = await mkdtemp(join(tmpdir(), "cairn-agy-second-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  const current = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
+  const link = join(root, "agy");
+  const argv = [link];
+  const baseUrl = "http://127.0.0.1:18470";
+  const childEnv = geminiChildEnvironment(baseUrl);
+  const start = (id: string, pane: typeof current, sessionId: string | null, launch: object, expectedSessionId?: string) => {
+    attempts.consumeCreate(id, 7);
+    attempts.bind(id, 7, pane);
+    assert.equal(attempts.consumeStart(id, 7, pane.paneId, pane.terminalId,
+      { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId }, launch, daemonIdentity: "daemon", expectedSessionId } as unknown as
+        Parameters<StartAttempts["consumeStart"]>[4]), true);
+  };
+  start("own", { ...current, paneId: "w9:p9", terminalId: "term-9" }, ownLogin, {});
+  // As the real writer saves a start that names its conversation: in expectedSessionId, the result's ID still null.
+  start("gateway", current, null, { link, script: join(root, "launch"), leg: "leg", childEnv, notBeforeMs: 0,
+    argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex") }, first);
+  await writeFile(join(root, "pid"), "11\n");
+  let conversation = first;
+  let marked: boolean | undefined = true;
+  const clock = new StepClock();
+  const detector = new UnroutedGemini({
+    attempts, clock: clock.clock, timer: clock.timer, generation: () => 7, processStartResolutionMs: 1_000,
+    coverage: () => ({ served: true, baseUrl }), daemonIdentity: () => "daemon", listedAgent: () => undefined,
+    readBirth: pid => Promise.resolve({ pid, startedAtMs: 1 }), readEnvironment: () => Promise.resolve(marked),
+    diagnose: () => {}, signal: () => { throw new Error("nothing is stopped"); },
+    read: (method) => Promise.resolve(method === "pane.get"
+      ? { pane: { pane_id: current.paneId, terminal_id: current.terminalId, workspace_id: current.workspaceId, agent: "agy",
+          agent_session: { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: conversation } } }
+      : { process_info: { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy", argv }] } }),
+  });
+  const check = (next: string) => {
+    conversation = next;
+    return detector.refusal(current.paneId, 7, Deadline.after(5_000, clock.clock));
+  };
+  assert.equal(await check(first), undefined);
+  assert.equal(await check(second), undefined);
+  assert.equal(await check(ownLogin), "unrouted-agy");
+  marked = false;
+  const unwritten = context.mock.method(attempts, "recordUnclearGeminiConversation", () => { throw new Error("disk full"); });
+  assert.equal(await check(unverified), "unrouted-agy");
+  unwritten.mock.restore();
+  assert.equal(await check(unverified), "unrouted-agy");
+  marked = true;
+  assert.equal(await check(unverified), undefined);
+  marked = undefined;
+  assert.equal(await check(unread), "agy-could-not-check");
+  assert.equal(attempts.geminiConversationRoute(unread, "w2:p2"), "unrecorded");
+  marked = true;
+  assert.equal(await check(unread), undefined);
+  assert.equal(attempts.geminiConversationRoute(unread, "w2:p2"), "gateway");
+  attempts.settleStart("gateway", { paneId: current.paneId, agentId: current.terminalId, sessionId: null });
+  assert.deepEqual([first, second, unverified, ownLogin].map(id => attempts.geminiConversationRoute(id, "w2:p2")),
+    ["gateway", "gateway", "unrecorded", "own-login"]);
+  assert.equal(attempts.geminiGatewayLane({ ...current, terminalId: "restored" }, "daemon", second)?.id, "gateway");
+});
+
 void test("marked Gemini capture survives reconnect while recovery requires the launch leg", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
 }, async context => {
@@ -549,7 +695,7 @@ void test("Gemini gateway detector refuses and stops only a session-matched unro
   });
   await context.test("verified marked and Own-login Gemini prompts remain available", async () => {
     assert.equal((await action("agent.prompt")).outcome, "ok");
-    assert.equal(readLane()?.sessionId, sessionId);
+    assert.equal(attempts.geminiLaneHolds(readLane()!.id, sessionId), true);
     coverage = false;
     processArgv = ["/usr/local/bin/agy", "--conversation", sessionId];
     assert.equal((await action("agent.prompt")).outcome, "ok");
@@ -563,7 +709,7 @@ void test("Gemini gateway detector refuses and stops only a session-matched unro
     assert.equal(detector.observe([pane], generation)[0]?.interactive_ready, true);
     assert.equal((await action("agent.prompt")).outcome, "ok");
     assert.deepEqual(signalLog, []);
-    assert.equal(readLane()?.sessionId, sessionId);
+    assert.equal(attempts.geminiLaneHolds(readLane()!.id, sessionId), true);
     paneReadable = false;
     detector.observe([pane], generation);
     await turns(10);
@@ -1185,3 +1331,111 @@ void test("Windows pane close captures process identity through the shared Power
   assert.match(scripts[0] ?? "", /Stopwatch\]::StartNew\(\)[\s\S]*Get-CimInstance[\s\S]*queryMs = \$queryClock\.Elapsed\.TotalMilliseconds/u);
   assert.match(scripts[1] ?? "", /GetProcessById/u, "the check after the close reads only the captured pids in the same session");
 });
+
+async function windowsGeminiMark(context: { after(cleanup: () => Promise<void>): void }) {
+  const root = await mkdtemp(join(tmpdir(), "cairn-agent-w1-"));
+  const stores: StartAttempts[] = [];
+  // Windows cannot remove a folder that holds an open database.
+  context.after(async () => { for (const store of stores) store.close(); await rm(root, { recursive: true, force: true }); });
+  const argv = [join(root, "agy.exe"), "--model", "gemini"];
+  const argvDigest = createHash("sha256").update(JSON.stringify(argv)).digest("hex");
+  const recordPath = join(root, "start.json");
+  const record = { processId: 11, argvDigest, clockBeforeStartMs: 11_000, clockAfterStartMs: 11_400 };
+  const marker = { link: argv[0]!, script: join(root, "launch"), argvDigest, record: recordPath,
+    childEnv: geminiChildEnvironment("http://127.0.0.1:18470") };
+  const write = async (value: unknown) => {
+    await rm(`${recordPath}.started`, { force: true });
+    await writeFile(recordPath, typeof value === "string" ? value : JSON.stringify(value));
+  };
+  await write(record);
+  return { root, argv, record, marker, write, stores };
+}
+
+void test("Windows Gemini proof accepts only the process of the starter's record", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const { record, marker, write } = await windowsGeminiMark(context);
+  let isPrivate = true;
+  const privacy = { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(isPrivate) };
+  const prove = (pid = 11, startedAtMs = 11_000, mark: LaunchMarker & { childEnv: GeminiChildEnvironment } = marker) =>
+    isMarkedGeminiAgent(mark, { pid, startedAtMs }, {
+      platform: "win32", windowsPrivacy: privacy, onDiagnostic: () => {},
+      readEnvironment: () => assert.fail("Windows never reads a process environment"),
+    });
+  assert.equal(await prove(12), false);
+  assert.equal(await prove(11, 9_999), false);
+  assert.equal(await prove(11, 12_401), false);
+  assert.equal(await prove(11, 11_000, { ...marker, argvDigest: "0".repeat(64) }), false);
+  isPrivate = false;
+  assert.equal(await prove(), false);
+  isPrivate = true;
+  for (const unreadable of ["{", "null", { ...record, clockBeforeStartMs: undefined }, { ...record, clockAfterStartMs: 10_999 }]) {
+    await write(unreadable);
+    assert.equal(await prove(), false);
+  }
+  for (const edge of [10_000, 12_400]) {
+    await write(record);
+    assert.equal(await prove(11, edge), true);
+  }
+  await write(record);
+  assert.equal(await prove(11, 11_200), true);
+  // Every call reads the files again, as a restarted connector does.
+  assert.equal(await prove(11, 11_200), true);
+  assert.equal(await prove(11, 11_201), false);
+  // The start time kept beside it does not stand in for a removed record.
+  await rm(marker.record);
+  assert.equal(await prove(11, 11_200), false);
+  const shell = row(10, 5, "pwsh.exe");
+  assert.equal(windowsHerdrIdentity([row(5, 1, "herdr.exe"), shell], 10), "windows:5:5000");
+  assert.equal(windowsHerdrIdentity([row(5, 1, "other.exe", 10_001), shell], 10), undefined);
+  assert.equal(windowsHerdrIdentity([shell], 10), undefined);
+});
+
+void test("Windows Gemini capture proves the pane's agent after a connector restart", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const { root, argv, marker, stores } = await windowsGeminiMark(context);
+  const pane = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
+  const launch = { ...marker, leg: "leg", notBeforeMs: 10_000 };
+  const before = new StartAttempts(root, NODE_ID);
+  assert.equal(before.consumeCreate("attempt", 7), true);
+  before.bind("attempt", 7, pane);
+  assert.equal(before.consumeStart("attempt", 7, pane.paneId, pane.terminalId,
+    { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch }), true);
+  before.sampleStart("attempt", 7, pane.paneId, { pid: 11, startedAtMs: 11_000 }, true, undefined, "windows:5:5000");
+  before.close();
+  const attempts = new StartAttempts(root, NODE_ID);
+  stores.push(attempts);
+  const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy.exe", argv }] };
+  const table = tableOk([row(5, 1, "herdr.exe"), row(10, 5, "pwsh.exe"), row(11, 10, "agy.exe")]);
+  let identityReadable = false;
+  let reads = 0;
+  const clock = new StepClock();
+  const capture = async () => {
+    const reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+    const link: ActionControlLink = { send: text => reply.resolve(parseConnectorFrame(text)) };
+    const executor = new ActionExecutor({
+      nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 1, platform: "win32", startAttempts: attempts,
+      clock: clock.clock, timer: clock.timer,
+      isCurrentLink: candidate => candidate === link, currentLaunchConnection: () => ({ link, generation: 7 }),
+      client: { request: (_node, method) => Promise.resolve(method === "pane.get"
+        ? { pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } } : { process_info: info }) },
+      startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info),
+        readStartedAtMs: pid => Promise.resolve(pid * 1_000) }),
+      windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) },
+      // The first read is the capture's own table, the second names Herdr.
+      processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 1_000_000,
+        read: () => Promise.resolve((reads += 1) % 2 === 0 && !identityReadable
+          ? { kind: "failed", reason: "timeout", detail: "none", durationMs: 1 } : table) },
+    });
+    executor.receive(request("pane.processes", { paneId: pane.paneId, agentKind: "gemini", maxProcesses: 16 }, 1_000), link);
+    const frame = await reply.promise;
+    assert.ok(frame.type === "connector.action.reply" && frame.action === "pane.processes" && frame.outcome === "ok");
+    assert.equal(frame.result.status, "observed");
+    return frame.result.agent?.kind;
+  };
+  assert.equal(await capture(), "unknown");
+  identityReadable = true;
+  assert.equal(await capture(), "identified");
+});
+

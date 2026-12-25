@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { StartRefusalCause } from "@cairn/contract/fleet";
 import type { ProcessReadBounds } from "./agent-process-reader.ts";
 
@@ -47,13 +49,18 @@ async function readDarwinEnvironment(pid: number, timeout: number, signal: Abort
   finally { signal?.removeEventListener("abort", abort); }
 }
 
+/** A process's environment as entries. It can hold keys: never log it, and a failed read's error carries it too. */
+export async function readProcessEnvironment(pid: number, timeout: number, signal?: AbortSignal): Promise<string[]> {
+  return process.platform === "linux"
+    ? (await readFile(`/proc/${pid}/environ`, { encoding: "utf8", signal })).split("\0")
+    : (await readDarwinEnvironment(pid, timeout, signal)).trim().split(/\s+/u);
+}
+
 export async function readGeminiChildEnvironment(pid: number, expected: GeminiChildEnvironment, bounds?: ProcessReadBounds): Promise<boolean | undefined> {
   const timeout = Math.min(2_000, Math.floor(bounds?.timeoutMs ?? 2_000));
   if (timeout < 1 || bounds?.signal?.aborted) return undefined;
   try {
-    const entries = process.platform === "linux"
-      ? (await readFile(`/proc/${pid}/environ`, { encoding: "utf8", signal: bounds?.signal })).split("\0")
-      : (await readDarwinEnvironment(pid, timeout, bounds?.signal)).trim().split(/\s+/u);
+    const entries = await readProcessEnvironment(pid, timeout, bounds?.signal);
     const environmentVisible = process.platform === "linux" ? entries.some(entry => entry.includes("="))
       : entries.some(entry => entry.startsWith("HERDR_PANE_ID=") || entry.startsWith("CAIRN_START_ATTEMPT="));
     if (!environmentVisible) return undefined;
@@ -62,6 +69,22 @@ export async function readGeminiChildEnvironment(pid: number, expected: GeminiCh
       return matched.length === 1 && matched[0] === `${name}=${value}`;
     }) && expected.unset.every(name => !entries.some(entry => entry.startsWith(`${name}=`)));
   } catch {
+    return undefined;
+  }
+}
+
+export type AgyProblem = "unregistered" | "never-opened";
+
+/** Read only: agy asks for Google's terms on its first run, and only a person answers them. */
+export function agyProblem(registered: string | undefined, home: string, onDiagnostic: (message: string) => void): AgyProblem | undefined {
+  if (registered === undefined) return "unregistered";
+  try {
+    const path = join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json");
+    return (JSON.parse(readFileSync(path, "utf8")) as { onboardingComplete?: unknown } | null)?.onboardingComplete === true
+      ? undefined : "never-opened";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "never-opened";
+    onDiagnostic(`agy's first-run file could not be read: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
 }

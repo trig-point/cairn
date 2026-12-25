@@ -136,6 +136,9 @@ const rulingWordsFields: FieldTable = {
   session: nonEmptyStringField,
 };
 const rulingScopeField = { kind: "array", items: nonEmptyStringField, minItems: 1 } as const;
+const rulingConfirmedField = { kind: "object", optional: true, fields: {
+  ...rulingWordsFields, card: { kind: "string", pattern: "^[0-9a-f]{16}$" },
+} } as const;
 const rulingEntryField = {
   kind: "object",
   fields: {
@@ -151,9 +154,11 @@ const rulingEntryField = {
     scope: { ...rulingScopeField, optional: true },
     clearedAt: { ...nonEmptyStringField, optional: true },
     clearedReason: { ...nonEmptyStringField, optional: true },
-    confirmed: { kind: "object", optional: true, fields: {
-      ...rulingWordsFields, card: { kind: "string", pattern: "^[0-9a-f]{16}$" },
-    } },
+    confirmed: rulingConfirmedField,
+    earlierScopes: { kind: "array", optional: true, items: { kind: "object", fields: {
+      scope: { ...rulingScopeField, optional: true },
+      confirmed: { ...rulingConfirmedField, optional: false },
+    } } },
     retired: { kind: "object", optional: true, fields: rulingWordsFields },
     legacy: { kind: "literal", value: true, optional: true },
   },
@@ -392,6 +397,8 @@ const spawnLaunchFields = {
   permissionMode: { ...permissionModeField, optional: true },
   // The past conversation to continue; absent starts a new one (CAI-2460).
   resumeSessionId: { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source, optional: true },
+  // The host closes the lane once its completion report reached its parent; absent is an ordinary lane.
+  oneShot: { kind: "boolean", optional: true },
 } as const;
 const launchRouteField = {
   kind: "union",
@@ -597,12 +604,16 @@ const actionCapabilitiesField = {
       "agent.parent.set",
       "agent.ticket.set",
       "agent.sessions.list",
+      "agent.sessions.tokens",
       "agent.restarts",
+      "agent.settings.read",
+      "agent.command.proof",
       "gateway.key.issue",
       "gateway.key.store",
       "gateway.keys.reconcile",
       "balancer.accounts",
       "balancer.gatewayEndpoints",
+      "balancer.providerKeys",
     ],
   },
   optional: true,
@@ -868,7 +879,9 @@ const transcriptItemField = {
     },
     divider: {
       ...transcriptItemBaseFields,
-      reason: { kind: "enum", values: ["compaction", "rewind"] },
+      reason: { kind: "enum", values: ["compaction", "rewind", "tools-reconnected"] },
+      // Set by the host on "tools-reconnected" when an agent's command made the entry.
+      sender: transcriptSenderField,
     },
   },
 } as const;
@@ -907,6 +920,8 @@ const spawnedFields = {
     values: ["seeded", "already-trusted", "outside-spawn-root", "not-applicable", "failed"],
     optional: true,
   },
+  // Gemini only: the route the lane was really started on.
+  route: { kind: "enum", values: ["gateway", "own-login"], optional: true },
   occurrenceId: occurrenceIdField,
   // The Cairn agent ID minted for this spawn, carried at once whatever the record outcome;
   // agent.state carries it only once a complete list binds it (CAI-2034).
@@ -1238,7 +1253,7 @@ export const wireMessageTable = {
           clearedReason: { ...nonEmptyStringField, optional: true },
         },
         retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields } },
-        scope: { id: nonEmptyStringField, scope: rulingScopeField },
+        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField },
         import: { entries: { kind: "array", items: rulingEntryField } },
       } },
     },
@@ -1354,7 +1369,6 @@ export const wireMessageTable = {
         director: {
           designation: directorDesignationField,
           directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
-          tracked: { kind: "array", items: nonEmptyStringField },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
           candidates: { kind: "array", items: { kind: "object", fields: {
@@ -1459,7 +1473,8 @@ export const wireMessageTable = {
         kind: "union",
         discriminator: "kind",
         variants: {
-          ready: {},
+          /** `first` is the ticket the page's next step names, when that is not the asked one. */
+          ready: { first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } } },
           "already-started": {},
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */
@@ -1828,6 +1843,20 @@ export const wireMessageTable = {
       requestId: requestIdField,
       nodeId: nodeIdField,
       paneId: requiredIdentifier,
+    },
+  },
+  // One approved slash command for another agent. The host finds the session and writes the text itself.
+  "agent.command.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.command.request" },
+      // A repeat of the same ID answers what the first one did and types nothing.
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      occurrenceId: requiredIdentifier,
+      command: { kind: "enum", values: ["reconnect-tools"] },
+      senderRef: { ...promptSenderRefField, optional: false },
     },
   },
   "agent.restarts.request": {
@@ -2669,6 +2698,10 @@ export const wireMessageTable = {
       questionAcceptsText: { kind: "boolean", optional: true },
       questionNeedsOpen: { kind: "boolean", optional: true },
       occurrenceId: occurrenceIdField,
+      // The open pull request of the lane's ticket, from the host's tracked-work reads. Absent when none is known.
+      reviewPullRequest: { kind: "integer", min: 1, optional: true },
+      // The lane's saved start is one-shot. Stamped by the host; absent for every other row.
+      oneShot: { kind: "boolean", optional: true },
       changedAt: { ...nonEmptyStringField, optional: true },
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },
@@ -2930,6 +2963,16 @@ export const wireMessageTable = {
       text: { kind: "string" },
       truncated: { kind: "boolean" },
       coverage: { kind: "enum", values: PANE_READ_COVERAGES, optional: true },
+    },
+  },
+  "agent.command.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.command.result" },
+      requestId: requestIdField,
+      // "refused" means nothing was typed.
+      outcome: { kind: "enum", values: ["done", "refused", "not-confirmed"] },
+      reason: { ...nonEmptyStringField, optional: true },
     },
   },
   "agent.restarts.result": {

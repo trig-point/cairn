@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { openReviewHistory, openReviewRoundWriter, readScorecardSnapshot } from "../src/index.ts";
+import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readScorecardSnapshot } from "../src/index.ts";
+import { choiceDefinition } from "../src/judge-owner.ts";
 import { checkParity, type LegacyReader } from "../src/parity.mts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
 import { revision5Schema } from "../src/schema.ts";
@@ -177,6 +178,32 @@ function legacyWithoutOptionalRows(path: string, change?: (reader: LegacyReader)
   return { legacy: change?.(legacy) ?? legacy, close: () => cairn.close() };
 }
 
+void test("an existing store of either revision keeps its rounds and opens again after its first approach check", (context) => {
+  for (const [revision, ddl] of [["5", pinnedDdl], ["2", `${revisionTwoDdl}; INSERT INTO store_meta VALUES ('schema_revision', '2')`]] as const) {
+    const options = fixture(context, ddl);
+    record(options);
+    provisionReviewReceipts(options);
+    const read = () => {
+      const reader = openReviewHistory(options);
+      try {
+        return { round: reader.readRound(recorded.expected.roundKey), tickets: reader.queryLastReviews({ pullRequests: [], tickets: ["CAI-1"] }).tickets };
+      } finally { reader.close(); }
+    };
+    const before = read();
+    assert.deepEqual(before.tickets, [{ ticket: "CAI-1", check: null }], revision);
+    const writer = openReviewRoundWriter(options);
+    const written = writer.writeWithReceipt({ callerNodeId: "caller", operationId: "approach" }, { operation: "approach-check", timestamp: recorded.context.timestamp, input: {
+      tickets: ["CAI-1"], runId: "approach-run", round: "R2", complete: true, endedAt: "2026-12-24T11:00:00.000Z", seats: [{ seatId: "codex", word: "APPROVE" }] } });
+    writer.close();
+    assert.equal(written.ok, true);
+    opens(options);
+    const after = read();
+    assert.ok(after.round !== null);
+    assert.deepEqual(after.round, before.round);
+    assert.equal(after.tickets[0]?.check?.result, "approved");
+  }
+});
+
 void test("includes the latest round with either spelling of a whole-second timestamp", async (context) => {
   const cutoff = "2026-11-01T15:14:13.000Z";
   const observed = [];
@@ -236,6 +263,10 @@ void test("compares judge runs independently of each host's staleness decision",
     (judge_run_id, round_key, model, effort, cost_usd, status, message, recorded_at, updated_at)
     VALUES ('fixture-run', ?, 'fixture-model', 'low', 0, 'claimed', 'Claimed', ?, ?)`)
     .run(recorded.expected.roundKey, recorded.context.timestamp, recorded.context.timestamp);
+  const seeded = options.openSql();
+  seeded.exec(choiceDefinition);
+  // Codex could not be measured, so its room is stored as NULL.
+  seeded.exec("INSERT INTO review_judge_choice VALUES ('fixture-run', 4, NULL)");
   const copy = await protectedCopy(options, "judge-copy.db");
   const peer = options.track(legacyWithoutOptionalRows(copy));
   const reader = options.track(openReviewHistory({ databasePath: copy, environment: {} }));

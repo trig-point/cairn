@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { setImmediate as checkpoint } from "node:timers/promises";
 import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
 import { privateReviewFile, reviewProcessIdentity, withReviewLaunchLock } from "../src/review-admission/admission-host.ts";
 import { currentCredentialBoot } from "../src/seat-credential.ts";
@@ -32,11 +33,12 @@ function scratch(context: TestContext, parent = tmpdir()) {
 }
 
 const admissionUrl = new URL("../src/review-admission/admission.ts", import.meta.url).href;
+const jobUrl = new URL("../src/review-job-windows.ts", import.meta.url).href;
 const hostUrl = new URL("../src/review-admission/admission-host.ts", import.meta.url).href;
 
 function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id: string, mode = "reserve", slots = 1) {
   const messages = new Map<string, ReturnType<typeof Promise.withResolvers<number>>>();
-  for (const event of ["queued", "waiting", "granted"]) messages.set(event, Promise.withResolvers<number>());
+  for (const event of ["queued", "waiting", "granted", "worker", "running"]) messages.set(event, Promise.withResolvers<number>());
   let pending = "";
   const disconnected = Promise.withResolvers<Error>();
   const tool = startToolProcess({ command: process.execPath, cwd: fixture.root, env: process.env, signal: context.signal,
@@ -60,8 +62,9 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
       } else {
         const signal = new AbortController().signal;
         let now = 0;
-        const step = mode === "run" ? 40_000 : mode === "launch" ? 0 : 2_000;
-        const admission = await ReviewAdmission.open(directory, { boot, now: () => now += step,
+        const step = mode === "run" ? 40_000 : mode === "launch" || mode === "job" ? 0 : 2_000;
+        // Past the start spacing, and never far enough to reach a row's end time.
+        const admission = await ReviewAdmission.open(directory, { boot, now: () => now = Math.min(now + step, 1_400_000),
           wall: () => 0, inspect: reviewProcessIdentity });
         admission.panelSlots = Number(slots);
         const stderr = process.stderr.write.bind(process.stderr);
@@ -77,6 +80,19 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
         await admission.grant(id, signal);
         if (mode === "launch" || mode === "run") await admission.launch(id, signal, record => record(process.pid));
         if (mode === "run") admission.endBurst(id);
+        if (mode === "job") {
+          const { runWindowsReviewJob } = await import(${JSON.stringify(jobUrl)});
+          await admission.launch(id, signal, record => runWindowsReviewJob({
+            command: process.env.ComSpec, args: ["/d", "/c", "ping", "-n", "3600", "127.0.0.1"], cwd: process.cwd(),
+            deadline: Date.now() + 150_000, capture: ({ stdout, stderr }) => { stdout.once("data", () => send("running")); stdout.resume(); stderr.resume(); },
+            record: pid => {
+              record(pid);
+              if (pid !== undefined) send("worker", pid);
+            },
+          }, signal).then(job => {
+            if (!job.started) console.log("refused", JSON.stringify(String(job.failure)));
+          }));
+        }
         send("granted");
         await finish;
         await admission.finish(id, true);
@@ -90,6 +106,7 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
       pending = lines.pop() ?? "";
       for (const line of lines) {
         const [event, pid] = line.trim().split(" ");
+        if (event === "refused") disconnected.resolve(new Error(`Review job did not start: ${line.trim().slice(event.length + 1)}`));
         messages.get(event!)?.resolve(Number(pid));
       }
     }, disconnected: error => disconnected.resolve(error ?? new Error(`Review fixture ${id} exited`)),
@@ -260,7 +277,7 @@ void test("Windows reclaims a hard-killed review holder before any launch", wind
   } finally { admission.close(); }
 });
 
-void test("Windows leaves a hard-killed holder unresolved after a launch", windows, async context => {
+void test("Windows frees a hard-killed holder's place after a launch", windows, async context => {
   const fixture = scratch(context);
   await provisionReviewAdmission(nodeId, fixture.directory);
   const first = contender(context, fixture, "first", "launch");
@@ -269,10 +286,10 @@ void test("Windows leaves a hard-killed holder unresolved after a launch", windo
   await first.tool.exited;
   const admission = await ReviewAdmission.open(fixture.directory, host);
   try {
-    assert.deepEqual(admission.admit("second", "fixture", "next-round"), { kind: "queued" });
-    await assert.rejects(admission.grant("second", context.signal), /^Error: Review held by run first \(process \d+\); restart this machine to clear it$/u);
-    assert.equal(readPhase(fixture.directory, "first"), "unresolved");
-    assert.equal(readPhase(fixture.directory, "second"), undefined);
+    await admission.reserve("second", "fixture", context.signal);
+    assert.equal(readPhase(fixture.directory, "first"), undefined);
+    assert.equal(readPhase(fixture.directory, "second"), "reserved");
+    await admission.finish("second", true);
   } finally { admission.close(); }
 });
 
@@ -313,5 +330,26 @@ void test("Windows provisioned admission still refuses paid, capacity and calibr
       measuredAt: 0, expiresAt: 1, evidenceRef: "a".repeat(64) };
     assert.throws(() => admission.activateCalibration(service, { nodeId, profile: { seatIds: [] }, measurement,
       measurementDigest: "test" }, new Uint8Array()), /Review ownership unknown/u);
+  } finally { admission.close(); }
+});
+
+void test("Windows ends a hard-killed round's reviewers with it and frees its place", windows, async context => {
+  const fixture = scratch(context);
+  await provisionReviewAdmission(nodeId, fixture.directory);
+  const review = contender(context, fixture, "broken", "job");
+  const owner = await review.next("queued");
+  const worker = await review.next("worker");
+  await review.next("running");
+  process.kill(owner, "SIGKILL");
+  await review.tool.exited;
+  while (reviewProcessIdentity(worker) !== "dead") {
+    context.signal.throwIfAborted();
+    await checkpoint();
+  }
+  const admission = await ReviewAdmission.open(fixture.directory, host);
+  try {
+    await admission.reserve("second", "fixture", context.signal);
+    assert.equal(readPhase(fixture.directory, "broken"), undefined);
+    await admission.finish("second", true);
   } finally { admission.close(); }
 });

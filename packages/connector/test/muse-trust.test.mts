@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { checkMuseTrust } from "../src/index.ts";
+import { checkRunTrust } from "../src/index.ts";
 
 type Sandbox = Readonly<{
   root: string;
@@ -30,13 +30,13 @@ void test("muse trust is seeded for directories strictly inside spawnRoot", asyn
   await mkdir(directChild, { recursive: true });
   await mkdir(nestedWorktree, { recursive: true });
 
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: directChild,
     spawnRoot: sandbox.spawnRoot,
     homeDirectory: sandbox.home,
   }), "seeded");
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: nestedWorktree,
     spawnRoot: sandbox.spawnRoot,
@@ -47,31 +47,31 @@ void test("muse trust is seeded for directories strictly inside spawnRoot", asyn
 void test("muse trust refuses exact spawnRoot, outside paths, missing spawnRoot, and home ancestors", async (context) => {
   const sandbox = await makeSandbox(context);
 
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: sandbox.spawnRoot,
     spawnRoot: sandbox.spawnRoot,
     homeDirectory: sandbox.home,
   }), "outside-spawn-root");
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: sandbox.outside,
     spawnRoot: sandbox.spawnRoot,
     homeDirectory: sandbox.home,
   }), "outside-spawn-root");
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: join(sandbox.spawnRoot, "project"),
     spawnRoot: undefined,
     homeDirectory: sandbox.home,
   }), "outside-spawn-root");
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: sandbox.home,
     spawnRoot: sandbox.spawnRoot,
     homeDirectory: sandbox.home,
   }), "not-applicable");
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: dirname(sandbox.home),
     spawnRoot: sandbox.spawnRoot,
@@ -84,7 +84,7 @@ void test("muse trust refuses a symlink inside spawnRoot whose real target escap
   const escapeLink = join(sandbox.spawnRoot, "escape-link");
   await symlink(sandbox.outside, escapeLink, process.platform === "win32" ? "junction" : "dir");
 
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: escapeLink,
     spawnRoot: sandbox.spawnRoot,
@@ -97,22 +97,60 @@ void test("muse trust fails closed for missing or non-directory paths and ignore
   const filePath = join(sandbox.spawnRoot, "plain-file.txt");
   await writeFile(filePath, "hello\n", "utf8");
 
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: join(sandbox.spawnRoot, "missing-dir"),
     spawnRoot: sandbox.spawnRoot,
     homeDirectory: sandbox.home,
   }), "failed");
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "muse",
     workingDirectory: filePath,
     spawnRoot: sandbox.spawnRoot,
     homeDirectory: sandbox.home,
   }), "failed");
-  assert.equal(await checkMuseTrust({
+  assert.equal(await checkRunTrust({
     kind: "codex",
     workingDirectory: sandbox.spawnRoot,
     spawnRoot: sandbox.spawnRoot,
     homeDirectory: sandbox.home,
   }), "not-applicable");
+});
+
+void test("gemini trust is per run inside spawnRoot, and outside it only agy's own exact entry counts", async (context) => {
+  const sandbox = await makeSandbox(context);
+  const inside = join(sandbox.spawnRoot, "project");
+  const listed = join(sandbox.outside, "listed");
+  const child = join(listed, "child");
+  await mkdir(inside, { recursive: true });
+  await mkdir(child, { recursive: true });
+  const configuration = join(sandbox.home, ".gemini", "antigravity-cli", "settings.json");
+  const check = (workingDirectory: string, readTrusted?: true) => checkRunTrust({
+    kind: "gemini", workingDirectory, spawnRoot: sandbox.spawnRoot, homeDirectory: sandbox.home, readTrusted,
+  });
+
+  assert.equal(await check(inside), "seeded");
+  assert.equal(await check(listed, true), "outside-spawn-root");
+  await mkdir(dirname(configuration), { recursive: true });
+  const contents = JSON.stringify({ trustedWorkspaces: [listed] });
+  await writeFile(configuration, contents, "utf8");
+  assert.equal(await check(listed, true), "already-trusted");
+  assert.equal(await check(listed), "outside-spawn-root");
+  assert.equal(await check(child, true), "outside-spawn-root");
+  await writeFile(configuration, "{ not json", "utf8");
+  await assert.rejects(check(listed, true), SyntaxError);
+  assert.equal(await check(inside), "seeded");
+  assert.equal(await readFile(configuration, "utf8"), "{ not json");
+});
+
+void test("gemini trust never reads a saved list for the home folder or its parents without a spawn root", async (context) => {
+  const sandbox = await makeSandbox(context);
+  const configuration = join(sandbox.home, ".gemini", "antigravity-cli", "settings.json");
+  await mkdir(dirname(configuration), { recursive: true });
+  await writeFile(configuration, JSON.stringify({ trustedWorkspaces: [sandbox.home, sandbox.root] }), "utf8");
+  for (const workingDirectory of [sandbox.home, sandbox.root]) {
+    assert.equal(await checkRunTrust({
+      kind: "gemini", workingDirectory, spawnRoot: undefined, homeDirectory: sandbox.home, readTrusted: true,
+    }), "not-applicable");
+  }
 });

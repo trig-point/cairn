@@ -14,6 +14,8 @@ export type SessionSettingsTarget = Readonly<{
   signal?: AbortSignal;
   /** Called with everything found so far; newest first, so a part of the read is already right. */
   onFound?: (found: SessionSettings) => void;
+  /** The newest model change names no model: picked in the picker, with no reply since. */
+  onUnnamedModel?: () => void;
 }>;
 
 export type SessionSettingsReader = (target: SessionSettingsTarget) => Promise<SessionSettings>;
@@ -70,7 +72,8 @@ function olderThan(record: Readonly<Record<string, unknown>>, sinceMs: number | 
   return sinceMs !== undefined && typeof record.timestamp === "string" && Date.parse(record.timestamp) < sinceMs;
 }
 
-async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal, onFound }: SessionSettingsTarget): Promise<SessionSettings> {
+async function claudeSettings(claudeHome: string,
+  { sessionId, sinceMs, signal, onFound, onUnnamedModel }: SessionSettingsTarget): Promise<SessionSettings> {
   let found: Change = {};
   const settled = new Set<"model" | "effort">();
   let laterModel: string | undefined;
@@ -100,7 +103,9 @@ async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal, 
         ...(picked === undefined ? [] : [["effort", "", picked] as const])] as const) {
         if (settled.has(setting)) continue;
         settled.add(setting);
-        found = { ...found, ...commandChange(setting, argument, named, laterModel) };
+        const change = commandChange(setting, argument, named, laterModel);
+        if (setting === "model" && change.model === undefined) onUnnamedModel?.();
+        found = { ...found, ...change };
       }
       onFound?.(found);
       return settled.size === 2;

@@ -1,24 +1,28 @@
 import assert from "node:assert/strict";
+import { paidAccount, paidConversationsPath, writePaidHook } from "../src/paid-conversations.ts";
+import { Worker } from "node:worker_threads";
 import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createConnection, createServer, Server, type AddressInfo, type Socket } from "node:net";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
+import { launchArgsWith, SubscriptionRoute as GatewayLaunchRoute } from "./support/subscription-launch.mts";
+import { launchArgsWith as launchArgsBilling, launchRoutesWith, PAID_ROUTE_REFUSAL, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
 import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
+import { agyProblem } from "../src/gemini-launch-env.ts";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
 import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
 import { GatewayStreamPool } from "../src/model-gateway/gateway-pool.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
-import { GatewayLaunchRoute, openReviewClaudeRoute, openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
+import { openReviewClaudeRoute, openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import type { WindowsPrivacy } from "../src/model-gateway/windows-privacy.ts";
@@ -345,7 +349,7 @@ void test("no proxy variable, settings file, route file or launch flag handed to
     gateway.route.recover();
     await gateway.route.prepare();
     for (const managed of [false, true]) {
-      const outcome = await gateway.route.launchArgs("claude", `w1:${mode}-${String(managed)}`, undefined, managed ? { model: "opus" } : undefined, managed);
+      const outcome = await gateway.route.launchArgs(null, "claude", `w1:${mode}-${String(managed)}`, undefined, managed ? { model: "opus" } : undefined, managed);
       context.after(() => { if (outcome.accepted) outcome.release?.(); });
       const flags = flagsOf(outcome);
       const proxies = PROXY_NAMES.map((name) => settingsEnv(flags)[name] ?? "");
@@ -430,7 +434,7 @@ void test("nothing handed to a Codex lane holds the gateway key, and its provide
       config: { mode, relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, codex: { port: 18455 } },
     });
     context.after(() => gateway.route.stop());
-    const flags = flagsOf(await gateway.route.launchArgs("codex", `w1:${mode}`));
+    const flags = flagsOf(await gateway.route.launchArgs(null, "codex", `w1:${mode}`));
     assert.deepEqual(flags, [
       "-c", "model_providers.cairn-gateway.name='openai'",
       "-c", `model_providers.cairn-gateway.base_url='http://127.0.0.1:${String(codexPort(flags))}${CODEX_PATH}'`,
@@ -698,11 +702,11 @@ void test("a gateway client starts and routes both agents on the configured port
       try { await once(socket, "connect"); }
       finally { socket.destroy(); }
     }
-    const claudeFlags = flagsOf(await gateway.route.launchArgs("claude", "w1:p1"));
+    const claudeFlags = flagsOf(await gateway.route.launchArgs(null, "claude", "w1:p1"));
     const claudeProxy = (JSON.parse(readFileSync(claudeFlags[1]!, "utf8")) as { env: Record<string, string> }).env["HTTPS_PROXY"] ?? "";
     assert.match(claudeProxy, /^http:\/\/127\.0\.0\.1:\d+$/u);
     assert.notEqual(new URL(claudeProxy).port, String(claude.port), "the lane's port sits in front of the gateway listener");
-    const codexFlags = flagsOf(await gateway.route.launchArgs("codex", "w1:p2"));
+    const codexFlags = flagsOf(await gateway.route.launchArgs(null, "codex", "w1:p2"));
     assert.notEqual(codexPort(codexFlags), codex.port, "the lane's port sits in front of the gateway listener");
     assert.ok(codexPort(codexFlags) > 0);
   } finally { await Promise.all([gateway.stop(), collision.stop()]); }
@@ -909,7 +913,7 @@ void test("a released route removes its settings file, and a gateway stop closes
       claudeHome: paths.root,
       onDiagnostic: () => undefined,
     });
-    const keptFlags = flagsOf(await gateway.route.launchArgs("claude", "w1:p2"));
+    const keptFlags = flagsOf(await gateway.route.launchArgs(null, "claude", "w1:p2"));
     const kept = keptFlags[1] ?? "";
     const ingress = Number(new URL(settingsEnv(keptFlags)["HTTPS_PROXY"] ?? "").port);
     const lane = createConnection({ host: "127.0.0.1", port: ingress });
@@ -1049,7 +1053,7 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
   let clean = true;
   const restore = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
-    () => Promise.resolve(clean));
+    (path) => Promise.resolve({ path }), () => Promise.resolve(clean));
   const options = { ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
     geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port") };
   const route = new GatewayLaunchRoute({ ...options, geminiRestoreGate: restore });
@@ -1073,7 +1077,7 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.match(launch.childEnv.set.GOOGLE_GEMINI_BASE_URL, /^http:\/\/127\.0\.0\.1:\d+$/u);
   assert.notEqual(launch.childEnv.set.GOOGLE_GEMINI_BASE_URL, "http://127.0.0.1:18453");
   const settings = join(dirname(paths.routeDirectory), "agy-gateway-settings.json");
-  assert.deepEqual(launch.flags, ["--settings", settings]);
+  assert.deepEqual(launch.flags, ["--no-server", "--settings", settings]);
   const text = readFileSync(settings, "utf8");
   assert.deepEqual(JSON.parse(text), { showFeedbackSurvey: false, modelProvider: "gemini" });
   assert.equal(statSync(settings).mode & 0o777, 0o600);
@@ -1081,7 +1085,8 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.equal(await launch.verify(), undefined);
   clean = false;
   restore.generationChanged(8);
-  assert.equal(await launch.verify(), "the gemini launch route is unusable: herdr-native-restore-unverified");
+  // Test contract corrected because: a failed Herdr check does not say Herdr restores agents.
+  assert.equal(await launch.verify(), "Herdr's restore setting could not be checked.");
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "gateway-key-unsafe" });
   chmodSync(paths.keyPath, 0o600);
@@ -1091,8 +1096,107 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   } });
   await windows.prepare();
   assert.deepEqual(windows.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
-  assert.deepEqual(await windows.launchArgs("gemini", "pane"),
-    { accepted: false, reason: "the gemini launch route is unusable: gemini-marked-platform-unsupported" });
+  assert.partialDeepStrictEqual(await windows.launchArgs("gemini", "pane"),
+    { accepted: false, startCause: "Gemini gateway does not support Windows yet." });
+});
+
+type GeminiMachine = Readonly<{ platform?: NodeJS.Platform; registered?: string | undefined; onboarding?: string;
+  keyMissing?: true; portClosed?: true; restores?: true }>;
+
+async function geminiMachine(context: TestContext, machine: GeminiMachine) {
+  const paths = scratch(context);
+  const cache = join(paths.root, ".gemini", "antigravity-cli", "cache");
+  mkdirSync(cache, { recursive: true });
+  if (machine.onboarding !== "") writeFileSync(join(cache, "onboarding.json"), machine.onboarding ?? '{"onboardingComplete":true}');
+  const registered = "registered" in machine ? machine.registered : "/bin/agy";
+  const route = new GatewayLaunchRoute({
+    platform: machine.platform ?? "linux", ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    geminiIngressPortPath: join(paths.root, "gemini-port"),
+    readKey: () => machine.keyMissing ? { kind: "unusable", reason: "gateway-key-missing" }
+      : { kind: "read", key: KEY, identity: "fixture" },
+    agyProblem: () => agyProblem(registered, paths.root, () => undefined),
+    geminiRestoreGate: { report: () => undefined,
+      restoring: machine.restores === true,
+      verify: () => Promise.resolve(machine.restores ? "herdr-native-restore-unverified" : undefined) } as never,
+  });
+  context.after(() => route.stop());
+  if (!machine.portClosed) await route.startGeminiIngress();
+  return route;
+}
+
+void test("each reason this machine refuses a Gemini gateway start has its own cause", async context => {
+  for (const [name, machine, expected] of [
+    ["Windows", { platform: "win32" }, { startCause: "Gemini gateway does not support Windows yet." }],
+    ["agy path", { registered: undefined }, { startCause: "agy path is not registered." }],
+    ["no first-run file", { onboarding: "" }, { code: "gemini-never-opened" }],
+    ["first run unfinished", { onboarding: '{"onboardingComplete":false}' }, { code: "gemini-never-opened" }],
+    ["no key", { keyMissing: true }, { startCause: "Gateway key missing." }],
+    ["port closed", { portClosed: true }, { startCause: "Gemini gateway port not ready." }],
+    ["Herdr restores", { restores: true }, { startCause: "Herdr still restores agents itself." }],
+  ] as const) {
+    const route = await geminiMachine(context, machine);
+    assert.partialDeepStrictEqual(await route.geminiLocalRefusal(), { accepted: false, ...expected }, name);
+  }
+  assert.equal(await (await geminiMachine(context, {})).geminiLocalRefusal(), undefined);
+  assert.equal(await (await geminiMachine(context, { onboarding: "not json" })).geminiLocalRefusal(), undefined);
+});
+
+void test("Herdr is said to restore agents only when its config does", async context => {
+  for (const [name, restores, checks, backup, sentence] of [
+    ["restore on", true, true, false, "Herdr still restores agents itself."],
+    ["check failed", false, false, false, "Herdr's restore setting could not be checked."],
+    ["upgrade backup open", false, true, true, "Herdr's restore setting could not be checked."],
+  ] as const) {
+    const paths = scratch(context);
+    const configPath = join(paths.root, "herdr.toml");
+    writeFileSync(configPath, `[session]\nresume_agents_on_restore = ${String(restores)}\n`);
+    if (backup) writeFileSync(join(paths.root, "config.toml.cairn-member-restore.json"), "{}");
+    const gate = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
+      path => Promise.resolve({ path }), () => Promise.resolve(checks));
+    gate.generationChanged(1);
+    const route = new GatewayLaunchRoute({ platform: "linux", ports: { gemini: 18453 }, clientKeyPath: paths.keyPath,
+      routeDirectory: paths.routeDirectory, geminiRestoreGate: gate, readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+    assert.partialDeepStrictEqual(await route.geminiLocalRefusal(), { startCause: sentence }, name);
+  }
+});
+
+void test("an offline gateway does not hide that Herdr still restores agents", async context => {
+  const route = await geminiMachine(context, { restores: true });
+  const probes: string[] = [];
+  const outcome = await launchArgsWith(new LaunchRouteTable(undefined), { route,
+    probe: kind => { probes.push(kind); return Promise.resolve({ reachable: false, hop: "relay", detail: "offline" }); } },
+  "gemini", "pane", 1_000, scratch(context).files, undefined, undefined, undefined, undefined, undefined, true);
+  assert.partialDeepStrictEqual(outcome, { accepted: false, startCause: "Herdr still restores agents itself.", geminiGateway: true });
+  assert.deepEqual(probes, []);
+});
+
+void test("a gateway that does not serve Gemini is named, and one that is down is not", async context => {
+  const route = await geminiMachine(context, {});
+  for (const [detail, startCause] of [["Gemini has no upstream credential", "Gemini is not served by the gateway."],
+    ["offline", "Model gateway unreachable."]] as const) {
+    const outcome = await launchArgsWith(new LaunchRouteTable(undefined), { route,
+      probe: () => Promise.resolve({ reachable: false, hop: "balancer", detail }) },
+    "gemini", "pane", 1_000, scratch(context).files, undefined, undefined, undefined, undefined, undefined, true);
+    assert.equal(outcome.accepted ? "accepted" : outcome.startCause, startCause, detail);
+  }
+});
+
+void test("a Gemini start waits for the port only within its budget", async () => {
+  let expire: (() => void) | undefined;
+  const ready = Promise.withResolvers<void>();
+  const gateway = { route: {}, geminiReady: ready.promise,
+    options: { clock: { now: () => 0, setTimeout: (run: () => void) => { expire = run; return 1; }, clearTimeout: () => undefined } } };
+  const waited: string[] = [];
+  const wait = (name: string, budget: number) => ModelGateway.prototype.waitForGeminiPort.call(gateway as never, budget)
+    .then(() => { waited.push(name); });
+  await wait("no budget", 0);
+  const expiring = wait("budget spent", 500);
+  expire!();
+  await expiring;
+  const opening = wait("port opened", 500);
+  ready.resolve();
+  await opening;
+  assert.deepEqual(waited, ["no budget", "budget spent", "port opened"]);
 });
 
 function windowsSettingsFiles(paths: Scratch, privacy: WindowsPrivacy): ClaudeSettingsFiles {
@@ -1363,7 +1467,7 @@ void test("a port file that cannot be written closes the listener and lanes stil
   await gateway.start();
   assert.equal(diagnostics.filter((line) => line.includes("Claude port for programs started by hand is unavailable")).length, 1);
   assert.deepEqual(servers.map((server) => server.listening), [false], "the one listener opened was closed again");
-  const lane = await gateway.route.launchArgs("claude", "w1:p1");
+  const lane = await gateway.route.launchArgs(null, "claude", "w1:p1");
   context.after(() => { if (lane.accepted) lane.release?.(); });
   assert.equal(lane.accepted, true);
 });
@@ -1433,5 +1537,367 @@ void test("only a plain port number in a regular file is taken back", posixOnly,
     await gateway.start();
     assert.deepEqual([claudePort(paths) === saved, diagnostics], [row.reused, []], row.name);
     await gateway.stop();
+  }
+});
+
+/** A row for the agent launched in `launchPane`, listed under `paneId` as Herdr lists it after a move. */
+function movedAgent(launchPane: string, paneId: string, more: Readonly<Partial<RawAgentSnapshot>> = {}): RawAgentSnapshot {
+  return { ...agentIn(launchPane), pane_id: paneId, ...more };
+}
+
+/** A launched, settled and listed gateway Claude past the read grace, so two misses remove it. */
+async function listedLane(context: TestContext) {
+  const paths = scratch(context);
+  let nowMs = 1_000_000;
+  const connector = () => {
+    const route = routeFor(paths, undefined, undefined, () => nowMs);
+    context.after(() => route.stop());
+    return route;
+  };
+  const route = connector();
+  const outcome = await route.launchArgs("claude", "w1:p1");
+  const file = flagsOf(outcome)[1] ?? "";
+  if (outcome.accepted) outcome.settle?.();
+  route.observe({ event: "agent.list", agents: [agentIn("w1:p1")] });
+  nowMs += READ_GRACE_MS;
+  const port = Number(new URL((JSON.parse(readFileSync(file, "utf8")) as { env: { HTTPS_PROXY: string } }).env.HTTPS_PROXY).port);
+  const passGrace = () => { nowMs += READ_GRACE_MS; };
+  return { paths, route, file, port, connector, passGrace };
+}
+
+function listTwice(route: ClaudeSettingsFiles, ...agents: RawAgentSnapshot[]): void {
+  route.observe({ event: "agent.list", agents });
+  route.observe({ event: "agent.list", agents });
+}
+
+async function assertListening(port: number): Promise<void> {
+  const socket = createConnection(port, "127.0.0.1");
+  await once(socket, "connect");
+  socket.destroy();
+}
+
+async function assertRemoved(lane: Awaited<ReturnType<typeof listedLane>>): Promise<void> {
+  assert.deepEqual(readdirSync(lane.paths.routeDirectory), []);
+  await assert.rejects(once(createConnection(lane.port, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+}
+
+void test("a moved pane keeps its Claude's settings file and port, through a second move", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w1:p1", "w2:p1"));
+  listTwice(lane.route, movedAgent("w1:p1", "w3:p1"));
+  assert.equal(existsSync(lane.file), true);
+  await assertListening(lane.port);
+});
+
+void test("a restarted connector finds a Claude that moved before or after the restart", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w1:p1", "w2:p1"));
+  lane.route.stop();
+  const after = lane.connector();
+  after.recover();
+  await after.prepare();
+  lane.passGrace();
+  listTwice(after, movedAgent("w1:p1", "w2:p1"));
+  listTwice(after, movedAgent("w1:p1", "w3:p1"));
+  assert.equal(existsSync(lane.file), true);
+  await assertListening(lane.port);
+});
+
+void test("a moved Claude that ends loses its file and port", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w1:p1", "w2:p1"));
+  listTwice(lane.route);
+  await assertRemoved(lane);
+});
+
+void test("closing a moved pane removes its file and port at once", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  lane.route.observe({ event: "agent.list", agents: [movedAgent("w1:p1", "w2:p1")] });
+  lane.route.observe({ event: "pane.closed", data: { pane_id: "w2:p1", workspace_id: "w2" } });
+  await assertRemoved(lane);
+});
+
+void test("another agent in the old pane ID does not keep a gone Claude's file", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w9:p9", "w1:p1"), movedAgent("w1:p1", "w2:p1"));
+  listTwice(lane.route, movedAgent("w9:p9", "w1:p1"));
+  await assertRemoved(lane);
+});
+
+const sessionRow = (value: string): Partial<RawAgentSnapshot> => ({ agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value } });
+const HANDOFF = { terminal_id: "terminal-after-handoff" };
+
+void test("a Herdr handoff, which gives the pane a new terminal, keeps a file while no other session is reported", posixOnly, async (context) => {
+  for (const [known, listed] of [["session-1", "session-1"], ["session-1", undefined], [undefined, undefined], [undefined, "session-1"]]) {
+    const lane = await listedLane(context);
+    lane.route.observe({ event: "agent.list", agents: [movedAgent("w1:p1", "w1:p1", known === undefined ? {} : sessionRow(known))] });
+    const row = movedAgent("w1:p1", "w1:p1", { ...HANDOFF, ...(listed === undefined ? {} : sessionRow(listed)) });
+    listTwice(lane.route, row);
+    listTwice(lane.route, row);
+    assert.equal(existsSync(lane.file), true, `saved ${String(known)}, listed ${String(listed)}`);
+  }
+});
+
+void test("another session in the pane's new terminal does not keep the file", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  lane.route.observe({ event: "agent.list", agents: [movedAgent("w1:p1", "w1:p1", sessionRow("session-1"))] });
+  listTwice(lane.route, movedAgent("w1:p1", "w1:p1", { ...HANDOFF, ...sessionRow("session-2") }));
+  await assertRemoved(lane);
+});
+
+void test("a handoff while the connector is down, after a move, leaves the file in the moved pane", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w1:p1", "w2:p1"));
+  lane.route.stop();
+  const after = lane.connector();
+  after.recover();
+  await after.prepare();
+  lane.passGrace();
+  listTwice(after, movedAgent("w1:p1", "w2:p1", HANDOFF));
+  assert.equal(existsSync(lane.file), true);
+  await assertListening(lane.port);
+});
+
+/** A settled Claude in w1:p1 with no gateway port, and what its files said. */
+async function listedFile(context: TestContext) {
+  const paths = scratch(context);
+  const routeDirectory = join(paths.root, "state", "claude-settings");
+  const said: string[] = [];
+  const files = () => new ClaudeSettingsFiles({ routeDirectory, onDiagnostic: (message) => said.push(message) });
+  const first = files();
+  const outcome = await first.launch("w1:p1", {});
+  const file = flagsOf(outcome)[1] ?? "";
+  if (outcome.accepted) outcome.settle?.();
+  return { routeDirectory, said, files, first, file, record: `${file}.agent` };
+}
+
+void test("a damaged record is said, and the file is found by the pane in its name", posixOnly, async (context) => {
+  const lane = await listedFile(context);
+  writeFileSync(lane.record, "{");
+  const after = lane.files();
+  after.recover();
+  assert.equal(lane.said.length, 1);
+  assert.match(lane.said[0]!, /saved terminal could not be read/u);
+  listTwice(after, agentIn("w1:p1"));
+  assert.equal(existsSync(lane.file), true);
+  assert.equal((JSON.parse(readFileSync(lane.record, "utf8")) as { paneId: string }).paneId, "w1:p1");
+});
+
+void test("a record that could not be written is written on a later list, and the cause is said once", posixOnly, async (context) => {
+  const lane = await listedFile(context);
+  mkdirSync(lane.record);
+  listTwice(lane.first, agentIn("w1:p1"));
+  assert.equal(lane.said.length, 1);
+  assert.match(lane.said[0]!, /could not be saved/u);
+  rmSync(lane.record, { recursive: true });
+  lane.first.observe({ event: "agent.list", agents: [agentIn("w1:p1")] });
+  assert.equal((JSON.parse(readFileSync(lane.record, "utf8")) as { terminalId: string }).terminalId, "terminal-w1:p1");
+});
+
+void test("a record whose settings file is gone is removed at the next connector run", posixOnly, async (context) => {
+  const lane = await listedFile(context);
+  listTwice(lane.first, agentIn("w1:p1"));
+  rmSync(lane.file);
+  lane.files().recover();
+  assert.deepEqual(readdirSync(lane.routeDirectory), []);
+});
+
+const TUNNEL = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n";
+const portOf = (flags: readonly string[]) => Number(new URL(settingsEnv(flags)["HTTPS_PROXY"] ?? "").port);
+
+function paidRoute(context: TestContext, paths: Scratch, upstreamPort: number, clock?: StepClock) {
+  const options = { ports: { claude: upstreamPort }, clientKeyPath: paths.keyPath, claudeCaCertPath: paths.caPath,
+    claudeHome: paths.root, routeDirectory: paths.routeDirectory, paidConversationsPath: paidConversationsPath(paths.root),
+    windowsPrivacy: fakePrivacy({ file: true, directory: true }, { files: [], directories: [] }), ...(clock === undefined ? {} : { clock }) };
+  return () => {
+    const route = new GatewayLaunchRoute(options);
+    context.after(() => route.stop());
+    return route;
+  };
+}
+
+async function runHook(program: string, args: readonly string[], input: Readonly<Record<string, string>>) {
+  // Notes each write reaching the disk in the order the program makes it.
+  const worker = new Worker(`
+    const fs = require("node:fs"), { basename } = require("node:path"), { parentPort, workerData } = require("node:worker_threads");
+    const names = new Map(), note = (name, act) => { parentPort.postMessage(name); return act(); };
+    const { openSync, fsyncSync, renameSync, writeFileSync, writeSync } = fs;
+    fs.openSync = (path, ...rest) => { const descriptor = openSync(path, ...rest); names.set(descriptor, basename(String(path))); return descriptor; };
+    fs.fsyncSync = (descriptor) => note("fsync " + names.get(descriptor), () => fsyncSync(descriptor));
+    fs.renameSync = (from, to) => note("rename " + basename(to), () => renameSync(from, to));
+    fs.writeFileSync = (path, ...rest) => path === process.argv[4] ? note("marker", () => writeFileSync(path, ...rest)) : writeFileSync(path, ...rest);
+    fs.writeSync = (descriptor, text, ...rest) => descriptor > 2 ? writeSync(descriptor, text, ...rest)
+      : (descriptor === 1 ? process.stdout : process.stderr).write(text);
+    require("node:module").syncBuiltinESMExports();
+    import(workerData);`, { eval: true, workerData: pathToFileURL(program).href, argv: [...args], stdin: true, stdout: true, stderr: true });
+  let said = "", answered = "";
+  const writes: string[] = [];
+  worker.on("message", (name: string) => writes.push(name));
+  worker.stdout.on("data", (chunk: Buffer) => { answered += chunk.toString("utf8"); });
+  worker.stderr.on("data", (chunk: Buffer) => { said += chunk.toString("utf8"); });
+  worker.stdin?.end(JSON.stringify(input));
+  const [code] = await once(worker, "exit") as [number];
+  if (answered !== "") {
+    const { decision, reason } = JSON.parse(answered) as { decision: string; reason: string };
+    assert.equal(decision, "block");
+    said += `${reason}\n`;
+  }
+  return { code, said, blocked: answered !== "", writes };
+}
+
+void test("a paid lane's settings hook every way a prompt is sent and keep that hook on, and a subscription lane's have none", async (context) => {
+  const paths = scratch(context);
+  const route = paidRoute(context, paths, 18456)();
+  const paid = await route.launchArgs("work", "claude", "w1:p1");
+  const plain = await route.launchArgs(null, "claude", "w1:p2");
+  assert.ok(paid.accepted && plain.accepted);
+  type Hook = { command: string; timeout: number; onFailure: string };
+  const settings = (flags: readonly string[]) => JSON.parse(readFileSync(flags[1] ?? "", "utf8")) as
+    { disableAllHooks?: boolean; disableAgentView?: boolean; cairnPaidMarker?: string; hooks?: Record<string, { hooks: Hook[] }[]> };
+  const { disableAllHooks, disableAgentView, cairnPaidMarker, hooks } = settings(paid.flags);
+  assert.deepEqual([disableAllHooks, disableAgentView], [false, true]);
+  assert.equal(cairnPaidMarker, join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? "")));
+  assert.deepEqual(Object.keys(hooks ?? {}).sort(), ["PreCompact", "SessionStart", "UserPromptSubmit"]);
+  for (const [group] of Object.values(hooks ?? {})) {
+    const hook = group?.hooks[0];
+    assert.match(hook?.command ?? "", /paid-sessions-hook\.mjs.{1,3}\S*paid-sessions.{1,3}'?work'?.+\.ran.+\|\| \{ \[ \$\? = 2 \] \|\| echo "Cairn: resume this agent" >&2; exit 2; \}$/u);
+    assert.deepEqual([hook?.timeout, hook?.onFailure], [11, "block"]);
+  }
+  const program = `${paidConversationsPath(paths.root)}-hook.mjs`;
+  assert.equal(existsSync(program), true);
+  assert.deepEqual([settings(plain.flags).hooks, settings(plain.flags).disableAllHooks], [undefined, undefined]);
+  rmSync(program);
+  mkdirSync(program);
+  assert.equal((await route.launchArgs("work", "claude", "w1:p3")).accepted, false);
+});
+
+void test("the paid hook marks the pane only for a session on record, and stops the prompt of any other", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const paths = scratch(context);
+  const folder = paidConversationsPath(paths.root);
+  const marker = join(paths.root, "ran", "lane");
+  const program = writePaidHook(folder);
+  const id = (digit: string) => `${digit.repeat(8)}-1111-4111-8111-111111111111`;
+  const run = (sessionId: string, event: string, source = "", name = "work", store = folder) =>
+    runHook(program, [store, name, marker], { session_id: sessionId, hook_event_name: event, source });
+  const unrecorded = "Cairn: this conversation is not recorded on this paid key. Type /clear or start a new agent on it.\n";
+  const otherKey = "Cairn: this conversation runs on another paid key. Start a new agent on it.\n";
+  const first = await run(id("1"), "SessionStart", "startup");
+  const folderFlushes = process.platform === "win32" ? [] : [`fsync ${basename(folder)}`, `fsync ${basename(paths.root)}`];
+  assert.deepEqual(first.writes.map((write) => write.replace(/(\.json)?\.\d+$/u, "")),
+    [`fsync ${id("1")}`, `rename ${id("1")}`, ...folderFlushes, "marker"], "the record is on disk before the marker");
+  for (const [sessionId, event, source, name, recorded, marked, said] of [
+    [id("1"), "SessionStart", "startup", "work", "work", true, ""],
+    [id("2"), "SessionStart", "fork", "work", "work", true, ""],
+    [id("3"), "SessionStart", "resume", "work", null, false, ""],
+    [id("3"), "UserPromptSubmit", "", "work", null, false, unrecorded],
+    [id("3"), "PreCompact", "", "work", null, false, unrecorded],
+    [id("4"), "SessionStart", "fork", "work", null, false, ""],
+    [id("5"), "SessionStart", "clear", "work", "work", true, ""],
+    [id("5"), "UserPromptSubmit", "", "work", "work", true, ""],
+    [id("5"), "SessionStart", "compact", "work", "work", true, ""],
+    [id("1"), "UserPromptSubmit", "", "other", "work", true, otherKey],
+    [id("1"), "SessionStart", "startup", "other", "work", false, ""],
+  ] as const) {
+    const row = `${sessionId} ${event} ${source} ${name}`;
+    const ran = await run(sessionId, event, source, name);
+    assert.deepEqual([ran.code, ran.said, ran.blocked], [0, said, said !== ""], row);
+    assert.deepEqual([paidAccount(folder, sessionId), existsSync(marker)], [recorded, marked], row);
+  }
+  const blocked = join(paths.root, "a-file");
+  writeFileSync(blocked, "");
+  for (const [sessionId, store] of [["../escape", folder], [id("6"), blocked]] as const) {
+    await run(id("5"), "SessionStart", "resume");
+    const { code, said } = await run(sessionId, "SessionStart", "startup", "work", store);
+    assert.equal(code, 2, sessionId);
+    assert.match(said, /^Cairn did not send this: the paid record cannot be used \(.+\)\.$/mu);
+    assert.equal(existsSync(marker), false);
+  }
+});
+
+void test("a paid lane's port names its key only while its marker is there, also after a restart", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const paths = scratch(context);
+  const upstream = await recordingUpstream(context);
+  const clock = new StepClock();
+  const open = paidRoute(context, paths, upstream.port, clock);
+  const first = open();
+  const paid = await first.launchArgs("work", "claude", "w1:p1");
+  const plain = await first.launchArgs(null, "claude", "w1:p2");
+  assert.ok(paid.accepted && plain.accepted);
+  paid.settle?.();
+  const port = portOf(paid.flags);
+  await exchange(portOf(plain.flags), TUNNEL);
+  assert.equal(headerOf(upstream.heads.pop() ?? "", "Proxy-Authorization"), `Bearer ${KEY}`);
+  const basic = `Basic ${Buffer.from(`paid-work:${KEY}`).toString("base64")}`;
+  const held = async () => {
+    const reply = exchange(port, TUNNEL);
+    await until(() => clock.pending() > 0, context.signal);
+    return { reply };
+  };
+  const unheard = await held();
+  clock.advance(10_000);
+  assert.match(await unheard.reply, /^HTTP\/1\.1 403 /u);
+  assert.deepEqual(upstream.heads, []);
+
+  const waiting = await held();
+  const marker = join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? ""));
+  mkdirSync(dirname(marker), { recursive: true });
+  writeFileSync(marker, "");
+  clock.advance(100);
+  await waiting.reply;
+  assert.equal(headerOf(upstream.heads.at(-1) ?? "", "Proxy-Authorization"), basic);
+
+  first.stop();
+  const second = open();
+  second.recover();
+  await second.prepare();
+  await exchange(port, TUNNEL);
+  assert.equal(headerOf(upstream.heads[1] ?? "", "Proxy-Authorization"), basic);
+  rmSync(marker);
+  const again = await held();
+  clock.advance(10_000);
+  assert.match(await again.reply, /^HTTP\/1\.1 403 /u);
+
+  writeFileSync(marker, "");
+  const tunnel = createConnection({ port, host: "127.0.0.1" });
+  context.after(() => tunnel.destroy());
+  const closed = once(tunnel, "close");
+  tunnel.write(TUNNEL);
+  await once(tunnel, "data");
+  rmSync(marker);
+  tunnel.write("sent on a tunnel already open");
+  await closed;
+
+  const resumed = await second.launchArgs("work", "claude", "w1:p2");
+  assert.ok(resumed.accepted);
+  resumed.resumesRecorded?.();
+  await exchange(portOf(resumed.flags), TUNNEL);
+  assert.equal(upstream.heads.length, 4);
+  resumed.release?.();
+  assert.equal(existsSync(join(`${paths.routeDirectory}.ran`, basename(resumed.flags[1] ?? ""))), false);
+});
+
+void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
+  const paths = scratch(context);
+  const open = paidRoute(context, paths, 18456);
+  const first = open();
+  const paid = await first.launchArgs("work", "claude", "w1:p1");
+  assert.ok(paid.accepted);
+  const file = paid.flags[1] ?? "";
+  const port = portOf(paid.flags);
+  first.stop();
+  writeFileSync(file, readFileSync(file, "utf8").replace('"work"', '"Not A Name"'));
+  const second = open();
+  second.recover();
+  await second.prepare();
+  await assert.rejects(exchange(port, TUNNEL), /ECONNREFUSED/u);
+});
+
+void test("a paid launch with no gateway route or with a pinned profile is refused, not sent another way", async (context) => {
+  const paths = scratch(context);
+  const table = new LaunchRouteTable(undefined);
+  const gateway = { route: routeFor(paths), probe: () => assert.fail("a refused launch probes nothing") };
+  for (const [name, route, profile] of [["no gateway", undefined, undefined], ["pinned profile", gateway, { permissions: {} }]] as const) {
+    const outcome = await launchArgsBilling("work", table, route, "claude", "w1:p1", 1000, paths.files, paths.root, undefined, undefined, profile);
+    assert.equal(outcome.accepted ? "accepted" : outcome.reason, PAID_ROUTE_REFUSAL, name);
   }
 });

@@ -7,7 +7,8 @@ import { captureOutput, captureProbe, childFailed, complete, isObject, nativeFil
   resolveNativeCommand, runSeatRound, ScoreRefusal, unavailable, type QualifiedRound, type SubscriptionWork } from "./judge-seat-launch.ts";
 import { JudgeSeatFailure, requireSubscriptionTime } from "./judge-seat-supervisor.ts";
 import { reviewLauncherFingerprint, verifyReviewLauncher } from "./review-launcher.ts";
-import { claudeReviewFloor, claudeSettings, reviewCliQualification, reviewMachinePolicy } from "./seat-cli-profile.ts";
+import { claudeReviewFloor, claudeSettings, permittedClaudePlugins, qualifyingLogin, reviewCliQualification, reviewMachinePolicy,
+  type ClaudeGatewayRoute } from "./seat-cli-profile.ts";
 import { verifyCredentialAncestors } from "./seat-credential.ts";
 import { type CliSeatCapture } from "./seat-cli-process.ts";
 
@@ -60,7 +61,8 @@ function resultText(event: Record<string, unknown>, assistant: boolean): string 
 function requireStart(event: Record<string, unknown>): void {
   if (event.model !== model) throw new ScoreRefusal("wrong model at start");
   for (const list of ["tools", "mcp_servers", "plugins", "skills"] as const) {
-    if (!empty(event[list])) throw new ScoreRefusal(`${list} not empty at start`);
+    const permitted = list === "plugins" ? permittedClaudePlugins(event[list]) : empty(event[list]);
+    if (!permitted) throw new ScoreRefusal(`${list} not empty at start`);
   }
 }
 
@@ -82,7 +84,11 @@ function requireWithinLimit(event: Record<string, unknown>): void {
 const reachedLimit = (event: Record<string, unknown>) => event.type === "rate_limit_event" &&
   (event.rate_limit_info as { status?: unknown } | null | undefined)?.status === "rejected";
 
-export function captureScore(): CliSeatCapture {
+// The pool refuses with a 429 that Claude Code turns into a result, not into a rate limit event.
+const poolUsedUp = (event: Record<string, unknown>) => event.type === "result" && event.api_error_status === 429 &&
+  !(typeof event.result === "string" && /not your usage limit/iu.test(event.result));
+
+export function captureScore(pooled = false): CliSeatCapture {
   let initialized = false;
   let assistant = false;
   let answer: string | undefined;
@@ -111,7 +117,7 @@ export function captureScore(): CliSeatCapture {
     record(line) {
       try {
         const event = parseUniqueObject(line);
-        if (reachedLimit(event)) limited = true;
+        if (reachedLimit(event) || (pooled && poolUsedUp(event))) limited = true;
         else accept(event);
       } catch (error) {
         refusal ??= refused(error instanceof ScoreRefusal ? error.label : "a line could not be read");
@@ -126,15 +132,22 @@ export function captureScore(): CliSeatCapture {
   };
 }
 
-export function verifyLogin(text: string, account?: string): void {
+export function verifyLogin(text: string, account?: string, organization?: string): void {
   let login: Record<string, unknown>;
   try { login = parseUniqueObject(text); }
   catch { throw unavailable(); }
   if (login.loggedIn !== true || login.authMethod !== ["claude", "ai"].join(".") || login.apiProvider !== "firstParty") throw unavailable();
-  if (account === undefined) return;
   const refuse = (reason: string) => new JudgeSeatFailure("transport_failed", reason);
-  if (typeof login.email !== "string" || !login.email) throw refuse("Claude reported no account for the review judge");
-  if (login.email.toLowerCase() !== account) throw refuse("The review judge is signed in to another account than its setting names");
+  if (account !== undefined) {
+    if (typeof login.email !== "string" || !login.email) throw refuse("Claude reported no account for the review judge");
+    if (login.email.toLowerCase() !== account) throw refuse("The review judge is signed in to another account than its setting names");
+  }
+  // One address can hold a team plan and a personal one, so the address alone does not say where findings go.
+  if (organization === undefined) return;
+  if (typeof login.orgId !== "string" || !login.orgId) throw refuse("Claude reported no organization for the review judge");
+  if (login.orgId.toLowerCase() !== organization) {
+    throw refuse("The review judge is signed in to another organization than its setting names");
+  }
 }
 
 function inspectFixture(fixture: SubscriptionFixture, command: string): void {
@@ -144,8 +157,8 @@ function inspectFixture(fixture: SubscriptionFixture, command: string): void {
 }
 
 /** `userHome` is set on macOS, where the keychain lookup needs it; no `profile` beside it means the default login. */
-type Launcher = Readonly<{ command: string; prefix: string[]; check(): void; account?: string | undefined;
-  profile?: string; userHome?: { path: string; username: string } }>;
+type Launcher = Readonly<{ command: string; prefix: readonly string[]; check(folder: string): void; account?: string | undefined;
+  organization?: string | undefined; profile?: string; userHome?: { path: string; username: string }; route?: ClaudeGatewayRoute }>;
 
 export async function withSubscriptionFixture<Result>(work: SubscriptionWork & { fixture: SubscriptionFixture }, scores: number,
   scoreRound: QualifiedRound<Result>): Promise<Result> {
@@ -167,22 +180,16 @@ export async function withSubscriptionFixture<Result>(work: SubscriptionWork & {
 }
 
 export type NativeJudgeLauncher = Readonly<{ command: string; fingerprint?: string | undefined; registryPath: string; profile: string;
-  account?: string | undefined }>;
+  account?: string | undefined; organization?: string | undefined }>;
 
 export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork, input: NativeJudgeLauncher, scores: number,
   scoreRound: QualifiedRound<Result>): Promise<Result> {
   if (!Number.isSafeInteger(scores) || scores < 0) throw unavailable();
   requireSubscriptionTime(work, scores + 2);
-  const { command: configuredCommand, fingerprint: configuredFingerprint, registryPath, profile, account } = input;
+  const { command: configuredCommand, fingerprint: configuredFingerprint, registryPath, profile, account, organization } = input;
   const { uid, homedir, username } = userInfo();
   if (process.platform !== "darwin" && process.platform !== "linux") throw unavailable();
-  // Resolved once, so every launch of a round runs one binary even if an update moves the link.
-  const command = resolveNativeCommand(configuredCommand);
-  nativeFile(command, uid);
-  nativeFile(registryPath, uid);
-  requireNativeBinary(command);
-  requireSubscriptionJudgeRegistry(registryPath);
-  const roundFingerprint = reviewLauncherFingerprint(command);
+  const { command, fingerprint: roundFingerprint } = qualifiedProgram(configuredCommand, registryPath, uid);
   if (configuredFingerprint !== undefined && roundFingerprint !== configuredFingerprint) {
     throw new JudgeSeatFailure("transport_failed", "Subscription judge launcher fingerprint changed");
   }
@@ -206,8 +213,42 @@ export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork,
       !settingsAllowed || !verifyReviewLauncher(command, roundFingerprint)) throw unavailable();
   };
   check();
-  return await withSubscriptionLauncher(work, scores, { command, prefix: [], check, account,
+  return await withSubscriptionLauncher(work, scores, { command, prefix: [], check, account, organization,
     ...(userHome && { userHome }), ...(defaultFolder ? {} : { profile }) }, scoreRound);
+}
+
+function qualifiedProgram(configuredCommand: string, registryPath: string, uid: number) {
+  // Resolved once, so every launch of a round runs one binary even if an update moves the link.
+  const command = resolveNativeCommand(configuredCommand);
+  nativeFile(command, uid);
+  nativeFile(registryPath, uid);
+  requireNativeBinary(command);
+  requireSubscriptionJudgeRegistry(registryPath);
+  return { command, fingerprint: reviewLauncherFingerprint(command) };
+}
+
+/** A judge that reaches the model through the account pool, so it names no login. */
+export type PooledJudgeLauncher = Readonly<{ command: string; registryPath: string }>;
+
+/** Runs one round on an already checked program; its config folder is the round's scratch folder, which holds no login. */
+export function withPooledSeat<Result>(work: SubscriptionWork, launcher: Pick<Launcher, "command" | "prefix"> & { check(): void },
+  route: ClaudeGatewayRoute, scores: number, scoreRound: QualifiedRound<Result>): Promise<Result> {
+  requireSubscriptionTime(work, scores + 2);
+  const { homedir } = userInfo();
+  return withSubscriptionLauncher(work, scores, { command: launcher.command, prefix: launcher.prefix, route, check(folder) {
+    launcher.check();
+    if (reviewMachinePolicy("claude", homedir, folder) !== "allowed") throw unavailable();
+  } }, scoreRound);
+}
+
+export async function withNativePooledSeat<Result>(work: SubscriptionWork, input: PooledJudgeLauncher, route: ClaudeGatewayRoute,
+  scores: number, scoreRound: QualifiedRound<Result>): Promise<Result> {
+  if (!Number.isSafeInteger(scores) || scores < 0) throw unavailable();
+  if (process.platform !== "darwin" && process.platform !== "linux") throw unavailable();
+  const { command, fingerprint } = qualifiedProgram(input.command, input.registryPath, userInfo().uid);
+  return await withPooledSeat(work, { command, prefix: [], check() {
+    if (!verifyReviewLauncher(command, fingerprint)) throw unavailable();
+  } }, route, scores, scoreRound);
 }
 
 function requireClaudeVersion(text: string): void {
@@ -219,15 +260,16 @@ function requireClaudeVersion(text: string): void {
 
 function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number,
   launcher: Launcher, scoreRound: QualifiedRound<Result>): Promise<Result> {
-  const { command, prefix, profile, userHome, account } = launcher;
+  const { command, prefix, profile, userHome, account, organization, route } = launcher;
+  let folder = "";
   return runSeatRound(work, scores, {
-    command, prefix, check: () => launcher.check(),
+    command, prefix: [...prefix], check: () => launcher.check(folder),
     // A stored Anthropic sign-in profile can belong to another account, so every launch points away from it.
-    env: cwdPath => ({ HOME: userHome?.path ?? cwdPath, TMPDIR: cwdPath, PATH: "/usr/bin:/bin", XDG_CONFIG_HOME: cwdPath,
+    env: cwdPath => (folder = cwdPath, { HOME: userHome?.path ?? cwdPath, TMPDIR: cwdPath, PATH: "/usr/bin:/bin", XDG_CONFIG_HOME: cwdPath,
       ANTHROPIC_CONFIG_DIR: cwdPath, ...(userHome && { USER: userHome.username, LOGNAME: userHome.username }),
       ...(userHome && profile === undefined ? {} : { CLAUDE_CONFIG_DIR: profile ?? cwdPath }),
       DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-      CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }),
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", ...route?.env }),
     async qualify(launch) {
       const observe = (probe: "version" | "auth", start = work.now()) => (exitCode: number | null) =>
         work.onProbe?.({ probe, exitCode, elapsedMs: work.now() - start });
@@ -235,9 +277,12 @@ function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number
       requireClaudeVersion(await launch(["--version"], captureProbe(observe("version"))));
       work.onPhase?.("auth probe");
       const authArgs = ["auth", "status", "--json"];
-      verifyLogin(await launch(userHome ? [...isolatedClaudeArgs, ...authArgs] : authArgs,
-        captureOutput(1024 * 1024, observe("auth"))), account);
-      return prompt => launch(argumentsForScore, captureScore(), prompt);
+      const login = await launch(userHome || route ? [...isolatedClaudeArgs, ...authArgs] : authArgs,
+        captureOutput(1024 * 1024, observe("auth")));
+      // The pool's placeholder token reports another method than a login; neither passes for the other.
+      if (!route) verifyLogin(login, account, organization);
+      else if (qualifyingLogin("claude", login, true) !== "signed-in") throw unavailable();
+      return prompt => launch(argumentsForScore, captureScore(route !== undefined), prompt);
     },
   }, scoreRound);
 }
