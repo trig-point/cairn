@@ -33,10 +33,10 @@ void test("the starter gives the child its variables, passes its exit code on an
   assert.equal(record.argvDigest, argvDigest([process.execPath, ...args]));
   assert.ok(Number(record.processId) > 0 && Number(record.processId) !== process.pid);
   assert.ok(before <= Number(record.clockBeforeStartMs) && Number(record.clockBeforeStartMs) <= Number(record.clockAfterStartMs));
-  assert.deepEqual((await readdir(root)).sort(), [`a.claim-${process.pid}`, "a.record.json", "a.taken"]);
+  assert.deepEqual((await readdir(root)).sort(), [`a.claim-${process.pid}`, "a.go", "a.record.json", "a.taken"]);
   assert.deepEqual(reports, []);
   // Both names are one file, and neither keeps the values.
-  for (const name of [`a.claim-${process.pid}`, "a.taken"]) assert.equal((await stat(join(root, name))).size, 0);
+  for (const name of [`a.claim-${process.pid}`, "a.go", "a.taken"]) assert.equal((await stat(join(root, name))).size, 0);
 });
 
 void test("an arguments file that can't be emptied is reported without a value, and agy still runs", bounded, async context => {
@@ -54,7 +54,7 @@ void test("a used arguments file does not run again", bounded, async context => 
   assert.equal(await run(), 0);
   await rm(join(root, "a.record.json"));
   assert.equal(await run(), 1);
-  assert.deepEqual((await readdir(root)).sort(), [`a.claim-${process.pid}`, "a.taken"]);
+  assert.deepEqual((await readdir(root)).sort(), [`a.claim-${process.pid}`, "a.go", "a.taken"]);
   assert.match(reports.join(), /already used or cancelled/u);
 });
 

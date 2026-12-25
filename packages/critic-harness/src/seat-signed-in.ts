@@ -11,7 +11,7 @@ import { watchSeatIdle } from "./seat-launcher.ts";
 import { within } from "./seat-repo-tools.ts";
 import { CommittedPathError, createReviewSnapshot, omittedNotice, quotedPath, ReviewContextOverflow, snapshotGitEnvironment } from "./seat-snapshot.ts";
 import { discoverSeatTools, trustedSeatPath, unofferedSeatTools, type ReviewSeatTools, type SeatToolDiscovery } from "./seat-tools.ts";
-import { processSignal } from "./review-admission/platform.ts";
+import { processSignal } from "@cairn/host-service/windows-job-tool";
 import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
 import { committedToolSurface, prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type ClaudeGatewayRoute, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
