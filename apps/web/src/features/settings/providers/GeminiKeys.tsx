@@ -27,6 +27,51 @@ function notice(request: ProviderKeysRequest, result: ProviderKeysResult | undef
   return request.op === "remove" && (result.reason === "conflict" || result.reason === "write-refused") ? "Not removed" : reasons[result.reason];
 }
 
+/** The request the form asks for, or why it sends none. */
+function addRequest(balancer: Balancer, name: string, key: string, reasons: Record<ProviderKeysUnavailable, string>): ProviderKeysRequest | string {
+  if (balancer !== "gemini" && !paidKeyName.safeParse(name).success) return "Name: a-z, 0-9 and hyphens, up to 32";
+  if (!providerKey.safeParse(key).success) return "Not a valid key";
+  const wrong = otherProvidersKey(balancer, key);
+  if (wrong !== undefined) return reasons[wrong];
+  return balancer === "gemini" ? { balancer, op: "add", key } : { balancer, op: "add", name, key };
+}
+
+function Fingerprints({ fingerprints }: { readonly fingerprints: readonly string[] }): React.JSX.Element {
+  if (fingerprints.length === 0) return <p className="m-0 text-ink-2">No keys. Paste a Google API key to add one.</p>;
+  return (
+    <ul aria-label="Gemini key fingerprints" className="m-0 grid list-none gap-1 p-0">
+      {fingerprints.map((fingerprint) => <li key={fingerprint}><code className="break-all">{fingerprint}</code></li>)}
+    </ul>
+  );
+}
+
+/** Codex's paid keys by name, each removed after asking. */
+function PaidNames({ names, onRemove }: {
+  readonly names: readonly string[]; readonly onRemove: (name: string) => Promise<void>;
+}): React.JSX.Element | null {
+  const [confirming, setConfirming] = useState<string>();
+  if (names.length === 0) return null;
+  return (
+    <ul aria-label="Paid OpenAI keys" className="m-0 grid list-none gap-2 p-0">
+      {names.map((name) => (
+        <li key={name} className="grid justify-items-start gap-2 rounded border border-border p-4">
+          <h4 className="m-0 break-words text-step-0 font-semibold">{name}</h4>
+          <p className="m-0 text-step--1 text-ink-2">Paid key</p>
+          {confirming === name ? (
+            <>
+              <p className="m-0 break-words">Remove {name}? Delete the key at OpenAI too.</p>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" onClick={() => void onRemove(name)}>Confirm remove</Button>
+                <Button type="button" variant="outline" onClick={() => setConfirming(undefined)}>Cancel</Button>
+              </div>
+            </>
+          ) : <Button type="button" variant="outline" onClick={() => setConfirming(name)}>Remove</Button>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * A field that sends a key to one balancer, shown only once the host has said a key may be sent. The key lives only in
  * that field until then. Gemini's keys are listed here by fingerprint and Codex's paid
@@ -39,7 +84,6 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
   const queryKey = ["settings", "provider-keys", balancer];
   const [told, setTold] = useState<string | null>(null);
   const [pending, setPending] = useState<"add" | "remove">();
-  const [confirming, setConfirming] = useState<string>();
   // Set at the call, so a second click before the page redraws sends nothing.
   const sending = useRef(false);
   const client = useQueryClient();
@@ -70,7 +114,6 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
       void client.resetQueries({ queryKey });
     } finally {
       setPending(undefined);
-      setConfirming(undefined);
       sending.current = false;
     }
   };
@@ -83,11 +126,9 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
     const name = text("name");
     // The name stays for a second try; the key never does.
     event.currentTarget.querySelector<HTMLInputElement>("input[type=password]")!.value = "";
-    if (balancer !== "gemini" && !paidKeyName.safeParse(name).success) return setTold("Name: a-z, 0-9 and hyphens, up to 32");
-    if (!providerKey.safeParse(key).success) return setTold("Not a valid key");
-    const wrong = otherProvidersKey(balancer, key);
-    if (wrong !== undefined) return setTold(view.reasons[wrong]);
-    void send(balancer === "gemini" ? { balancer, op: "add", key } : { balancer, op: "add", name, key });
+    const request = addRequest(balancer, name, key, view.reasons);
+    if (typeof request === "string") return setTold(request);
+    void send(request);
   };
   const read = live.isError ? undefined : live.data;
   if (!operator || (balancer !== "codex" && read?.status === "unavailable" && read.reason === "not-configured")) return null;
@@ -101,31 +142,11 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
       {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{reason}</p>}
       {available === undefined ? null : (
         <>
-          {balancer !== "gemini" ? <p className="m-0 text-step--1 text-ink-2">Set the spending limit at {balancer === "claude" ? "Anthropic" : "OpenAI"}</p>
-            : available.status !== "available" ? null : available.fingerprints.length === 0 ? <p className="m-0 text-ink-2">No keys. Paste a Google API key to add one.</p> : (
-            <ul aria-label="Gemini key fingerprints" className="m-0 grid list-none gap-1 p-0">
-              {available.fingerprints.map((fingerprint) => <li key={fingerprint}><code className="break-all">{fingerprint}</code></li>)}
-            </ul>
-          )}
-          {available.status !== "paid" || available.names.length === 0 ? null : (
-            <ul aria-label="Paid OpenAI keys" className="m-0 grid list-none gap-2 p-0">
-              {available.names.map((name) => (
-                <li key={name} className="grid justify-items-start gap-2 rounded border border-border p-4">
-                  <h4 className="m-0 break-words text-step-0 font-semibold">{name}</h4>
-                  <p className="m-0 text-step--1 text-ink-2">Paid key</p>
-                  {confirming === name ? (
-                    <>
-                      <p className="m-0 break-words">Remove {name}? Delete the key at OpenAI too.</p>
-                      <div className="flex gap-2">
-                        <Button type="button" variant="outline" onClick={() => void send({ balancer: "codex", op: "remove", name })}>Confirm remove</Button>
-                        <Button type="button" variant="outline" onClick={() => setConfirming(undefined)}>Cancel</Button>
-                      </div>
-                    </>
-                  ) : <Button type="button" variant="outline" onClick={() => setConfirming(name)}>Remove</Button>}
-                </li>
-              ))}
-            </ul>
-          )}
+          {balancer === "gemini" ? null
+            : <p className="m-0 text-step--1 text-ink-2">Set the spending limit at {balancer === "claude" ? "Anthropic" : "OpenAI"}</p>}
+          {balancer === "gemini" && available.status === "available" ? <Fingerprints fingerprints={available.fingerprints} /> : null}
+          {available.status === "paid"
+            ? <PaidNames names={available.names} onRemove={(name) => send({ balancer: "codex", op: "remove", name })} /> : null}
           <form className="flex flex-wrap gap-2" onSubmit={submit}>
             {balancer !== "gemini" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
             <Input type="password" name="key" aria-label={view.field} autoComplete="new-password" required />

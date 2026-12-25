@@ -21,24 +21,28 @@ function balancer() {
   const answer = (request: Parameters<CliproxyManagement>[0]) => {
     const forced = faults.status[`${request.method} ${request.path}`];
     if (forced !== undefined) return { status: forced, body: "" };
-    if (request.method === "GET") {
-      if (request.path === "/config/api-keys" && faults.reads-- <= 0) throw new Error(CLIPROXY_HELPER_FAILURE);
-      if (request.path === "/config/routing/force-model-prefix") return { status: 200, etag: etag(), body: JSON.stringify(config.forced) };
-      const openai = config.openai?.map(entry => ({ ...entry, "auth-index": "7",
-        keys: (entry.keys as Entry[]).map(key => ({ ...key, auth_index: "8" })) }));
-      return { status: 200, etag: etag(), body: JSON.stringify({ gemini: config.gemini, ...(openai ? { "openai-compatibility": openai } : {}),
-        ...(config.codex ? { codex: config.codex.map(entry => ({ ...entry, "auth-index": "9" })) } : {}) }) };
-    }
+    if (request.method === "GET") return get(request.path);
     faults.beforeWrite?.();
     writes.push({ path: request.path, ifMatch: request.ifMatch });
     if (request.ifMatch !== etag()) return { status: 412, body: "" };
-    const list = request.path === "/config/api-keys/openai-compatibility";
-    const codex = request.path === "/config/api-keys/codex";
+    return put(request.path, request.body);
+  };
+  const get = (path: string) => {
+    if (path === "/config/api-keys" && faults.reads-- <= 0) throw new Error(CLIPROXY_HELPER_FAILURE);
+    if (path === "/config/routing/force-model-prefix") return { status: 200, etag: etag(), body: JSON.stringify(config.forced) };
+    const openai = config.openai?.map(entry => ({ ...entry, "auth-index": "7",
+      keys: (entry.keys as Entry[]).map(key => ({ ...key, auth_index: "8" })) }));
+    const codex = config.codex?.map(entry => ({ ...entry, "auth-index": "9" }));
+    return { status: 200, etag: etag(), body: JSON.stringify({ gemini: config.gemini, "openai-compatibility": openai, codex }) };
+  };
+  const put = (path: string, body: unknown) => {
+    const list = path === "/config/api-keys/openai-compatibility";
+    const codex = path === "/config/api-keys/codex";
     const lost = codex ? faults.loseKey : list ? faults.lose : faults.loseFlag;
     if (lost !== "dropped") {
-      if (codex) config.codex = structuredClone(request.body) as Entry[];
-      else if (list) config.openai = structuredClone(request.body) as Entry[];
-      else config.forced = request.body as boolean;
+      if (codex) config.codex = structuredClone(body) as Entry[];
+      else if (list) config.openai = structuredClone(body) as Entry[];
+      else config.forced = body as boolean;
     }
     if (lost !== undefined) throw new Error(CLIPROXY_HELPER_FAILURE);
     return { status: 200, etag: etag(), body: '{"status":"ok"}' };
