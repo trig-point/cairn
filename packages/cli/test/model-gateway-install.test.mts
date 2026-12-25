@@ -1988,6 +1988,21 @@ void test("CAI-6954 a member that becomes the Codex gateway reads its accounts w
   assert.equal(await member.install(), undefined);
 }));
 
+for (const [stop, message] of [["container", /could not create container/u], ["volume", /could not create named volume/u]] as const) void test(`CAI-6954 a member whose first install stopped at codex-lb's ${stop} gets its reader on the rerun`, async () => withGatewayMember(["codex"], async (member) => {
+  const run = member.adapter.run.bind(member.adapter);
+  member.adapter.run = async (argumentsList, mode) => {
+    if (stop === "container" && ["create", "run"].includes(argumentsList[0]!)) return { exitCode: 1, stdout: "" };
+    const result = await run(argumentsList, mode);
+    // The volume is made, and the install record does not name it yet.
+    if (stop === "volume" && argumentsList[0] === "volume" && argumentsList[1] === "create") throw new Error("stopped");
+    return result;
+  };
+  await assert.rejects(member.install(), message);
+  assert.deepEqual([...member.adapter.volumes], ["codex-lb-data"]);
+  member.adapter.run = run;
+  assert.deepEqual(await member.install(), { codex: member.reader });
+}));
+
 void test("CAI-6954 a member's gateway without Codex gets no usage setting until Codex is added", async () => {
   const balancers: ("claude" | "codex")[] = ["claude"];
   await withGatewayMember(balancers, async (member) => {

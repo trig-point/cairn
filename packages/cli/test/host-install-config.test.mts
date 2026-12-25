@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
-import { CODEX_USAGE_PATHS, HOST_CODEX_USAGE_PATH } from "../src/codex-usage-settings.ts";
 import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { planHostConfig } from "../src/host-install-config.ts";
@@ -193,7 +192,7 @@ void test("a new Codex gateway host gets both Codex usage settings with the path
   const written = JSON.parse(planned!.configText) as CairnConfigInput;
   configSchema.parse(written);
   assert.deepEqual(settings({ config: written }), added);
-  assert.equal(planned!.codexUsageAdded, CODEX_USAGE_PATHS);
+  assert.equal(planned!.codexUsageAdded, "connector.providerUsage.codex and sidecar.providerUsage.codex");
   assert.deepEqual(await readdir(home, { recursive: true }), before);
 });
 
@@ -283,7 +282,7 @@ for (const [name, saved, expected] of [
   const { listings, planRequest, request, save, settings } = await codexGatewayPlans(context);
   const { planned, problems } = await planRequest(onMember(request));
   assert.deepEqual(problems, []);
-  assert.deepEqual([settings(planned!), planned!.codexUsageAdded], [{ providerUsage: MANAGED, connector: undefined }, HOST_CODEX_USAGE_PATH]);
+  assert.deepEqual([settings(planned!), planned!.codexUsageAdded], [{ providerUsage: MANAGED, connector: undefined }, "sidecar.providerUsage.codex"]);
   await save(planned!, { ...planned!.config, sidecar: { ...planned!.config.sidecar, providerUsage: saved } });
   const rerun = await planRequest(onMember(request));
   assert.deepEqual([rerun.problems, settings(rerun.planned!).providerUsage, rerun.planned!.codexUsageAdded], [[], expected, undefined]);
@@ -296,7 +295,7 @@ void test("CAI-6954 a Codex gateway that moves from a member to this host gets t
   const { planned } = await planRequest(onMember(request));
   await save(planned!, planned!.config);
   const moved = await planRequest({ ...request, overwrite: true });
-  assert.deepEqual([moved.problems, settings(moved.planned!)], [[], added]);
+  assert.deepEqual([moved.problems, settings(moved.planned!), moved.planned!.codexUsageAdded], [[], added, "connector.providerUsage.codex"]);
 });
 
 void test("CAI-6954 a host whose usage setting is a person's own keeps it when a member becomes the Codex gateway", async (context) => {
