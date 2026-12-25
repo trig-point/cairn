@@ -10,13 +10,14 @@ import { readMuseContributorMode } from "../seat-cli-profile.ts";
 import { installedAdmissionDirectory } from "./admission-host.ts";
 import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform } from "./platform.ts";
 import type { SeatLaunchRecord } from "../seat-cli-process.ts";
-import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibrationProcesses, paidLaunchRetainReason,
-  retryIncompleteCensus, signalCalibrationProcess, validPaidLaunchIdentity, type BoundPaidLaunch,
-  type CalibrationLaunch, type ProcessBaseline, type ReviewProcessRows } from "./calibration-processes.ts";
+import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibrationProcesses,
+  retryIncompleteCensus, signalCalibrationProcess, stopRecordedReviewer,
+  type CalibrationLaunch, type ProcessBaseline } from "./calibration-processes.ts";
+import { removeReservationFile, reservationLockHeld, takeReservationLock, type ReservationLock } from "./reservation-lock.ts";
 import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type PaidReviewWindow } from "./paid-admission.ts";
 import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibration-recovery.ts";
 import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
-import { reviewSlotWaitMs } from "../review-time-limits.ts";
+import { apiStageBudgetMs, reviewReservationMarginMs, reviewSlotWaitMs } from "../review-time-limits.ts";
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";
@@ -79,51 +80,37 @@ const requestSchema = `
     state TEXT NOT NULL CHECK (state IN ('accepted','finished')), exit_code INTEGER, stdout TEXT, stderr TEXT, finished_at INTEGER) STRICT;
   PRAGMA user_version=1;
 `;
+const reservationSchema = `
+  ALTER TABLE panels ADD COLUMN lock TEXT;
+  ALTER TABLE panels ADD COLUMN ends INTEGER;
+  PRAGMA user_version=3;
+`;
 const activationNeeded = "Review admission needs activation; run cairn review-panel activate";
 export const reviewAdmissionNotSetUp = "Review admission is not set up on this machine; run cairn review-panel activate";
 
 type Authority = { id: string; node: string; boot: string; stamp: number | null; spacing: number };
 type Owner = { boot: string; pid: number; birth: string };
 type Panel = Owner & { seq: number; id: string; profile: string; step: string | null; slots: number | null; phase: string;
-  fingerprint: string | null; settled: number };
+  fingerprint: string | null; settled: number; lock?: string | null; ends?: number | null };
+type Evidence = "alive" | "dead" | "unknown";
+/** A round or judge row is judged by its lock and end time, a calibration row by its owner's process. */
+type Candidate = { panel: Panel; over: boolean; evidence: Evidence | undefined };
 type RequestRow = Owner & { id: string; fingerprint: string; state: "accepted" | "finished"; exit_code: number | null; stdout: string | null; stderr: string | null };
 export type ReviewRequestResult = Readonly<{ exitCode: number; stdout: string; stderr: string }>;
 export type ReviewRequestState = { kind: "queued" } | { kind: "wait" } | { kind: "finished"; result: ReviewRequestResult };
 export class ReviewRequestTaken extends Error {}
 class AdmissionRefusal extends Error {}
 export class ReviewStartRefused extends Error { constructor() { super("Review start refused: no slot is free"); } }
-/** Thrown inside a reconcile so it rolls back before paid recovery runs. */
-class UnknownOwner extends Error {}
+export const reviewRanPastEnd = "Review ran past its end time";
+const endedWithoutResult = (id: string) => `Review run ${id} ended without a result`;
 type Step = Owner & { id: string; cutoff: number; slots: number; budget: number; spacing: number; expires: number; phase: string;
   lease: number; wall_expires: number; stamp: number | null; drained: number | null; recovery_ms: number; approval: string };
-type PaidLaunch = Omit<CalibrationLaunch, "role"> & { role: string };
-const noPaidChild = (launch: PaidLaunch) => launch.role === "paid-permit" && launch.pid === 0 && launch.birth === null;
-// The command waits for a go that follows the receipt, so a dead owner's launch without one never ran.
-const unreceipted = (launch: PaidLaunch) => launch.role === "paid-permit" && launch.pid === null && launch.birth === null;
 /** A judge's row, which takes no panel slot. */
 const judgeRow = (panel: Panel) => panel.id.startsWith("@paid:");
-// Only an unresolved panel or judge row is offered a restart: any other may still be working, or outlast one.
-// A judge's process is the connector, so it goes unnamed.
-function heldRefusal(holders: Iterable<Panel>, self?: string): string {
-  const others = [...holders].filter(holder => holder.id !== self);
-  const [first] = others;
-  if (!first || others.some(holder => holder.step !== null || holder.phase !== "unresolved")) return unknownOwnership;
-  const owner = judgeRow(first) || first.pid <= 0 ? "" : ` (process ${first.pid})`;
-  return `Review held by run ${first.id.replace(/^@paid:/u, "")}${owner}; restart this machine to clear it`;
-}
-/** Whether a refusal names the run that holds it: no path or address fits this shape. */
-export function namesHoldingRun(message: string): boolean {
-  return /^Review held by run [\w.-]+(?: \(process \d+\))?; restart this machine to clear it$/u.test(message);
-}
-const paidRecoveryCandidate = (panel: Panel) => judgeRow(panel) && panel.step === null && !panel.settled &&
-  (panel.phase === "reserved" || panel.phase === "running" || panel.phase === "unresolved");
-function paidReceiptProblem(launch: PaidLaunch): string | undefined {
-  if (launch.role !== "paid-permit") return "unexpected launch role";
-  if (launch.pid === null) return unreceipted(launch) ? undefined : "launch receipt malformed";
-  if (launch.pid > 0 && launch.birth === null) return "launch birth missing";
-  if (noPaidChild(launch) || validPaidLaunchIdentity(launch.pid, launch.birth)) return undefined;
-  return "launch receipt malformed";
-}
+/** A calibration member's row. */
+const stepRow = (panel: Panel) => panel.step !== null;
+const unchanged = (seen: Panel, panel: Panel) =>
+  seen.seq === panel.seq && seen.lock === panel.lock && seen.ends === panel.ends;
 type StoppedCalibration = { step: Step; launches: CalibrationLaunch[]; identity: string };
 type RecoveryWindow = { identity: string; plan: NonNullable<ReturnType<typeof readRecoveryPlan>>; next: number;
   first?: number; last?: number };
@@ -133,8 +120,7 @@ export type ReviewStep = Readonly<{ approval: string; maxConcurrentPanels: numbe
   recoveryMs: number }>;
 export type RecoverySample = Readonly<{ at: number; healthy: boolean }>;
 type AdmissionHost = Readonly<{ boot: string; now(): number; wall(): number; inspect(pid: number, remainingMs?: number): string;
-  launchIdentity?: typeof inspectCalibrationLaunch; observeLaunches?: typeof observeCalibrationProcesses;
-  readRecoveryRows?: ReviewProcessRows }>;
+  launchIdentity?: typeof inspectCalibrationLaunch; observeLaunches?: typeof observeCalibrationProcesses }>;
 
 function missing(error: unknown): boolean { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
 function sqliteBusy(error: unknown): boolean {
@@ -158,7 +144,7 @@ function transaction<TResult>(database: DatabaseSync, operation: () => TResult, 
 function migrateCalibration(database: DatabaseSync): void {
   transaction(database, () => {
     const version = database.prepare("PRAGMA user_version").get()?.user_version;
-    if (version === 2) return;
+    if (version === 2 || version === 3) return;
     if (version !== 1) throw new Error(unknownOwnership);
     database.exec(`ALTER TABLE panels ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE launches ADD COLUMN birth TEXT;
@@ -173,6 +159,13 @@ function migrateCalibration(database: DatabaseSync): void {
       ALTER TABLE steps ADD COLUMN recovery_ms INTEGER NOT NULL DEFAULT 0;
       UPDATE steps SET phase='stopped' WHERE phase='active';
       PRAGMA user_version=2`);
+  });
+}
+
+/** Rows of the version before have no lock, so they count as over. */
+function migrateReservations(database: DatabaseSync): void {
+  transaction(database, () => {
+    if (database.prepare("PRAGMA user_version").get()?.user_version === 2) database.exec(reservationSchema);
   });
 }
 
@@ -234,6 +227,8 @@ export class ReviewAdmission {
   private readonly database: DatabaseSync;
   private readonly install: Installation;
   private readonly host: AdmissionHost;
+  private readonly locks = new Map<string, ReservationLock>();
+  private readonly lookedForLeftovers = new WeakSet<ReservationLock>();
   private readonly calibrationMembers = new Map<string, number>();
   private calibrationBaseline?: ProcessBaseline;
   /** How many panels this machine's config lets run together while no measurement is valid. */
@@ -309,7 +304,8 @@ export class ReviewAdmission {
     const installedVersion = version();
     if (installedVersion === 0 || installedVersion === 1 && mode === "paid") throw new AdmissionRefusal(activationNeeded);
     if (installedVersion === 1 && mode === "normal") this.locked(() => migrateCalibration(database));
-    if (version() !== 2) throw new Error(unknownOwnership);
+    if (version() === 2 && mode !== "read") this.locked(() => migrateReservations(database));
+    if (version() !== 3 && !(mode === "read" && version() === 2)) throw new Error(unknownOwnership);
     database.prepare("SELECT * FROM requests LIMIT 0").all();
   }
 
@@ -324,15 +320,11 @@ export class ReviewAdmission {
         throw error;
       });
     const reservation = `@paid:${id}`;
-    const reported = new Set<string>();
     try {
-      await retryWhileContended(window, signal, () => {
-        admission.recoverPaid(() => checkPaidReviewTime(window, signal), reported, window.readRecoveryRows);
-        admission.reservePaid(reservation, profile, window, signal);
-      });
+      await retryWhileContended(window, signal, () => admission.reservePaid(reservation, profile, window, signal));
       return await withPaidReviewPermit(window, signal,
-        (start, abandoned) => admission.launchPaid(reservation, window, abandoned, reported, start),
-        drained => admission.finishPaid(reservation, window, drained), work);
+        (start, abandoned) => admission.launchPaid(reservation, window, abandoned, start),
+        () => admission.finishPaid(reservation, window), work);
     } finally { admission.close(); }
   }
 
@@ -340,117 +332,116 @@ export class ReviewAdmission {
     if (service.uid !== process.geteuid?.()) return false;
     const admission = await ReviewAdmission.openDatabase(service.directory, undefined, false, service.nodeId, "read");
     try {
-      const row = admission.database.prepare("SELECT boot FROM panels WHERE id=?").get(`@paid:${id}`);
-      return row === undefined || row.boot !== admission.host.boot;
+      const row = admission.database.prepare("SELECT * FROM panels WHERE id=?").get(`@paid:${id}`) as Panel | undefined;
+      return row === undefined || admission.isOver(row);
     } finally { admission.close(); }
   }
 
-  private paidLaunches(id: string): PaidLaunch[] {
-    return this.database.prepare("SELECT * FROM launches WHERE run=? ORDER BY id").all(id) as PaidLaunch[];
+  private isOver(panel: Panel): boolean {
+    return !panel.lock || this.expired(panel) || !reservationLockHeld(this.install.path, panel.lock);
   }
 
-  private paidRecoverySnapshot(currentId?: string) {
-    return transaction(this.database, () => ({
-      authority: this.authority(),
-      current: currentId === undefined ? undefined : this.panel(currentId),
-      rows: this.panels().filter(panel => paidRecoveryCandidate(panel) && panel.boot === this.host.boot && panel.id !== currentId)
-        .map(panel => ({ panel, launches: this.paidLaunches(panel.id) })),
-    }), true);
+  private expired(panel: Panel): boolean {
+    return panel.boot !== this.host.boot || panel.ends == null || this.host.now() >= panel.ends;
   }
 
-  private provePaidExit(panel: Panel, launches: PaidLaunch[], remaining: () => number, current?: Panel, readRows?: ReviewProcessRows) {
-    remaining();
-    const evidence = this.panelEvidence(panel, remaining);
-    const pid = launches.find(launch => launch.pid !== null)?.pid ?? undefined;
-    if (evidence === "unknown") return { pid, reason: "owner identity unverified" };
-    if (evidence === "alive") return { pid, reason: panel.phase === "unresolved" || this.expiredPaidPermit(panel)
-      ? "owner still running" : undefined };
-    const bound: BoundPaidLaunch[] = [];
-    for (const launch of launches) {
-      const problem = paidReceiptProblem(launch);
-      if (problem) return { pid: launch.pid ?? undefined, reason: problem };
-      if (launch.pid) bound.push({ pid: launch.pid, birth: launch.birth! });
+  private endsAfter(milliseconds: number): number {
+    return Math.ceil(this.host.now() + milliseconds + reviewReservationMarginMs);
+  }
+
+  /** The row goes in only while its own new lock is held; a refused or failed write releases it. */
+  private withNewLock<TResult>(id: string, write: (lock: ReservationLock) => TResult, keeps: (result: TResult) => boolean): TResult {
+    const lock = takeReservationLock(this.install.path);
+    let kept = false;
+    try {
+      const result = write(lock);
+      kept = keeps(result);
+      return result;
+    } finally {
+      if (kept) this.locks.set(id, lock);
+      else lock.release();
     }
-    if (!bound.length) return panel.phase === "reserved" || panel.phase === "unresolved" && launches.some(unreceipted)
-      ? undefined : { pid, reason: "no bound launch receipt" };
-    if (current && this.evidence(current, remaining) !== "alive") return { pid, reason: "successor owner unverified" };
-    const retained = paidLaunchRetainReason(bound, remaining, readRows);
-    return retained && { pid: retained.pid ?? pid, reason: retained.reason };
   }
 
-  private commitPaidRecovery(panel: Panel, launches: PaidLaunch[], authority: Authority, successor?: Panel): boolean {
-    return transaction(this.database, () => {
-      if (JSON.stringify(this.authority()) !== JSON.stringify(authority)) return false;
-      const read = this.database.prepare("SELECT * FROM panels WHERE id=?");
-      if (successor && JSON.stringify(read.get(successor.id)) !== JSON.stringify(successor)) return false;
-      const current = read.get(panel.id);
-      if (!current) return true;
-      if (JSON.stringify(current) !== JSON.stringify(panel) ||
-        JSON.stringify(this.paidLaunches(panel.id)) !== JSON.stringify(launches)) return false;
-      this.database.prepare("DELETE FROM panels WHERE id=?").run(panel.id);
-      return true;
-    });
+  private insertHeld(id: string, profile: string, lock: ReservationLock, waitMs: number, fingerprint: string | null = null): void {
+    this.database.prepare(`INSERT INTO panels (id,boot,pid,birth,profile,phase,fingerprint,lock,ends)
+      VALUES (?,?,?,'',?,'queued',?,?,?)`)
+      .run(id, this.host.boot, process.pid, profile, fingerprint, lock.name, this.endsAfter(waitMs));
   }
 
-  private recoverPaid(remaining: () => number, reported: Set<string>, readRows?: ReviewProcessRows, currentId?: string): void {
-    const snapshot = this.paidRecoverySnapshot(currentId);
-    const report = (panel: Panel, reason: string, pid?: number) => {
-      if (reported.has(panel.id)) return;
-      reported.add(panel.id);
-      process.stderr.write(`Paid review retained ${panel.id}${pid === undefined ? "" : ` PID ${pid}`}: ${reason}\n`);
-    };
-    for (const { panel, launches } of snapshot.rows) {
-      const retained = this.provePaidExit(panel, launches, remaining, snapshot.current, readRows);
-      if (retained) {
-        if (retained.reason) report(panel, retained.reason, retained.pid);
-        continue;
-      }
-      const pid = launches.find(launch => launch.pid !== null)?.pid ?? undefined;
-      remaining();
-      // A busy store is thrown: the stale row it would leave reads as unknown ownership.
-      if (!this.commitPaidRecovery(panel, launches, snapshot.authority, snapshot.current)) {
-        report(panel, "admission changed during proof", pid);
-      }
+  private releaseLock(id: string): void {
+    const lock = this.locks.get(id);
+    this.locks.delete(id);
+    lock?.release();
+  }
+
+  /** An unreadable identity stores nothing, so nothing is signalled later. */
+  private reviewerIdentity(pid: number): string | null {
+    const identity = (this.host.launchIdentity ?? inspectCalibrationLaunch)(pid);
+    return identity === "unknown" ? null : identity;
+  }
+
+  /**
+   * False when a caller with a time limit did not get a look at every recorded program.
+   * Windows needs no signal: the reviewers' job ends with its owner. A process ID means nothing after a restart.
+   */
+  private stopLeftovers(panel: Panel, remaining?: () => number): boolean {
+    if (platform.windows || panel.boot !== this.host.boot) return true;
+    // A judge's ID is used again on a retry, so only the launches of exactly this row are signalled.
+    const launches = this.database.prepare(`SELECT launches.pid, launches.birth FROM launches JOIN panels ON panels.id=launches.run
+      WHERE panels.id=? AND panels.seq=? AND panels.lock IS ? AND launches.pid>0 AND launches.birth IS NOT NULL`)
+      .all(panel.id, panel.seq, panel.lock ?? null) as Array<{ pid: number; birth: string }>;
+    for (const { pid, birth } of launches) {
+      const left = remaining?.();
+      if (left !== undefined && !(left >= 1)) return false;
+      // Under a time limit any failed look may have been cut off, so it keeps the row.
+      if (!stopRecordedReviewer(pid, birth, left) && remaining) return false;
     }
-    remaining();
+    return true;
+  }
+
+  /** Inside a store transaction: an accepted request goes with its row. */
+  private remove(id: string): void {
+    this.database.prepare("DELETE FROM panels WHERE id=?").run(id);
+    this.settleAbandoned(id);
+  }
+
+  private settleAbandoned(id: string): void {
+    this.database.prepare(`UPDATE requests SET state='finished', exit_code=2, stdout='', stderr=?, finished_at=?
+      WHERE id=? AND state='accepted'`).run(endedWithoutResult(id), this.host.wall(), id);
   }
 
   private reservePaid(id: string, profile: string, window: PaidReviewWindow, signal: AbortSignal): void {
     checkPaidReviewTime(window, signal);
     if (profile.startsWith("@")) throw new Error("Invalid review profile");
     const remaining = () => checkPaidReviewTime(window, signal);
-    const owner = this.owner(remaining);
-    this.reconcile((unknown, unknownRuns) => {
+    const observation = this.observe(remaining);
+    this.withNewLock(id, lock => this.reconcile(unknown => {
       checkPaidReviewTime(window, signal);
-      if (unknown) throw new Error(heldRefusal(unknownRuns.values(), id));
-      this.database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES (?,?,?,?,?,'queued')")
-        .run(id, owner.boot, owner.pid, owner.birth, profile);
-      if (!this.eligible(this.panel(id))) throw new ReviewCapacityUnavailable();
+      if (unknown) throw new Error(unknownOwnership);
+      this.insertHeld(id, profile, lock, window.drainUntil - window.now());
+      const panel = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel;
+      if (!this.eligible(panel)) throw new ReviewCapacityUnavailable();
       this.setPhase(id, "reserved");
       checkPaidReviewTime(window, signal);
-    }, false, this.observe(remaining));
+    }, false, observation), () => true);
   }
 
   private async launchPaid<TResult>(id: string, window: PaidReviewWindow, signal: AbortSignal,
-    reported: Set<string>, start: (record: SeatLaunchRecord) => TResult): Promise<Awaited<TResult>> {
+    start: (record: SeatLaunchRecord) => TResult): Promise<Awaited<TResult>> {
     const remaining = () => checkPaidReviewTime(window, signal);
     // Once the launch row is written, a second try would write a second one.
     let written = false;
     const launched = await retryWhileContended(window, signal, () => {
-      this.recoverPaid(remaining, reported, window.readRecoveryRows, id);
       const observation = this.observe(remaining);
       return platform.lock(join(this.install.path, lockName), this.install.lock, () => {
         checkPaidReviewTime(window, signal);
-        const attempt = this.reconcile((unknown, unknownRuns) => {
+        const attempt = this.reconcile(unknown => {
           const panel = this.panel(id);
           if (panel.phase !== "reserved" && panel.phase !== "running") throw new Error(unknownOwnership);
-          if (panel.phase === "running" ? unknownRuns.has(id) : unknown)
-            throw new Error(panel.phase === "running" ? unknownOwnership : heldRefusal(unknownRuns.values(), id));
+          if (panel.phase === "reserved" && unknown) throw new Error(unknownOwnership);
           checkPaidReviewTime(window, signal);
-          // Other processes must see an overdue drain even if this owner cannot write again.
-          const cutoff = this.host.now() + Math.floor(window.drainUntil - window.now());
-          return this.database.prepare("INSERT INTO launches (run, role, stamp) VALUES (?, 'paid-permit', ?)")
-            .run(id, cutoff).lastInsertRowid;
+          return this.database.prepare("INSERT INTO launches (run, role) VALUES (?, 'paid-permit')").run(id).lastInsertRowid;
         }, false, observation);
         written = true;
         checkPaidReviewTime(window, signal);
@@ -465,14 +456,14 @@ export class ReviewAdmission {
   private recordPaidLaunch(id: string, attempt: number | bigint, pid: number | undefined,
     birth: string | null | undefined, window: PaidReviewWindow, signal: AbortSignal): void {
     const remaining = checkPaidReviewTime(window, signal);
-    if (pid === undefined || !(pid === 0 ? birth === null : validPaidLaunchIdentity(pid, birth))) throw new Error(unknownOwnership);
+    if (pid === undefined || !natural(pid)) throw new Error(unknownOwnership);
     const milliseconds = Math.min(paidReceiptBusyMs, Math.floor(remaining));
     this.database.exec(`PRAGMA busy_timeout=${milliseconds}`);
     try {
       transaction(this.database, () => {
         this.authority();
         const panel = this.panel(id);
-        if (!paidRecoveryCandidate(panel) || (panel.phase !== "reserved" && panel.phase !== "running")) throw new Error(unknownOwnership);
+        if (panel.phase !== "reserved" && panel.phase !== "running") throw new Error(unknownOwnership);
         checkPaidReviewTime(window, signal);
         const receipt = this.database.prepare(`UPDATE launches SET pid=?, birth=?
           WHERE id=? AND run=? AND role='paid-permit' AND pid IS NULL`).run(pid, birth ?? null, attempt, id);
@@ -482,16 +473,11 @@ export class ReviewAdmission {
     } finally { this.database.exec("PRAGMA busy_timeout=0"); }
   }
 
-  private async finishPaid(id: string, window: PaidReviewWindow, drained: boolean): Promise<void> {
+  private async finishPaid(id: string, window: PaidReviewWindow): Promise<void> {
     // A completed process check is still valid if its settlement crosses the cutoff.
     while (true) {
       try {
-        transaction(this.database, () => {
-          this.authority();
-          this.panel(id);
-          if (drained) this.database.prepare("DELETE FROM panels WHERE id=?").run(id);
-          else this.setPhase(id, "unresolved");
-        });
+        this.freePlace(id, undefined, () => (window.drainDeadline?.() ?? window.drainUntil) - window.now());
         return;
       } catch (error) {
         const remaining = (window.drainDeadline?.() ?? window.drainUntil) - window.now();
@@ -503,8 +489,36 @@ export class ReviewAdmission {
     }
   }
 
+  /** The row goes before the lock. A row that is gone or past its end takes no result. */
+  private freePlace(id: string, result?: ReviewRequestResult, lookingTime?: () => number): void {
+    const lock = this.locks.get(id);
+    if (!lock) return;
+    const own = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
+    // One look: each can take a second, and a busy store brings the caller back here.
+    if (own?.lock === lock.name && !this.lookedForLeftovers.has(lock)) {
+      // The records stay until all were looked at. The free lock ends the row, and the next caller looks without a limit.
+      if (!this.stopLeftovers(own, lookingTime)) return this.releaseLock(id);
+      this.lookedForLeftovers.add(lock);
+    }
+    const late = transaction(this.database, () => {
+      this.authority();
+      const panel = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
+      const gone = panel?.lock !== lock.name || this.expired(panel);
+      if (!gone && result && this.database.prepare(`UPDATE requests SET state='finished', exit_code=?, stdout=?, stderr=?,
+        finished_at=? WHERE id=? AND state='accepted'`).run(result.exitCode, result.stdout, result.stderr, this.host.wall(), id).changes !== 1)
+        throw new Error("Review result could not be recorded");
+      if (panel?.lock === lock.name) this.remove(id);
+      return gone;
+    });
+    this.releaseLock(id);
+    if (late && result) throw new Error(reviewRanPastEnd);
+  }
+
   get node(): string { return this.install.node; }
-  close(): void { this.database.close(); }
+  close(): void {
+    try { for (const id of [...this.locks.keys()]) this.releaseLock(id); }
+    finally { this.database.close(); }
+  }
 
   private authority(): Authority {
     if (!platform.sameFile(this.install.database, platform.file(join(this.install.path, databaseName), false))) throw new Error(unknownOwnership);
@@ -541,54 +555,52 @@ export class ReviewAdmission {
     this.database.prepare("UPDATE panels SET phase=? WHERE id=?").run(phase, id);
   }
 
-  private panelEvidence(panel: Panel, remaining?: () => number): "alive" | "dead" | "unknown" {
-    if (paidRecoveryCandidate(panel) && panel.boot === this.host.boot) {
-      const ownerBirth = process.platform === "darwin" ? /^darwin:[1-9]\d*:\d{1,6}$/u : /^linux:\d+$/u;
-      if (!natural(panel.pid, 1) || panel.pid > 2 ** 31 - 1 || !ownerBirth.test(panel.birth)) return "unknown";
-    }
-    return this.evidence(panel, remaining);
-  }
-
   private observe(remaining?: () => number) {
-    const candidates = this.panels().map(panel => ({ panel, evidence: this.panelEvidence(panel, remaining) }));
+    const candidates: Candidate[] = this.panels().map(panel => stepRow(panel)
+      ? { panel, over: false, evidence: this.evidence(panel, remaining) }
+      : { panel, over: this.isOver(panel), evidence: undefined });
     const step = this.step();
     return { candidates, step, stepEvidence: step === undefined ? undefined : this.evidence(step, remaining) };
   }
 
-  private panelDisposition(panel: Panel, evidence: "alive" | "dead" | "unknown" | undefined) {
+  private calibrationDisposition(panel: Panel, evidence: Evidence | undefined) {
     const possibleSpawn = evidence === "dead" && this.database.prepare(
       "SELECT 1 FROM launches WHERE run=? AND (pid IS NULL OR pid>0) LIMIT 1").get(panel.id);
     if (evidence === "dead" && (panel.phase === "queued" || panel.boot !== this.host.boot)) return "reclaim";
-    if (evidence === "dead" && !possibleSpawn && (panel.phase === "reserved" || panel.phase === "burst") &&
-      (!paidRecoveryCandidate(panel) || this.paidLaunches(panel.id).every(noPaidChild))) return "reclaim";
-    if (panel.phase === "unresolved" || evidence === "unknown" || evidence === "dead" || this.expiredPaidPermit(panel)) return "unknown";
+    if (evidence === "dead" && !possibleSpawn && (panel.phase === "reserved" || panel.phase === "burst")) return "reclaim";
+    if (panel.phase === "unresolved" || evidence === "unknown" || evidence === "dead") return "unknown";
     return "keep";
   }
 
-  private expiredPaidPermit(panel: Panel): boolean {
-    return panel.id.startsWith("@paid:") && this.database.prepare(
-      "SELECT 1 FROM launches WHERE run=? AND role='paid-permit' AND stamp<=? LIMIT 1").get(panel.id, this.host.now()) !== undefined;
+  /** Whether this calibration member's owner is unaccounted for. */
+  private reconcileMember(panel: Panel, candidate: Candidate | undefined, preserve: string | undefined): boolean {
+    if (panel.settled || panel.step === preserve) return false;
+    const evidence = candidate?.panel.seq === panel.seq ? candidate.evidence : undefined;
+    const disposition = this.calibrationDisposition(panel, evidence);
+    if (disposition === "reclaim") this.database.prepare("DELETE FROM panels WHERE id=?").run(panel.id);
+    if (disposition !== "unknown") return false;
+    if (evidence === "dead") this.setPhase(panel.id, "unresolved");
+    return true;
   }
 
-  private reconcile<TResult>(operation: (unknown: boolean, unknownRuns: ReadonlyMap<string, Panel>) => TResult, stopExpired = false,
+  private reconcile<TResult>(operation: (unknown: boolean) => TResult, stopExpired = false,
     { candidates, step, stepEvidence } = this.observe()): TResult {
-    return transaction(this.database, () => {
+    const removed: string[] = [];
+    for (const { panel, over } of candidates) if (over) this.stopLeftovers(panel);
+    const result = transaction(this.database, () => {
       this.authority();
-      const unknownRuns = new Map<string, Panel>();
+      let unknown = false;
       const currentStep = this.step();
       // A successor needs the launch records the stopped owner left behind.
       const preserve = currentStep?.phase === "stopped" &&
         !(currentStep.id === step?.id && stepEvidence === "alive") ? currentStep.id : undefined;
       const observations = new Map(candidates.map(candidate => [candidate.panel.id, candidate]));
       for (const panel of this.panels()) {
-        if (panel.settled || panel.step === preserve) continue;
         const candidate = observations.get(panel.id);
-        const evidence = candidate?.panel.seq === panel.seq ? candidate.evidence : undefined;
-        const disposition = this.panelDisposition(panel, evidence);
-        if (disposition === "reclaim") this.database.prepare("DELETE FROM panels WHERE id=?").run(panel.id);
-        else if (disposition === "unknown") {
-          unknownRuns.set(panel.id, evidence === "dead" ? { ...panel, phase: "unresolved" } : panel);
-          if (evidence === "dead") this.setPhase(panel.id, "unresolved");
+        if (stepRow(panel)) unknown = this.reconcileMember(panel, candidate, preserve) || unknown;
+        else if (candidate?.over && unchanged(candidate.panel, panel)) {
+          this.remove(panel.id);
+          if (panel.lock) removed.push(panel.lock);
         }
       }
       if (step && (step.phase === "pending" || stopExpired && step.phase === "active") &&
@@ -596,8 +608,10 @@ export class ReviewAdmission {
         this.database.prepare("UPDATE steps SET phase=CASE WHEN phase='pending' THEN 'done' ELSE 'stopped' END WHERE id=? AND phase=?")
           .run(step.id, step.phase);
       }
-      return operation(unknownRuns.size > 0, unknownRuns);
+      return operation(unknown);
     });
+    for (const name of removed) removeReservationFile(this.install.path, name);
+    return result;
   }
 
   private calibrationRow(key: string): string | undefined {
@@ -662,14 +676,13 @@ export class ReviewAdmission {
       for (const panel of this.panels()) {
         if (panel.settled && panel.phase !== "unresolved") continue;
         const candidate = observed.get(panel.id);
-        const evidence = candidate?.panel.seq === panel.seq && candidate.panel.phase === panel.phase
-          ? candidate.evidence : undefined;
-        const disposition = this.panelDisposition(panel, evidence);
-        if (disposition === "unknown" || evidence === undefined) {
+        const seen = candidate !== undefined && unchanged(candidate.panel, panel) && candidate.panel.phase === panel.phase;
+        const over = seen && candidate.over;
+        if (!seen || stepRow(panel) && this.calibrationDisposition(panel, candidate.evidence) === "unknown") {
           activity = null;
           break;
         }
-        if (disposition === "keep" && panel.phase !== "queued" && !judgeRow(panel)) {
+        if (!over && panel.phase !== "queued" && !judgeRow(panel)) {
           activity = { activePanelCount: activity.activePanelCount + 1, observedAt };
         }
       }
@@ -707,7 +720,7 @@ export class ReviewAdmission {
     } else if (step && (step.phase !== "pending" || panel.seq > step.cutoff)) return false;
     const others = this.panels().filter(other => other.id !== panel.id && (!other.settled || other.phase === "unresolved"));
     const unresolved = others.filter(other => other.phase === "unresolved");
-    if (unresolved.length > 0) throw new Error(heldRefusal(unresolved));
+    if (unresolved.length > 0) throw new Error(unknownOwnership);
     if (judgeRow(panel)) return !others.some(other => judgeRow(other) && (other.phase === "reserved" || other.phase === "running"));
     const panels = others.filter(other => !judgeRow(other));
     if (panels.some(other => other.phase === "reserved" || other.phase === "burst" ||
@@ -725,37 +738,38 @@ export class ReviewAdmission {
       this.host.now() - authority.stamp >= policy.spacing);
   }
 
-  async reserve(id: string, profile: string, signal: AbortSignal, step?: string): Promise<void> {
+  async reserve(id: string, profile: string, signal: AbortSignal, step?: string, budgetMs = apiStageBudgetMs): Promise<void> {
     this.enqueue(id, profile, step);
     // A calibration step is bounded by its own expiry.
-    await this.grant(id, signal, undefined, step === undefined ? reviewSlotWaitMs : Infinity);
+    await this.grant(id, signal, undefined, step === undefined ? reviewSlotWaitMs : Infinity, budgetMs);
   }
 
   /** Wall time, which also runs while the machine sleeps, as the seats' credential lifetimes do. */
   wall(): number { return this.host.wall(); }
 
-  async grant(id: string, signal: AbortSignal, sampleHost?: RecoveryProbe, waitMs = reviewSlotWaitMs): Promise<void> {
+  async grant(id: string, signal: AbortSignal, sampleHost?: RecoveryProbe, waitMs = reviewSlotWaitMs,
+    budgetMs = apiStageBudgetMs): Promise<void> {
     const began = this.host.now();
     const deadline = this.host.wall() + waitMs;
     let update = began;
     let recovery: RecoveryWindow | undefined;
-    const reported = new Set<string>();
     try {
       while (true) {
         signal.throwIfAborted();
-        const granted = this.recoveringUnknownOwner(signal, reported, () => this.reconcile((unknown, unknownRuns) => {
-          if (unknown) throw new UnknownOwner(heldRefusal(unknownRuns.values(), id));
+        const granted = this.reconcile(unknown => {
+          if (unknown) throw new Error(unknownOwnership);
           if (this.host.wall() >= deadline) throw new Error(`No review slot came free in ${reviewSlotWaitMs / 60_000} minutes; no seat was started`);
           const panel = this.panel(id);
           if (!this.eligible(panel)) return false;
           this.setPhase(id, "reserved");
+          if (!stepRow(panel)) this.database.prepare("UPDATE panels SET ends=? WHERE id=?").run(this.endsAfter(budgetMs), id);
           if (panel.fingerprint !== null) {
             if (this.database.prepare("SELECT 1 FROM requests WHERE id=?").get(id)) throw new ReviewRequestTaken();
             this.database.prepare("INSERT INTO requests (id,fingerprint,boot,pid,birth,state) VALUES (?,?,?,?,?,'accepted')")
               .run(id, panel.fingerprint, panel.boot, panel.pid, panel.birth);
           }
           return true;
-        }));
+        });
         if (granted) return;
         if (sampleHost) recovery = await this.reclaimStoppedCalibration(id, sampleHost, signal, recovery);
         if (this.host.now() - update >= 2_000) {
@@ -767,26 +781,6 @@ export class ReviewAdmission {
         await delay(pollMs, undefined, { signal });
       }
     } catch (error) { await this.finish(id, true); throw error; }
-  }
-
-  private recoveringUnknownOwner<TResult>(signal: AbortSignal, reported: Set<string>, attempt: () => TResult): TResult {
-    try { return attempt(); }
-    catch (error) {
-      if (!(error instanceof UnknownOwner) || platform.windows) throw error;
-    }
-    const deadline = performance.now() + recoveryProbeMs;
-    try {
-      this.recoverPaid(() => {
-        const left = deadline - performance.now();
-        if (left <= 0) throw new DOMException("Paid review recovery expired", "TimeoutError");
-        return left;
-      }, reported, this.host.readRecoveryRows);
-    } catch (cause) {
-      signal.throwIfAborted();
-      throw new Error(unknownOwnership, { cause });
-    }
-    signal.throwIfAborted();
-    return attempt();
   }
 
   private waitingHolder(id: string): number | undefined {
@@ -883,36 +877,37 @@ export class ReviewAdmission {
 
   enqueue(id: string, profile: string, step?: string): void {
     if (profile.startsWith("@")) throw new Error("Invalid review profile");
+    if (step === undefined) {
+      this.withNewLock(id, lock => transaction(this.database, () => {
+        this.authority();
+        this.insertHeld(id, profile, lock, reviewSlotWaitMs);
+      }), () => true);
+      return;
+    }
     const owner = this.owner();
     transaction(this.database, () => {
       this.authority();
       this.database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,step,phase) VALUES (?,?,?,?,?,?,'queued')")
-        .run(id, owner.boot, owner.pid, owner.birth, profile, step ?? null);
+        .run(id, owner.boot, owner.pid, owner.birth, profile, step);
     });
   }
 
   admit(id: string, profile: string, fingerprint: string): ReviewRequestState {
     if (profile.startsWith("@")) throw new Error("Invalid review profile");
-    const owner = this.owner();
-    return this.reconcile(() => {
+    let queued = false;
+    return this.withNewLock(id, lock => this.reconcile((): ReviewRequestState => {
       const known = this.requestState(id, fingerprint);
       if (known) return known;
-      this.database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase,fingerprint) VALUES (?,?,?,?,?,'queued',?)")
-        .run(id, owner.boot, owner.pid, owner.birth, profile, fingerprint);
+      this.insertHeld(id, profile, lock, reviewSlotWaitMs, fingerprint);
+      queued = true;
       return { kind: "queued" };
-    });
+    }), () => queued);
   }
 
-  /** Reconciles dead owners first, so a waiter never blocks on a crashed holder. */
+  /** Removes rows that are over first, so a waiter never blocks on an ended review. */
   lookup(id: string, fingerprint: string): ReviewRequestState | undefined {
-    const request = this.database.prepare("SELECT * FROM requests WHERE id=? AND state='accepted'").get(id) as RequestRow | undefined;
-    const ownerDead = request !== undefined && this.evidence(request) === "dead";
     return this.reconcile(() => {
-      if (ownerDead) {
-        this.database.prepare(`UPDATE requests SET state='finished', exit_code=2, stdout='', stderr=?, finished_at=?
-          WHERE id=? AND state='accepted' AND boot=? AND pid=? AND birth=?`)
-          .run(`Review run ${id} ended without a result`, this.host.wall(), id, request.boot, request.pid, request.birth);
-      }
+      if (!this.database.prepare("SELECT 1 FROM panels WHERE id=?").get(id)) this.settleAbandoned(id);
       return this.requestState(id, fingerprint);
     });
   }
@@ -935,29 +930,36 @@ export class ReviewAdmission {
   }
 
   hasLivePanels(): boolean {
-    return this.locked(() => this.observe().candidates.some(candidate => candidate.evidence !== "dead"));
+    if (this.panels().some(panel => !stepRow(panel) && !this.isOver(panel))) return true;
+    return this.locked(() => this.observe().candidates.some(({ panel, evidence }) => stepRow(panel) && evidence !== "dead"));
   }
 
   private panel(id: string): Panel {
     const panel = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
-    if (!panel || panel.pid !== process.pid || panel.boot !== this.host.boot) throw new Error(unknownOwnership);
+    const lock = this.locks.get(id);
+    if (lock) {
+      if (panel?.lock !== lock.name) throw new Error(reviewRanPastEnd);
+      return panel;
+    }
+    if (!panel || !stepRow(panel) || panel.pid !== process.pid || panel.boot !== this.host.boot) throw new Error(unknownOwnership);
     return panel;
   }
 
   async launch<TResult>(id: string, signal: AbortSignal,
-    action: (record: (pid: number | undefined) => void) => TResult,
+    action: (record: SeatLaunchRecord) => TResult,
     role: CalibrationLaunch["role"] = "seat", seat?: string): Promise<Awaited<TResult>> {
     while (true) {
       signal.throwIfAborted();
       const observation = this.observe();
       const result = this.locked(() => {
         signal.throwIfAborted();
-        const attempt = this.reconcile((unknown, unknownRuns) => {
+        const attempt = this.reconcile(unknown => {
           const panel = this.panel(id);
+          // The observation was made before the launch lock, so the end time may have passed since.
+          if (!panel.step && this.expired(panel)) throw new Error(reviewRanPastEnd);
           // Another run's unknown row stops new starts, not a panel already under way.
           const underWay = !panel.step && (panel.phase === "burst" || panel.phase === "running");
-          if (underWay ? unknownRuns.has(id) : unknown)
-            throw new Error(underWay ? unknownOwnership : heldRefusal(unknownRuns.values(), id));
+          if (unknown && !underWay) throw new Error(unknownOwnership);
           this.checkStep(id, false);
           if (panel.settled) throw new Error(unknownOwnership);
           const preparing = role === "preparation" && panel.phase === "reserved";
@@ -979,8 +981,9 @@ export class ReviewAdmission {
         catch (error) { this.database.prepare("UPDATE launches SET pid=0 WHERE id=?").run(attempt); throw error; }
         const panel = this.panel(id);
         const firstBurst = role === "seat" && panel.phase === "burst";
-        return { work: action(pid => {
-          const birth = pid !== undefined && panel.step ? (this.host.launchIdentity ?? this.host.inspect)(pid) : null;
+        const record = (pid: number | undefined) => {
+          const birth = pid === undefined ? null : panel.step ? (this.host.launchIdentity ?? this.host.inspect)(pid)
+            : !platform.windows && role === "seat" ? this.reviewerIdentity(pid) : null;
           transaction(this.database, () => {
             this.authority();
             if (platform.windows) {
@@ -988,7 +991,7 @@ export class ReviewAdmission {
               if (pid !== undefined) {
                 signal.throwIfAborted();
                 const current = this.panel(id);
-                if (current.settled || current.phase === "queued" || current.birth !== panel.birth) throw new Error(unknownOwnership);
+                if (current.settled || current.phase === "queued") throw new Error(unknownOwnership);
               }
               if (!this.database.prepare("SELECT 1 FROM launches WHERE id=? AND run=? AND pid IS NULL").get(attempt, id)) {
                 throw new Error(unknownOwnership);
@@ -1006,7 +1009,8 @@ export class ReviewAdmission {
           });
           if (birth === "unknown") throw new Error(unknownOwnership);
           this.checkStep(id, false);
-        }) };
+        };
+        return { work: action(record) };
       });
       if (result !== undefined) return await result.work;
       await delay(pollMs, undefined, { signal });
@@ -1019,27 +1023,31 @@ export class ReviewAdmission {
     });
   }
 
+  /** A round's place is freed even when a program's end is unproven; a calibration member's keeps the old rule. */
   async finish(id: string, drained: boolean, result?: ReviewRequestResult): Promise<void> {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        transaction(this.database, () => {
-          this.authority();
-          const panel = this.panel(id);
-          if (result && this.database.prepare(`UPDATE requests SET state='finished', exit_code=?, stdout=?, stderr=?, finished_at=?
-            WHERE id=? AND state='accepted' AND boot=? AND pid=?`).run(result.exitCode, result.stdout, result.stderr,
-            this.host.wall(), id, panel.boot, panel.pid).changes !== 1) throw new Error("Review result could not be recorded");
-          if (panel.step && (!drained || this.database.prepare("SELECT 1 FROM launches WHERE run=? LIMIT 1").get(id))) {
-            this.database.prepare("UPDATE panels SET settled=1, phase=CASE WHEN ? THEN phase ELSE 'unresolved' END WHERE id=?")
-              .run(drained ? 1 : 0, id);
-          } else if (drained) this.database.prepare("DELETE FROM panels WHERE id=?").run(id);
-          else this.setPhase(id, "unresolved");
-        });
+        if (this.locks.has(id)) this.freePlace(id, result);
+        else this.finishMember(id, drained);
         return;
       } catch (error) {
         if (attempt >= 40 || !sqliteBusy(error)) throw error;
         await delay(pollMs);
       }
     }
+  }
+
+  private finishMember(id: string, drained: boolean): void {
+    // A round already freed has no row left to settle.
+    if (!this.database.prepare("SELECT 1 FROM panels WHERE id=? AND step IS NOT NULL").get(id)) return;
+    transaction(this.database, () => {
+      this.authority();
+      this.panel(id);
+      if (!drained || this.database.prepare("SELECT 1 FROM launches WHERE run=? LIMIT 1").get(id)) {
+        this.database.prepare("UPDATE panels SET settled=1, phase=CASE WHEN ? THEN phase ELSE 'unresolved' END WHERE id=?")
+          .run(drained ? 1 : 0, id);
+      } else this.database.prepare("DELETE FROM panels WHERE id=?").run(id);
+    });
   }
 
   private checkStep(id: string, debit: boolean): void {
@@ -1086,8 +1094,8 @@ export class ReviewAdmission {
     try {
       while (true) {
         signal.throwIfAborted();
-        if (this.reconcile((unknown, unknownRuns) => {
-          if (unknown) throw new Error(heldRefusal(unknownRuns.values()));
+        if (this.reconcile(unknown => {
+          if (unknown) throw new Error(unknownOwnership);
           const step = this.step();
           if (step?.id !== id || step.phase !== "pending" || this.host.wall() >= step.wall_expires) throw new Error("Review calibration stopped");
           if (this.panels().some(panel => panel.seq <= step.cutoff)) return false;
@@ -1144,7 +1152,7 @@ export class ReviewAdmission {
     if (cancel && step.phase !== "stopped") throw new Error("Review calibration is active");
     const launches = this.calibrationLaunches(id);
     if (!this.calibrationBaseline) throw new Error("Review process census unavailable");
-    const queued = this.panels().filter(panel => panel.step === null && panel.phase === "queued" && this.evidence(panel) === "alive");
+    const queued = this.panels().filter(panel => panel.step === null && panel.phase === "queued" && !this.isOver(panel));
     const regular = new Set(queued.map(panel => (this.host.launchIdentity ?? this.host.inspect)(panel.pid)));
     const observation = (this.host.observeLaunches ?? observeCalibrationProcesses)(launches, this.calibrationMembers, this.calibrationBaseline, regular);
     if (cancel) for (const process of observation.live) signalCalibrationProcess(process);

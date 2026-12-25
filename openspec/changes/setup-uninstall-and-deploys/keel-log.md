@@ -37,3 +37,30 @@
 - 2026-12-24 | 10.10 | stalled | other | The change is merged and was checked on Windows, so the task is ticked.
 - 2026-12-24 | 5.13 | added | operator | A nearly full disk on a fleet machine should reach the phone and Fleet Health
 - 2026-12-24 | 5.13 | dependency | operator | It uses the alert way of 2.3
+- 2026-12-24 | 5.3 | stalled | other | Done and checked, so the task is ticked and waits for nothing.
+- 2026-12-24 | 10.1 | stalled | operator | The operator decided: build now, change setup after the cutover. The task is ticked.
+- 2026-12-24 | 10.3, 10.4 | stalled | operator | They are built and reviewed now and merge after the cutover.
+- 2026-12-24 | 10.7 | stalled | other | One of the three changes it waited for is in main.
+- 2026-12-24 | 10.11 | added | operator | One machine can use its own logins, and an install must leave it that way
+- 2026-12-24 | 10.12 | added | operator | Setup asks the same question before a machine joins
+- 2026-12-24 | 2.3 | stalled | other | The new watchdog has taken over, so the task is ticked and waits for nothing.
+- 2026-12-24 | 10.11, 10.12 | removed | operator | The operator does not want setup to change for this.
+- 2026-12-24 | 5.14 | added | operator | The operator asked whether deploys caused the crashes
+- 2026-12-24 | 7.21 | added | other | Seen once on a Windows run in CI
+- 2026-12-24 | 10.13 | added | split | 10.7 was larger than one pull request: the installer first, then what setup shows
+- 2026-12-24 | 10.8 | dependency | split | It needs the second half too
+- 2026-12-24 | 10.7 | stalled | operator | It is built and reviewed now and merges after the cutover. The two changes it waited for are in main.
+- 2026-12-24 | 2.17 | added | bug | A refused update left a line in the login profile of a fleet Mac
+- 2026-12-24 | 2.18 | added | bug | The update after a Herdr take-over refuses. It follows 2.17, which changes the same place.
+- 2026-12-24 | 2.19 | added | bug | An update refused on a Mac that got start scripts for Claude and Codex
+- 2026-12-24 | 10.14 | added | split | 10.8 was larger than one pull request: setup without a sign-in first, then the Codex usage settings
+- 2026-12-24 | 2.20 | added | split | Moving to another Herdr version is its own task; 2.18 now only keeps the running one
+- 2026-12-24 | 2.21 | added | bug | On a clean Windows machine the guide and setup did not say how to use Docker in WSL
+- 2026-12-24 | 2.22 | added | operator | One Update button, asked for after a host update left four machines out of date
+- 2026-12-25 | 2.23 | added | split | 2.22 was larger than one pull request: the machine reports its system first, then the button
+- 2026-12-25 | 2.22 | dependency | split | The button needs the machine to report its system first
+- 2026-12-25 | 8.8 | added | split | The old build entries go only after a fleet update has run on the new place
+- 2026-12-25 | 8.2 | dependency | split | The download without a sign-in comes first and shrinks this one
+- 2026-12-25 | 8.9 | added | split | Taken out of 8.2, which was larger than one pull request
+- 2026-12-25 | 8.10 | added | review | The approach check found that the guides offer an old build
+- 2026-12-25 | 8.10 | removed | other | Now 3.25 of public-open-source-cutover: the cutover ends only when the guides offer the newest release

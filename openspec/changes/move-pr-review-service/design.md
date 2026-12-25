@@ -41,13 +41,32 @@ Both values have explicit unknown states. Calibration becomes unknown when absen
 
 CAI-4172 and CAI-2492 agreed on a 30-second activity bound in CAI-4219. Stamp arrival with the receiver's clock. Treat future timestamps and samples at least 30 seconds old as unknown. An accepted sample has 30 seconds minus its age at arrival left before it becomes unknown.
 
-Reserve one slot per panel and apply spacing through one machine-wide authority before seat launch. Count reservations during startup. Persist each launch intent with a stable run identity that can be used to recover its process even if the launcher dies before saving the handle. On restart, replay reservations, recover live runs, and reclaim a slot after proving the launch never happened or the run finished. Unresolved launches keep their slots and surface an ownership error. Use the gate for Cairn drydock, approach-panel, ship automation and direct starts. Before publishing a known count or allowing calibration, verify that starts use the installed runtime and that the outgoing runtime has drained. Until calibration is valid, run up to the number of panels in the machine's `connector.reviewPanelSlots` setting (1 without it) where local ownership is known, starting them at least 30 seconds apart when that number is above 1. A judge takes no panel slot. Publish calibration as unknown while the setting applies. Unknown local ownership refuses new starts. The measurement harness alone can reserve a bounded maintenance window for an approved step, through that same authority. Expiry stops new calibration launches and triggers cancellation just as a safety stop does. Regular starts wait until the calibration process trees are verified exited and the host recovers.
+Reserve one slot per panel and apply spacing through one machine-wide authority before seat launch. Count reservations during startup. Persist each launch intent with a stable run identity that can be used to recover its process even if the launcher dies before saving the handle. On restart, replay reservations, recover live runs, and reclaim a slot after proving the launch never happened or the run finished. A round's or judge's slot ends with the process that runs the review, which holds a lock the operating system frees when it ends, or at the reservation's end time or a restart. Only unresolved calibration launches keep their slots and surface an ownership error. Use the gate for Cairn drydock, approach-panel, ship automation and direct starts. Before publishing a known count or allowing calibration, verify that starts use the installed runtime and that the outgoing runtime has drained. Until calibration is valid, run up to the number of panels in the machine's `connector.reviewPanelSlots` setting (1 without it) where local ownership is known, starting them at least 30 seconds apart when that number is above 1. A judge takes no panel slot. Publish calibration as unknown while the setting applies. Unknown local ownership refuses new starts. The measurement harness alone can reserve a bounded maintenance window for an approved step, through that same authority. Expiry stops new calibration launches and triggers cancellation just as a safety stop does. Regular starts wait until the calibration process trees are verified exited and the host recovers.
 
 ## Migration Plan
 
 1. Stage the installed Cairn commands and MCP adapter while the old runtime serves traffic. Verify both callers and record and read back a representative round on a protected copy of the database. Check the rollback path.
 2. Pause new review and approach-panel starts on all affected nodes. Both entry points return “Review service is switching, retry in a few minutes.” Drain running work to the maintenance deadline and cancel remaining runs. Confirm their processes have exited and close the outgoing writer's writable handles before transferring ownership. If cleanup or writer ownership is uncertain, abort the transfer and resume on the old runtime once its ownership is verified.
 3. Switch the installed entry points and history writer to Cairn on the same history file. Verify the selected runtime and retained reads, then resume starts. Verify drydock records and reads back a round and the approach panel returns its decision artifact. Rollback uses the same pause and cleanup on the same history file.
+
+## The number of panels is proven with real reviews
+
+Decided on Dec 25, 2026. V1 needs one full panel at a time on every machine through `cairn review-panel`; a higher number is tuning and can come later. A machine gets a higher number from real, due reviews run at the same time, not from the calibration harness. The number goes into `connector.reviewPanelSlots`.
+
+Why not the harness:
+
+- A step fails when one reviewer takes longer than its slowest solo run (`calibration-evidence.ts`, `overSolo`). Answer times vary on their own. For nine reviewers on a machine that loses no speed, two panels side by side pass in 5 of 100 tries after 5 solo runs, and in 42 of 100 after 20, the most a plan allows. Four panels pass in 19 of 100.
+- A measured limit holds only for the same reviewers, programs and routes. Changing the reviewers invalidates it.
+- It costs at least 18 full panels per machine.
+
+The proof, one machine at a time:
+
+1. Before the run, the ticket names the number of panels, the reviews, and the limits for free memory and swap.
+2. Passed means: the panels ran at the same time, every reviewer answered, no reviewer ran out of time, free memory and swap stayed within the limits, and nothing was left behind (processes, places in the store, credential files).
+3. After the run, the measured numbers are recorded on the ticket, and the setting stays at the new number only if the run passed. Otherwise it goes back to its earlier value.
+4. No pull request gets a review only for this proof.
+
+The harness and its commands stay as they are. The next section describes them, and is used only if the number proves wrong on a machine.
 
 ## Calibration plan
 

@@ -8,7 +8,9 @@ import {
   type SupportedAgentKind,
 } from "@cairn/contract";
 
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably, type DurableWriteOperations } from "../durable-write.ts";
 import type { GeminiChildEnvironment } from "../gemini-launch-env.ts";
@@ -34,10 +36,11 @@ export type CorpusMcpFlagOutcome = Extract<LaunchFlagOutcome, { accepted: true }
  * A refusal carries `code` only when the spawn form must say why; otherwise it is invalid-payload.
  */
 export type StandardLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv?: never;
-  managedRoute?: ManagedRoute; gateway?: true; release?: () => void; settle?: () => void; verifySettings?: () => void }>;
+  managedRoute?: ManagedRoute; gateway?: true; release?: () => void; resumesRecorded?: () => void;
+      settle?: () => void; verifySettings?: () => void }>;
 
 export type GeminiGatewayLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv: GeminiChildEnvironment;
-  managedRoute: ManagedRoute; gateway?: true; release?: never; settle?: never; verifySettings?: never;
+  managedRoute: ManagedRoute; gateway?: true; release?: never; settle?: never; verifySettings?: never; resumesRecorded?: () => void;
   verify: () => Promise<StartRefusalCause | undefined> }>;
 
 export type LaunchRouteOutcome =
@@ -46,7 +49,7 @@ export type LaunchRouteOutcome =
   | Readonly<{
       accepted: false;
       reason: string;
-      code?: "gateway-unreachable";
+      code?: "gateway-unreachable" | "gemini-never-opened";
       startCause?: StartRefusalCause;
       geminiGateway?: true;
       gatewayFailure?: "configuration" | "unavailable";
@@ -116,6 +119,30 @@ export function geminiSettingsFlags(kind: string, stateRoot: string | undefined,
     if (!written.written) return { accepted: false, reason: `could not write ${settingsPath}: ${written.error}` };
   }
   return { accepted: true, flags: ["--settings", settingsPath] };
+}
+
+/**
+ * Adds the start folder to the last `--settings` file, since agy takes one and merges its list over
+ * the saved one. Each content gets its own file, so two starts never trade folders.
+ */
+export function geminiTrustFlags(flags: readonly string[], workingDirectory: string,
+  operations: DurableWriteOperations = SYSTEM_DURABLE_WRITE_OPERATIONS): LaunchFlagOutcome {
+  const at = flags.lastIndexOf("--settings") + 1;
+  const base = at === 0 ? undefined : flags[at];
+  if (base === undefined) return { accepted: false, reason: "no Gemini settings file to carry it" };
+  try {
+    const settings = JSON.parse(operations.read(base).toString("utf8")) as Record<string, unknown>;
+    const trustedWorkspaces = [...new Set([resolve(workingDirectory), realpathSync.native(workingDirectory)])];
+    const contents = JSON.stringify({ ...settings, trustedWorkspaces });
+    const path = `${base.replace(/\.json$/u, "")}-${createHash("sha256").update(contents).digest("hex").slice(0, 16)}.json`;
+    if (readText(path, operations) !== contents) {
+      const written = writeFileDurably(path, contents, 0o600, operations);
+      if (!written.written) return { accepted: false, reason: `could not write ${path}: ${written.error}` };
+    }
+    return { accepted: true, flags: flags.with(at, path) };
+  } catch (error: unknown) {
+    return { accepted: false, reason: `could not add it to ${base}: ${String(error)}` };
+  }
 }
 
 // On any read failure the file is rewritten, and the write reports its own error.

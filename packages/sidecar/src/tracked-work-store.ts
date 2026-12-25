@@ -36,6 +36,7 @@ import {
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
+import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
 
 export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
   prepare(sql: string): Pick<StatementSync, "get" | "run" | "all">;
@@ -114,10 +115,12 @@ export type WaitCover = Readonly<{ kind: "lane"; node: string; name: string }> |
 export type ReadyWaitRow = Readonly<{ issueRef: ExternalRef; since: string | null; cover: WaitCover | null; planKey: string }>;
 
 /**
- * A ticket seen outside its project's plan. `crew` is the orchestrator last sent a message about it, `toldTimes` how
+ * A ticket seen outside its project's plan or, with `kind`, one told of as ready with nobody on it: then `outsideSince`
+ * is the start of that wait, which tells it from the ticket's next wait. `crew` is the orchestrator last sent a message about it, `toldTimes` how
  * often a typed one named it to that crew, and `lastNoticeAt` the last message that was, or may have been, typed.
+ * A `plan` row is about the project's unreadable plan: `issueId` is empty and `outsideSince` is the last good read.
  */
-export type KeelNoticeRow = Readonly<{ issueId: string; outsideSince: string; crew: string | null; toldTimes: number; directorToldAt: string | null; lastNoticeAt: string | null }>;
+export type KeelNoticeRow = Readonly<{ kind?: "ready" | "plan"; issueId: string; outsideSince: string; crew: string | null; toldTimes: number; directorToldAt: string | null; lastNoticeAt: string | null }>;
 
 /** The retained rows that name a repository: a project's keel link, completed members' PR links and PR merge reads. */
 export const REPOSITORY_SOURCES = ["keel", "links", "merge"] as const;
@@ -198,6 +201,8 @@ export const MIGRATIONS = [
     ALTER TABLE keel_notices ADD COLUMN director_told_at TEXT;
     ALTER TABLE keel_notices ADD COLUMN last_notice_at TEXT;
     UPDATE keel_notices SET director_told_at = outside_since, last_notice_at = outside_since`,
+  "ALTER TABLE keel_notices ADD COLUMN kind TEXT NOT NULL DEFAULT 'outside'",
+  "CREATE TABLE ticket_requirements (connection_id TEXT PRIMARY KEY, entries TEXT NOT NULL) STRICT",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -447,16 +452,37 @@ export class TrackedWorkStore {
 
   /** Drops the row of every connection not named; opens no write when there is none. */
   public keepOutsideTickets(connectionIds: ReadonlySet<string>): Busy | Readonly<{ kind: "kept" }> {
-    const gone = this.#database.prepare("SELECT connection_id FROM outside_tickets").all().map((row) => text(row.connection_id)).filter((connectionId) => !connectionIds.has(connectionId));
+    return this.#keepConnectionRows("outside_tickets", connectionIds, () => { this.#outsideGeneration += 1; });
+  }
+
+  #keepConnectionRows(table: "outside_tickets" | "ticket_requirements", connectionIds: ReadonlySet<string>, dropped: () => void): Busy | Readonly<{ kind: "kept" }> {
+    const gone = this.#database.prepare(`SELECT connection_id FROM ${table}`).all().map((row) => text(row.connection_id)).filter((connectionId) => !connectionIds.has(connectionId));
     if (gone.length === 0) return { kind: "kept" };
     return writeTransaction(this.#database, () => {
-      for (const connectionId of gone) this.#database.prepare("DELETE FROM outside_tickets WHERE connection_id = ?").run(connectionId);
-      this.#outsideGeneration += 1;
+      for (const connectionId of gone) this.#database.prepare(`DELETE FROM ${table} WHERE connection_id = ?`).run(connectionId);
+      dropped();
       return { kind: "kept" } as const;
     });
   }
 
-  /** The project's tickets seen outside its plan. A row alone does not mean that anyone was told. */
+  /** Whether each of the connection's tickets holds its approach check's requirements, as last read. */
+  public ticketRequirements(connectionId: string): RequirementsEntries {
+    const row = this.#database.prepare("SELECT entries FROM ticket_requirements WHERE connection_id = ?").get(connectionId);
+    return row === undefined ? new Map() : decodeRequirementsEntries(text(row.entries));
+  }
+
+  public saveTicketRequirements(connectionId: string, entries: RequirementsEntries): Busy | Readonly<{ kind: "saved" }> {
+    return writeTransaction(this.#database, () => {
+      this.#database.prepare("INSERT INTO ticket_requirements VALUES (?, ?) ON CONFLICT (connection_id) DO UPDATE SET entries = excluded.entries").run(connectionId, encodeRequirementsEntries(entries));
+      return { kind: "saved" } as const;
+    });
+  }
+
+  public keepTicketRequirements(connectionIds: ReadonlySet<string>): Busy | Readonly<{ kind: "kept" }> {
+    return this.#keepConnectionRows("ticket_requirements", connectionIds, () => {});
+  }
+
+  /** The project's tickets seen outside its plan, for which a row alone does not mean that anyone was told, the ready ones told of, and its plan row. */
   public keelNotices(itemId: string): readonly KeelNoticeRow[] {
     return this.#database.prepare("SELECT * FROM keel_notices WHERE item_id = ? ORDER BY issue_id").all(itemId).map(readNoticeRow);
   }
@@ -468,8 +494,8 @@ export class TrackedWorkStore {
       const drop = this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ? AND issue_id = ?");
       for (const issueId of gone) drop.run(itemId, issueId);
       const save = this.#database.prepare(`INSERT OR REPLACE INTO keel_notices
-        (item_id, issue_id, outside_since, crew, told_times, director_told_at, last_notice_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-      for (const row of kept) save.run(itemId, row.issueId, row.outsideSince, row.crew, row.toldTimes, row.directorToldAt, row.lastNoticeAt);
+        (item_id, issue_id, outside_since, crew, told_times, director_told_at, last_notice_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const row of kept) save.run(itemId, row.issueId, row.outsideSince, row.crew, row.toldTimes, row.directorToldAt, row.lastNoticeAt, row.kind ?? "outside");
       return { kind: "saved" } as const;
     });
   }
@@ -633,6 +659,13 @@ export class TrackedWorkStore {
   public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {
     const row = this.#database.prepare(SELECT_OBSERVATION).get(scope.role, subject.connectionId, subject.externalId, scopeKey(scope));
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
+  }
+
+  /** Changes with every stored confirmed membership read, and tells that without parsing the snapshot. */
+  public confirmedMembershipSequence(project: ExternalRef): number | undefined {
+    const sequence = this.#database.prepare("SELECT confirmed_sequence FROM observations WHERE role = 'membership' AND connection_id = ? AND external_id = ?")
+      .get(project.connectionId, project.externalId)?.["confirmed_sequence"];
+    return typeof sequence === "number" ? sequence : undefined;
   }
 
   /** Every scope row of one subject, newest sequence first, so an earlier scope stays readable as last known evidence. */
@@ -898,7 +931,7 @@ function readItem(row: Row): TrackedItem {
 function readNoticeRow(row: Row): KeelNoticeRow {
   const time = (value: unknown): string | null => value === null ? null : timestamp.parse(value);
   return {
-    issueId: text(row.issue_id), outsideSince: timestamp.parse(row.outside_since), crew: nullableText(row.crew), toldTimes: Number(row.told_times),
+    ...(row.kind === "ready" || row.kind === "plan" ? { kind: row.kind } : {}), issueId: text(row.issue_id), outsideSince: timestamp.parse(row.outside_since), crew: nullableText(row.crew), toldTimes: Number(row.told_times),
     directorToldAt: time(row.director_told_at), lastNoticeAt: time(row.last_notice_at),
   };
 }

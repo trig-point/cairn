@@ -3,7 +3,7 @@ import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config
 
 const GEMINI_KIND_NOTE = "Gateway gemini serves small apps and the judge; Antigravity lanes keep their own login.\n"
   + "Add gemini to the list to install it. To take it out, use --overwrite; its keys stay.\n"
-  + "--overwrite with --model-gateway-kinds without gemini deletes its Google keys and endpoints.";
+  + "--overwrite with --model-gateway-kinds without gemini deletes its Google keys, endpoints and paid OpenAI keys.";
 
 export function parseGatewayKinds(value: string): readonly ModelBalancerId[] {
   const kinds = value.split(",");

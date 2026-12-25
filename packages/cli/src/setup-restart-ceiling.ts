@@ -1,11 +1,11 @@
-import { HERDR_RESTORE_CEILING_MILLISECONDS } from "./member-herdr-restore.ts";
+import { HERDR_RESTORE_CEILING_MILLISECONDS, UPGRADE_LOCK_CEILING_MILLISECONDS } from "./member-herdr-restore.ts";
 import { GATEWAY_KEY_WAIT_MILLISECONDS } from "./model-gateway-dashboard.ts";
 import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS } from "./outside-command-limits.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import { SETUP_STEP_CEILING_MS, type SetupContext } from "./setup-runner.ts";
 
-/** For a step whose install may restart Herdr and then wait for its restore. */
-const SETUP_RESTART_STEP_CEILING_MS = SETUP_STEP_CEILING_MS + HERDR_RESTORE_CEILING_MILLISECONDS;
+/** For a step whose install may restart Herdr: the lock, Herdr's restore, then the agents coming back. */
+const SETUP_RESTART_STEP_CEILING_MS = SETUP_STEP_CEILING_MS + UPGRADE_LOCK_CEILING_MILLISECONDS + HERDR_RESTORE_CEILING_MILLISECONDS + HERDR_RESTORE_CEILING_MILLISECONDS;
 
 /** The gateway step reads the gateways before and after the install, and can start a last key check at the end of the wait. */
 const GATEWAY_READINGS_MILLISECONDS = 60_000;

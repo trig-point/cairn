@@ -1,7 +1,9 @@
-import { isResumeSessionId, isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
+import { isDeepStrictEqual } from "node:util";
+
+import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, WAITING_REASON } from "@cairn/contract";
 import type { AgentNotBack, AgentRestartsResult, RawAgentSnapshot, UplinkRefusalCode } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
-import { shellCommandLine } from "@cairn/host-service";
+import { shellCommandLine, type RunLock } from "@cairn/host-service";
 
 import type { AgentIdentityRecord, AgentIdentityStoreRead, IdentityDecision } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
@@ -19,7 +21,9 @@ export type RestartEntry = Readonly<{ cairnAgentId: string; paneId: string | und
 export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
 
 export type RestartSweepOptions = Readonly<{
-  gate: Pick<HerdrRestoreGate, "generationChanged" | "verify">;
+  gate: Pick<HerdrRestoreGate, "generationChanged" | "verify" | "detail">;
+  /** The lock an install takes before it stops Herdr; undefined while one holds it. */
+  takeUpgradeLock(): Promise<RunLock | undefined>;
   herdrSession: string;
   read(): Promise<AgentIdentityStoreRead>;
   /** Queues the decision behind the list's own writes; `idle` settles once it is on disk or dropped. */
@@ -30,6 +34,10 @@ export type RestartSweepOptions = Readonly<{
   processInfo(paneId: string): Promise<unknown>;
   /** The Claude session of each live process whose session file checks out, by process ID. */
   claudeSessions(): Promise<ReadonlyMap<number, string>>;
+  /** The sessions any live Claude on this machine is on; undefined where that cannot be read. */
+  liveClaudeSessions(): Promise<ReadonlySet<string> | undefined>;
+  /** Every process's command line; undefined where that cannot be read. */
+  commandLines(): Promise<readonly string[] | undefined>;
   /** Read on Windows only; each read starts a process. */
   processTable(): Promise<ProcessTableRead>;
   /** Throws where this conversation may only be resumed by its pinned profile's own launch. */
@@ -60,10 +68,14 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
   ["claude-never-opened", "no login route"],
   ["session-not-found", "no saved conversation"],
   ["session-live", "another session"],
+  ["codex-version-mismatch", "another Codex version"],
+  ["codex-signed-out", "no login route"],
 ]);
 
 /** The reasons for which `cairn lane resume` is not refused by the checks behind them. */
-const BY_HAND: ReadonlySet<RestartReason> = new Set(["not supported yet", "started but not seen", "no name or settings recorded"]);
+const BY_HAND: ReadonlySet<RestartReason> = new Set([
+  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you", "not started on Windows",
+]);
 
 /** What this connection of Herdr has done about one record, in the terminal it was done in. */
 type Attempt = Readonly<{ terminalId: string }> & (
@@ -90,6 +102,10 @@ export class RestartSweep {
   private running: Promise<void> | undefined;
   private again = false;
   private inFlight = 0;
+  /** Held while any start runs. */
+  private upgradeLock: RunLock | undefined;
+  /** What the list was worked out from when the host link dropped, while Herdr stays the same. */
+  private kept: RestartLists | undefined;
   private readonly attempts = new Map<string, Attempt>();
   private readonly pauses = new Map<string, number>();
   private readonly starts = new Map<Promise<void>, string>();
@@ -102,10 +118,10 @@ export class RestartSweep {
     this.options = options;
   }
 
-  public entries(): readonly RestartEntry[] {
+  public entries(lists: RestartLists | undefined = this.lists): readonly RestartEntry[] {
     const { run } = this.options;
     return [...run.missing ?? []].flatMap(([cairnAgentId, { reason }]) =>
-      reason === undefined ? [] : [{ cairnAgentId, paneId: run.pane(cairnAgentId, this.lists?.panes ?? [])?.paneId, reason }]);
+      reason === undefined ? [] : [{ cairnAgentId, paneId: run.pane(cairnAgentId, lists?.panes ?? [])?.paneId, reason }]);
   }
 
   /** The list as `cairn lane not-back` shows it, after dropping the dismissed entry. */
@@ -117,7 +133,22 @@ export class RestartSweep {
     const { lists } = this;
     // The connection can change during the read.
     if (!this.worked || lists === undefined) return { state: "waiting", ...words };
-    const entries = this.entries().flatMap(({ cairnAgentId, paneId, reason }): AgentNotBack[] => {
+    return { ...this.listOf(records, lists), ...words };
+  }
+
+  /** `answer` for this machine's own caller, which also gets the last list after the host link dropped. */
+  public async lastAnswer(): Promise<AgentRestartsResult> {
+    const { kept, gateRefusal } = this;
+    if (this.worked || kept === undefined) {
+      const result = await this.answer();
+      // A waiting installer must tell a refusing gate from a pass that has not got there yet.
+      return gateRefusal === undefined ? result : { ...result, refused: `${gateRefusal} (${this.options.gate.detail})` };
+    }
+    return this.listOf(await this.records(), kept);
+  }
+
+  private listOf(records: readonly AgentIdentityRecord[], lists: RestartLists): AgentRestartsResult {
+    const entries = this.entries(lists).flatMap(({ cairnAgentId, paneId, reason }): AgentNotBack[] => {
       const record = records.find((candidate) => candidate.cairnAgentId === cairnAgentId);
       if (record === undefined) return [];
       const command = resumeCommand(record, records, reason, this.options.run, lists, this.options.platform);
@@ -127,7 +158,7 @@ export class RestartSweep {
         working: record.attached?.working === true, ...(command === undefined ? {} : { command }),
       }];
     });
-    return { state: "listed", since: this.options.run.since, entries, ...words };
+    return { state: "listed", since: this.options.run.since, entries };
   }
 
   private async records(): Promise<readonly AgentIdentityRecord[]> {
@@ -148,8 +179,9 @@ export class RestartSweep {
     if (run.missing?.has(cairnAgentId) !== true || record === undefined) return "not in the list";
     const lists = this.lists;
     // A person may have resumed it since the last pass.
-    if (lists !== undefined && await this.isBack(record, lists, () => this.options.claudeSessions())) {
-      run.forget(cairnAgentId);
+    const back = lists === undefined ? undefined : await this.isBack(record, lists, () => this.options.claudeSessions());
+    if (back !== undefined) {
+      this.back(cairnAgentId, back);
       return "the agent is back";
     }
     assertWanted();
@@ -157,9 +189,21 @@ export class RestartSweep {
     if ([...this.starts.values()].includes(cairnAgentId)) return "the agent is restarting";
     run.dismissed.set(cairnAgentId, new Set(lists.agents.filter((agent) => listedTuple(agent)?.value === record.tuple.value)
       .map((agent) => agent.terminal_id)));
-    this.options.write(() => [{ cairnAgentId, attached: null }]);
-    if ((await this.records()).some((after) => after.cairnAgentId === cairnAgentId && after.attached !== undefined)) {
+    let unwanted: unknown;
+    let moved = false;
+    // Re-checked inside the write: the caller's budget, and a mark or terminal that changed since the check.
+    this.options.write((records) => {
+      try { assertWanted(); }
+      catch (error) { unwanted = error; return []; }
+      const current = records.find((candidate) => candidate.cairnAgentId === cairnAgentId);
+      moved = !isDeepStrictEqual(current?.attached, record.attached) || current?.lastBoundTerminalId !== record.lastBoundTerminalId;
+      return moved ? [] : [{ cairnAgentId, attached: null }];
+    });
+    const marked = (await this.records()).some((after) => after.cairnAgentId === cairnAgentId && after.attached !== undefined);
+    if (marked) {
       run.dismissed.delete(cairnAgentId);
+      if (unwanted !== undefined) throw unwanted as Error;
+      if (moved) return "the agent changed";
       throw new Error("restart sweep: the dismissal could not be recorded");
     }
     run.forget(cairnAgentId);
@@ -167,12 +211,21 @@ export class RestartSweep {
     return undefined;
   }
 
+  /** The host link dropped with Herdr unchanged: starts stop, and what is listed stays readable here. */
+  public linkLost(): void {
+    const kept = this.worked ? this.lists : this.kept;
+    this.reset();
+    this.kept = kept;
+  }
+
   /** A new connection to Herdr, or none: what it did about starts no longer holds. */
   public reset(): void {
+    this.kept = undefined;
+    this.gateRefusal = undefined;
     // Whether a start in flight worked is no longer watched.
     const { missing } = this.options.run;
     for (const [cairnAgentId, entry] of missing ?? []) {
-      if (entry.reason === "restarting") missing?.set(cairnAgentId, { ...entry, reason: "started but not seen" });
+      if (entry.reason === RESTARTING_REASON) missing?.set(cairnAgentId, { ...entry, reason: "started but not seen" });
     }
     this.epoch += 1;
     this.lists = undefined;
@@ -191,6 +244,7 @@ export class RestartSweep {
   public listed(lists: RestartLists): void {
     if (this.lists !== undefined && this.lists.generation !== lists.generation) this.reset();
     this.lists = lists;
+    this.kept = undefined;
     this.run();
   }
 
@@ -239,7 +293,7 @@ export class RestartSweep {
       const entry = missing.get(record.cairnAgentId);
       if (entry === undefined) continue;
       if (!restoreOff) {
-        missing.set(record.cairnAgentId, { reason: "waiting" });
+        missing.set(record.cairnAgentId, { reason: WAITING_REASON });
         continue;
       }
       const found = await this.consider(record, entry, store!.records, lists, epoch);
@@ -262,11 +316,17 @@ export class RestartSweep {
         missing.delete(cairnAgentId);
         continue;
       }
-      const left = record === undefined || await this.isBack(record, lists, sessions);
+      const back = record === undefined ? undefined : await this.isBack(record, lists, sessions);
       if (epoch !== this.epoch) return false;
-      if (left) run.forget(cairnAgentId);
+      if (record === undefined) run.forget(cairnAgentId);
+      else if (back !== undefined) this.back(cairnAgentId, back);
     }
     return true;
+  }
+
+  private back(cairnAgentId: string, paneId: string): void {
+    this.options.run.forget(cairnAgentId);
+    this.options.log(`restart sweep: pane ${paneId}: back`);
   }
 
   private async readWritten(): Promise<AgentIdentityStoreRead> {
@@ -285,7 +345,7 @@ export class RestartSweep {
     const refusal = await this.options.gate.verify();
     if (refusal !== undefined) {
       this.gateAskAfter = this.options.now() + GATE_RETRY_MS;
-      if (refusal !== this.gateRefusal) this.options.log(`restart sweep: nothing restarts: ${refusal}`);
+      if (refusal !== this.gateRefusal) this.options.log(`restart sweep: nothing restarts: ${refusal}${this.options.gate.detail && ` (${this.options.gate.detail})`}`);
     }
     this.gateRefusal = refusal;
     return refusal === undefined;
@@ -306,17 +366,17 @@ export class RestartSweep {
     const pane = this.options.run.pane(cairnAgentId, lists.panes);
     if (pane === undefined) this.attempts.delete(cairnAgentId);
     const attempt = this.attempts.get(cairnAgentId);
-    if (attempt?.phase === "starting") return entry("restarting", pane?.paneId);
+    if (attempt?.phase === "starting") return entry(RESTARTING_REASON, pane?.paneId);
     if (attempt?.phase === "started") return entry("started but not seen", pane?.paneId);
     if (attempt?.phase === "refused") return entry(attempt.reason, pane?.paneId);
     // The list can put the old session on an agent that never resumed it, which the binder then follows.
     const bound = lists.panes.find((candidate) => candidate.terminalId === record.lastBoundTerminalId);
     if (bound !== undefined) {
       const occupied = lists.agents.some((agent) => agent.terminal_id === bound.terminalId);
-      return entry(occupied ? "another session" : before.reason ?? "waiting", bound.paneId);
+      return entry(occupied ? "another session" : before.reason ?? WAITING_REASON, bound.paneId);
     }
     const assessed = await this.assess(record, records, pane, lists);
-    if (epoch !== this.epoch) return entry("waiting", pane?.paneId);
+    if (epoch !== this.epoch) return entry(WAITING_REASON, pane?.paneId);
     if (assessed.kind === "reason") return entry(assessed.reason, assessed.paneId);
     return await this.startWhenEmpty(record, assessed.pane, attempt, epoch);
   }
@@ -328,13 +388,17 @@ export class RestartSweep {
     const { paneId, terminalId } = pane;
     const entry = (reason: RestartReason): RestartEntry => ({ cairnAgentId, paneId, reason });
     const paused = attempt?.phase === "paused" && this.options.now() < attempt.until;
-    if (paused || !this.options.ready() || this.inFlight >= STARTS_AT_ONCE) return entry("waiting");
+    if (paused || !this.options.ready() || this.inFlight >= STARTS_AT_ONCE) return entry(WAITING_REASON);
     const shell = await this.shellState(paneId);
     // A new connection during any read above: these lists no longer describe anything.
-    if (epoch !== this.epoch) return entry("waiting");
+    if (epoch !== this.epoch) return entry(WAITING_REASON);
     if (shell !== "empty") {
       if (shell === "not proved empty") this.attempts.set(cairnAgentId, this.pause(cairnAgentId, terminalId));
-      return entry("waiting");
+      return entry(WAITING_REASON);
+    }
+    if ((this.upgradeLock === undefined && !await this.takeUpgradeLock()) || epoch !== this.epoch) {
+      this.freeUpgradeLock();
+      return entry(WAITING_REASON);
     }
     this.attempts.set(cairnAgentId, { terminalId, phase: "starting" });
     this.inFlight += 1;
@@ -342,16 +406,20 @@ export class RestartSweep {
       .catch((error: unknown) => this.options.log("restart sweep: start failed", error))
       .finally(() => {
         this.inFlight -= 1;
+        this.freeUpgradeLock();
         this.starts.delete(started);
         this.run();
       });
     this.starts.set(started, cairnAgentId);
-    return entry("restarting");
+    return entry(RESTARTING_REASON);
   }
 
-  /** An entry left from before the restart can list the session, so a process has to name it too. */
+  /**
+   * The pane the agent is back in. An entry left from before the restart can list the session, so a
+   * process has to name it too.
+   */
   private async isBack(record: AgentIdentityRecord, lists: RestartLists,
-    sessions: () => Promise<ReadonlyMap<number, string>>): Promise<boolean> {
+    sessions: () => Promise<ReadonlyMap<number, string>>): Promise<string | undefined> {
     const home = this.options.run.pane(record.cairnAgentId, lists.panes)?.terminalId;
     const panes = new Set(lists.agents.filter((agent) => supportedAgentKindFor(agent.agent) === record.agentKind
       && (listedTuple(agent)?.value === record.tuple.value
@@ -360,16 +428,16 @@ export class RestartSweep {
     for (const paneId of panes) {
       try {
         const info = await this.options.processInfo(paneId);
-        if (argvNamesSession(resumableKind(record.agentKind) ?? "claude", info, record.tuple.value)) return true;
+        if (argvNamesSession(resumableKind(record.agentKind) ?? "claude", info, record.tuple.value)) return paneId;
         // `--continue` and `/resume` put no session on the command line; Claude's own file does.
         if (record.agentKind !== "claude") continue;
         const named = await sessions();
-        if (foregroundPids(info).some((pid) => named.get(pid) === record.tuple.value)) return true;
+        if (foregroundPids(info).some((pid) => named.get(pid) === record.tuple.value)) return paneId;
       } catch (error) {
         this.logOnce(`restart sweep: pane ${paneId}: processes unread`, error);
       }
     }
-    return false;
+    return undefined;
   }
 
   /** A list arrives every few seconds; one cause is printed once per connection. */
@@ -385,18 +453,21 @@ export class RestartSweep {
     if (pane === undefined) return reason("no pane");
     const held = heldElsewhere(record, records, pane, lists, this.options.run);
     if (held !== undefined) return reason(held);
-    if (record.agentKind !== "claude") return reason("not supported yet");
+    const { agentKind } = record;
+    if (agentKind !== "claude" && agentKind !== "codex") return reason("not supported yet");
+    if (agentKind === "codex" && record.codexProfileDigest !== undefined) return reason("pinned profile");
+    if (agentKind === "codex" && this.options.platform === "win32") return reason("not started on Windows");
     // The record's own launch terminal means someone started it here; a refused start puts the old one back.
     if (record.attached?.tried === pane.terminalId || record.launchTerminalId === pane.terminalId) return reason("started but not seen");
     if (!await this.options.folderExists(record.attached!.cwd)) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
-    if (pane.cwd === undefined) return reason("waiting");
+    if (pane.cwd === undefined) return reason(WAITING_REASON);
     if (pane.cwd !== record.attached!.cwd) return reason("another folder");
     if (record.lastName === undefined || !isValidAgentName(record.lastName) || record.launchSettings === undefined) {
       return reason("no name or settings recorded");
     }
     if (record.launchSettings.permissionMode === "bypass" && !this.options.allowBypass) return reason("bypass not allowed");
-    try { await this.options.checkProfile(record.tuple.value); }
+    try { if (agentKind === "claude") await this.options.checkProfile(record.tuple.value); }
     catch (error) {
       this.logOnce(`restart sweep: pane ${pane.paneId}: pinned Claude profile`, error);
       return reason("pinned profile");
@@ -418,13 +489,30 @@ export class RestartSweep {
     }
   }
 
+  private async takeUpgradeLock(): Promise<boolean> {
+    try { this.upgradeLock = await this.options.takeUpgradeLock(); }
+    catch (error) { this.logOnce("restart sweep: upgrade lock unread", error); }
+    return this.upgradeLock !== undefined;
+  }
+
+  private freeUpgradeLock(): void {
+    if (this.inFlight > 0) return;
+    this.upgradeLock?.release();
+    this.upgradeLock = undefined;
+  }
+
   private async start(record: AgentIdentityRecord, pane: ListedPane): Promise<void> {
     const { cairnAgentId } = record;
     const { terminalId, paneId } = pane;
     const epoch = this.epoch;
     let next: Attempt | undefined;
     try {
-      if (!await this.markTried(cairnAgentId, terminalId)) {
+      // Read once, just before the start: it may run in a pane Herdr lists no session for, or outside Herdr.
+      const elsewhere = await this.runningElsewhere(record);
+      if (epoch !== this.epoch) return;
+      if (elsewhere !== false) {
+        next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId);
+      } else if (!await this.markTried(cairnAgentId, terminalId)) {
         this.options.log(`restart sweep: pane ${paneId}: the attempt could not be recorded`);
         next = this.pause(cairnAgentId, terminalId);
       } else {
@@ -433,7 +521,7 @@ export class RestartSweep {
           await this.markTried(cairnAgentId, undefined, terminalId);
           return;
         }
-        await this.options.resume({ type: "session.resume", kind: "claude", name: record.lastName!, paneId, terminalId,
+        await this.options.resume({ type: "session.resume", kind: record.agentKind === "codex" ? "codex" : "claude", unasked: true, name: record.lastName!, paneId, terminalId,
           cwd: record.attached!.cwd, sessionId: record.tuple.value });
         next = { terminalId, phase: "started" };
       }
@@ -443,13 +531,28 @@ export class RestartSweep {
     if (epoch === this.epoch && next !== undefined) this.attempts.set(cairnAgentId, next);
   }
 
+  /** Undefined where it cannot be told. */
+  private async runningElsewhere({ agentKind, tuple }: AgentIdentityRecord): Promise<boolean | undefined> {
+    if (agentKind === "claude") return (await this.options.liveClaudeSessions())?.has(tuple.value);
+    return (await this.options.commandLines())?.some((line) => {
+      const words = line.split(/\s+/u);
+      return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/u.test(word));
+    });
+  }
+
   private async refused(cairnAgentId: string, terminalId: string, error: unknown): Promise<Attempt> {
     // One agent's refusals are logged once per connection, however often it is tried.
     if (!this.refusedIds.has(cairnAgentId)) this.options.log("restart sweep: start not confirmed", error);
     this.refusedIds.add(cairnAgentId);
     // Anything that may have reached the pane is looked at, never started again.
     if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return { terminalId, phase: "started" };
-    if (error.routeMissing || !PASSING_REFUSALS.has(error.code)) {
+    if (error.asks) {
+      // Nothing was started, so a later connection may try this terminal again.
+      await this.markTried(cairnAgentId, undefined, terminalId);
+      return { terminalId, phase: "refused", reason: "waiting for you" };
+    }
+    if (error.paid) return { terminalId, phase: "refused", reason: "start refused" };
+    if (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code)) {
       const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";
       return { terminalId, phase: "refused", reason };
     }

@@ -82,7 +82,7 @@ void test("interactive gateway kinds default to the record and allow a fleet sup
   await assert.rejects(chooseGatewayKinds([], undefined), { message: "Recorded agent kinds are missing; rerun install." });
   await assert.rejects(chooseGatewayKinds(["claude"], undefined, () => Promise.resolve("muse")), /model-gateway-kinds/u);
   assert.equal(questions[0], "Gateway gemini serves small apps and the judge; Antigravity lanes keep their own login.\n"
-    + "Add gemini to the list to install it. To take it out, use --overwrite; its keys stay.\n--overwrite with --model-gateway-kinds without gemini deletes its Google keys and endpoints.\n"
+    + "Add gemini to the list to install it. To take it out, use --overwrite; its keys stay.\n--overwrite with --model-gateway-kinds without gemini deletes its Google keys, endpoints and paid OpenAI keys.\n"
     + "Fleet agent kinds (claude,codex,gemini) [claude]: ");
 });
 

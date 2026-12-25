@@ -46,7 +46,7 @@ If sign-in does not finish, you see `Try again? [Y/n]`. Press Enter to retry, or
 
 ## Bootstrap downloads
 
-The [installer bundle](https://cairn-downloads.pages.dev) already names the public download site. It downloads the runtime archive and its checksum without the GitHub CLI or a sign-in. The bundle's filename names the build it installs.
+The installer bundle from the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest) already knows where to download from. It downloads the runtime archive and its checksum without the GitHub CLI or a sign-in. The bundle's filename names the build it installs.
 
 To use another public download base, pass `--downloads`. Use the HTTPS base before `build-<commit>/`, not an archive URL:
 
@@ -121,7 +121,7 @@ and the gateway member repeats `--model-gateway`.
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
 | `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. On the gateway machine, together with a `--model-gateway-kinds` list without `gemini`, it deletes Gemini's Google keys and endpoints; alone it never does. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. On the gateway machine, together with a `--model-gateway-kinds` list without `gemini`, it deletes Gemini's Google keys, endpoints and paid OpenAI keys; alone it never does. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -278,16 +278,31 @@ without `gemini`. If a member runs the gateway, then rerun its install with `--m
 the same list. `--overwrite` alone never deletes it.
 
 Deleting `gemini` removes its container, its volume, your Google keys, your endpoints with their
-keys, and Gemini access for every machine. If this stops partway, run the install again to finish it. If it stopped before the gateway step, nothing was deleted and you need both flags again. If you choose Gemini again instead, what is left of it stays. If it names
+keys, your paid OpenAI keys, and Gemini access for every machine. If this stops partway, run the install again to finish it. If it stopped before the gateway step, nothing was deleted and you need both flags again. If you choose Gemini again instead, what is left of it stays. If it names
 something to remove by hand, remove that first, then run the same install again.
 
 ## Review judge on a member
 
-A member can score the findings of a recorded review round with its own judge. Set one of these
-two in the member config under `reviewHistory`, with absolute paths. The data host takes neither,
-and a config that sets both is refused.
+A member can score the findings of a recorded review round with its own judge. Set these in the
+member config under `reviewHistory`, with absolute paths. The data host takes none. Set
+`claudeJudge`, `codexJudge` or both; `subscriptionJudge` stands alone, and a config that sets it
+with another is refused. Take `claudeJudge` when the machine reaches Claude through the model
+gateway, and `subscriptionJudge` when it has its own Claude sign-in. Keep `subscriptionJudge` with
+`account` where findings must be scored on one account only. Take `codexJudge` when the findings
+may go to the shared Codex accounts.
+
+With both `claudeJudge` and `codexJudge` set, each new round reads the account usage and takes the
+judge whose best account has more room; a tie goes to Claude. A provider with less than 10% left
+does not start a round, and the reply says what each had. No second judge takes over a round that
+failed. `review_query` shows the room each provider had when the judge was picked.
+
+- Codex usage numbers carry no age, so they can be old and still count.
+- An account listed as active can still fail to serve a request.
 
 - `subscriptionJudge`: Claude Code, signed in on that machine (`command`, `profile`, `registryPath`).
+  Set `account` to the Claude email address the judge must be signed in to; `profile` must then be a folder of its own, not your everyday Claude folder. To see how that folder is signed in, run `claude auth status --json` with `CLAUDE_CONFIG_DIR` set to it. Check that its `orgId` is the approved organization before copying it into `organization` (which requires `account`); the judge refuses to score on any other sign-in. After saving these settings, run `cairn-connector restart` on that machine; until then the running connector uses the settings it read at its start. While `account` is set, paid rounds are off.
+- `claudeJudge`: Claude Code through the Claude gateway route on that machine (`command`, `registryPath`).
+  It needs no Claude sign-in; the gateway picks the account.
 - `codexJudge`: the Codex CLI through the Codex gateway route on that machine (`command`, `registryPath`).
   It needs no Codex sign-in; the gateway picks the account.
 
@@ -318,9 +333,9 @@ cairn model-gateway endpoint remove <name>
 cairn model-gateway endpoint list
 ```
 
-Call an endpoint's model as `name/model` on the gateway's API. The one exception is the model
-`auto`, which lets the gateway pick any model it serves, endpoints included. Every machine's
-gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
+Call an endpoint's model as `name/model` on the gateway's API. The model `auto` gets an error:
+it reaches no endpoint and no paid key. A new or renamed endpoint may not be named `auto` or start
+with `paid-`. Every machine's gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
 asks for the key again. Settings, Providers lists the endpoints and renames, turns off, turns on
 and removes them; adding one and setting a key stay with the commands above. The base URL must work from inside the gateway's container, where
 `127.0.0.1` is the container itself. Never put a key into `--base-url`, because the shell history
@@ -517,7 +532,7 @@ Downgrade the members before the host. A newer connector may not connect to an o
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
 
 1. Take the SHA you noted from `cairn --version` before the update. If you did not note it, choose from the `cairn-<SHA>` folders in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. A folder can also belong to an update that never finished, so choose a release you know worked.
-2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [downloads page](#bootstrap-downloads).
+2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest).
 
    macOS:
 
@@ -549,7 +564,7 @@ operator asks database into that folder, along with `operator-rulings` if presen
 store's version (the asks database has no version and shows `version 0`). If
 `backup` prints the usage list, the installed release predates it: use the steps below instead. To roll back,
 stop the sidecar, run `cairn tracked-work restore <that folder>`, then start the older release.
-Both commands refuse with `A sidecar holds the stores. Stop it first.` while the sidecar runs.
+Both commands refuse with `The stores are held by <command> (pid <number>). Stop it first.` while the sidecar runs.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside
@@ -583,6 +598,15 @@ release refuses a version 8 store, so tracked work reads stay off until you rest
 before upgrading. The restore also reverts the operator asks (and the rulings, if the backup has them) to the
 backup, so anything added since is gone. Run `cairn tracked-work restore <that folder> --if-unchanged` to
 refuse the restore when the asks, the rulings or your tracked projects changed after the backup.
+
+A release that stores a plan's `next` list adds it on its first read of that plan, with no store migration. An older
+release then fails every project's page and summary with `Could not read tracked work` until you restore the backup
+taken before the upgrade. The restore also reverts the operator asks (and the rulings, if the backup has them), and
+`--if-unchanged` refuses it when something was added since.
+
+A release that shows how long pull requests took to merge stores when each one was opened and merged, on its first reads
+of them, with no store migration. An older release then fails every project's page and summary with `Could not read
+tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
 
 ## Uninstall details
 

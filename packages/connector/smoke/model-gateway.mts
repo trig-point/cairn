@@ -203,7 +203,7 @@ const route = new GatewayLaunchRoute({
 });
 let failed = false;
 try {
-  const claudeRoute = await route.launchArgs("claude", "smoke:claude");
+  const claudeRoute = await route.launchArgs(null, "claude", "smoke:claude");
   if (!claudeRoute.accepted) throw new Error(claudeRoute.reason);
   const claude = await run(argumentAfter("--claude-bin") ?? "claude", [...claudeRoute.flags, "-p", PROMPT], agentEnvironment());
   const claudeOk = claude.status === 0 && claude.stdout.includes(REPLY) && taps.claude.streams > 0;
@@ -212,7 +212,7 @@ try {
     : `claude: FAILED, exit ${String(claude.status)}, ${taps.claude.streams} streams`);
   failed ||= !claudeOk;
 
-  const codexRoute = await route.launchArgs("codex", "smoke:codex");
+  const codexRoute = await route.launchArgs(null, "codex", "smoke:codex");
   if (!codexRoute.accepted) throw new Error(codexRoute.reason);
   const codex = await run(argumentAfter("--codex-bin") ?? "codex", ["exec", "--skip-git-repo-check", ...codexRoute.flags, PROMPT], agentEnvironment());
   const codexOk = codex.status === 0 && codex.stdout.includes(REPLY) && taps.codex.upgrades > 0;

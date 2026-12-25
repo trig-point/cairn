@@ -194,3 +194,9 @@ void test("the dashboard nests lanes under the director's orchestrator", () => {
   assert.deepEqual(director.childGroups?.map((group) => [group.head.row.name, cardNames(group)]),
     [["v1-fleet-orch", ["build-lane"]]]);
 });
+
+void test("a card in review leaves out its age, and keeps it once the lane works", () => {
+  const time = (overrides: Partial<AgentRow>) =>
+    cardStatus({ row: agent("lane", { reviewPullRequest: 798, quietSeconds: 240, ...overrides }), needsYou: null }).time;
+  assert.deepEqual([time({ assignment: "waiting" }), time({ assignment: "working" })], ["", "4m"]);
+});

@@ -7,7 +7,7 @@ export function linearUuid(value: unknown): string | undefined {
   return typeof value === "string" && LINEAR_UUID.test(value) ? value.toLowerCase() : undefined;
 }
 
-const ROLE_ORDER: readonly EvidenceRole[] = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status"];
+const ROLE_ORDER: readonly EvidenceRole[] = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens", "build-tokens"];
 
 export function refKey(ref: ExternalRef): string {
   return JSON.stringify([ref.connectionId, ref.externalId]);

@@ -267,17 +267,22 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
     sessionEnded = true;
     abandon("The Windows session ended with a request outstanding");
     let terminal: AtomicTerminal | undefined;
-    let drained = false, before = false, acknowledged = false;
+    let drained: boolean | undefined, before: boolean | undefined, acknowledged = false;
     if (terminalFrame !== undefined) {
       try {
         const parsed = readAtomicTerminal(terminalFrame);
         if (cutoffWithin(parsed.cleanupUntil, { startedAt: window.nativeOrigin, maxCleanupUntil: window.maxCleanupUntil }) === undefined) throw new Error("cleanup cutoff is outside the run window");
-        terminal = { status: parsed.status, workerExit: parsed.workerExit, filesRemoved: parsed.status !== ATOMIC_TERMINAL_STATUS.unconfirmed };
+        terminal = { status: parsed.status, workerExit: parsed.workerExit, filesRemoved: parsed.status !== ATOMIC_TERMINAL_STATUS.unconfirmed, folderRemoved: parsed.folderRemoved };
         transport.stdout.resume();
         transport.stderr.resume();
         drained = (await within(Promise.all([stdoutEnded, stderrEnded])))?.every(Boolean) === true;
-        before = drained && (await within(absent())) === true;
-        if (before && !hardBoundHit) { transport.send(terminalAck(terminalFrame, sequence++)); acknowledged = true; }
+        before = drained ? await within(absent()) : undefined;
+        if (before === true && !hardBoundHit) {
+          // A failed send leaves the frame as read; only the acknowledgement is missing.
+          let unsent: unknown;
+          try { transport.send(terminalAck(terminalFrame, sequence++)); } catch (error) { unsent = error; }
+          acknowledged = unsent === undefined;
+        }
       } catch {
         terminal = undefined;
       }
@@ -285,7 +290,7 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
     // A fault the guardian reported must not end in a clean receipt, so fault() and close() agree.
     if (faultText !== undefined && terminal?.status === ATOMIC_TERMINAL_STATUS.normal) terminal = { ...terminal, status: ATOMIC_TERMINAL_STATUS.fault };
     const exit = hardBoundHit ? undefined : await within(transport.guardianExit);
-    const after = exit === 0 ? (await within(absent())) === true : false;
+    const after = exit === 0 ? await within(absent()) : undefined;
     const seen: AtomicObservations = {
       guardianExitedClean: exit === 0 && !hardBoundHit, supervisorSignaled: terminal !== undefined && terminal.status !== ATOMIC_TERMINAL_STATUS.unconfirmed,
       pathAbsentBeforeAck: before, pathAbsentAfterExit: after, streamsDrained: drained, terminalAcknowledged: acknowledged,

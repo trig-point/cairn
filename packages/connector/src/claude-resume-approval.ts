@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isLoopbackBind, serverMessageSchema } from "@cairn/contract";
+import { isSecretSafeLink, serverMessageSchema } from "@cairn/contract";
 import { LANE_PROFILE_SUBPROTOCOL, LANE_UPLINK_PATH, MAX_PROFILE_FRAME_BYTES, decodeSocketText, machineSubprotocols, type AgentProfileIdentity } from "@cairn/contract/fleet";
 import WebSocket from "ws";
 
@@ -7,7 +7,7 @@ export async function readClaudeResumeApproval(
   uplink: string, secret: string, identity: AgentProfileIdentity, lifetime: AbortSignal,
 ): Promise<unknown> {
   const url = new URL(LANE_UPLINK_PATH, uplink);
-  if (url.protocol !== "wss:" && (url.protocol !== "ws:" || !isLoopbackBind(url.hostname.replace(/^\[|\]$/gu, "")))) {
+  if (!isSecretSafeLink(url.href)) {
     throw new Error("Profile lane connections require TLS.");
   }
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(10_000)]);

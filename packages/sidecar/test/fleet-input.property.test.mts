@@ -241,7 +241,6 @@ function applyClaim(
     ...model,
     ownerId,
     epoch: model.epoch + 1,
-    ...(model.ownerId === undefined ? {} : { fence: model.fence + 1, acknowledgedFence: undefined }),
   };
   context.leaseListener?.({
     key: { nodeId: NODE_ID, sessionId: SESSION_ID },
@@ -254,8 +253,7 @@ function applyClaim(
 
 function applyRelease(context: InputTraceContext, model: InputModel): InputModel {
   const ownerId = model.ownerId;
-  const nextModel = { ...model, ownerId: undefined,
-    ...(ownerId === undefined ? { fence: model.fence + 1, acknowledgedFence: undefined } : {}) };
+  const nextModel = { ...model, ownerId: undefined };
   context.leaseListener?.({
     key: { nodeId: NODE_ID, sessionId: SESSION_ID },
     kind: "released",

@@ -1,11 +1,10 @@
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import { herdrSessionSourceFor, isResumeSessionId } from "@cairn/contract";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { Deadline, type DaemonRequestOptions, type MonotonicClock } from "@cairn/herdr-client";
 import type { ProcessIdentity } from "../agent-identities.ts";
 import type { ProcessReadBounds } from "../agent-process-reader.ts";
 import { readGeminiChildEnvironment } from "../gemini-launch-env.ts";
+import { isMarkedGeminiAgent } from "../gemini-agent-proof.ts";
 import { agentProcessId, harnessArgv, programName } from "../launch-readback.ts";
 import { markedProcess } from "../managed-pane-launch.ts";
 import type { GeminiGatewayLane, StartAttempts } from "./start-attempts.ts";
@@ -28,7 +27,7 @@ type Options = {
   clock: MonotonicClock;
   wallClock?: () => number;
   timer: (callback: () => void, milliseconds: number) => void;
-  diagnose: (message: string) => void;
+  diagnose: (message: string, error?: unknown) => void;
   signal?: (pid: number, signal: 0 | "SIGTERM" | "SIGKILL") => void;
   readEnvironment?: typeof readGeminiChildEnvironment;
 };
@@ -143,9 +142,9 @@ export class UnroutedGemini {
 
   private async inspectForeground(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, recorded: GeminiGatewayLane | undefined,
     reported: string | undefined, request: { expectedGeneration: number; deadline: Deadline }, signal?: AbortSignal, foreground?: unknown): Promise<Verdict> {
-    const { read, readBirth, attempts } = this.options;
+    const { read, attempts } = this.options;
     const { terminalId } = target;
-    const { expectedGeneration, deadline } = request;
+    const { deadline } = request;
     const info = foreground ?? (await read("pane.process_info", { pane_id: target.paneId }, "pane_process_info", request)).process_info;
     const argv = foregroundArgv(info);
     if (argv === undefined || deadline.expired()) return { status: UNREAD, terminalId };
@@ -155,6 +154,31 @@ export class UnroutedGemini {
     const lane = recorded ?? this.lane(target, conversation);
     if (lane === null) return { status: UNREAD, terminalId };
     if (lane === undefined) return { status: "clear" };
+    const seen = conversation ?? reported;
+    let status: Verdict["status"] = UNREAD;
+    try {
+      const verdict = await this.judgeAgy(target, lane, conversation, reported, pid, info, request, signal);
+      status = verdict.status;
+      return verdict;
+    } finally {
+      // Whatever begins here while the lane is not verified has no route that can be trusted yet.
+      if (status !== "verified" && lane.terminalId === terminalId && seen !== undefined) {
+        // A mark that cannot be written must not replace the verdict, which may stop an unrouted agy.
+        try { attempts.recordUnclearGeminiConversation(seen, status === UNROUTED); }
+        catch (error: unknown) {
+          const { diagnose: onDiagnostic } = this.options;
+          onDiagnostic("Gemini gateway conversation mark was not recorded.", error);
+        }
+      }
+    }
+  }
+
+  private async judgeAgy(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, lane: GeminiGatewayLane,
+    conversation: string | undefined, reported: string | undefined, pid: number, info: unknown, request: { expectedGeneration: number; deadline: Deadline },
+    signal?: AbortSignal): Promise<Verdict> {
+    const { readBirth, attempts } = this.options;
+    const { terminalId } = target;
+    const { expectedGeneration, deadline } = request;
     if (this.options.coverage().served !== true) return { status: UNREAD, terminalId };
     const birth = await readBirth(pid, { timeoutMs: deadline.remainingMs(), signal });
     if (birth === undefined || deadline.expired() || this.options.generation() !== expectedGeneration) return { status: UNREAD, terminalId };
@@ -162,7 +186,7 @@ export class UnroutedGemini {
     if (marked === "unread") return { status: UNREAD, terminalId };
     if (marked === "stale") return { status: UNROUTED, terminalId };
     if (marked === "verified") return verifiedConversation(attempts, lane, terminalId, conversation ?? reported);
-    return lane.sessionId !== null && lane.sessionId === conversation
+    return conversation !== undefined && attempts.geminiLaneHolds(lane.id, conversation)
       ? { status: UNROUTED, process: birth, laneId: lane.id, terminalId } : { status: UNROUTED, terminalId };
   }
 
@@ -170,10 +194,12 @@ export class UnroutedGemini {
     request: DaemonRequestOptions & { deadline: Deadline }, signal?: AbortSignal): Promise<"verified" | "unmarked" | "stale" | "unread"> {
     const expected = lane.marker.childEnv;
     if (expected === undefined || markedProcess(info, lane.marker) !== pid) return "unmarked";
-    const claim = await readFile(join(dirname(lane.marker.link), "pid"), "utf8");
-    if (claim.trim() !== String(pid)) return "unmarked";
-    const matches = await (this.options.readEnvironment ?? readGeminiChildEnvironment)(pid, expected,
-      { timeoutMs: request.deadline.remainingMs(), signal });
+    // This detector runs on macOS and Linux only, where the proof takes no start time.
+    const matches = await isMarkedGeminiAgent({ ...lane.marker, childEnv: expected }, { pid, startedAtMs: Number.NaN }, {
+      platform: "linux", readEnvironment: this.options.readEnvironment ?? readGeminiChildEnvironment,
+      windowsPrivacy: undefined, onDiagnostic: this.options.diagnose,
+      bounds: { timeoutMs: request.deadline.remainingMs(), signal },
+    });
     if (matches === undefined || request.deadline.expired() || this.options.generation() !== generation) return "unread";
     if (!matches) return "unmarked";
     const reread = await this.options.read("pane.process_info", { pane_id: lane.paneId }, "pane_process_info", request);
@@ -235,9 +261,8 @@ function geminiSessionOf(value: unknown): string | undefined {
 
 function verifiedConversation(attempts: StartAttempts, lane: GeminiGatewayLane, terminalId: string,
   conversation: string | undefined): Verdict {
-  if (conversation !== undefined) {
-    if (lane.sessionId === null) attempts.bindGeminiGatewaySession(lane.id, conversation);
-    else if (lane.sessionId !== conversation) return { status: UNROUTED, terminalId };
+  if (conversation !== undefined && !attempts.recordGeminiGatewayConversation(lane.id, conversation)) {
+    return { status: UNROUTED, terminalId };
   }
   return { status: "verified", terminalId };
 }

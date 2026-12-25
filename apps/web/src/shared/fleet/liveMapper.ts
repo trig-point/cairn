@@ -99,6 +99,14 @@ function inputUnknownReasonField(
   return unknownReason === undefined ? {} : { inputUnknownReason: unknownReason };
 }
 
+function oneShotField(oneShot: boolean | undefined): Pick<AgentRow, "oneShot"> {
+  return oneShot === true ? { oneShot } : {};
+}
+
+function reviewPullRequestField(reviewPullRequest: number | undefined): Pick<AgentRow, "reviewPullRequest"> {
+  return reviewPullRequest === undefined ? {} : { reviewPullRequest };
+}
+
 function hasWorkedField(hasWorked: boolean | undefined): Pick<AgentRow, "hasWorked"> {
   return hasWorked === true ? { hasWorked } : {};
 }
@@ -178,6 +186,8 @@ export function mapAgentStateMessage(
     ...(message.nativeColumns === undefined ? {} : { nativeColumns: message.nativeColumns }),
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
+    ...reviewPullRequestField(message.reviewPullRequest),
+    ...oneShotField(message.oneShot),
     questionId: message.questionId,
     ...questionFields(message),
     ...FLEET_WIRE_MAPPING.agentState[message.state],
@@ -554,6 +564,10 @@ function corpusHostField(message: AgentFeedStatusMessage, feed: MachineFeed["fee
   return feed === "live" && message.corpusHost != null ? { corpusHost: message.corpusHost } : {};
 }
 
+function rosterCompleteField(message: AgentFeedStatusMessage): Pick<MachineFeed, "rosterComplete"> {
+  return message.rosterComplete === false ? { rosterComplete: false } : {};
+}
+
 function reduceFeedStatus(
   snapshot: FleetSnapshot,
   message: AgentFeedStatusMessage,
@@ -577,6 +591,7 @@ function reduceFeedStatus(
     ...(message.machineName === undefined ? {} : { machineName: message.machineName }),
     feed,
     since,
+    ...rosterCompleteField(message),
     ...(message.unavailable === undefined ? {} : { unavailable: message.unavailable }),
     ...(message.versionMismatch === undefined
       ? {}
