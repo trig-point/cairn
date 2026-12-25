@@ -62,7 +62,7 @@ void test("the operator stops a lane by name with a taken-over lease, and the cl
 
 void test("a lane Herdr lists without its name is still stopped by the name Cairn knows", async () => {
   const roster = [...ROSTER.filter(row => row.name !== "build-1"),
-    agent("build-1", HERE, "lane", { name: "unnamed agent (build-1-pane)", restoredName: "build-1", ...under("crew-orch", HERE) })];
+    agent("build-1", HERE, undefined, { name: "unnamed agent (build-1-pane)", restoredName: "build-1", ...under("crew-orch", HERE) })];
   const result = await run(["build-1"], { roster });
   assert.deepEqual([result.code, result.warned, kills(result.fake).map(kill => kill.paneId)], [0, [], ["build-1-pane"]]);
 });
@@ -74,6 +74,12 @@ void test("an orchestrator or director found by its restored name is refused and
     const result = await run([name], { roster });
     assert.deepEqual([result.code, result.warned, kills(result.fake)], [1, [`cairn: stop refused: ${name} is ${role}, not a lane`], []]);
   }
+});
+
+void test("a director stored with the role lane is refused and nothing is closed", async () => {
+  const roster = [...ROSTER.filter(row => row.name !== "cairn-director"), agent("cairn-director", HERE, "lane")];
+  const result = await run(["cairn-director"], { roster });
+  assert.deepEqual([result.code, result.warned, kills(result.fake)], [1, ["cairn: stop refused: cairn-director is a director, not a lane"], []]);
 });
 
 void test("--machine picks the lane when its name is on two machines, and an unknown or ambiguous name is refused", async () => {

@@ -74,8 +74,8 @@ function findLane(command: LaneCommand, roster: FleetRoster, request: LaneReques
     throw new LaneRefusal(new Set(named.map(agent => agent.nodeId)).size > 1
       ? `${request.lane} is on several machines; add --machine` : `${request.lane} is ambiguous on ${lane.nodeId}`);
   }
-  // A row found by its restored name carries no role, and roleForAgentName does not know directors.
-  const role = lane.role ?? (/(?:^|[-_])director$/u.test(lane.name.toLowerCase()) ? "director" : roleForAgentName(lane.name));
+  // An agent with no stored role is listed as "lane", so a director's name is asked first. A restored name has no role.
+  const role = /(?:^|[-_])director$/u.test(lane.name.toLowerCase()) ? "director" : lane.role ?? roleForAgentName(lane.name);
   if (role !== "lane") {
     throw new LaneRefusal(`${command.name} refused: ${lane.name} is ${role === "orchestrator" ? "an" : "a"} ${role}, not a lane`);
   }

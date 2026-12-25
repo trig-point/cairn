@@ -313,7 +313,8 @@ export class GeminiSessionSync {
       // Another agent can have taken the pane, and must not get this one's name.
       const now = await this.options.foreground(paneId);
       if (now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.startedAtMs !== pane.startedAtMs || now.session !== conversation) {
-        this.onDiagnosticOnce(lost, new Error("The pane does not show the reported agent and conversation."));
+        // Its own sentence, so that a later failed rename is still logged.
+        this.onDiagnosticOnce(`Gemini pane ${paneId}: not renamed to ${name}.`, new Error("The pane does not show the reported agent and conversation."));
         return;
       }
       // A name set meanwhile is left.
