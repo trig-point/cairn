@@ -390,14 +390,9 @@ export function launchArgsWith(
   managed?: boolean,
   requireGateway?: boolean,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
-  if (account !== null && !carriesPaid(gateway, kind, profileSettings)) {
-    return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration",
-      reason: kind === "codex" ? PAID_CODEX_ROUTE_REFUSAL : PAID_ROUTE_REFUSAL };
-  }
-  // Never the Codex route's own check, a configured route or the machine's login.
-  if (account !== null && kind === "codex") {
-    return gatewayLaunchArgs(account, gateway!, "codex", paneId, waitMs, workingDirectory, profileSettings, managed);
-  }
+  const paid = account === null ? undefined
+    : paidLaunch(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed);
+  if (paid !== undefined) return paid;
   if (kind === "gemini" && requireGateway === true) {
     if (!gateway?.route.covers(kind)) return geminiRefusal("route-missing");
     return geminiGatewayLaunchArgs(gateway, paneId, waitMs, workingDirectory, profileSettings, managed);
@@ -431,11 +426,19 @@ async function launchManagedStatic(table: LaunchRouteTable, kind: string, paneId
   return outcome.accepted ? { ...outcome, managedRoute: selected.route } : outcome;
 }
 
-function carriesPaid(gateway: Pick<ModelGateway, "route"> | undefined, kind: string,
-  profileSettings: Readonly<Record<string, unknown>> | undefined): boolean {
-  if (kind !== "claude" && kind !== "codex" || profileSettings !== undefined) return false;
+/** The refusal of a paid start, or a paid Codex launch; undefined lets a paid Claude start go on. */
+function paidLaunch(account: string, gateway: Pick<ModelGateway, "route" | "probe"> | undefined, kind: string, paneId: string,
+  waitMs: number, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>,
+  managed?: boolean): LaunchRouteOutcome | Promise<LaunchRouteOutcome> | undefined {
   // A paid Codex key is in the Gemini balancer.
-  return gateway?.route.covers(kind === "codex" ? "gemini" : kind) === true;
+  const balancer = kind === "codex" ? "gemini" : kind;
+  if (kind !== "claude" && kind !== "codex" || profileSettings !== undefined
+    || gateway?.route.covers(balancer) !== true) {
+    return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration",
+      reason: kind === "codex" ? PAID_CODEX_ROUTE_REFUSAL : PAID_ROUTE_REFUSAL };
+  }
+  // Never the Codex route's own check, a configured route or the machine's login.
+  return kind === "codex" ? gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed) : undefined;
 }
 
 type GeminiPortWait = Partial<Pick<ModelGateway, "waitForGeminiPort">>;

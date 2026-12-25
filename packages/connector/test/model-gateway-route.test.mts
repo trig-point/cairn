@@ -1901,3 +1901,40 @@ void test("a paid launch with no gateway route or with a pinned profile is refus
     assert.equal(outcome.accepted ? "accepted" : outcome.reason, PAID_ROUTE_REFUSAL, name);
   }
 });
+
+void test("a paid Codex lane keeps its port's number across a restart, and takes no other", async (context) => {
+  const paths = scratch(context);
+  const portPath = join(paths.root, "state", "paid-codex-ingress-port");
+  const routeAt = () => new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    paidCodexIngressPortPath: portPath, platform: "linux", readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+  const flags = async (route: GatewayLaunchRoute) => await route.launchArgs("work", "codex", "w1:p1");
+  const port = (values: readonly string[]) => Number(/127\.0\.0\.1:(\d+)\/paid\/work\/v1/u.exec(values.join(" "))?.[1]);
+
+  const first = routeAt();
+  const before = port(flagsOf(await flags(first)));
+  assert.ok(before > 0);
+  assert.equal(readFileSync(portPath, "utf8"), `${String(before)}\n`);
+  first.stop();
+
+  const holder = createServer().listen(before, "127.0.0.1");
+  await once(holder, "listening");
+  const taken = routeAt();
+  context.after(() => taken.stop());
+  assert.equal((await flags(taken)).accepted, false);
+  assert.equal(readFileSync(portPath, "utf8"), `${String(before)}\n`, "the number running agents hold is kept");
+  holder.close();
+  await once(holder, "close");
+  assert.equal(port(flagsOf(await flags(taken))), before, "a later start gets the port once it is free");
+
+  writeFileSync(portPath, "not a port\n");
+  const unreadable = routeAt();
+  context.after(() => unreadable.stop());
+  assert.equal((await flags(unreadable)).accepted, false);
+});
+
+void test("a paid Codex launch without a gateway route is refused, never sent to a configured route or own login", async (context) => {
+  const paths = scratch(context);
+  const table = new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } });
+  const outcome = await launchArgsBilling("work", table, undefined, "codex", "w1:p1", 1_000, paths.files, paths.root);
+  assert.deepEqual([outcome.accepted, outcome.accepted ? "" : outcome.reason], [false, "A paid key runs only on this machine's Codex gateway route."]);
+});
