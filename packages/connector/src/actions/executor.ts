@@ -187,7 +187,7 @@ import type { GatewayKeyActionName, GatewayKeyActions } from "../model-gateway/k
 import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
-import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysResult } from "@cairn/contract";
+import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysRequest, ProviderKeysResult } from "@cairn/contract";
 import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import type { BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
@@ -1509,15 +1509,18 @@ export class ActionExecutor {
         return await this.executeBalancerEndpoints(this.providerEndpoints, entry.request.payload, entry);
       case "balancer.providerKeys": {
         if (this.providerKeys === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys list");
-        const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
-        const request = entry.request.payload;
-        const store = this.providerKeys[request.balancer];
-        if (store === undefined) return { status: "unavailable", reason: "not-configured" };
-        if (request.op === "list") return await store.list(signal);
-        return await store.add(request.key, signal, request.balancer === "claude" ? request.name : undefined);
+        return await this.executeProviderKeys(this.providerKeys, entry.request.payload, entry);
       }
     }
     throw new ActionRefusalError("unsupported-action", "Action is not supported");
+  }
+
+  private async executeProviderKeys(stores: BalancerKeys, request: ProviderKeysRequest, entry: PendingAction): Promise<ActionResult> {
+    const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    const store = stores[request.balancer];
+    if (store === undefined) return { status: "unavailable", reason: "not-configured" };
+    if (request.op === "list") return await store.list(signal);
+    return await store.add(request.key, signal, request.balancer === "claude" ? request.name : undefined);
   }
 
   private async executeBalancerAccounts(

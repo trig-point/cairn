@@ -891,9 +891,9 @@ void test("a rename to another row's name in other capitals is refused", options
 });
 
 // Put together from parts, so that the secret scan has nothing to match.
-const PAID_KEY = ["sk-ant", "made-up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
+const PAID_VALUE = ["sk-ant", "made-up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
 type Rig = Awaited<ReturnType<typeof signInRig>>;
-const addPaid = async (rig: Rig, name: string, key = PAID_KEY) =>
+const addPaid = async (rig: Rig, name: string, key = PAID_VALUE) =>
   await rig.port.keys.add(key, AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS), name);
 const reasonOf = (result: { status: string; reason?: string }) => result.reason ?? result.status;
 
@@ -902,7 +902,7 @@ void test("a paid key is stored switched off in one write, listed as paid, and p
   const added = await addPaid(rig, "work");
   assert.equal(added.status, "added");
   const stored: Record<string, unknown> = { ...rig.read()[1]! };
-  assert.deepEqual({ ...stored, id: typeof stored.id }, { id: "string", name: "paid-work", type: "apikey", apiKey: PAID_KEY, disabled: true, priority: 100 });
+  assert.deepEqual({ ...stored, id: typeof stored.id }, { id: "string", name: "paid-work", type: "apikey", apiKey: PAID_VALUE, disabled: true, priority: 100 });
   const listed = await rig.rows();
   assert.deepEqual(listed.map((row) => [row.displayLabel, row.paidKey]), [["First", undefined], ["paid-work", { switchedOn: false }]]);
   assert.equal([JSON.stringify([added, listed]), rig.logged.join(), rig.stdout.join()].join().includes("Zq9vKx"), false);

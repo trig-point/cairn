@@ -177,7 +177,7 @@ async function issued(admin: BalancerKeyAdmin, nodeId: string): Promise<string> 
  * counts what arrives with the paid key and answers 429 for the subscriptions when they are to read as full.
  */
 async function paidKeyCheck(): Promise<void> {
-  const paidKey = ["sk-ant", "made-up", randomBytes(16).toString("hex")].join("-");
+  const madeUp = ["sk-ant", "made-up", randomBytes(16).toString("hex")].join("-");
   const clientKey = `fixture-key:paid:${randomBytes(12).toString("hex")}`;
   const name = `${prefix}-paid`;
   const volume = `${name}-data`;
@@ -186,9 +186,9 @@ async function paidKeyCheck(): Promise<void> {
   let subscription = 0;
   const standIn = createServer((request, response) => {
     request.resume();
-    if (request.headers["x-api-key"] === paidKey) paid += 1;
+    if (request.headers["x-api-key"] === madeUp) paid += 1;
     else subscription += 1;
-    if (request.headers["x-api-key"] !== paidKey && full) {
+    if (request.headers["x-api-key"] !== madeUp && full) {
       response.writeHead(429, { "content-type": "application/json", "retry-after": "3600", "anthropic-ratelimit-unified-status": "rejected" });
       response.end('{"type":"error","error":{"type":"rate_limit_error","message":"made up"}}');
       return;
@@ -255,7 +255,7 @@ await atomicConfigUpdate((config) => { ${update} });`);
     await must(["volume", "create", "--label", label, volume]);
     await configure(`config.accounts = ${JSON.stringify(subscriptions)}; config.upstream = ${JSON.stringify(upstream)}; config.proxy.apiKey = ${JSON.stringify(clientKey)}; config.quotaProbeSeconds = 0;`);
     await up(MODEL_GATEWAY_IMAGES.claude.reference);
-    const added = await accounts.keys.add(paidKey, within(), "smoke");
+    const added = await accounts.keys.add(madeUp, within(), "smoke");
     check(added.status === "added", `the paid key is added on the running server (${added.status})`);
     await probe("subscriptions fine");
     check(subscription > 0, "control: the subscriptions were reached at the stand-in");
@@ -290,7 +290,7 @@ await atomicConfigUpdate((config) => { ${update} });`);
     await ask("/tc-acct/paid-smoke/v1/messages");
     check(paid === after, "after the removal no request reaches the key");
     const logs = await docker(["logs", name], undefined, 60_000);
-    check(logs.exitCode === 0 && !logs.stdout.includes(paidKey), "the container's output does not hold the paid key");
+    check(logs.exitCode === 0 && !logs.stdout.includes(madeUp), "the container's output does not hold the paid key");
   } finally {
     standIn.closeAllConnections();
     standIn.close();
