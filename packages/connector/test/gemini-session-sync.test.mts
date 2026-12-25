@@ -166,6 +166,15 @@ void test("a pane listed as agy with no agy in front stops being looked at", asy
   assert.equal(state.looks, looks);
 });
 
+void test("a lock proof is dropped when the pane has no agy in front", async () => {
+  const { state, sync, list } = pane();
+  await list();
+  state.inFront = false;
+  sync.statusChanged("w1:p1");
+  await list();
+  assert.equal(sync.proven("term-1", FIRST), false);
+});
+
 void test("a report Herdr ignored is sent again on the next list", async () => {
   const { state, list, cleared } = pane();
   await list();

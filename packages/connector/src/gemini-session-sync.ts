@@ -198,7 +198,11 @@ export class GeminiSessionSync {
       try {
         const pane = await this.options.foreground(agent.paneId);
         if (pane !== undefined) read.push({ ...pane, paneId: agent.paneId });
-        else state.emptyLeft = Math.max(0, state.emptyLeft - 1);
+        else {
+          // The proof was an agy's, and there is none in front now.
+          this.held.delete(agent.terminalId);
+          state.emptyLeft = Math.max(0, state.emptyLeft - 1);
+        }
       } catch (error: unknown) {
         state.again = true;
         this.onDiagnosticOnce(`Gemini pane ${agent.paneId}: processes not read.`, error);
