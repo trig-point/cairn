@@ -9,7 +9,7 @@ import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
-  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatLaunchRecord, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -25,6 +25,7 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
+import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
 
@@ -383,9 +384,9 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       patchRefusal: undefined,
       run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
         deadline: number): Promise<PanelRun> => ({
-        result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
+        result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), words => {
           unverifiedDrain();
-          abort.abort(roundStop("Seat exit unverified"));
+          abort.abort(roundStop(words ? `Seat exit unverified: ${words}` : "Seat exit unverified"));
         }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true })), deadline),
       }),
     };
@@ -540,21 +541,7 @@ export function panelPreparationGate(admission: Pick<ReviewAdmission, "launch">,
       throw error;
     });
   };
-  if (windowsPreparation === undefined) return gate;
-  return Object.assign(settleWindowsGate(gate, "Review preparation failed"), { windowsPreparation });
-}
-
-function settleWindowsGate(gate: SeatProcessGate, failure: string): SeatProcessGate {
-  return async <TResult>(
-    start: (record: SeatLaunchRecord) => TResult,
-  ): Promise<Awaited<TResult>> => {
-    const result = await gate(async record => {
-      try { return { ok: true as const, value: await start(record) }; }
-      catch (error) { return { ok: false as const, error }; }
-    });
-    if (result.ok) return result.value;
-    throw result.error instanceof Error ? result.error : new Error(failure, { cause: result.error });
-  };
+  return preparationGateFor(gate, windowsPreparation);
 }
 
 function seatGates(seat: Seat, supervised: boolean, listens: boolean, own: SeatProcessGate, shared: () => SeatProcessGate) {
@@ -566,7 +553,6 @@ function seatGates(seat: Seat, supervised: boolean, listens: boolean, own: SeatP
 
 export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
   abort: AbortController, seat: string, started: () => void): SeatProcessGate {
-  const windows = process.platform === "win32";
   const refuse = (error: unknown) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }));
   const gate: SeatProcessGate = action => {
     // The gate also rejects when the seat's own request fails, which ends or retries only that seat.
@@ -583,7 +569,7 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
       throw error;
     });
   };
-  return windows ? settleWindowsGate(gate, "Review seat transport failed") : gate;
+  return seatGateFor(gate);
 }
 
 async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], route: SeatProviderRoute | undefined,
@@ -738,7 +724,6 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       output(approach ? APPROACH_USAGE : REVIEW_PANEL_USAGE);
       exitCode = 0;
     } else if ("mode" in options) {
-      if (process.platform === "win32") throw new Error("Approach rounds are unavailable on Windows");
       const brief = readApproachBrief(options.promptFile);
       exitCode = await runPanel({ ...options, briefHash: brief.digest }, brief.prompt, output, execution);
     } else {

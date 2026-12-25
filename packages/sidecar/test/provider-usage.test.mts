@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import fc from "fast-check";
+import type { ProviderAccountsResult } from "@cairn/contract";
 import { parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME, type ProviderUsageEcho, type UsageProvider } from "@cairn/contract/fleet";
+import { createGeminiUsage } from "../src/connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "../src/connector-uplink/provider-usage.ts";
 import { createGatewayAccountRefusal } from "../src/gateway-accounts.ts";
 
@@ -176,4 +179,97 @@ void test("a reading that began before an account was added no longer counts", (
   const next = echo("3")!.claude!.generation;
   receive("claude", next, 1, "3", JSON.stringify(empty("claude")));
   assert.equal(read().claude.status, "fresh", "a later poll is taken again");
+});
+
+const LISTS = { accounts: { status: "read", rows: [] }, keys: { status: "read", rows: [] } } as const;
+
+/** The host's Gemini cache over a stepped clock. */
+function geminiHost() {
+  const world = { now: 0, capabilities: ["balancer.accounts"], sent: 0, requests: [] as unknown[],
+    answer: (): Promise<ProviderAccountsResult> => Promise.resolve({ status: "usage", ...LISTS }) };
+  const read = createGeminiUsage({
+    gateway: () => ({ capabilities: world.capabilities }),
+    dispatch: (request) => { world.sent += 1; world.requests.push(request); return world.answer(); },
+    clock: () => ({ wallMs: Date.parse(observedAt) + world.now, monotonicMs: world.now }),
+  });
+  /** Asks, lets the started read land, and asks again. */
+  const settled = async () => {
+    read();
+    await setImmediate();
+    return read();
+  };
+  return { world, read, settled };
+}
+
+const half = (stale = false, readAt: string = observedAt) => ({ status: "read", rows: [], readAt, stale });
+
+void test("the Gemini balancer is read at most once a minute, and only when asked", async () => {
+  const { world, settled } = geminiHost();
+  assert.equal(world.sent, 0);
+  assert.deepEqual(await settled(), { status: "available", accounts: half(), keys: half() });
+  world.now = 59_999;
+  await settled();
+  assert.equal(world.sent, 1);
+  world.now = 60_000;
+  await settled();
+  assert.deepEqual(world.requests, Array(2).fill({ balancer: "gemini", op: "usage" }));
+});
+
+void test("a Gemini read that hangs holds no answer back, and its result lands later", async () => {
+  const { world, read } = geminiHost();
+  const reply = Promise.withResolvers<ProviderAccountsResult>();
+  world.answer = () => reply.promise;
+  assert.deepEqual(read(), { status: "unavailable", reason: "reading" });
+  reply.resolve({ status: "usage", ...LISTS });
+  await setImmediate();
+  assert.equal(read().status, "available");
+  assert.equal(world.sent, 1);
+});
+
+void test("a disconnected gateway is answered without a send", () => {
+  const { world, read } = geminiHost();
+  world.capabilities = [];
+  assert.deepEqual(read(), { status: "unavailable", reason: "unreachable" });
+  assert.equal(world.sent, 0);
+});
+
+void test("one half's failed Gemini read neither drops nor renews the other half", async () => {
+  const { world, settled } = geminiHost();
+  await settled();
+  const failed = { status: "not-read", reason: "http-server-error" } as const;
+  world.answer = () => Promise.resolve({ status: "usage", accounts: LISTS.accounts, keys: failed });
+  world.now = 60_000;
+  const later = new Date(Date.parse(observedAt) + 60_000).toISOString();
+  assert.deepEqual(await settled(), { status: "available", accounts: half(false, later), keys: half(true) });
+  world.now = 15 * 60_000;
+  assert.deepEqual(await settled(), { status: "available",
+    accounts: half(false, new Date(Date.parse(observedAt) + 15 * 60_000).toISOString()), keys: failed });
+});
+
+void test("a failed Gemini read keeps the last one as old, and drops it after 15 minutes", async () => {
+  const { world, settled } = geminiHost();
+  await settled();
+  world.answer = () => Promise.reject(new Error("made-up"));
+  world.now = 60_000;
+  assert.deepEqual(await settled(), { status: "available", accounts: half(true), keys: half(true) });
+  const failed = { status: "not-read", reason: "container-stopped" } as const;
+  world.answer = () => Promise.resolve({ status: "usage", accounts: failed, keys: failed });
+  world.now = 15 * 60_000;
+  assert.deepEqual(await settled(), { status: "unavailable", reason: "container-stopped" });
+});
+
+void test("a failed Gemini read is still named while the next one runs", async () => {
+  const { world, read, settled } = geminiHost();
+  const failed = { status: "not-read", reason: "container-stopped" } as const;
+  world.answer = () => Promise.resolve({ status: "usage", accounts: failed, keys: failed });
+  await settled();
+  world.now = 60_000;
+  assert.deepEqual(read(), { status: "unavailable", reason: "container-stopped" });
+  assert.equal(world.sent, 2);
+});
+
+void test("a gateway without a Gemini balancer reads as not installed", async () => {
+  const { world, settled } = geminiHost();
+  world.answer = () => Promise.resolve({ status: "unavailable", reason: "not-configured" });
+  assert.deepEqual(await settled(), { status: "not-installed" });
 });

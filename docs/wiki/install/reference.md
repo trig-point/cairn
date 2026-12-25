@@ -78,7 +78,7 @@ Local source edits and the source checkout's current commit do not restrict `--r
 
 On Windows, use a newer release if the installer says the selected release cannot defer host launcher updates. To join as a member on an older release, pass `--join` without `--answers` and answer the prompts. Setup uses `--join` to keep the role set to member.
 
-Without `--ref`, a downloaded bundle uses its own commit. A source checkout uses its HEAD, but has no public download default: pass `--downloads` or it stops with `Source checkout: pass --downloads <url> or --ref <sha>.` Passing `--ref` alone, even from a downloaded bundle, selects the private GitHub release and requires GitHub access and the GitHub CLI. Give both flags to stay on the public route. See [Upgrade](day-two.md#upgrade).
+Without `--ref`, a downloaded bundle uses its own commit. A source checkout uses its HEAD, but has no public download default: pass `--downloads` or it stops with `Source checkout: pass --downloads <url> or --ref <sha>.` With `--ref` alone, a bundle downloads that build from its own base, and a source checkout downloads it from the public GitHub Releases. Neither needs the GitHub CLI or a sign-in. See [Upgrade](day-two.md#upgrade).
 
 ## Install flags
 
@@ -336,29 +336,12 @@ seats reach models through `yo`. It runs only on a macOS member whose config set
 
 Before the install, create `.config/cairn/review/adapter.json` in your home folder, owned by you with mode 600.
 No command creates it. `listenPort` must equal `connector.yoAdapter.adapterPort`, and
-`tokenSha256` is the SHA-256 of the review token, in lowercase hex. Keep every other value as shown:
+`tokenSha256` is the SHA-256 of the review token, in lowercase hex:
 
 ```json
 {
   "listenPort": 4152,
-  "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "yoOrigin": "http://127.0.0.1:4141",
-  "requestHeaderBytes": 16384,
-  "requestHeaderFields": 32,
-  "requestHeaderMilliseconds": 5000,
-  "requestBodyMilliseconds": 30000,
-  "requestBodyBytes": 4194304,
-  "maxUnauthenticated": 16,
-  "maxActive": 8,
-  "responseHeaderBytes": 16384,
-  "responseHeaderFields": 128,
-  "responseBytes": 16777216,
-  "eventBytes": 1048576,
-  "responseHeaderMilliseconds": 1200000,
-  "responseIdleMilliseconds": 1200000,
-  "absoluteMilliseconds": 1200000,
-  "secretMilliseconds": 5000,
-  "stopMilliseconds": 5000
+  "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000"
 }
 ```
 
@@ -631,7 +614,7 @@ The output names each item it leaves and tells you how to remove it:
   any `herdr.pre-sign` copy whose ownership Cairn can't establish stay.
 - Supplied tunnel credentials and custom folders stay after Cairn removes its own files.
 - Windows folders whose access was restricted by install stay; uninstall can't restore their prior rules.
-- On older GitHub-backed corpus installs, a member?s snapshot key stays if it belongs to another machine.
+- On older GitHub-backed corpus installs, a member's snapshot key stays if it belongs to another machine.
 - Cloudflare DNS records, Access application, Zero Trust organization and One-time PIN login
   stay. The tunnel stays unless uninstall says it deleted it.
 

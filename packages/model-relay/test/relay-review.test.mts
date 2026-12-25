@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
 import { WebSocket } from "ws";
+import { configSchema } from "@cairn/contract/config";
 import {
   encodeControlFrame, MODEL_RELAY_REVIEW_POOL_PATH, MODEL_RELAY_REVIEW_STREAM_PATH, parseReviewControlFrame,
 } from "../src/protocol.ts";
-import type { ReviewRelaySettings } from "../src/relay.ts";
+import { DEFAULT_RELAY_TIMINGS, type ReviewRelaySettings } from "../src/relay.ts";
 import {
   closed, FLEET_NODE, GATEWAY_NODE, HANG_CEILING_MILLISECONDS, OTHER_NODE, rawSocket, readyPoolSocket, recordFrames, snapshotOf, startHarness,
   step, until, secretOf, type Harness,
@@ -115,16 +116,51 @@ void test("five seats fit the eight prewarmed legs, and overload fails at once w
   }
 });
 
-void test("an absent provider refuses at once as gateway-offline and a used-up pool as pool-empty", options, async () => {
+void test("an absent provider refuses at once as gateway-offline and a pool that stays used up as pool-empty", options, async () => {
   const harness = await startHarness({ review: REVIEW });
   try {
     assert.deepEqual(await connect(harness, MODEL_RELAY_REVIEW_STREAM_PATH, CLIENT), { kind: "refused", status: 503, reason: "gateway-offline" });
     const provider = await providerLeg(harness);
     await untilReviewIdle(harness, 1);
     assert.equal((await connect(harness, MODEL_RELAY_REVIEW_STREAM_PATH, CLIENT)).kind, "open");
-    assert.deepEqual(await connect(harness, MODEL_RELAY_REVIEW_STREAM_PATH, CLIENT), { kind: "refused", status: 503, reason: "pool-empty" });
+    const starved = connect(harness, MODEL_RELAY_REVIEW_STREAM_PATH, CLIENT);
+    await until(() => harness.relay.reviewCounts()?.pendingStreams === 1);
+    await step(harness, DEFAULT_RELAY_TIMINGS.poolWaitMilliseconds);
+    assert.deepEqual(await starved, { kind: "refused", status: 503, reason: "pool-empty" });
     provider.terminate();
   } finally {
+    await harness.close();
+  }
+});
+
+void test("five reviewers on each of five machines all pair under the default limits, waiting for the pool to refill", options, async () => {
+  const review = configSchema.shape.modelRelay.unwrap().parse({
+    bindHost: "127.0.0.1", port: 1, gatewayNodeId: GATEWAY_NODE, review: { providerNodeId: PROVIDER, clientNodeIds: [CLIENT, GATEWAY_NODE] },
+  }).review!;
+  const harness = await startHarness({ review });
+  const legs: WebSocket[] = [];
+  const refills: Promise<unknown>[] = [];
+  // Listens from the start: a relay with a stream waiting sends its open before `open` resolves here.
+  const refill = (): Promise<unknown> => {
+    const leg = rawSocket(harness, MODEL_RELAY_REVIEW_POOL_PATH, secretOf(PROVIDER));
+    legs.push(leg);
+    leg.on("message", (data: Buffer) => {
+      if (parseReviewControlFrame(data.toString("utf8"))?.type !== "open") return;
+      leg.send(encodeControlFrame({ type: "ready" }));
+      refills.push(refill());
+    });
+    return once(leg, "open");
+  };
+  try {
+    await Promise.all(Array.from({ length: review.idleTarget }, refill));
+    await untilReviewIdle(harness, review.idleTarget);
+    // Two client identities carry the 25, so neither passes its own limit.
+    const burst = await Promise.all(Array.from({ length: 25 }, (_unused, index) =>
+      connect(harness, MODEL_RELAY_REVIEW_STREAM_PATH, index < 13 ? CLIENT : GATEWAY_NODE)));
+    assert.deepEqual(burst.map((outcome) => (outcome.kind === "open" ? "open" : outcome.reason)), Array(25).fill("open"));
+    await Promise.all(refills);
+  } finally {
+    for (const leg of legs) leg.terminate();
     await harness.close();
   }
 });

@@ -556,6 +556,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Closing that pane would take the agent off the list of 12.33, with its resume command.
 - [ ] 12.83 CAI-7035 A lane start waits until the pane's shell is back at its prompt after Cairn's setup line
   - On the host Mac a slow prompt hook makes Herdr refuse the start as busy, and each new try types the line again.
+- [ ] 12.84 CAI-7037 agent-config: the hourly sync installs herdr-reap too (depends on: 12.82)
+  - The installer skips every file named herdr-*, so the fix of 12.82 reaches no machine.
 
 ## Keel
 
@@ -806,7 +808,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.80", "ticket": "CAI-7030", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
     { "task": "12.81", "ticket": "CAI-7031", "noPr": null, "dependsOn": ["12.6", "12.32"], "complexity": "judgment", "gate": "none" },
     { "task": "12.82", "ticket": "CAI-7032", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
-    { "task": "12.83", "ticket": "CAI-7035", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.83", "ticket": "CAI-7035", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
