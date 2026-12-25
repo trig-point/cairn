@@ -17,6 +17,7 @@ import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
+import { medianOf } from "./tracked-work-review-tokens.ts";
 import type { DeliveryClaim, DeliveryRecord, KeptDelivery, SentImageRow } from "./sent-images.ts";
 import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 import type { UncheckedTranscriptItem } from "./transcript/index.ts";
@@ -43,8 +44,9 @@ const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const DELIVERY_ID_BYTES = 8;
 const DIRECTOR_WAIT_WINDOW_MS = NUMBERS_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
 const DIRECTOR_WAIT_DETAIL = "Questions a sender marked as needing an answer. An answer is the director's next message to the same asker, "
-  + "which may be about something else. Answers typed outside Cairn, slash commands and director inbox posts are not seen.";
-/** A delivery between the director and another agent. `askerRef` is that agent's Cairn ref, null when it has none. */
+  + "which may be about something else. Answers typed outside Cairn, slash commands and director inbox posts are not seen. "
+  + `An open question leaves the count after ${DELIVERY_RETENTION_MS / (24 * 60 * 60 * 1_000)} days.`;
+/** A delivery between the director and another agent. `askerRef` is that agent's Cairn ID, null when it has none. */
 type DirectorPeer = Readonly<{ toDirector: boolean; askerRef: string | null }>;
 /** An agent that hears of a reconnect later than this has long since seen its effect. */
 const NOTICE_AGE_MS = 60 * 60 * 1_000;
@@ -53,10 +55,10 @@ const COMMAND_SENDER_WAIT_MS = 2_000;
 /** The agent that ran a start, and the fleet around it, as they were when the start was admitted. */
 type StartedBy = Readonly<{ agent: FleetGroupableAgent; name: string; role: AgentRole; roster: readonly FleetGroupableAgent[] }>;
 const refKeyOf = (ref: AgentRoleRef): string => fleetParentRefKey(fleetParentRefFromWire(ref));
-/** Only a Cairn ref outlives a restart or a clear. */
+/** Only a Cairn ID outlives a restart or a clear, and it names no machine, so it outlives a move too. */
 const lastingKeyOf = (agent: FleetGroupableAgent): string | null => {
   const ref = stableAgentRef(agent);
-  return ref?.kind === "cairn" ? refKeyOf(ref) : null;
+  return ref?.kind === "cairn" ? ref.value : null;
 };
 const directorWaitOf = (peer: DirectorPeer | undefined, expectsReply: boolean | undefined): string | null => {
   if (peer === undefined) return null;
@@ -302,8 +304,10 @@ export class SenderIdentityStore {
         primaryDirectorKey: this.primaryDirectorKey(),
         senderDisplayName: displayNameOf(resolved.entry.message),
       });
-      const peer = targets.length === 1 && targets[0] !== undefined
-        ? this.#directorPeer(resolved.groupable, toGroupable(targets[0])) : undefined;
+      // A reconnect changes the occurrence and not the session, so an old occurrence still finds its agent here.
+      const [target, another] = targets.length > 0 ? targets
+        : roster.filter(entry => entry.nodeId === input.targetNodeId && entry.message.sessionId === input.targetSessionId);
+      const peer = target !== undefined && another === undefined ? this.#directorPeer(resolved.groupable, toGroupable(target)) : undefined;
       if (peer !== undefined) this.#directorPeers.set(sender, peer);
       this.#loggedFailure = false;
       return sender;
@@ -328,13 +332,17 @@ export class SenderIdentityStore {
   /** Waits that ended in the last seven days, and every question still open. */
   public directorWait(): DirectorWait {
     try {
+      if ((this.#readDesignatedDirector?.() ?? null) === null
+        && this.#store().prepare("SELECT 1 FROM agent_roles WHERE role = 'director' LIMIT 1").get() === undefined) return { state: "no-director" };
       const now = this.#nowMs();
       const since = now - DIRECTOR_WAIT_WINDOW_MS;
       const open = new Map<string, number[]>();
       const waits: number[] = [];
       let notJudged = 0;
       // rowid is the order of delivery, which a clock cannot change.
-      const rows = this.#store().prepare("SELECT asker_ref, director_wait, recorded_at FROM prompt_deliveries WHERE director_wait IS NOT NULL ORDER BY rowid").all();
+      // The clean-up can keep a question longer than its answer, so both are read only up to the retention time.
+      const rows = this.#store().prepare("SELECT asker_ref, director_wait, recorded_at FROM prompt_deliveries WHERE director_wait IS NOT NULL AND recorded_at >= ? ORDER BY rowid")
+        .all(now - DELIVERY_RETENTION_MS);
       for (const row of rows) {
         const asker = typeof row.asker_ref === "string" ? row.asker_ref : undefined;
         const at = Number(row.recorded_at);
@@ -347,12 +355,10 @@ export class SenderIdentityStore {
           open.delete(asker);
         }
       }
-      waits.sort((left, right) => left - right);
-      const middle = waits.length / 2;
       const openSince = [...open.values()].flat();
       return { state: "read", answered: waits.length,
-        medianMs: waits.length === 0 ? null : (waits[Math.floor(middle)]! + waits[Math.ceil(middle) - 1]!) / 2,
-        longestMs: waits.at(-1) ?? null, open: openSince.length,
+        medianMs: waits.length === 0 ? null : medianOf(waits),
+        longestMs: waits.length === 0 ? null : waits.reduce((longest, wait) => Math.max(longest, wait)), open: openSince.length,
         oldestOpenMs: openSince.length === 0 ? null : Math.max(0, now - openSince.reduce((oldest, at) => Math.min(oldest, at))),
         notJudged, detail: DIRECTOR_WAIT_DETAIL };
     } catch (error: unknown) {

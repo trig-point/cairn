@@ -608,7 +608,7 @@ function buildTokensText(number: BuildTokens, formatTime: (timestamp: string) =>
 const directorWaitSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("read"), answered: count, medianMs: zod.number().nonnegative().nullable(), longestMs: zod.number().nonnegative().nullable(),
     open: count, oldestOpenMs: zod.number().nonnegative().nullable(), notJudged: count, detail: label(500) }).strict(),
-  zod.object({ state: zod.literal("not-read") }).strict(),
+  zod.object({ state: zod.enum(["no-director", "not-read"]) }).strict(),
 ]);
 export type DirectorWait = zod.output<typeof directorWaitSchema>;
 

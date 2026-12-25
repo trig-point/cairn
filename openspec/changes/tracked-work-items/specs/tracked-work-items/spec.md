@@ -633,7 +633,7 @@ The host SHALL ask the machines on a timer of its own and never when the page op
 
 ### Requirement: The host measures how long a question waited for the director
 
-The host SHALL record with each delivery between the director and another agent that agent's Cairn ID and whether the sender marked the message as needing an answer, as not needing one, or did not say. It MUST NOT read the message text for this and MUST NOT match an asker by name. A question is a message to the director that was marked as needing an answer. The director's first later message to that asker answers each of its open questions, each with its own wait. The tracked-work numbers SHALL give the count, median and longest wait of the questions answered in the last seven days, the open questions apart with the age of the oldest, and how many messages of those days could not be judged. No line for this number is shown on the page yet.
+The host SHALL record with each delivery between the director and another agent that agent's Cairn ID and whether the sender marked the message as needing an answer, as not needing one, or did not say. It MUST NOT read the message text for this and MUST NOT match an asker by name. A question is a message to the director that was marked as needing an answer. The director's first later message to that asker answers each of its open questions, each with its own wait. The tracked-work numbers SHALL give the count, median and longest wait of the questions answered in the last seven days, the open questions apart with the age of the oldest, and how many messages of those days could not be judged. A question and its answer SHALL leave the numbers together: nothing older than the delivery records' retention time of 30 days is read, so an open question leaves the count after 30 days. With no director named, the number SHALL say so and give no count. No line for this number is shown on the page yet.
 
 #### Scenario: Two questions before one answer
 
@@ -652,8 +652,18 @@ The host SHALL record with each delivery between the director and another agent 
 
 #### Scenario: New sessions
 
-- **WHEN** the director or the asker starts a new session before the answer
+- **WHEN** the director or the asker starts a new session, or the asker moves to another machine, before the answer
 - **THEN** the answer still closes the question
+
+#### Scenario: An old question
+
+- **WHEN** a question is older than the retention time, answered or not
+- **THEN** neither it nor its answer is counted
+
+#### Scenario: No director is named
+
+- **WHEN** no director is named
+- **THEN** the number says so and gives no count
 
 #### Scenario: The records cannot be read
 
