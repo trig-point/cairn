@@ -266,7 +266,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Nothing is refused for the order in this section.
 - [x] 9.6 The host reads each pull request's last review round and keeps the answer (CAI-6968) (merged: #822)
   Round, result and the commit it judged, from the records reviews write today, for the host only and without review text. Tests: a corrected round 1 recorded after round 2 is not the last round; "could not be read" stays apart from "no review yet"; an existing store keeps its data.
-- [ ] 9.7 One function names the next step or the stop for each ticket on the board (CAI-6969)
+- [x] 9.7 One function names the next step or the stop for each ticket on the board (CAI-6969)
   One next step or one stop of a fixed type, from stored facts only. A judgment ticket with no recorded approach check gets that check as its next step; a check that did not approve is a stop. What the list does not cover is a stop of its own type. Approved with an approach check on Dec 24, which moved two of its inputs to 9.13 and 9.14; until they land, the function reads them as "not recorded". Tests: one for each rule, and a replay of twelve tickets of Dec 24.
 - [ ] 9.8 The host records the board's next steps for the projects a live setting names (CAI-6970)
   The setting holds the project names, the highest number of them, and the review round from which the operator is always asked. A change counts without a restart. Tests: no project by default; one record per change, not per poll.
@@ -276,7 +276,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.6: today the result stays in a folder on the machine where the check ran. It takes the route that review rounds take and builds on the read of 9.6. Approved with an approach check on Dec 24. Tests: a missing seat is not an approval; a result that could not be stored is an error.
 - [ ] 9.11 The board shows each pull request's last review round (CAI-6978)
   Split from 9.6: the page and the command, and the old empty field goes. Tests: a result for an older commit says so; "not read yet", "no review yet" and "could not be read" are three texts.
-- [ ] 9.12 agent-config: an approach check sends its result to Cairn (CAI-6979)
+- [x] 9.12 agent-config: an approach check sends its result to Cairn (CAI-6979)
   Split from 9.10: the skill that runs the checks never calls Cairn today, so the table would stay empty.
 - [x] 9.13 A lane start that nobody confirmed can be found by its ticket (CAI-6986) (merged: #830)
   Split from 9.7: the host keeps the start but not its ticket, so the board could start a second lane. Tests: a start without an answer is found after a restart; a late confirmation lifts it; an old row reads "ticket not recorded".
@@ -288,7 +288,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   A split SHIP with an open security finding must not read as clear to merge. Tests: a critical round; a finding judged false positive; one without a judgment; a round from before the change.
 - [ ] 9.17 agent-config: recording a review round sends whether it was critical and what each finding touches (CAI-7007)
   The recorder checks its input against the installed release, so it comes after 9.16. Tests: each value; an unknown value; a missing field.
-- [ ] 9.18 The page shows how long merged pull requests took from opening to merge (CAI-7003)
+- [x] 9.18 The page shows how long merged pull requests took from opening to merge (CAI-7003)
   The first of the four numbers the operator wants in front during stage A, and the place for all of them. 9.20 and 9.22 add the tokens, 9.9 the stops by type and the director's waiting time. Tests: too few pull requests; a merge that could not be read; a merged pull request of an open ticket.
 - [x] 9.19 An approach check stores how many numbered requirements each seat gave (CAI-7006)
   So 9.14 can see that every requirement was copied, without reading prose. Tests: a gap in the numbers; none at all; a check from before the change.
