@@ -27,7 +27,7 @@ import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-boo
 import { mcpSafeState, previewMcp, removeMcp, reportMcp } from "./uninstall-mcp.ts";
 import { stopUninstallMux } from "./uninstall-mux.ts";
 import { applyHerdrSigning, previewHerdrSigning, reportHerdrSigning } from "./uninstall-herdr-signing.ts";
-import { settleRestartPair } from "./herdr-restart-switch.ts";
+import { putRestartPairBack } from "./herdr-restart-switch.ts";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { herdrSocketEntry, removeStaleHerdrSocket, type HerdrSocketState } from "./herdr-socket.ts";
 import { bootstrapRoot, CLI_ONLY_RECEIPT_WRITER } from "@cairn/contract/install-receipt";
@@ -286,9 +286,12 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     await removeBalancers(plan, context, reportedDockerLeftovers);
     // Stop before any file goes, so the rerun that finishes the balancers can still read config and keys.
     if (plan.problems.length > beforeGateway) stopOnProblems(plan, print);
-    for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
-    // Follows the config that is left: a kept one still carries the switch.
-    await settleRestartPair(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print });
+    try {
+      for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
+    } finally {
+      // Follows the config that is left, a failed removal included: a kept one still carries the switch.
+      await putRestartPairBack(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print });
+    }
     stopOnProblems(plan, print);
     if (plan.recordValid && !keepOwnershipThroughReplay(plan.record.member) && await entryAt(plan.paths.recordPath) !== undefined) {
       await check(plan.paths.recordPath);

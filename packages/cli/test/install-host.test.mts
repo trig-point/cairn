@@ -549,9 +549,25 @@ void test("a host replacement that rolls back to a config without the switch giv
   const before = await rawConfig(fixture);
   delete before.connector!.restartResume;
   await writeFile(fixture.paths.configPath, JSON.stringify(before));
-  fixture.launchctl.bootstrapFailureLabels.add(fixture.service("sidecar"));
+  fixture.launchctl.bootstrapOnceFailures.add(fixture.service("sidecar"));
+  let atOldStart: string | undefined;
+  fixture.launchctl.control.afterBootstrap = async name => {
+    if (name === fixture.service("sidecar")) atOldStart = await readFile(config, "utf8");
+  };
   const result = await runInstall({ ...rerun, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "b".repeat(64) }, fixture.context);
   assert.equal(result.status, "refused");
+  assert.equal(atOldStart, original, "the value goes back before the old services start");
+  assert.equal(await readFile(config, "utf8"), original);
+}));
+
+void test("a configuration-only host run writes the switch and leaves Herdr restoring", () => sandbox(async fixture => {
+  const config = join(fixture.paths.herdr, "config.toml");
+  const original = "[session]\nresume_agents_on_restore = true\n";
+  await mkdir(fixture.paths.herdr, { recursive: true });
+  await writeFile(config, original);
+  const outcome = await runHostInstall(request, fixture.context, "configuration");
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  assert.ok(configSchema.parse(await rawConfig(fixture)).connector!.restartResume !== undefined);
   assert.equal(await readFile(config, "utf8"), original);
 }));
 
@@ -716,9 +732,9 @@ void test("host services recover a pending Herdr config without a restore handle
 
   assert.ok(pending);
   const { configPath, backupPath, original } = pending;
-  // Test contract corrected because: the config carries the switch, so Herdr's restore stays off with it.
-  assert.equal(await readFile(configPath, "utf8"), original.replace("= true", "= false"));
-  assert.partialDeepStrictEqual(JSON.parse(await readFile(backupPath, "utf8")), { original, kept: true });
+  // Test contract corrected because: after services are applied a way out only puts the earlier value back.
+  assert.equal(await readFile(configPath, "utf8"), original);
+  await assert.rejects(stat(backupPath), { code: "ENOENT" });
 }));
 
 /** A saved Claude registration launching the given corpus server, plus a recorder for `cairn mcp` runs triggered by install. */

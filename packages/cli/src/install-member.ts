@@ -36,7 +36,7 @@ import { installStep, installWait } from "./install-progress.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, startsHerdr, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
 import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr, withOwnCommandGroup, withTakeOverSignal } from "./member-herdr-take-over.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
-import { setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
+import { putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { requestMemberJoin } from "./member-join.ts";
 import { decodeConfigBytes, MemberConfigCopyError, readOptionalBytes, saveMemberConfigCopy } from "./member-config-copy.ts";
@@ -511,7 +511,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   const routed = planGatewayRoute(planned, request, gateway);
   const plan = corpusNode === undefined ? routed : withCorpusNode(routed, corpusNode);
   // An external Herdr keeps its recorded program, however a rerun names it.
-  await setRestartResume(plan.config, plan.paths, plan.record.member?.externalHerdr?.programPath ?? herdr);
+  await setRestartResume(plan.config, plan.paths, plan.record.member?.externalHerdr?.programPath ?? herdr, context.print);
   const config = configSchema.parse(plan.config);
   const retainedAdmission = plan.record.member?.retainedAdmission !== undefined;
   const text = renderMemberConfig(plan.config, plan.priorText, plan.paths.configPath);
@@ -567,9 +567,8 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   plan.record.memberApplication = { configDigest: digest(effectiveText), pending: true, pendingCleanup: [...oldNames] };
   markApplicationPending(plan.record, services);
   if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
-  // Herdr reads its setting only when it starts, so the pair is settled before any service here does.
   const configRefusal = await installWait(context, "saving configuration", context.clock ?? admissionClock, () => writeMemberConfig(plan, text, gateway === undefined ? undefined : fleetModeFor(gateway, plan.nodeId), config.connector?.paths.stateRoot, context), result => result === undefined)
-    .finally(() => settleRestartPair(plan.paths, context));
+    .finally(() => putRestartPairBack(plan.paths, context));
   if (configRefusal !== undefined) return configRefusal;
   const readback = await readOptionalBytes(plan.paths.configPath);
   if (readback === undefined || decodeConfigBytes(readback) !== text) return { status: "refused", reason: `member-config-readback-failed: ${plan.paths.configPath} does not hold the planned config; rerun the same member install` };
@@ -579,7 +578,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   await mkdir(plan.paths.logDirectory, { recursive: true, mode: 0o700 });
   let winners: readonly string[] = [];
   try {
-    const held = services.some(startsHerdr) ? await restoreHerdr?.prepare(false, true) : undefined;
+    const held = await holdThenTurnRestoreOff(plan.paths, context, services, restoreHerdr);
     if (held !== undefined) return { status: "refused", reason: held };
     winners = await applyMemberServices(context, plan, services, checkHerdrRestart, consent);
     await setHerdrUserVariables(context, services);
@@ -615,6 +614,14 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   noteKeptAddition(context, services);
   if (retainedAdmission) return applyMemberModelRegistry(plan, context);
   return { plan, secret: published.credential.secret, ownership: await memberOwnership(plan) };
+}
+
+/** The last step before services are applied: Herdr reads its setting only when it starts. */
+async function holdThenTurnRestoreOff(paths: MemberConfigPlan["paths"], context: ResolvedMemberContext, services: readonly ServicePlan[],
+  restoreHerdr: ReturnType<typeof memberHerdrRestore>): Promise<string | undefined> {
+  const held = services.some(startsHerdr) ? await restoreHerdr?.prepare(false, true) : undefined;
+  if (held === undefined) await settleRestartPair(paths, context);
+  return held;
 }
 
 /** Reconciles Herdr's user environment variables, then ends the receipt run; the steady rerun opens no run until this records something. */

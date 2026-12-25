@@ -123,11 +123,11 @@ export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: No
   try {
     const entry = await herdrConfigFile(backup);
     if (entry === undefined) return;
-    await checkHerdrDirectory(paths);
-    if (platform !== "win32" && (entry.mode & 0o077) !== 0) throw new Error("Herdr config backup is not private");
     const saved = await readHerdrConfig(backup);
     // A kept backup holds the value to put back at uninstall, so an upgrade must not consume it.
     if (kept === "leave" && isKeptHerdrBackup(saved ?? "")) return;
+    await checkHerdrDirectory(paths);
+    if (platform !== "win32" && (entry.mode & 0o077) !== 0) throw new Error("Herdr config backup is not private");
     const { original, disabled, mode } = (JSON.parse(saved ?? "") as { original?: unknown; disabled?: unknown; mode?: unknown } | null) ?? {};
     if ((original !== null && typeof original !== "string") || typeof disabled !== "string"
       || typeof mode !== "number" || !Number.isInteger(mode) || mode < 0 || mode > 0o777) {

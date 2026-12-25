@@ -63,7 +63,7 @@ import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, herdrResumeLines, missingHerdrRestoreHandler, startsHerdr, requireHerdrConsent, serviceRestartProgress, withHerdrResume } from "./install-herdr-lanes.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
-import { setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
+import { putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
 
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { installStep, installWait, timeInstallOperation, type ProgressContext } from "./install-progress.ts";
@@ -517,7 +517,7 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const linkRefusal = await linked.reconcile(true);
   if (linkRefusal !== undefined) return { refusal: { status: "refused" as const, reason: linkRefusal } };
   const currentTunnel = await checkSavedTunnel(paths, configPlan.tunnelText, record.tunnelDigest, request.overwrite, problems, context);
-  await setRestartResume(configPlan.config, paths, programs.herdr);
+  await setRestartResume(configPlan.config, paths, programs.herdr, context.print);
   const { plannedConfig, passphrase, minting } = planSidecarPassphrase(configPlan.config);
   const text = serializeConfig(plannedConfig, paths.configPath);
   const config = configSchema.parse(plannedConfig);
@@ -582,8 +582,6 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       return writeInstallRecord(paths.recordPath, record, context.writeOperations);
     }, nextStep => { step = nextStep; });
     await finishWindowsHostPublication(paths, configPlan, currentTunnel, context, record, saveRestartMarks, nextStep => { step = nextStep; });
-    // Herdr reads its setting only when it starts, so the pair is settled before any service here does.
-    await settleRestartPair(paths, context);
     linked.setReleaseRoot(configPlan.releaseRoot);
     configPlan.movedLines.forEach(context.print ?? (() => undefined));
     printSavedPassphrase(context, paths, minting ? passphrase : undefined);
@@ -599,6 +597,8 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     step = "service registration";
     const held = plans.some(startsHerdr) ? await restoreHerdr?.prepare(false, true) : undefined;
     if (held !== undefined) return { status: "refused", reason: held };
+    // Herdr reads its setting only when it starts, so this is the last step before services are applied.
+    await settleRestartPair(paths, context);
     const restoreGuard = linked.restoreGuards((linkTarget) => hostRestoreGuard(config, paths, context, backup, record, linkTarget),
       linkRollbackCheck(config, context.environment, context.platform));
     await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent, linked), {
@@ -633,7 +633,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
   } finally {
     if (stage === "services") await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
     // A rollback may have written the earlier config since.
-    if (configWritten) await settleRestartPair(paths, context);
+    if (configWritten) await putRestartPairBack(paths, context);
   }
 }
 
@@ -841,6 +841,8 @@ function hostRestoreGuard(config: CairnConfig, paths: HostPaths, context: HostIn
         }
         if (backup !== undefined) {
           await writeConfigFileAtomically(paths.configPath, backup, { replaceExisting: true }, context.writeOperations);
+          // Before the old services start: a rollback to a config without the switch has nobody else to restore.
+          await putRestartPairBack(paths, context);
         }
         return undefined;
       } catch { return ROLLBACK_INPUTS_UNVERIFIED; }

@@ -812,31 +812,54 @@ void test("a member upgrade leaves Herdr running while the connector is still re
   assert.deepEqual(seen, []);
 });
 
-void test("a member uninstall puts Herdr's restore setting back", launchdOnly, async () => sandbox(async fixture => {
-  await admitted(fixture);
-  const herdrConfig = join(fixture.paths.herdr, "config.toml");
-  const original = "[session]\nresume_agents_on_restore = true\n";
-  await writeFile(herdrConfig, original);
-  await rm(`${herdrConfig}.cairn-member-restore.json`, { force: true });
-  assert.equal((await runMemberInstall(rerun, fixture.context)).status, "written");
-  assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
-  // It exits 1 here: the fixture host never confirms the revocation.
-  await runUninstallCommand(["--yes"], memberUninstallContext(fixture));
-  assert.equal(await readFile(herdrConfig, "utf8"), original);
-}));
-
-void test("an uninstall that keeps the config keeps Herdr's restore off with it", launchdOnly, async () => sandbox(async fixture => {
-  await admitted(fixture);
-  const herdrConfig = join(fixture.paths.herdr, "config.toml");
-  await writeFile(herdrConfig, "[session]\nresume_agents_on_restore = true\n");
-  await rm(`${herdrConfig}.cairn-member-restore.json`, { force: true });
-  assert.equal((await runMemberInstall(rerun, fixture.context)).status, "written");
-  // An invalid config is one uninstall keeps.
-  await writeFile(fixture.paths.configPath, "not a config");
-  await runUninstallCommand(["--yes"], memberUninstallContext(fixture));
-  await stat(fixture.paths.configPath);
-  assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
-}));
+/** Each way out: whether Herdr still restores, whether the config carries the switch, and whether a connector runs with it. */
+for (const [way, restores, switched, connectorHasIt] of [
+  ["the upgrade lock is busy", true, true, false],
+  ["the config write fails", true, false, false],
+  ["the services are applied", false, true, true],
+  ["an uninstall fails after the config is gone", true, false, false],
+  ["the Herdr config cannot be written safely", true, false, false],
+] as const) {
+  void test(`restore setting when ${way}`, launchdOnly, async context => sandbox(async fixture => {
+    await admitted(fixture);
+    const herdrConfig = join(fixture.paths.herdr, "config.toml");
+    const saved = configSchema.parse(await config(fixture));
+    // Back to a machine from before the switch, with one agent on record and Herdr stopped.
+    const before = await config(fixture);
+    delete before.connector!.restartResume;
+    await writeFile(fixture.paths.configPath, JSON.stringify(before));
+    await rm(`${herdrConfig}.cairn-member-restore.json`, { force: true });
+    await rm(herdrConfig, { force: true });
+    await mkdir(fixture.paths.herdr, { recursive: true, mode: 0o700 });
+    if (way === "the Herdr config cannot be written safely") {
+      await writeFile(join(fixture.root, "linked.toml"), "[session]\n");
+      await symlink(join(fixture.root, "linked.toml"), herdrConfig);
+    } else await writeFile(herdrConfig, "[session]\nresume_agents_on_restore = true\n");
+    await writeAttachedRecords(saved.fleet.dispatchRosterPath, fixture.context.environment, [attachedAgent("worker", "w1:p1", "claude", fixture.paths.home)]);
+    fixture.launchctl.loaded.delete("cairn.herdr");
+    const lock = way === "the upgrade lock is busy" ? await tryTakeRunLock(herdrUpgradeLockPath(saved.connector!.paths.stateRoot)) : undefined;
+    context.after(() => { if (lock?.kind === "held") lock.lock.release(); });
+    const writeOperations = way !== "the config write fails" ? nodeConfigWriteOperations : { ...nodeConfigWriteOperations,
+      commitReplacing: async (temporary: string, target: string) => {
+        if (target === fixture.paths.configPath) throw new Error("fixture write failure");
+        await nodeConfigWriteOperations.commitReplacing(temporary, target);
+      } };
+    await runMemberInstall(rerun, { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture), writeOperations,
+      member: { ...fixture.context.member, herdrRead: restoredHerdr([]) } }).catch((error: unknown) => error);
+    if (way === "an uninstall fails after the config is gone") {
+      const uninstall = memberUninstallContext(fixture);
+      await runUninstallCommand(["--yes"], { ...uninstall, print: line => {
+        uninstall.print(line);
+        // The first removal after the config's own fails.
+        if (line.includes(fixture.paths.configPath) && line.startsWith("Removed")) throw new Error("fixture removal failure");
+      } }).catch((error: unknown) => error);
+    }
+    assert.equal(!/= false/u.test(await readFile(herdrConfig, "utf8")), restores, fixture.output.join("\n"));
+    assert.equal((await readFile(fixture.paths.configPath, "utf8").then(text => text.includes("restartResume"), () => false)), switched);
+    assert.equal(switched && fixture.launchctl.calls.some(call => call[1] === "bootstrap" && call.join(" ").includes("cairn.connector")) && !restores, connectorHasIt);
+    if (way === "the Herdr config cannot be written safely") assert.ok(fixture.output.some(line => line.startsWith("Herdr keeps restoring agents itself: ")), fixture.output.join("\n"));
+  }, SOCKET_FIXTURE_PARENT));
+}
 
 void test("member upgrade of stopped Herdr starts it with the restore already off", launchdOnly, async () => sandbox(async fixture => {
   await admitted(fixture);
@@ -1274,8 +1297,9 @@ void test("CAI-4909: a stopped old Herdr is named by rerun, and the flagged reru
     assert.equal(refusalReason(await runMemberInstall(rerun, install)), interrupted);
     const result = await runMemberInstall(takeOver, install);
     assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
-    // Test contract corrected because: the installed config carries the switch, so the pair stays Cairn's.
-    assert.deepEqual(settings, [held]);
+    // Test contract corrected because: a recovery only puts back, and the install that applies services turns the restore off.
+    assert.deepEqual(settings, [original]);
+    assert.equal(await readFile(herdrConfig, "utf8"), held);
     assert.ok(fixture.output.includes("Restarted the old Herdr that an interrupted take-over had stopped."));
     assert.equal((JSON.parse(await record()) as InstallRecord).member?.externalHerdr, undefined);
   }
