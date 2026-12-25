@@ -1611,6 +1611,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (frame.managedStartAttempts === true) leg.capabilities = [...leg.capabilities, "agent.start.attempt"];
     const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"],
       [frame.agentSettingsRead, "agent.settings.read"],
+      [frame.agentSessionsTokens, "agent.sessions.tokens"],
       [frame.agentCommandProof, "agent.command.proof"]] as const;
     leg.capabilities = [...leg.capabilities, ...flagged.filter(([offered]) => offered === true).map(([, action]) => action)];
     if (frame.corpusPublishApprovalAccess === true && leg.socket.privateTransport === true
@@ -1666,9 +1667,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     for (const leg of this.legs) if (leg.helloAccepted) this.sendHelloAck(leg);
   }
 
+  private geminiModeField(): Pick<ConnectorHelloAckFrame, "geminiMode"> {
+    const geminiMode = this.geminiModeFor?.();
+    return geminiMode === undefined ? {} : { geminiMode };
+  }
+
   private sendHelloAck(leg: AdmittedLeg): void {
     const modelGateway = this.modelGatewayFor?.();
-    const geminiMode = this.geminiModeFor?.();
     leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
     leg.geminiGatewayAcknowledged = modelGateway?.mode === "gateway" && modelGateway.balancers?.includes("gemini") === true;
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
@@ -1697,7 +1702,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       fence: this.authority?.announcedFence(leg.nodeId) ?? 0,
       ...(this.incarnation === undefined ? {} : { incarnation: this.incarnation }),
       ...(modelGateway === undefined ? {} : { modelGateway }),
-      ...(geminiMode === undefined ? {} : { geminiMode }),
+      ...this.geminiModeField(),
       ...(this.canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId: this.canonicalCorpusNodeId }),
     });
     if (sent && judgeHistory) leg.judgeHistoryAcknowledged = true;

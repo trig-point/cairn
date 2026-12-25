@@ -11,10 +11,10 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
+import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
   refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
-import { parseApproachOptions } from "../src/review-panel/approach.ts";
+import { parseApproachOptions, readApproachRun } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
@@ -115,6 +115,33 @@ void test("approach preserves the verdict formats for all three rounds", () => {
   assert.equal(approachVerdict("CHOICE: A", "R3"), undefined);
   assert.equal(approachVerdict("APPROVE\nREVISE Change the command", "R2"), undefined);
   assert.equal(approachVerdict("CHOICE: A\nWHY: First.\nCHOICE: B\nWHY: Second.", "R3"), undefined);
+});
+
+void test("approach stores a requirement count only for one list numbered from 1", () => {
+  const list = (...numbers: number[]) => numbers.map(number => `Requirement ${number}: Name the owner.`).join("\n");
+  const cases: [string, string, number | "not-numbered"][] = [
+    ["three", list(1, 2, 3), 3],
+    ["indented, with prose between", `F1: AGREE\n  ${list(1)}\nReason.\n${list(2)}`, 2],
+    ["a gap", list(1, 3), "not-numbered"],
+    ["a repeat", list(1, 2, 2), "not-numbered"],
+    ["out of order", list(2, 1, 3), "not-numbered"],
+    ["no start at 1", list(2, 3), "not-numbered"],
+    ["none", "1. Name the owner.", "not-numbered"],
+    ["named inside a line", "See Requirement 1: below.", "not-numbered"],
+    ["given again after a follow-up", `${list(1, 2, 3)}\n\n${list(1, 2)}`, "not-numbered"],
+    ["restarted in a second group", list(1, 2, 1), "not-numbered"],
+    ["one decorated line", `${list(1)}\n**Requirement 2:** Name the limit.\n- > ### Requirement 3: Name the test.`, 3],
+    ["given only before a follow-up", `${list(1, 2)}\n\nDone.`, 2],
+  ];
+  const third: [string, number | "not-numbered"][] = [["Also Requirement 3:", "not-numbered"], ["**Requirement** 3:", "not-numbered"],
+    ["- [x] Requirement 3:", 3], ["Requirement #3:", "not-numbered"]];
+  cases.push(...third.map(([line, expected]): (typeof cases)[number] => [line, `${list(1, 2)}\n${line} Name the test.`, expected]),
+    ["a table row beside the list", `${list(1)}\n| Storage | Requirement 2: a |`, "not-numbered"],
+    ["a table of requirements", "| Requirement 1: a | Requirement 2: b |", "not-numbered"],
+    ["a mention beside an unnumbered list", "Requirement 1 of the ticket is met.\n1. Name the owner.", "not-numbered"],
+    ["a wrapped mention", `${list(1)} See\nRequirement 2 of the release checklist.`, "not-numbered"],
+    ["a mention after the colon", `${list(1)}\nRequirement 2: Keep requirement 1 true.`, 2]);
+  for (const [name, body, expected] of cases) assert.equal(approachRequirements(`${body}\nAPPROVE WITH REQUIREMENTS\n`), expected, name);
 });
 
 void test("approach replays an in-flight ID and starts a separate run for a new ID", posix, async context => {
@@ -1001,7 +1028,7 @@ const secondRound = (prompt: string, id: string, ...more: string[]) =>
 
 void test("a round-two check is stored after its verdicts are printed, and a repeat after a failed store sends the same record", posix, async context => {
   let asked = 0;
-  let reply = "1. Name the owner.\nAPPROVE WITH REQUIREMENTS";
+  let reply = "Requirement 1: Name the owner.\nRequirement 2: Name the limit.\nRequirement 3: Name the test.\nAPPROVE WITH REQUIREMENTS";
   const { prompt, scratch, stderr, openAdmission } = await approachGateway(context, () => { asked += 1; return reply; });
   const events: unknown[] = [];
   const storeApproach = (operation: unknown) => { events.push(operation); return Promise.resolve(undefined); };
@@ -1018,13 +1045,24 @@ void test("a round-two check is stored after its verdicts are printed, and a rep
   const [printed, , sent] = events;
   assert.deepEqual(events, [printed, printed, sent, printed, sent]);
   assert.deepEqual((sent as { arguments: unknown }).arguments, { tickets: ["CAI-1", "CAI-2"], runId: "approach-stored", round: "R2", complete: true, endedAt: manifest.manifest.endedAt,
-    seats: [{ seatId: "qwen3.8", word: "APPROVE WITH REQUIREMENTS" }, { seatId: "codex", noWord: "not-run" }] });
+    seats: [{ seatId: "qwen3.8", word: "APPROVE WITH REQUIREMENTS", requirements: 3 }, { seatId: "codex", noWord: "not-run" }] });
+  const replayed = (stdout: string) => {
+    const options = parseApproachOptions(command);
+    if (options === "help") assert.fail("Expected approach options");
+    return readApproachRun({ exitCode: 0, stdout, stderr: "" }, resolveReviewRunsRoot(), options)?.arguments;
+  };
+  // A run finished before counts were kept has a receipt without them, and its stored record has none.
+  const earlier = JSON.parse(printed as string) as { seats: { requirements?: number }[] };
+  for (const seat of earlier.seats) delete seat.requirements;
+  assert.deepEqual((replayed(JSON.stringify(earlier)) as { seats: unknown }).seats,
+    [{ seatId: "qwen3.8", word: "APPROVE WITH REQUIREMENTS" }, { seatId: "codex", noWord: "not-run" }]);
   assert.equal(asked, 1);
   events.length = 0;
   assert.equal(await run([...approachArgs(prompt, "approach-round-one"), "--include", "qwen3.8"]), 0);
   assert.equal(await run(secondRound(prompt, "approach-isolated"), { artifactRoot: join(scratch, "isolated", "runs") }), 0);
   assert.deepEqual(events.map(event => typeof event), ["string", "string"], "round one and an isolated run store nothing");
-  for (const [id, answer, expected] of [["approach-revise", "REVISE Name the owner", { word: "REVISE" }], ["approach-silent", "No verdict", { noWord: "no-verdict" }]] as const) {
+  for (const [id, answer, expected] of [["approach-revise", "REVISE Name the owner", { word: "REVISE" }], ["approach-plain", "Requirement 1: Spare.\nAPPROVE", { word: "APPROVE" }],
+    ["approach-unnumbered", "Name the owner.\nAPPROVE WITH REQUIREMENTS", { word: "APPROVE WITH REQUIREMENTS", requirements: "not-numbered" }], ["approach-silent", "No verdict", { noWord: "no-verdict" }]] as const) {
     reply = answer;
     assert.equal(await run(secondRound(prompt, id, "--asked", "qwen3.8")), 0);
     assert.deepEqual((events.at(-1) as { arguments: { seats: unknown } }).arguments.seats, [{ seatId: "qwen3.8", ...expected }]);

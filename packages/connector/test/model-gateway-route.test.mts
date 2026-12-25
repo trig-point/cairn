@@ -1082,7 +1082,8 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.equal(await launch.verify(), undefined);
   clean = false;
   restore.generationChanged(8);
-  assert.equal(await launch.verify(), "Herdr still restores agents itself.");
+  // Test contract corrected because: a failed Herdr check does not say Herdr restores agents.
+  assert.equal(await launch.verify(), "Herdr's restore setting could not be checked.");
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "gateway-key-unsafe" });
   chmodSync(paths.keyPath, 0o600);
@@ -1112,6 +1113,7 @@ async function geminiMachine(context: TestContext, machine: GeminiMachine) {
       : { kind: "read", key: KEY, identity: "fixture" },
     agyProblem: () => agyProblem(registered, paths.root, () => undefined),
     geminiRestoreGate: { report: () => undefined,
+      restoring: machine.restores === true,
       verify: () => Promise.resolve(machine.restores ? "herdr-native-restore-unverified" : undefined) } as never,
   });
   context.after(() => route.stop());
@@ -1134,6 +1136,25 @@ void test("each reason this machine refuses a Gemini gateway start has its own c
   }
   assert.equal(await (await geminiMachine(context, {})).geminiLocalRefusal(), undefined);
   assert.equal(await (await geminiMachine(context, { onboarding: "not json" })).geminiLocalRefusal(), undefined);
+});
+
+void test("Herdr is said to restore agents only when its config does", async context => {
+  for (const [name, restores, checks, backup, sentence] of [
+    ["restore on", true, true, false, "Herdr still restores agents itself."],
+    ["check failed", false, false, false, "Herdr's restore setting could not be checked."],
+    ["upgrade backup open", false, true, true, "Herdr's restore setting could not be checked."],
+  ] as const) {
+    const paths = scratch(context);
+    const configPath = join(paths.root, "herdr.toml");
+    writeFileSync(configPath, `[session]\nresume_agents_on_restore = ${String(restores)}\n`);
+    if (backup) writeFileSync(join(paths.root, "config.toml.cairn-member-restore.json"), "{}");
+    const gate = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
+      path => Promise.resolve({ path }), () => Promise.resolve(checks));
+    gate.generationChanged(1);
+    const route = new GatewayLaunchRoute({ platform: "linux", ports: { gemini: 18453 }, clientKeyPath: paths.keyPath,
+      routeDirectory: paths.routeDirectory, geminiRestoreGate: gate, readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+    assert.partialDeepStrictEqual(await route.geminiLocalRefusal(), { startCause: sentence }, name);
+  }
 });
 
 void test("an offline gateway does not hide that Herdr still restores agents", async context => {
@@ -1514,4 +1535,166 @@ void test("only a plain port number in a regular file is taken back", posixOnly,
     assert.deepEqual([claudePort(paths) === saved, diagnostics], [row.reused, []], row.name);
     await gateway.stop();
   }
+});
+
+/** A row for the agent launched in `launchPane`, listed under `paneId` as Herdr lists it after a move. */
+function movedAgent(launchPane: string, paneId: string, more: Readonly<Partial<RawAgentSnapshot>> = {}): RawAgentSnapshot {
+  return { ...agentIn(launchPane), pane_id: paneId, ...more };
+}
+
+/** A launched, settled and listed gateway Claude past the read grace, so two misses remove it. */
+async function listedLane(context: TestContext) {
+  const paths = scratch(context);
+  let nowMs = 1_000_000;
+  const connector = () => {
+    const route = routeFor(paths, undefined, undefined, () => nowMs);
+    context.after(() => route.stop());
+    return route;
+  };
+  const route = connector();
+  const outcome = await route.launchArgs("claude", "w1:p1");
+  const file = flagsOf(outcome)[1] ?? "";
+  if (outcome.accepted) outcome.settle?.();
+  route.observe({ event: "agent.list", agents: [agentIn("w1:p1")] });
+  nowMs += READ_GRACE_MS;
+  const port = Number(new URL((JSON.parse(readFileSync(file, "utf8")) as { env: { HTTPS_PROXY: string } }).env.HTTPS_PROXY).port);
+  const passGrace = () => { nowMs += READ_GRACE_MS; };
+  return { paths, route, file, port, connector, passGrace };
+}
+
+function listTwice(route: ClaudeSettingsFiles, ...agents: RawAgentSnapshot[]): void {
+  route.observe({ event: "agent.list", agents });
+  route.observe({ event: "agent.list", agents });
+}
+
+async function assertListening(port: number): Promise<void> {
+  const socket = createConnection(port, "127.0.0.1");
+  await once(socket, "connect");
+  socket.destroy();
+}
+
+async function assertRemoved(lane: Awaited<ReturnType<typeof listedLane>>): Promise<void> {
+  assert.deepEqual(readdirSync(lane.paths.routeDirectory), []);
+  await assert.rejects(once(createConnection(lane.port, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+}
+
+void test("a moved pane keeps its Claude's settings file and port, through a second move", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w1:p1", "w2:p1"));
+  listTwice(lane.route, movedAgent("w1:p1", "w3:p1"));
+  assert.equal(existsSync(lane.file), true);
+  await assertListening(lane.port);
+});
+
+void test("a restarted connector finds a Claude that moved before or after the restart", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w1:p1", "w2:p1"));
+  lane.route.stop();
+  const after = lane.connector();
+  after.recover();
+  await after.prepare();
+  lane.passGrace();
+  listTwice(after, movedAgent("w1:p1", "w2:p1"));
+  listTwice(after, movedAgent("w1:p1", "w3:p1"));
+  assert.equal(existsSync(lane.file), true);
+  await assertListening(lane.port);
+});
+
+void test("a moved Claude that ends loses its file and port", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w1:p1", "w2:p1"));
+  listTwice(lane.route);
+  await assertRemoved(lane);
+});
+
+void test("closing a moved pane removes its file and port at once", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  lane.route.observe({ event: "agent.list", agents: [movedAgent("w1:p1", "w2:p1")] });
+  lane.route.observe({ event: "pane.closed", data: { pane_id: "w2:p1", workspace_id: "w2" } });
+  await assertRemoved(lane);
+});
+
+void test("another agent in the old pane ID does not keep a gone Claude's file", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w9:p9", "w1:p1"), movedAgent("w1:p1", "w2:p1"));
+  listTwice(lane.route, movedAgent("w9:p9", "w1:p1"));
+  await assertRemoved(lane);
+});
+
+const sessionRow = (value: string): Partial<RawAgentSnapshot> => ({ agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value } });
+const HANDOFF = { terminal_id: "terminal-after-handoff" };
+
+void test("a Herdr handoff, which gives the pane a new terminal, keeps a file while no other session is reported", posixOnly, async (context) => {
+  for (const [known, listed] of [["session-1", "session-1"], ["session-1", undefined], [undefined, undefined], [undefined, "session-1"]]) {
+    const lane = await listedLane(context);
+    lane.route.observe({ event: "agent.list", agents: [movedAgent("w1:p1", "w1:p1", known === undefined ? {} : sessionRow(known))] });
+    const row = movedAgent("w1:p1", "w1:p1", { ...HANDOFF, ...(listed === undefined ? {} : sessionRow(listed)) });
+    listTwice(lane.route, row);
+    listTwice(lane.route, row);
+    assert.equal(existsSync(lane.file), true, `saved ${String(known)}, listed ${String(listed)}`);
+  }
+});
+
+void test("another session in the pane's new terminal does not keep the file", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  lane.route.observe({ event: "agent.list", agents: [movedAgent("w1:p1", "w1:p1", sessionRow("session-1"))] });
+  listTwice(lane.route, movedAgent("w1:p1", "w1:p1", { ...HANDOFF, ...sessionRow("session-2") }));
+  await assertRemoved(lane);
+});
+
+void test("a handoff while the connector is down, after a move, leaves the file in the moved pane", posixOnly, async (context) => {
+  const lane = await listedLane(context);
+  listTwice(lane.route, movedAgent("w1:p1", "w2:p1"));
+  lane.route.stop();
+  const after = lane.connector();
+  after.recover();
+  await after.prepare();
+  lane.passGrace();
+  listTwice(after, movedAgent("w1:p1", "w2:p1", HANDOFF));
+  assert.equal(existsSync(lane.file), true);
+  await assertListening(lane.port);
+});
+
+/** A settled Claude in w1:p1 with no gateway port, and what its files said. */
+async function listedFile(context: TestContext) {
+  const paths = scratch(context);
+  const routeDirectory = join(paths.root, "state", "claude-settings");
+  const said: string[] = [];
+  const files = () => new ClaudeSettingsFiles({ routeDirectory, onDiagnostic: (message) => said.push(message) });
+  const first = files();
+  const outcome = await first.launch("w1:p1", {});
+  const file = flagsOf(outcome)[1] ?? "";
+  if (outcome.accepted) outcome.settle?.();
+  return { routeDirectory, said, files, first, file, record: `${file}.agent` };
+}
+
+void test("a damaged record is said, and the file is found by the pane in its name", posixOnly, async (context) => {
+  const lane = await listedFile(context);
+  writeFileSync(lane.record, "{");
+  const after = lane.files();
+  after.recover();
+  assert.equal(lane.said.length, 1);
+  assert.match(lane.said[0]!, /saved terminal could not be read/u);
+  listTwice(after, agentIn("w1:p1"));
+  assert.equal(existsSync(lane.file), true);
+  assert.equal((JSON.parse(readFileSync(lane.record, "utf8")) as { paneId: string }).paneId, "w1:p1");
+});
+
+void test("a record that could not be written is written on a later list, and the cause is said once", posixOnly, async (context) => {
+  const lane = await listedFile(context);
+  mkdirSync(lane.record);
+  listTwice(lane.first, agentIn("w1:p1"));
+  assert.equal(lane.said.length, 1);
+  assert.match(lane.said[0]!, /could not be saved/u);
+  rmSync(lane.record, { recursive: true });
+  lane.first.observe({ event: "agent.list", agents: [agentIn("w1:p1")] });
+  assert.equal((JSON.parse(readFileSync(lane.record, "utf8")) as { terminalId: string }).terminalId, "terminal-w1:p1");
+});
+
+void test("a record whose settings file is gone is removed at the next connector run", posixOnly, async (context) => {
+  const lane = await listedFile(context);
+  listTwice(lane.first, agentIn("w1:p1"));
+  rmSync(lane.file);
+  lane.files().recover();
+  assert.deepEqual(readdirSync(lane.routeDirectory), []);
 });

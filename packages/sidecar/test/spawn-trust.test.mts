@@ -107,3 +107,24 @@ void test("the route a lane started on travels back in the spawn reply", async (
 
   assert.equal((response as Record<string, unknown>).route, "gateway");
 });
+
+void test("a sent Gemini start that outlives its deadline reads as unconfirmed", async () => {
+  for (const [kind, sent, line] of [["gemini", true, /^Gemini start is unconfirmed/u], ["gemini", false, /timed out within/u],
+    ["claude", true, /timed out within/u]] as const) {
+    let now = 0;
+    let expire: () => void = () => undefined;
+    const port = new RecordingPort(undefined);
+    port.startAgent = (_nodeId, _pane, options) => {
+      if (sent) options.onSent?.("request-1");
+      queueMicrotask(() => { now = 2_000; expire(); });
+      return new Promise<never>(() => {});
+    };
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: connectedMachines, port,
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: RESOLVED_DIRECTORY }) },
+      startTimeoutMs: 1_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, agentArgs: [],
+      allowedKinds: [kind],
+      clock: () => now, timer: (callback) => { expire = callback; return () => undefined; } });
+    const response = await handler.handleClientMessage({ ...SPAWN_MESSAGE, kind }, { ownerId: "spawn-owner", profile: null, profileException: "gemini" });
+    assert.match(response?.type === "error" ? response.message : String(response?.type), line, `${kind} ${String(sent)}`);
+  }
+});

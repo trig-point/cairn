@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { LANE_CANARY_FOLDER, LANE_CANARY_NAME, startOnlyFailure } from "@cairn/connector";
 import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
-  SIGN_IN_START_REFUSALS, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
+  SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
@@ -191,6 +191,8 @@ function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCod
 }
 
 function relayErrorText(message: string, dispatch: string): string {
+  // A gateway refusal is one sentence a person reads, with nothing added to it.
+  if (Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(message)) return message;
   const failure = spawnErrorDetails(message, dispatch);
   const fit = failure.message.length <= 4096 - failure.dispatch.length - 3
     ? failure.message : failure.message.slice(0, 4096 - failure.dispatch.length - 3);

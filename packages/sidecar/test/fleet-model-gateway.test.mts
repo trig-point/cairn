@@ -490,3 +490,20 @@ void test("a restated acknowledgment carries the Gemini mode saved since the hel
     await waitForUplinkCondition(() => modes().length === 2, "the restated acknowledgment");
     assert.deepEqual(modes(), ["cli", "api"]);
   }));
+
+void test("a member's Gemini none report stays visible under a fleet gateway", () =>
+  withBoundedUplinkFixture(async register => {
+    const gateway = { mode: "gateway", relayUrl: "ws://127.0.0.1", gatewayNodeId: "gateway" } as const;
+    const registry = new RevocableMachineRegistry();
+    registry.applySnapshot({ generation: 1, revokedHashes: [],
+      admitted: [{ nodeId: CLIENT.nodeId, credentialGeneration: 1, secretHash: machineSecretHash(CLIENT.secret) }] });
+    const server = await startUplink(register, { bindHost: "127.0.0.1", port: 0, verifier: registry,
+      helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS, modelGatewayFor: () => ({ ...gateway, balancers: ["claude", "gemini"] }) });
+    const leg = await openRawLeg(server.address().port, CLIENT, { ...baseHello, geminiKind: true,
+      launchRoutes: { claude: { route: "none" }, codex: { route: "none" }, gemini: { route: "none" } } }, register);
+    leg.socket.send(JSON.stringify({ type: "connector.feed.status", status: "feed-available" }));
+    return server;
+  }, async server => {
+    await waitForUplinkCondition(() => server.hasControlLeg(CLIENT.nodeId), "the member takes control");
+    assert.deepEqual(server.launchRoutesFor(CLIENT.nodeId)?.gemini, { route: "none" });
+  }));

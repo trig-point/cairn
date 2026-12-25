@@ -7,13 +7,14 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { format, inspect } from "node:util";
 import type { CairnConfig } from "@cairn/contract/config";
-import { REVIEWS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { CredentialVault } from "../src/credential-vault.ts";
 import type { OwnerAccess } from "../src/github-access.ts";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { deriveAttention } from "../src/tracked-work-attention.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
 import type { OutsideReads, OutsideTicketReader } from "../src/tracked-work-outside-tickets.ts";
+import type { DescriptionReader } from "../src/tracked-work-ticket-requirements.ts";
 import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
@@ -608,6 +609,8 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   let clock = NOW;
   /** Linear's plan tickets by key: a category, null for not found, or a failure's reason. A test sets `wait` to hold the answer. */
   const outside = { tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined, readTeams: undefined as LinearDriver["readTeamKeys"] | undefined };
+  /** Descriptions by issue id, or a failure's reason. */
+  const descriptions = { texts: new Map<string, string | Readonly<{ reason: string }>>(), asked: [] as string[][] };
   const readTickets: OutsideTicketReader["readTickets"] = async (keys) => {
     outside.asked.push([...keys]);
     await outside.wait;
@@ -625,6 +628,10 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
       return { kind: "read", workspace: "cairn", teamKeys: options.teams! } as const;
     } },
     refreshIntervalMs: intervalMs,
+    ...{ readDescriptions: ((ids) => {
+      descriptions.asked.push([...ids]);
+      return Promise.resolve({ reads: new Map(ids.map((id) => { const found = descriptions.texts.get(id) ?? null; return [id, typeof found === "object" && found !== null ? { kind: "failed", ...found } as const : { kind: "answered", found: true, description: found } as const] as const; })), cost: { requests: 1, points: 11 } });
+    }) satisfies DescriptionReader["readDescriptions"] },
     readMembership: async (projectId) => {
       await membership.wait;
       return {
@@ -693,7 +700,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const page = (shown = itemId) => buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: clock.getTime(), mergeReader: true,
     items: [{ item: store.item(shown)!, evidence: loadItemEvidence(store, store.item(shown)!) }], startedPrReads: loadStartedPrReads(store, [store.item(shown)!.projectRef]), neglectWindowMs: new Map(), claims: [],
     policyFor: () => ({ derive, staleAfterMs: null }), outsideTickets: (connectionId) => store.outsideTickets(connectionId) });
-  return { pass, outside, driver, store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linkWait, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
+  return { pass, outside, descriptions, driver, store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linkWait, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
     membership, fireDue, delayReply: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
 }
 const planStates = (run: ReturnType<typeof mergeSetup>) => {
@@ -715,8 +722,14 @@ function heldReviews() {
   const asked: number[][] = [];
   const tickets: string[][] = [];
   const waiting: ((reply: Awaited<ReturnType<HostReviewRead>>) => void)[] = [];
+  const tokens = { asked: [] as number[][], answer: (() => new Promise(() => {})) as (numbers: number[]) => ReturnType<HostReviewRead> };
   const read: HostReviewRead = (operation) => {
     const wanted = operation.name === "host_reviews" ? operation.arguments : assert.fail(operation.name);
+    if (wanted.tokens !== undefined) {
+      const numbers = wanted.tokens.pullRequests.map(({ number }) => number);
+      tokens.asked.push(numbers);
+      return tokens.answer(numbers);
+    }
     asked.push(wanted.pullRequests.map(({ number }) => number));
     tickets.push(wanted.tickets);
     return new Promise((resolve) => waiting.push(resolve));
@@ -724,8 +737,8 @@ function heldReviews() {
   // Every step after an answer is a microtask, so one turn of the event loop ends the read.
   const answer = async (reply: Awaited<ReturnType<HostReviewRead>>) => { waiting.shift()!(reply); await nextTick(); };
   const rounds = (...numbers: number[]) => ({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: (tickets.at(-1) ?? []).map((ticket) => ({ ticket, check: null })), pullRequests: numbers.map((number) => (
-    { repository: "trig-point/cairn", number, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: NOW.toISOString() } })) }) }] } }) as const;
-  return { asked, tickets, read, answer, rounds };
+    { repository: "trig-point/cairn", number, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: NOW.toISOString(), worst: "critical", touches: ["security"] } })) }) }] } }) as const;
+  return { asked, tickets, read, answer, rounds, tokens };
 }
 
 void test("the review store is asked every five minutes, one request at a time, while the board has an open pull request, also with no active project", async () => {
@@ -770,6 +783,62 @@ void test("open tickets whose class was read as judgment start the review read o
   assert.deepEqual([reviews.asked, reviews.tickets], [[[]], [["CAI-1", "CAI-2"]]]);
   const row = run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
   assert.deepEqual(["CAI-1", "CAI-5"].map((ticket) => ticketApproach(row, ticket, NOW.getTime()).state), ["none", "not-read"]);
+});
+
+void test("the review tokens of merged pull requests are read every hour, sooner for a new one or after a failure, and a failed batch keeps its last answer", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  let output = 1;
+  const failing = new Set<number>();
+  reviews.tokens.answer = (numbers) => Promise.resolve(numbers.some((number) => failing.has(number)) ? { outcome: "unavailable", reason: "data-host-unavailable" } as const
+    : { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ pullRequests: [], tickets: [], tokens: { unnamedRounds: [{ repository: "trig-point/cairn", rounds: 1 }],
+      pullRequests: numbers.map((number) => ({ repository: "trig-point/cairn", number, rounds: 1, counted: 1, uncounted: 0, withoutPool: 0, newInput: 0, cachedInput: 0, output })) } }) }] } } as const);
+  const merge = (id: string, first: number, many: number) => {
+    const linked = Array.from({ length: many }, (_slot, index) => cairnPr(first + index));
+    for (const pr of linked) run.states.set(pr, "merged");
+    run.link(id, linked);
+  };
+  /** Fires what is due and gives the sizes of the token requests that it sent. */
+  const fire = async (minutes: number) => {
+    const before = reviews.tokens.asked.length;
+    run.fireDue(minutes);
+    for (let turn = 0; turn < 5; turn += 1) await nextTick();
+    return reviews.tokens.asked.slice(before).map(({ length }) => length);
+  };
+  const tokens = () => stored(run.store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" })).confirmed!.snapshot!;
+  const outputs = () => [1, 201].map((number) => tokens().pullRequests.find((entry) => entry.number === number)?.output);
+  merge("many", 1, 200);
+  await run.refresher.start();
+  assert.deepEqual([await fire(5), await fire(10)], [[200], []], "no pull request is open, and an answer counts for an hour");
+  merge("new", 201, 1);
+  await run.poll(11);
+  output = 2;
+  assert.deepEqual([await fire(15), outputs(), tokens().unnamedRounds], [[200, 1], [2, 2], [{ repository: "trig-point/cairn", rounds: 1 }]], "a merged one without an answer");
+  output = 3;
+  failing.add(201);
+  assert.deepEqual([await fire(70), await fire(75), outputs(), tokens().failure], [[], [200, 1], [3, 2], "data-host-unavailable"]);
+  failing.clear();
+  assert.deepEqual([await fire(80), outputs(), tokens().failure, await fire(85)], [[200, 1], [3, 3], undefined, []], "read again at the next tick");
+  await run.refresher.stop();
+});
+
+void test("the read of the open pull requests goes on while the read of the review tokens fails or gets no answer", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  run.link("done", [cairnPr(1), cairnPr(2)]);
+  run.states.set(cairnPr(2), "merged");
+  await run.refresher.start();
+  const fire = async (minutes: number) => { run.fireDue(minutes); await nextTick(); await nextTick(); await reviews.answer(reviews.rounds(1)); };
+  reviews.tokens.answer = () => Promise.resolve({ outcome: "unavailable", reason: "data-host-unavailable" });
+  await fire(5);
+  reviews.tokens.answer = () => new Promise(() => {});
+  await fire(10);
+  await fire(15);
+  assert.deepEqual([reviews.asked, reviews.tokens.asked], [[[1], [1], [1]], [[2], [2]]]);
+  const rounds = stored(run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
+  assert.deepEqual([rounds.latest.outcome, rounds.latest.readAt], ["read", new Date(NOW.getTime() + 15 * MINUTE).toISOString()]);
+  assert.equal(stored(run.store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" })).latest.failure, "data-host-unavailable");
+  await run.refresher.stop();
 });
 
 void test("a stop while the pull requests to ask for are listed sends no request and stores nothing", async () => {
@@ -821,6 +890,30 @@ void test("a failed review read keeps the last good answer with its time, and bo
   const row = stored(openStore(path).readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
   assert.deepEqual([row.latest.outcome, row.latest.failure, row.lastGood?.readAt], ["failed", "data-host-unavailable", new Date(NOW.getTime() + 5 * MINUTE).toISOString()]);
   assert.deepEqual(row.lastGood?.snapshot.pullRequests.map(({ number, round }) => [number, round?.result]), [[1, "SHIP"]]);
+});
+
+void test("a stored review round keeps its worst open finding and what the findings touch, and a row from before they were read says not recorded for both", async () => {
+  const reviews = heldReviews();
+  const path = storePath();
+  const run = mergeSetup({ path, intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  run.link("done", [cairnPr(1)]);
+  await run.refresher.start();
+  run.fireDue(5);
+  await nextTick();
+  await reviews.answer(reviews.rounds(1));
+  await run.refresher.stop();
+  const reopened = () => {
+    const { confirmed, lastGood } = stored(openStore(path).readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
+    return [confirmed?.snapshot, lastGood?.snapshot].map((snapshot) => snapshot?.pullRequests.map(({ round }) => [round?.result, round?.worst, round?.touches]));
+  };
+  assert.deepEqual(reopened(), Array(2).fill([["SHIP", "critical", ["security"]]]));
+  const database = new DatabaseSync(path);
+  openedHolders.push(database);
+  const [worst, touches] = ["$.pullRequests[0].round.worst", "$.pullRequests[0].round.touches"];
+  const changed = database.prepare(`UPDATE observations SET confirmed_snapshot = json_remove(confirmed_snapshot, ?, ?),
+    good_snapshot = json_remove(good_snapshot, ?, ?) WHERE role = 'reviews'`).run(worst, touches, worst, touches);
+  assert.equal(Number(changed.changes), 1);
+  assert.deepEqual(reopened(), Array(2).fill([["SHIP", "not-recorded", ["not-recorded"]]]));
 });
 
 void test("discovery and status due at minute ten both run without an idle turn", async () => {
@@ -906,6 +999,41 @@ void test("closed PR failures back off across one-minute membership passes", asy
   assert.equal(sends, 2, "the three intervening membership passes must wait out retry backoff");
   await run.poll(7);
   assert.equal(sends, 3);
+  await run.refresher.stop();
+});
+
+void test("a pass reads an open pull request again once its ticket left the started and ready ones, until it is merged", async () => {
+  let state = "OPEN";
+  let sends = 0;
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => { sends++; return Promise.resolve(statusReply("SUCCESS", false, undefined, state)); } });
+  const seen = () => stored(run.store.readObservation({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" })).confirmed?.snapshot?.state;
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.fireDue(2);
+  await run.refresher.idle();
+  run.members[0]!.category = "canceled";
+  await run.poll(3);
+  assert.deepEqual([sends, seen()], [1, "open"], "a fresh read is not repeated");
+  state = "MERGED";
+  await run.poll(13);
+  assert.deepEqual([sends, seen()], [2, "merged"]);
+  await run.poll(30);
+  assert.equal(sends, 2, "a merged one is final");
+  await run.refresher.stop();
+});
+
+void test("a pass reads a pull request that was never read when its ticket left the started and ready ones, once", async () => {
+  let sends = 0;
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => { sends++; return Promise.resolve(statusReply("SUCCESS", false, undefined, "MERGED")); } });
+  const row = () => run.store.readObservation({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  assert.deepEqual([sends, row()], [0, { outcome: "unread" }], "the links are known and no tick has come");
+  run.members[0]!.category = "canceled";
+  await run.poll(1);
+  assert.deepEqual([sends, stored(row()).confirmed?.snapshot?.state], [1, "merged"]);
+  await run.poll(30);
+  assert.equal(sends, 1);
   await run.refresher.stop();
 });
 
@@ -3495,5 +3623,79 @@ void test("a ready outside ticket's links are read on the ready schedule, and th
   assert.deepEqual([run.linksAsked, answer()], [[], ["pull-requests-not-read"]]);
   await run.pass(15);
   assert.deepEqual([run.linksAsked, answer()], [[["uuid-PER-1"]], ["uuid-PER-1"]]);
+  await run.refresher.stop();
+});
+
+/** A review store that answers at once with each asked ticket's check: approved with one requirement of `runs`' run, or approved without any. */
+function checkedReviews(runs: Map<string, string>) {
+  const read: HostReviewRead = (operation) => {
+    const { tickets } = operation.name === "host_reviews" ? operation.arguments : assert.fail(operation.name);
+    const checks = tickets.map((ticket) => ({ ticket, check: { approved: 1, asked: 1, at: NOW.toISOString(), ...runs.has(ticket)
+      ? { runId: runs.get(ticket)!, result: "approved-with-requirements", requirements: [{ seatId: "codex", count: 1 }] } : { runId: "clean", result: "approved" } } }));
+    return Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: checks, pullRequests: [] }) }] } });
+  };
+  return read;
+}
+
+void test("only an unstarted judgment ticket approved with requirements is described, again when it or its check changes", async () => {
+  const runs = new Map([["CAI-1", "run-1"], ["CAI-3", "run-1"], ["CAI-4", "run-1"]]);
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: checkedReviews(runs) });
+  for (const [id, category] of [["1", "unstarted"], ["2", "unstarted"], ["3", "started"], ["4", "unstarted"]] as const) {
+    run.link(id, [], X, category);
+    run.members.at(-1)!.classLabels = [id === "4" ? "standard" : "judgment"];
+  }
+  run.descriptions.texts.set("1", "## Approach requirements, run run-1\n- codex 1");
+  await run.refresher.start();
+  assert.deepEqual(run.descriptions.asked, [], "no check is known yet");
+  run.fireDue(5);
+  await until(() => run.store.ticketRequirements("linear-work").size > 0);
+  const outcome = () => run.store.ticketRequirements("linear-work").get("1")?.answer?.verdict.outcome;
+  assert.deepEqual([run.descriptions.asked, outcome()], [[["1"]], "in-ticket"]);
+  await run.pass(6);
+  assert.equal(run.descriptions.asked.length, 1, "an unchanged ticket is not read again");
+  run.members[0]!.completedAt = new Date(NOW.getTime() + 7 * MINUTE).toISOString();
+  run.descriptions.texts.set("1", "rewritten");
+  await run.pass(8);
+  assert.deepEqual([run.descriptions.asked.length, outcome()], [2, "not-in-ticket"]);
+  runs.set("CAI-1", "run-2");
+  run.fireDue(10);
+  await until(() => run.descriptions.asked.length === 3);
+  await run.refresher.idle();
+  run.members[0]!.category = "started";
+  await run.pass(11);
+  assert.deepEqual([run.descriptions.asked.length, run.store.ticketRequirements("linear-work").size], [3, 0], "a ticket that leaves the set loses its answer");
+  await run.refresher.stop();
+});
+
+void test("an unchanged ticket's description is read again once its answer has aged", async () => {
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: checkedReviews(new Map([["CAI-1", "run-1"]])) });
+  run.link("1", [], X, "unstarted");
+  run.members.at(-1)!.classLabels = ["judgment"];
+  await run.refresher.start();
+  run.fireDue(5);
+  await until(() => run.store.ticketRequirements("linear-work").size === 1);
+  await run.pass(10);
+  assert.equal(run.descriptions.asked.length, 1);
+  await run.pass(50);
+  assert.deepEqual(run.descriptions.asked, [["1"], ["1"]]);
+  await run.refresher.stop();
+});
+
+void test("one failed description read leaves the other answers and is asked again on the next pass", async () => {
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: checkedReviews(new Map([["CAI-1", "run-1"], ["CAI-2", "run-1"]])) });
+  for (const id of ["1", "2"]) {
+    run.link(id, [], X, "unstarted");
+    run.members.at(-1)!.classLabels = ["judgment"];
+  }
+  run.descriptions.texts.set("2", { reason: "unreachable" });
+  await run.refresher.start();
+  run.fireDue(5);
+  await until(() => run.store.ticketRequirements("linear-work").size === 2);
+  assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 2 ticket descriptions: 1 answered, 1 failed, 1 requests, 11 points."));
+  await run.pass(6);
+  assert.deepEqual(run.descriptions.asked, [["1", "2"], ["2"]]);
+  assert.deepEqual([...run.store.ticketRequirements("linear-work")].map(([id, { answer, failure }]) => [id, answer?.verdict.outcome ?? null, failure?.reason ?? null]), [["1", "not-in-ticket", null], ["2", null, "unreachable"]]);
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
+  assert.equal(run.store.ticketRequirements("linear-work").size, 0, "a removed connection's answers go");
   await run.refresher.stop();
 });

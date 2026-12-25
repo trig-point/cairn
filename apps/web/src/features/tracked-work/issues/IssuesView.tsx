@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { ProjectDetail } from "@cairn/contract/tracked-work-page";
+import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-page";
 
 import { MAP_STYLE } from "../../../shared/keel-map/mapStyle.ts";
 import { GroupBox, GroupLanes } from "../../fleet/index.ts";
@@ -91,6 +91,17 @@ function NextStep({ detail, fleetAgents, onOpenTask, lanesSetUp }: ViewInput): R
   );
 }
 
+/** One open pull request's last review round, wrapped so a phone can read all of it; nothing for a closed one. */
+function ReviewLine({ pull }: { readonly pull: NonNullable<PageMember["pullRequests"]>[number] }): React.JSX.Element | null {
+  if (pull.reviewRound === undefined) return null;
+  const text = `${pull.shortName ?? pull.name} ${pull.reviewRound}`;
+  return (
+    <span className="tracked-issues__review tracked-issues__muted" title={text}>
+      {pull.url === null ? text : <ExternalLink url={pull.url} title={text}>{text}</ExternalLink>}
+    </span>
+  );
+}
+
 function Row({ row, onOpenTask }: { readonly row: IssueRow; readonly onOpenTask: OpenTask }): React.JSX.Element {
   return (
     <li className="tracked-issues__row" data-row={row.key}>
@@ -100,6 +111,7 @@ function Row({ row, onOpenTask }: { readonly row: IssueRow; readonly onOpenTask:
       <span className="tracked-issues__state">
         <RowState row={row} />
       </span>
+      {row.member?.pullRequests?.map((pull) => <ReviewLine key={`${pull.prRef.connectionId}/${pull.prRef.externalId}`} pull={pull} />)}
       {row.keel.kind === "task" && row.keel.waitsFor !== undefined && <span className="tracked-issues__waits tracked-issues__muted">{MAP_STYLE.waitsFor(row.keel.waitsFor)}</span>}
       {row.keel.kind === "task" && row.keel.afterUnread !== undefined && <span className="tracked-issues__waits tracked-issues__muted">{MAP_STYLE.afterUnread(row.keel.afterUnread)}</span>}
     </li>

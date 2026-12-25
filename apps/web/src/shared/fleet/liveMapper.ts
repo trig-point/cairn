@@ -99,6 +99,10 @@ function inputUnknownReasonField(
   return unknownReason === undefined ? {} : { inputUnknownReason: unknownReason };
 }
 
+function oneShotField(oneShot: boolean | undefined): Pick<AgentRow, "oneShot"> {
+  return oneShot === true ? { oneShot } : {};
+}
+
 function reviewPullRequestField(reviewPullRequest: number | undefined): Pick<AgentRow, "reviewPullRequest"> {
   return reviewPullRequest === undefined ? {} : { reviewPullRequest };
 }
@@ -187,6 +191,7 @@ export function mapAgentStateMessage(
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
     ...reviewPullRequestField(message.reviewPullRequest),
+    ...oneShotField(message.oneShot),
     questionId: message.questionId,
     ...questionFields(message),
     ...FLEET_WIRE_MAPPING.agentState[message.state],

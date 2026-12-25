@@ -1,3 +1,4 @@
+import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
 import { waitingOnRun } from "@cairn/contract";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -518,6 +519,7 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
     >
       <span className="fleet-rail__row-primary">
         {renderRowName(lane.name, context.band, "", hover.title)}
+        <OneShotMark row={lane} />
       </span>
       <span className="fleet-rail__row-meta">
         {renderStatus(lane, context)}

@@ -7,14 +7,15 @@ import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing
 
 import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
-import type { LinearPausedLines as LinearPausedLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
+import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let ProjectRail!: typeof ProjectRailComponent;
 let LinearPausedLines!: typeof LinearPausedLinesComponent;
+let NumberLines!: typeof NumberLinesComponent;
 before(async () => {
-  [{ ProjectRail }, { LinearPausedLines }] = await loadWebSsrModules(["/src/features/tracked-work/ProjectRail.tsx", "/src/features/tracked-work/NotReportingLines.tsx"]) as [{ ProjectRail: typeof ProjectRailComponent }, { LinearPausedLines: typeof LinearPausedLinesComponent }];
+  [{ ProjectRail }, { LinearPausedLines, NumberLines }] = await loadWebSsrModules(["/src/features/tracked-work/ProjectRail.tsx", "/src/features/tracked-work/NotReportingLines.tsx"]) as [{ ProjectRail: typeof ProjectRailComponent }, { LinearPausedLines: typeof LinearPausedLinesComponent; NumberLines: typeof NumberLinesComponent }];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 void test("CAI-5415: every read and note code has its own line, written out", () => {
@@ -58,6 +59,16 @@ void test("the page shows one line for each connection Linear has paused, and no
   const lines = (connections: readonly string[] | undefined) => [...renderToStaticMarkup(createElement(LinearPausedLines, { connections: connections === undefined ? undefined : [...connections] }))
     .matchAll(/<li[^>]*>(.*?)<\/li>/gu)].map(([, body]) => body!.replace(/<[^>]*>/gu, ""));
   assert.deepEqual([lines(["personal", "work"]), lines(undefined)], [["personal Linear updates paused", "work Linear updates paused"], []]);
+});
+
+void test("a number above the projects opens to its detail, and none leaves no list", () => {
+  const openToMerge = { state: "too-few", measured: 4, total: 5, noOpeningTime: 1, timesNotKnown: 0, noAccess: 0, notRead: 0, incomplete: false, oldestReadAt: "2026-12-25T18:06:00.000Z" } as const;
+  const reviewTokens = { state: "too-few", measured: 4, total: 5, repositoryNotKnown: 0, noRound: 1, noCounts: 0, noPool: 0, notRead: 0, runsCounted: 9, runs: 9, unnamedRounds: 0, mergeNoAccess: 0, mergeNotRead: 0, incomplete: false, readAt: "2026-12-25T18:06:00.000Z" } as const;
+  const markup = (numbers: Parameters<typeof NumberLinesComponent>[0]["numbers"]) => renderToStaticMarkup(createElement(NumberLines, { numbers }));
+  assert.deepEqual([...markup({ openToMerge, reviewTokens }).matchAll(/<summary>(.*?)<\/summary>(.*?)<\/details>/gu)].flatMap((found) => found.slice(1)), ["Opening to merge: too few to tell (4 of 5)",
+    "Last 7 days, pull requests linked to a ticket. Left out: 1 with no opening time. Oldest read Dec 25, 1:06 PM ET",
+    "Review tokens: too few to tell (4 of 5)", "Last 7 days, merged pull requests linked to a ticket. Left out: 1 with no review round. Counted 9 of 9 seat runs. Not counted: the judge, Claude&#x27;s cache writes, seats without a meter, builds. Read Dec 25, 1:06 PM ET"]);
+  assert.equal(markup(undefined), "");
 });
 
 void test("CAI-5428: the rail shows a stored name with its state or machine, and the lanes' orchestrator only when none is stored", () => {

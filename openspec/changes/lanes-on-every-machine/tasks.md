@@ -432,7 +432,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.7 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 12.3)
 - [x] 12.8 CAI-5310 A lane start with no reply settles as failed after its deadline, and one written rule decides when its slot is released
   - Holds CAI-5095, CAI-4773, CAI-4579 and CAI-4301. The rule has to cover an agent that exited while its shell pane stays open.
-- [ ] 12.9 CAI-5926 A lane started as one-shot is closed by Cairn once its job is done; every other lane stays open (depends on: 1.66, 1.69, 1.70)
+- [x] 12.9 CAI-5926 A lane started as one-shot is closed by Cairn once its job is done; every other lane stays open (depends on: 1.66, 1.69, 1.70)
   - Holds CAI-5798. A start without `--ticket` or `--one-shot` saves no row on a host without `laneCapacityMode`, and the close skips a lane without one, so settle that first.
 - [x] 12.10 CAI-5253 `gh` in a lane started outside a GitHub checkout says which repository is missing, and `gh auth status` gets a useful answer
   - Holds CAI-5000.
@@ -532,19 +532,21 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.67 CAI-6961 Herdr's own restore can be turned off by a checked edit that keeps the earlier value, and the CLI can read which agents are not back (depends on: 12.39)
   - Split from 12.6. No install calls the edit before 12.6.
 - [ ] 12.68 CAI-6962 The fleet list says "In review" with the pull request number for a lane whose pull request is being reviewed
-- [ ] 12.69 CAI-6976 A new Gemini lane goes through the Cairn host's gateway, so no machine needs its own Google sign-in (depends on: 12.71, 12.72)
+- [ ] 12.69 CAI-6976 A new Gemini lane goes through the Cairn host's gateway, so no machine needs its own Google sign-in (depends on: 12.71, 12.72, 12.78)
   - The switch: the saved mode in Providers, one value for the fleet, decides new starts. Its approach gate is done and covers 12.71 and 12.72.
 - [x] 12.70 CAI-6981 The parts of the restart switch that change nothing yet, and the tests of the resume loop it replaces, land first (depends on: 12.67)
   - Split from 12.6, whose patch was too large to review. No release for the fleet is built between the two.
-- [ ] 12.71 CAI-6983 Every Gemini lane on the gateway leaves a full record on its machine, so reopening or restarting it never moves its conversation to another account
-- [ ] 12.72 CAI-6984 A Gemini start through the gateway that can't be made says why, and is never sent twice after a lost answer
+- [x] 12.71 CAI-6983 Every Gemini lane on the gateway leaves a full record on its machine, so reopening or restarting it never moves its conversation to another account
+- [x] 12.72 CAI-6984 A Gemini start through the gateway that can't be made says why, and is never sent twice after a lost answer
 - [ ] 12.73 CAI-6990 A permission switch works for an agent that has moved into a worktree, and such an agent comes back after a Herdr restart
-- [ ] 12.74 CAI-6999 Cairn's restart switch and Herdr's own restore setting are set and put back together, by one function (depends on: 12.70)
+- [x] 12.74 CAI-6999 Cairn's restart switch and Herdr's own restore setting are set and put back together, by one function (depends on: 12.70)
   - Second part split from 12.6. It changes nothing for a user before 12.6.
 - [ ] 12.75 CAI-6996 The web form starts a one-shot lane, and the fleet list marks it (depends on: 12.9)
-- [ ] 12.76 CAI-7000 A Gemini lane in a new folder starts working at once, instead of waiting at agy's question whether to trust the folder
+- [x] 12.76 CAI-7000 A Gemini lane in a new folder starts working at once, instead of waiting at agy's question whether to trust the folder
 - [ ] 12.77 CAI-7001 Every place that starts a Gemini lane shows its route: the command, the web form, the MCP tool and the permission switch (depends on: 12.69)
   - Split from 12.69, which makes the saved Providers mode decide the route.
+- [ ] 12.78 CAI-7018 A Gemini permission switch asks the conversation which route it is on, not the machine
+  - Split from 12.69, whose patch was too large to review.
 
 ## Keel
 
@@ -781,7 +783,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.66", "ticket": "CAI-6957", "noPr": null, "dependsOn": ["12.32", "12.71"], "complexity": "judgment", "gate": "none" },
     { "task": "12.67", "ticket": "CAI-6961", "noPr": null, "dependsOn": ["12.39"], "complexity": "judgment", "gate": "none" },
     { "task": "12.68", "ticket": "CAI-6962", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.69", "ticket": "CAI-6976", "noPr": null, "dependsOn": ["12.71", "12.72"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.69", "ticket": "CAI-6976", "noPr": null, "dependsOn": ["12.71", "12.72", "12.78"], "complexity": "judgment", "gate": "none" },
     { "task": "12.70", "ticket": "CAI-6981", "noPr": null, "dependsOn": ["12.67"], "complexity": "standard", "gate": "none" },
     { "task": "12.71", "ticket": "CAI-6983", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.72", "ticket": "CAI-6984", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -789,7 +791,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.74", "ticket": "CAI-6999", "noPr": null, "dependsOn": ["12.70"], "complexity": "standard", "gate": "none" },
     { "task": "12.75", "ticket": "CAI-6996", "noPr": null, "dependsOn": ["12.9"], "complexity": "standard", "gate": "none" },
     { "task": "12.76", "ticket": "CAI-7000", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.77", "ticket": "CAI-7001", "noPr": null, "dependsOn": ["12.69"], "complexity": "standard", "gate": "none" }
+    { "task": "12.77", "ticket": "CAI-7001", "noPr": null, "dependsOn": ["12.69"], "complexity": "standard", "gate": "none" },
+    { "task": "12.78", "ticket": "CAI-7018", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

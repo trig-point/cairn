@@ -106,6 +106,7 @@ import {
   type AgentRenameActionResult,
   type AgentRestartsResult,
   type AgentSettingsReadResult,
+  type AgentSessionsTokensActionResult,
   type AgentCommandProof,
   type AgentSessionsListActionResult,
   type ConversationCheck,
@@ -140,6 +141,7 @@ import {
 } from "@cairn/contract/fleet";
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
+import type { SessionTokensReader } from "../sessions/tokens.ts";
 import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, SessionSavedTwice, type SessionLister } from "../sessions/index.ts";
 import type { SessionFindRequest } from "../sessions/types.ts";
 import type {
@@ -163,7 +165,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
@@ -438,6 +440,8 @@ export type ActionExecutorOptions = Readonly<{
    * neither offered nor run; it also needs a configured root, since the directory is resolved first.
    */
   sessionLister?: SessionLister;
+  /** Counts the tokens of sessions from their files; absent, agent.sessions.tokens is not run. */
+  sessionTokens?: SessionTokensReader | undefined;
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
   commandProof?: CommandProofReader | undefined;
@@ -540,6 +544,7 @@ type PendingAction = {
 
 type ActionResult =
   | AgentSettingsReadResult
+  | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
   | GatewayKeyIssueActionResult
@@ -596,6 +601,8 @@ const RECENT_REREAD_TIME_FACTOR = 1.25;
 const RECENT_READ_REPLY_RESERVE_MS = 250;
 
 const CLOSE_REPLY_RESERVE_MS = 250;
+// Held back from the action budget so the sessions counted so far still reach the host.
+const SESSION_TOKENS_REPLY_RESERVE_MS = 250;
 const TERMINAL_RUN_REPLY_RESERVE_MS = 250;
 const shellNotAtPrompt = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
 // Herdr's one send refusal known to have typed nothing: the shell was not at its prompt yet.
@@ -667,7 +674,7 @@ class ManagedLaunchObservationError extends Error {
 }
 
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
-const GATEWAY_CONFIGURATION_CAUSE = "Gateway route missing.";
+const GATEWAY_CONFIGURATION_CAUSE = GEMINI_GATEWAY_REFUSALS["route-missing"];
 const GATEWAY_UNAVAILABLE_CAUSE = "Model gateway unreachable.";
 
 class NodeVersionRefusalError extends ActionRefusalError {
@@ -783,6 +790,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "transcript.item.read": new Map(),
   // A list reads session stores, never the daemon.
   "agent.sessions.list": new Map(),
+  // Reads session files, never the daemon.
+  "agent.sessions.tokens": new Map(),
   // The restart list reads the connector's marks and its last agent list.
   "agent.restarts": new Map(),
   // It reads a session's transcript and the saved launch.
@@ -817,6 +826,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "balancer.providerKeys",
   "pane.read",
   "agent.settings.read",
+  "agent.sessions.tokens",
   "corpus.approval.read",
   "review-round.checkpoint",
   "terminal.list",
@@ -963,6 +973,7 @@ export class ActionExecutor {
   private readonly transcriptTails = new Map<string, PendingAction>();
   private readonly promptAttachments: PromptAttachmentPort | undefined;
   private readonly sessionLister: SessionLister | undefined;
+  private readonly sessionTokens: SessionTokensReader | undefined;
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
@@ -1062,6 +1073,7 @@ export class ActionExecutor {
     this.seedTrust = options.seedTrust;
     this.promptAttachments = options.promptAttachments;
     this.sessionLister = options.sessionLister;
+    this.sessionTokens = options.sessionTokens;
     this.agentRestarts = options.agentRestarts;
     this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
@@ -1100,6 +1112,7 @@ export class ActionExecutor {
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
         && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.settings.read"
+        && actionName !== "agent.sessions.tokens"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
         && (actionName !== "corpus.write" || this.corpusPublisher !== undefined)
@@ -1494,6 +1507,8 @@ export class ActionExecutor {
         return await this.executeTranscriptItemRead(entry);
       case "agent.sessions.list":
         return await this.executeAgentSessionsList(entry);
+      case "agent.sessions.tokens":
+        return await this.executeSessionTokens(entry, entry.request.payload);
       case "agent.settings.read":
         return await this.readResumedSettings(entry, entry.request.payload);
       case "agent.restarts":
@@ -1628,6 +1643,15 @@ export class ActionExecutor {
       }
       throw error;
     }
+  }
+
+  private async executeSessionTokens(
+    entry: PendingAction, { sessions }: Extract<ConnectorActionRequestFrame, { action: "agent.sessions.tokens" }>["payload"],
+  ): Promise<AgentSessionsTokensActionResult> {
+    if (this.sessionTokens === undefined) throw new ActionRefusalError("unsupported-action", "This connector counts no session tokens");
+    this.assertRunnable(entry);
+    return { sessions: await this.sessionTokens(sessions,
+      () => entry.abort.signal.aborted || entry.deadline.remainingMs() <= SESSION_TOKENS_REPLY_RESERVE_MS) };
   }
 
   private async claudeListProfile(
@@ -3311,7 +3335,7 @@ export class ActionExecutor {
         if (entry.fallbackBusy === undefined) this.recordStartRefusal(entry, attempts, attemptId, create, error);
         throw error;
       });
-      if ("sessionId" in result) attempts.settleStart(attemptId, result);
+      settleFinalStart(attempts, attemptId, result);
       return result;
     } finally {
       releaseLaunch?.();
@@ -3324,13 +3348,23 @@ export class ActionExecutor {
   /** Settles the refusal and the claims of an attempt a gateway start made for itself. */
   private async executeWithoutHostAttempt<Result>(entry: PendingAction, run: () => Promise<Result>): Promise<Result> {
     try {
-      return await run();
-    } catch (error: unknown) {
-      this.recordMadeStartRefusal(entry, error);
-      throw error;
+      const result = await run().catch(error => {
+        this.recordMadeStartRefusal(entry, error);
+        throw error;
+      });
+      this.recordMadeStartResult(entry, result);
+      return result;
     } finally {
       entry.madeStart?.release();
     }
+  }
+
+  /** The agent runs, so a changed link or fence cannot refuse it now, and a failed write only loses the record. */
+  private recordMadeStartResult(entry: PendingAction, result: unknown): void {
+    const made = entry.madeStart;
+    if (made?.bound !== true || this.startAttempts === undefined) return;
+    try { settleFinalStart(this.startAttempts, made.id, result); }
+    catch (error: unknown) { this.onDiagnostic("Could not record the started agent", error); }
   }
 
   /** A failure to record never replaces the error that caused it. */
@@ -3907,7 +3941,7 @@ export class ActionExecutor {
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
-    if (asksGateway) requireGatewayModel(launchFlags.flags);
+    requireGatewayModel(asksGateway, launchFlags.flags);
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
@@ -4578,6 +4612,9 @@ export class ActionExecutor {
     try {
       trustSeeded = profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted";
       if (request.payload.kind === "claude" && trustSeeded === "not-applicable") this.refuseClaudeHomeFolder(entry);
+      // Ahead of the gate below, which must see a copy that could not be made.
+      const run = this.carryGeminiTrust(request, [...routeFlags, ...request.payload.args, ...harnessFlags], trustSeeded);
+      trustSeeded = run.trustSeeded;
       // A kind with no trust step (not-applicable) resumes as a fresh start would; Claude's case was refused above.
       if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
         this.noteAsks(request.requestId);
@@ -4587,7 +4624,7 @@ export class ActionExecutor {
       finishGit = await this.githubWorktreeStep(async () => await github.worktree?.install());
       start = await this.writeAgentStart(entry, request, launch, [
         ...ownPane.process, ...identity.prefixArgs,
-        ...routeFlags, ...request.payload.args, ...harnessFlags, ...museTrustFlags(request.payload.kind, trustSeeded),
+        ...run.flags, ...museTrustFlags(request.payload.kind, trustSeeded),
         ...identity.launchFlags, ...corpusFlags, ...pinFlags, ...shellFlags, ...ownPane.pane,
       ], resume?.sessionId, identity, trustSeeded, repo, route, pinned);
       keepGit = true;
@@ -4608,7 +4645,7 @@ export class ActionExecutor {
       ...resumedLaunchReply(request.payload),
       ...identity.result,
       ...repositoryField(repo),
-      ...(request.payload.kind === "gemini" ? { route: route.childEnv === undefined ? "own-login" as const : "gateway" as const } : {}),
+      ...startedRouteField(request.payload.kind, route),
     };
     if (request.payload.attempt !== undefined) {
       this.startAttempts!.settleStart(request.payload.attempt.id, startResult);
@@ -5325,14 +5362,14 @@ export class ActionExecutor {
       const onError = (error: unknown) => this.onDiagnostic("Managed launch claim retirement failed", error);
       if (onlyOurs && sent && store !== undefined) {
         // No host reads this attempt back, so its end is settled here, now or when the process exits.
-        const ended = () => {
-          try { store.settleEndedLaunch(requestId); }
+        const ended = (ran: boolean) => {
+          try { store.settleEndedLaunch(requestId, ran); }
           catch (error) { onError(error); }
         };
         await launcher.finish(pid, fenced => {
-          if (fenced) ended();
+          if (fenced) ended(false);
           return true;
-        }, onError, ended);
+        }, onError, () => ended(true));
       } else {
         await launcher.finish(pid, !launcher.durable || store === undefined || attemptId === undefined ? undefined : fenced =>
           !sent || (fenced && store.settleFencedLaunch(requestId, attemptId, launcher.marker))
@@ -5547,7 +5584,7 @@ export class ActionExecutor {
       openMuseSession: async (workingDirectory) => await this.openServeSession(entry, identities, workingDirectory, "muse"),
       museSessionRefusal: (error) => {
         if (route.childEnv !== undefined && error instanceof MuseSessionError) {
-          this.onDiagnostic(`Gemini gateway session refused: ${error.reason} ${error.rpcCode ?? ""} ${withoutKeys(error.message)}`);
+          this.onDiagnostic(`Gemini gateway session refused: ${error.reason} ${error.rpcCode ?? ""}`.trimEnd());
         }
         return museSessionRefusal(error, kind === "gemini" ? "gemini" : "muse", route.childEnv !== undefined);
       },
@@ -5826,6 +5863,16 @@ export class ActionExecutor {
       : new ActionRefusalError("launch-precondition-failed", reason);
   }
 
+  private carryGeminiTrust(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    flags: readonly string[], trustSeeded: AgentStartActionResult["trustSeeded"]) {
+    const { kind, name, workingDirectory } = request.payload;
+    if (kind !== "gemini" || trustSeeded !== "seeded" || workingDirectory === undefined) return { flags, trustSeeded };
+    const carried = geminiTrustFlags(flags, workingDirectory);
+    if (carried.accepted) return { flags: carried.flags, trustSeeded };
+    this.onDiagnostic(`agent ${name} workspace trust: failed for ${workingDirectory}: ${carried.reason}`);
+    return { flags, trustSeeded: "failed" as const };
+  }
+
   private async seedWorkspaceTrust(
     request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     pinnedClaude?: Readonly<{ cwd: string; environment: NodeJS.ProcessEnv }>,
@@ -5835,10 +5882,12 @@ export class ActionExecutor {
       return undefined;
     }
     try {
+      const local = this.localResumes.get(request.requestId)?.target;
       const outcome = await this.seedTrust({ kind: request.payload.kind, workingDirectory,
         ...(request.payload.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}),
         ...(pinnedClaude === undefined ? {} : { pinnedClaudeEnvironment: pinnedClaude.environment }),
-        ...(this.localResumes.get(request.requestId)?.target.unasked === true ? { readTrusted: true as const } : {}) });
+        // agy's own list may already trust an upgraded Gemini lane's folder outside the spawn root.
+        ...(local?.unasked === true || (local?.duringUpgrade === true && request.payload.kind === "gemini") ? { readTrusted: true as const } : {}) });
       if (outcome !== "seeded" && outcome !== "already-trusted") {
         this.onDiagnostic(`agent ${request.payload.name} workspace trust: ${outcome} for ${workingDirectory}`);
       }
@@ -7123,10 +7172,20 @@ function resumedModelAndEffort(kind: ResumeTarget["kind"],
 }
 
 /** A gemini name can carry its effort: it is split off only where the effort starts apart from the name. */
+/** The receipt is saved again with what was learned after the launch, so a replay says what the reply said. */
+function settleFinalStart(attempts: StartAttempts, attemptId: string, result: unknown): void {
+  if (typeof result === "object" && result !== null && "sessionId" in result) attempts.settleStart(attemptId, result as AgentStartActionResult);
+}
+
+function startedRouteField(kind: string, route: Extract<LaunchRouteOutcome, { accepted: true }>): Pick<AgentStartActionResult, "route"> {
+  if (kind !== "gemini") return {};
+  return { route: route.childEnv === undefined ? "own-login" : "gateway" };
+}
+
 /** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
-function requireGatewayModel(flags: readonly string[]): void {
+function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): void {
   const named = flags.indexOf("--model");
-  if (named === -1) return;
+  if (!asksGateway || named === -1) return;
   const model = flags[named + 1];
   const served: readonly (string | undefined)[] = GEMINI_GATEWAY_MODELS;
   if (served.includes(model) || served.includes(parseGeminiModelAndEffort(model).model)) return;
@@ -7230,11 +7289,6 @@ function resumeReadinessTimeoutMs(remainingMs: number): number {
   return Math.min(300_000, timeoutMs);
 }
 
-/** agy's own words can carry a sign-in address or a key. */
-function withoutKeys(message: string): string {
-  return message.replace(/https?:\/\/\S+/gu, "<url>").replace(/[\w+/=.-]{20,}/gu, "<redacted>");
-}
-
 function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
   return new ActionRefusalError("launch-precondition-failed", reason, reason);
 }
@@ -7254,6 +7308,7 @@ function launchRouteRefusal(route: Extract<LaunchRouteOutcome, { accepted: false
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined): void {
   if (expected !== undefined && !sameManagedRoute(selected, expected)) {
+    if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }
 }
@@ -7437,10 +7492,10 @@ function museSessionRefusal(error: unknown, kind: "muse" | "gemini" = "muse", ga
     return error;
   }
   if (error instanceof GeminiGatewayAcpRefusal) return geminiLaunchRefused(error.refusal);
+  // On the gateway there is no Google sign-in to fix, and no failure leaves without its sentence.
+  if (gateway) return geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["start-refused"]);
   // agy has no status command; its "Authentication required" reply to session/new is the signed-out answer.
   if (kind === "gemini" && error instanceof MuseSessionError && error.rpcCode === -32000) {
-    // On the gateway there is no Google sign-in to fix.
-    if (gateway) return geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["start-refused"]);
     return new ActionRefusalError("gemini-signed-out", "gemini is not signed in");
   }
   const reason = error instanceof MuseSessionError ? error.reason : "malformed-reply";

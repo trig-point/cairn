@@ -23,6 +23,7 @@ import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-up
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
@@ -39,6 +40,7 @@ import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
+import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
@@ -48,7 +50,7 @@ import {
   DEFAULT_CONNECTOR_PROCESS_TABLE_MAX_BUFFER_BYTES,
   DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS,
   DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS,
-  resolveFleetStateLockPath,
+  resolveFleetStateLockPaths,
   resolveFleetStatePath,
   resolveArchitectureStorePath,
   resolveDispatchRosterPath,
@@ -643,6 +645,12 @@ function geminiModeUplinkOptions(
     (error) => diagnostics("The saved Gemini mode could not be read.", error)) };
 }
 
+function announcedProviderSettings(
+  paths: ComposeSidecarOptions["providerSettingsPaths"], onSaved: () => void,
+): ComposeSidecarOptions["providerSettingsPaths"] {
+  return paths === undefined ? undefined : { ...paths, onSaved };
+}
+
 function agentProfileUplinkOptions(
   store: ReturnType<typeof createAgentProfileStore>,
   admissionGate: StartupAdmissionGate,
@@ -887,6 +895,14 @@ export async function composeSidecar(
   }
 }
 
+// Only a sidecar that holds the run lock removes the old text lock; backup and restore leave it.
+async function deleteOldTextLock(path: string | undefined, diagnostics: (message: string) => void): Promise<void> {
+  if (path === undefined) return;
+  await rm(path, { force: true }).catch((error: unknown) => {
+    diagnostics(`could not delete the old lock file ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  });
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -919,6 +935,7 @@ async function composeStartedSidecar(
   const injectedStore = options.revocationStore;
   let revocationStore: RevocationStore;
   let closeRevocationStore: () => Promise<void>;
+  let leftOverLockPath: string | undefined;
   if (injectedStore === undefined && configuredUplink === undefined) {
     // No fleet uplink means no machine can be admitted here, so there is no revocation to remember.
     // Opening a store anyway would take the shared state lock, and every sidecar composed
@@ -926,20 +943,19 @@ async function composeStartedSidecar(
     revocationStore = new MemoryRevocationStore();
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   } else if (injectedStore === undefined) {
-    const durableStore = new DurableRevocationStore({
-      statePath,
-      lockPath: resolveFleetStateLockPath(statePath),
-    });
+    const durableStore = new DurableRevocationStore({ statePath, command: "cairn sidecar" });
     // The lock before anything else: a second sidecar on this state directory must refuse to start
     // rather than reach the point where two processes replace one document.
     await durableStore.open();
     revocationStore = durableStore;
     closeRevocationStore = (): Promise<void> => durableStore.close();
+    leftOverLockPath = resolveFleetStateLockPaths(statePath).textLockPath;
   } else {
     revocationStore = injectedStore;
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   }
   startup.close = () => closeRevocationStore();
+  await deleteOldTextLock(leftOverLockPath, diagnostics);
   // Read before the uplink listens. A document this sidecar cannot read must never become a
   // listening socket, because the reload would then be deciding admission from a revoked set it
   // could not load. The browser is unaffected: only the fleet leg is closed.
@@ -1135,6 +1151,10 @@ async function composeStartedSidecar(
   const turnCheckpoint = new TurnCheckpointStore({
     path: `${statePath}.turn-completions.sqlite`,
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  const sessionTickets = new SessionTicketStore({
+    path: `${statePath}.session-tickets.sqlite`,
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
@@ -1362,6 +1382,7 @@ async function composeStartedSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
+      sessionTickets.close();
       terminalRecord.close();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
     }
@@ -1521,7 +1542,6 @@ async function composeStartedSidecar(
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     accountRefusalFor,
-    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
     launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
     ...composeRestartLaunches(reservations, launchTarget),
@@ -1953,8 +1973,7 @@ async function composeStartedSidecar(
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
-      providerSettingsPaths: options.providerSettingsPaths === undefined ? undefined
-        : { ...options.providerSettingsPaths, onSaved: () => uplink?.restateHelloAcks() },
+      providerSettingsPaths: announcedProviderSettings(options.providerSettingsPaths, () => uplink?.restateHelloAcks()),
       providerAccounts: {
         dispatch: createProviderAccountsDispatch({
           relay: config.modelRelay,
@@ -2015,6 +2034,7 @@ async function composeStartedSidecar(
     fleetDefaultsSource?.close();
     consumer.close();
     turnCheckpoint.close();
+    sessionTickets.close();
     throw error;
   }
 
@@ -2030,6 +2050,7 @@ async function composeStartedSidecar(
     recoverLaneReservations();
     lastHostLoad = hostLoad();
     void hostPushChecks.refresh();
+    sessionTickets.record(readLanes(), Date.now());
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
   const reviewLine = dailyReviewLineFor(readReviewHistory, {
@@ -2096,6 +2117,7 @@ async function composeStartedSidecar(
           fleetDefaultsSource?.close();
           consumer.close();
           turnCheckpoint.close();
+          sessionTickets.close();
           await sentImages?.close();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.

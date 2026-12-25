@@ -10,7 +10,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, LaunchRoutes, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
+import type { AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
 import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
@@ -121,7 +121,6 @@ export type RestartHandlerOptions = Readonly<{
   resumeFor: (nodeId: string) => boolean;
   bypassFor: (nodeId: string) => "allowed" | "not-allowed" | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
-  geminiRouteFor?: (nodeId: string) => LaunchRoutes["gemini"];
   holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
   launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
   requireLaunchSlot?: (nodeId: string) => void;
@@ -403,7 +402,7 @@ export class AgentRestartHandler {
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
-    const routeRefusal = (snapshot.gemini_route === "gateway" ? GEMINI_GATEWAY_REFUSAL : this.#geminiRouteRefusal(message.nodeId, kind))
+    const routeRefusal = (snapshot.gemini_route === "gateway" ? GEMINI_GATEWAY_REFUSAL : undefined)
       ?? this.#options.accountRefusalFor(message.nodeId, kind);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
     return {
@@ -439,13 +438,10 @@ export class AgentRestartHandler {
       try {
         this.#options.requireLaunchSlot?.(message.nodeId);
         if (target.kind === "gemini") {
-          const beforeRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
-          if (beforeRead !== undefined) return this.#unavailable(message, beforeRead);
           const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, sessionId);
-          const afterRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
           if (process === undefined || admission?.canWrite() === false || this.#stillTheAgent(target) === undefined
-            || process.permissionMode === undefined || afterRead !== undefined) {
-            return this.#unavailable(message, afterRead);
+            || process.permissionMode === undefined) {
+            return this.#unavailable(message);
           }
           const loginRefusal = geminiLoginRefusal(process.conversation);
           if (loginRefusal !== undefined) return this.#unavailable(message, loginRefusal);
@@ -536,8 +532,6 @@ export class AgentRestartHandler {
     if (watch.expired) return DEFER;
     const latest = this.#stillTheAgent(target);
     if (latest === undefined) return { kind: "reply", reply: this.#gone(message) };
-    const routeRefusal = this.#geminiRouteRefusal(message.nodeId, target.kind);
-    if (routeRefusal !== undefined) return { kind: "reply", reply: this.#unavailable(message, routeRefusal) };
     if (screen.kind === "failed") {
       progress.restingRosters = 0;
       progress.screenWorkingSeen = true;
@@ -574,8 +568,6 @@ export class AgentRestartHandler {
         if (draft.kind !== "continue") return draft;
         if (target.kind === "gemini" && watch.expired) return DEFER;
         if (this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#gone(message) };
-        const routeRefusal = this.#geminiRouteRefusal(message.nodeId, target.kind);
-        if (routeRefusal !== undefined) return { kind: "reply", reply: this.#unavailable(message, routeRefusal) };
         const sent = await this.#effect(admission, "wrap-up",
           effect => this.#options.port.submitPrompt(message.nodeId, target.caller, record.paneId, WRAP_UP_PROMPT, effect));
         return this.#writeResult(message, "wrap-up prompt", sent);
@@ -591,8 +583,6 @@ export class AgentRestartHandler {
     if (current.agent_status === "blocked" && progress.escapedAt !== question) {
       if (target.kind === "gemini" && watch.expired) return CONTINUE;
       if (this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#gone(message) };
-      const routeRefusal = this.#geminiRouteRefusal(message.nodeId, target.kind);
-      if (routeRefusal !== undefined) return { kind: "reply", reply: this.#unavailable(message, routeRefusal) };
       progress.escapedAt = question;
       const escaped = await this.#effect(admission, "escape",
         effect => this.#options.port.sendKeys(message.nodeId, target.caller, record.paneId, ["Escape"], effect));
@@ -613,8 +603,8 @@ export class AgentRestartHandler {
         const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind, target.sessionId);
         if (prior === undefined || current === undefined || !sameProcess(prior, current)
           || this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#unavailable(message) };
-        const routeRefusal = geminiLoginRefusal(current.conversation) ?? this.#geminiRouteRefusal(message.nodeId, target.kind);
-        if (routeRefusal !== undefined) return { kind: "reply", reply: this.#unavailable(message, routeRefusal) };
+        const loginRefusal = geminiLoginRefusal(current.conversation);
+        if (loginRefusal !== undefined) return { kind: "reply", reply: this.#unavailable(message, loginRefusal) };
       }
       const draft = await this.#draftCheck(target);
       if (draft.kind === "reply") {
@@ -625,17 +615,14 @@ export class AgentRestartHandler {
         if (prior === undefined || current === undefined || !sameProcess(prior, current)
           || this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#unavailable(message) };
       }
-      const beforeExit = this.#geminiRouteRefusal(message.nodeId, target.kind);
-      if (beforeExit !== undefined) return { kind: "reply", reply: this.#unavailable(message, beforeExit) };
       watch.arm(this.#schedule, this.#options.stopWaitMs);
       const typed = await this.#effect(admission, "exit-text",
         effect => this.#options.port.sendText(message.nodeId, target.caller, record.paneId, EXIT_COMMAND, effect));
       if (typed.kind !== "done") return this.#writeResult(message, "exit command", typed);
       if (admission !== undefined || target.kind === "gemini") {
         const delivered = await this.#exitTextDelivered(target, watch, admission, prior);
-        const beforeEnter = this.#geminiRouteRefusal(message.nodeId, target.kind);
-        if (!delivered || beforeEnter !== undefined) {
-          return { kind: "reply", reply: this.#exitNotEntered(target, beforeEnter) };
+        if (!delivered) {
+          return { kind: "reply", reply: this.#exitNotEntered(target) };
         }
       }
       const entered = await this.#effect(admission, "enter", effect => {
@@ -668,12 +655,11 @@ export class AgentRestartHandler {
     }
   }
 
-  // A sign-in that ended or a route that refuses says more than the text left in the box.
-  #exitNotEntered(target: Switch, routeRefusal: string | undefined): ServerMessage {
+  // A sign-in that ended says more than the text left in the box.
+  #exitNotEntered(target: Switch): ServerMessage {
     const { message } = target;
-    const signedOut = target.caller.operatorCurrent?.() === false;
-    if (!signedOut && routeRefusal === undefined) return this.#result(message, "exit-not-entered");
-    const reply = signedOut ? this.#operatorRequired(message) : this.#unavailable(message, routeRefusal);
+    if (target.caller.operatorCurrent?.() !== false) return this.#result(message, "exit-not-entered");
+    const reply = this.#operatorRequired(message);
     return { ...reply, message: `${reply.message}. /exit may still be in the input box.` };
   }
 
@@ -698,15 +684,14 @@ export class AgentRestartHandler {
     const { message, record } = target;
     while (target.caller.operatorCurrent?.() !== false && admission?.canWrite() !== false && this.#stillTheAgent(target) !== undefined) {
       const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind);
-      if (prior === undefined || current === undefined || !sameProcess(prior, current)
-        || this.#geminiRouteRefusal(message.nodeId, target.kind) !== undefined) return false;
+      if (prior === undefined || current === undefined || !sameProcess(prior, current)) return false;
       const screen = await this.#options.port.readScreen(message.nodeId, record.paneId);
       if (screen.kind !== "read" || watch.expired || recognizeTurnInProgress(screen.text, target.kind)
         || geminiTaskStripShowing(screen.text)) return false;
       if (recognizeGeminiDraft(screen.text, EXIT_COMMAND)) {
         const latest = this.#stillTheAgent(target);
         return latest !== undefined && isResting(latest) && admission?.canWrite() !== false
-          && target.caller.operatorCurrent?.() !== false && this.#geminiRouteRefusal(message.nodeId, target.kind) === undefined;
+          && target.caller.operatorCurrent?.() !== false;
       }
       if (await watch.next() === "expired") return false;
     }
@@ -735,17 +720,6 @@ export class AgentRestartHandler {
     return errorMessage(message.requestId, "spawn-failed", reason);
   }
 
-  #geminiRouteRefusal(nodeId: string, kind: RestartableKind): string | undefined {
-    if (kind !== "gemini") return undefined;
-    switch (this.#options.geminiRouteFor?.(nodeId)?.route) {
-      // A gateway machine still holds own sign-in lanes; a gateway lane is refused by its own route.
-      case "none":
-      case "configured": return undefined;
-      case "unusable": return "Gemini launch route unusable";
-      default: return "Gemini launch route not yet confirmed";
-    }
-  }
-
   #inOrder<Result>(target: Switch, operation: () => Promise<Result>): Promise<Result> {
     return this.#inAgentOrder(target.message.nodeId, target.sessionId, target.message.occurrenceId, operation);
   }
@@ -762,8 +736,6 @@ export class AgentRestartHandler {
     if (target.caller.operatorCurrent?.() === false) {
       return this.#result(message, "start-failed", { sessionId, startCode: RESTART_OPERATOR_REQUIRED });
     }
-    const routeRefusal = this.#geminiRouteRefusal(message.nodeId, target.kind);
-    if (routeRefusal !== undefined) return this.#result(message, "start-failed", { sessionId, startCode: routeRefusal });
     const bypass = message.permissionMode === "bypass";
     const back = (snapshot: RawAgentSnapshot): boolean => snapshot.pane_id === record.paneId
       && (admission === undefined || (snapshot.terminal_id === message.agentId && snapshot.name === target.name
@@ -836,7 +808,6 @@ export class AgentRestartHandler {
     return this.#options.port.herdrRun?.(message.nodeId) === herdrRun
       && this.#snapshotOf(message.nodeId, message.agentId) === undefined
       && target.caller.operatorCurrent?.() !== false && admission?.canWrite() !== false
-      && this.#geminiRouteRefusal(message.nodeId, target.kind) === undefined
       && deadline - this.#now() >= RELAUNCH_REPEAT_MIN_MS;
   }
 

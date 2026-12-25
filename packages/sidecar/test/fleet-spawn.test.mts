@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
-import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type ServerMessage } from "@cairn/contract";
+import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
+import { readLaneAttemptPage } from "@cairn/connector";
+import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
@@ -24,7 +26,7 @@ import {
   SPAWN_NODE_ID,
   SPAWN_REQUESTER,
   realFleetSpawnHarness,
-  spawnHarness,
+  spawnHarness, steppedTimers,
   type SpawnHarness,
 } from "./fleet-spawn-harness.mts";
 import { pinnedWorkspace } from "./pinned-workspace.mts";
@@ -1358,13 +1360,15 @@ void test("a bound Node version refusal reaches the spawn caller without an orph
 void test("every Gemini gateway refusal reaches the spawn caller as its sentence alone", async () => {
   for (const [reason, sentence] of Object.entries(GEMINI_GATEWAY_REFUSALS)) {
     const harness = spawnHarness();
+    const neverOpened = reason === "agy-never-opened";
     harness.dispatcher.queue("agent.start", { outcome: "refused",
-      reason: { code: "gateway-unreachable", cause: sentence as StartRefusalCause } });
+      reason: { code: neverOpened ? "gemini-never-opened" : "gateway-unreachable", cause: sentence as StartRefusalCause } });
     const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
       directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
     const response = await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null },
       { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
-    assert.equal(response.type === "error" ? response.message : response.type, sentence, reason);
+    assert.equal(response.type === "error" ? response.message : response.type,
+      neverOpened ? `agy was never opened on ${SPAWN_NODE_ID}; run agy once (request=spawn-request-3)` : sentence, reason);
     assert.equal(harness.dispatcher.actions.at(-1), "pane.close", reason);
   }
 });
@@ -1377,10 +1381,14 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     ["typed", undefined, "consumed", "Gemini start is unconfirmed"],
     ["no attempt to read", undefined, "unread", "Gemini start is unconfirmed"],
     ["no route named", undefined, "machine", "Gemini start was not sent\\."],
+    ["link replaced after the send", undefined, "relinked", "Gemini start was not sent\\."],
+    ["start time spent", undefined, "late", "Gemini start was not sent\\."],
+    ["resume on a machine whose new starts use their own sign-in", undefined, "resumed", "Gemini start was not sent\\."],
   ] as const) {
-    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+    const time = steppedTimers();
+    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, clock: time.clock,
       managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }),
-      geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }) });
+      geminiRouteFor: () => start === "resumed" ? { route: "none" } : { route: "configured", label: "Gemini gateway" } });
     for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
     const reservation: LaneReservation = {
       id: "attempt-agy", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,
@@ -1389,14 +1397,21 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     };
     const route = { label: "Gemini gateway", revision: "fixture" } as const;
     const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
-      ...(start === "unread" ? {} : { reservation }), ...(start === "machine" ? {} : { expectedRoute: { kind: "gemini" as const, route } }) };
+      ...(start === "unread" ? {} : { reservation }), ...(start === "machine" || start === "resumed" ? {} : { expectedRoute: { kind: "gemini" as const, route } }) };
     const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
     harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "reply" } as never);
+    harness.dispatcher.onDispatch = (action) => {
+      if (action !== "agent.start") return;
+      if (start === "relinked") harness.replaceLeg();
+      if (start === "late") time.stepTo(TEST_HANG_CEILING_MILLISECONDS * 2);
+    };
     harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: {
-      kind: "bound", pane, start: start === "machine" ? "revoked" : start, ...(settlement === undefined ? {} : { settlement, refusal: "daemon-refused" }),
+      kind: "bound", pane, start: start === "machine" || start === "relinked" || start === "late" || start === "resumed" ? "revoked" : start, ...(settlement === undefined ? {} : { settlement, refusal: "daemon-refused" }),
     } });
     harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
-    await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [] },
+    await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [],
+      deadlineMs: TEST_HANG_CEILING_MILLISECONDS,
+      ...(start === "resumed" ? { resumeSessionId: "22222222-2222-4222-8222-222222222222" } : {}) },
       requester), { message: new RegExp(`^${line} `, "u") }, name);
     assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1, name);
     const readAt = harness.dispatcher.actions.indexOf("agent.start.attempt");
@@ -1602,6 +1617,30 @@ void test("a pane closes while another agent's lease is held, and not while its 
   }
 });
 
+void test("a Gemini start on a host with no placement policy is reserved and confirmed by the settlement", async context => {
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(() => pool.close());
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
+  for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+  const agy = idleClaude({ agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: READY_SESSION } });
+  harness.dispatcher.onDispatch = action => {
+    if (action !== "agent.start") return;
+    const { id } = (harness.dispatcher.payloads.at(-1) as { attempt?: { id: string } }).attempt ?? { id: "none" };
+    harness.dispatcher.queue("agent.start.attempt", ready({ attemptId: id }));
+    harness.records.emit(harness.observation(agy));
+  };
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, reservations: pool });
+  const requester: SpawnRequester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", profile: null, profileException: "gemini" };
+  const message = { ...spawnMessage(), name: "agent-one", kind: "gemini" as const, parentAgentId: null };
+  harness.dispatcher.queue("agent.start", { outcome: "ok", result: { paneId: READY_PANE.paneId, agentId: READY_PANE.terminalId, sessionId: READY_SESSION } });
+  const reply = await handler.handleClientMessage(message, requester);
+  assert.equal(reply.type, "agent.spawned", JSON.stringify(reply));
+  const claim = { nodeId: SPAWN_NODE_ID, name: "other" };
+  assert.equal(pool.claim({ ...claim, requestId: "claude", kind: "claude" }, requester), undefined);
+  assert.equal(pool.claim({ ...claim, requestId: "nameless", kind: "gemini" }, SPAWN_REQUESTER), undefined, "a caller with no identity starts as before");
+});
+
 void test("a gateway machine's Gemini route refuses no caller that names none, and no resume", async () => {
   const gateway = { route: "configured", label: "Gemini gateway" } as const;
   const unusable = { route: "unusable", reason: "Provider mode cannot be read." } as const;
@@ -1620,4 +1659,112 @@ void test("a gateway machine's Gemini route refuses no caller that names none, a
       { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
     assert.equal(harness.dispatcher.actions.includes("agent.start"), spawned, name);
   }
+});
+
+void test("a gateway Gemini start whose route changed says so in the table's sentence and sends nothing", async () => {
+  const route = { label: "Gemini gateway", revision: "fixture" } as const;
+  let current: { label: string; revision: string } = route;
+  const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => current });
+  const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
+    expectedRoute: { kind: "gemini", route } };
+  const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  current = { ...route, revision: "rotated" };
+  await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [] }, requester),
+    { message: /^Gemini gateway route changed /u });
+  assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
+});
+
+const CLOSING_SESSION = "0d64dda8-17ab-4b62-85d7-726fb7ad7261";
+
+/** The real auto-close over the real store, told of one DONE; the feed, the pane close and the parent's prompt are the far side. */
+async function closeAfterDone(pool: LaneReservations, spawned: AgentSpawnedMessage) {
+  const { nodeId, agentId, paneId, name } = spawned;
+  const sessionId = CLOSING_SESSION;
+  const lane = { type: "agent.state", nodeId, agentId, paneId, name, agentName: name, agentKind: spawnMessage().kind, sessionId,
+    occurrenceId: spawned.occurrenceId ?? "occurrence-new", role: "lane", state: "waiting", questionId: null,
+    parentAgentId: "parent-agent", parentRef: { kind: "name", node: nodeId, value: "parent-orch" } } as unknown as AgentStateMessage;
+  const parent = { nodeId, occurrenceId: "parent-occurrence", agentId: "parent-agent", sessionId: "parent-session", name: "parent-orch", role: "orchestrator" };
+  pool.observe(nodeId, { position: { sessionId: "feed", sequence: 1 }, agents: [lane], panes: new Set([paneId]), deferred: undefined, sessionWorkspaces: new Map([[paneId, "workspace-1"]]) });
+  const told = Promise.withResolvers<string>();
+  let queued!: (report: unknown) => void;
+  let written!: (id: string, occurrenceId: string) => void;
+  let listed!: (list: unknown) => void;
+  let departed!: (outcome: { kind: "confirmed" }) => void;
+  let due!: () => void;
+  const autoClose = new LaneAutoClose({
+    feed: { getRoster: () => [lane, parent].map(message => ({ nodeId, message })), laneCountInventory: () => [], subscribe: () => () => undefined,
+      locateOccurrence: () => ({ sessionId: parent.sessionId, agentStatus: "idle" }),
+      lookupKillTarget: () => ({ announced: true, occurrenceId: lane.occurrenceId, agentStatus: "idle", paneId, generation: 1 }),
+      onAuthoritativeList: (listener: typeof listed) => { listed = listener; return () => undefined; },
+      registerPendingKill: (_node: string, _target: unknown, _owner: string, watch: { onSettled: typeof departed }) => {
+        departed = watch.onSettled;
+        return { markWriteAttempted: () => undefined, remove: () => undefined };
+      } },
+    reports: { onReportAttempts: (listeners: { queued: typeof queued; written: typeof written }) => { ({ queued, written } = listeners); return () => undefined; },
+      submitNotice: (_target: unknown, text: string) => told.resolve(text) },
+    reservations: pool, leases: new LeaseRegistry({ ttlMs: 20_000 }), diagnostics: (line: string) => { if (line.includes('"action":"skip"')) told.resolve(line); },
+    input: { runInAgentOrder: (_node: string, _session: string, _occurrence: string, run: () => Promise<void>) => run() },
+    port: { closePane: (options: { onWriteAttempted: () => void }) => {
+      options.onWriteAttempted();
+      queueMicrotask(() => departed({ kind: "confirmed" }));
+      return Promise.resolve({ kind: "accepted" });
+    } }, departureDeadlineMs: 1000, timer: (callback: () => void, delay: number) => { if (delay === 30_000) due = callback; return () => undefined; },
+  } as unknown as ConstructorParameters<typeof LaneAutoClose>[0]);
+  queued({ attemptId: "attempt", sendId: "00000001", completionHeadline: "done", sender: lane,
+    target: { nodeId, sessionId: parent.sessionId, occurrenceId: parent.occurrenceId } });
+  written("attempt", parent.occurrenceId);
+  listed({ nodeId, complete: false, turns: [{ lane, status: "idle", completed: true, recovered: false }] });
+  due?.();
+  if (due === undefined) told.resolve("never armed");
+  const notice = await told.promise;
+  const command = pool.closedLaneCommand({ nodeId, sessionId, occurrenceId: lane.occurrenceId });
+  autoClose.close();
+  return { notice, command };
+}
+
+void test("a one-shot lane closes after its DONE and can be reopened, whichever message started it", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-one-shot-close-"));
+  context.after(async () => { await rm(folder, { recursive: true, force: true }); });
+  for (const mode of ["unplaced", "explicit", "automatic"] as const) await context.test(mode, async () => {
+    const path = join(folder, `${mode}.sqlite`);
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
+    harness.capabilities.add("agent.start.attempt");
+    const agent = spawnMessage().kind;
+    harness.dispatcher.queue("agent.start", { outcome: "ok", result: { agentId: "terminal-1", sessionId: CLOSING_SESSION, paneId: "pane-1" } });
+    harness.dispatcher.onDispatch = action => {
+      if (action === "agent.start") harness.records.emit(harness.observation({ agent,
+        agent_session: { source: `herdr:${agent}`, agent, kind: "id", value: CLOSING_SESSION } }));
+    };
+    const pool: LaneReservations = LaneReservations.open(path, mode === "automatic" ? { ceilings: { [SPAWN_NODE_ID]: 2 }, loadAllowsStart: () => true } : undefined,
+      () => ({ nodes: { [SPAWN_NODE_ID]: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    try {
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, reservations: pool,
+        startTimeoutMs: REMOTE_START_TIMEOUT_MS, readinessTimeoutMs: REMOTE_READINESS_TIMEOUT_MS, daemonCallTimeoutMs: REMOTE_DAEMON_CALL_TIMEOUT_MS,
+        directoryResolver: { resolve: () => Promise.resolve({ absolutePath: WORKING_DIRECTORY }) },
+        placement: { nodes: () => [SPAWN_NODE_ID], read: () => ({ leg: harness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+        parentRoster: () => [{ nodeId: SPAWN_NODE_ID, agentId: "parent-agent", name: "parent-orch", parentAgentId: null, role: "orchestrator" }] });
+      const { type, nodeId, ...fields } = spawnMessage();
+      const requester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", oneShot: true, profile: null };
+      const start = async () => {
+        if (mode === "unplaced") return await handler.handleClientMessage({ ...fields, type, nodeId }, requester);
+        const placement = { version: "1", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc", ...(mode === "explicit" ? { mode, nodeId } : { mode }) } as const;
+        const request = { ...fields, type: "agent.spawn.managed", workingDirectory: ".", parentAgentId: "parent-agent", parentNodeId: nodeId, placement } as const;
+        const preview = await handler.handleManagedMessage(request, requester, undefined, undefined, true);
+        assert.ok(preview.type === "agent.spawn.placement" && preview.offer, JSON.stringify(preview));
+        return await handler.handleManagedMessage({ ...request, placement: { ...placement, confirmation: preview.offer } }, requester, undefined, undefined, true);
+      };
+      const spawned = await start();
+      assert.ok(spawned.type === "agent.spawned", JSON.stringify([spawned, harness.diagnostics, harness.dispatcher.actions]));
+      const { notice, command } = await closeAfterDone(pool, spawned);
+      const reopen = `cairn lane reopen agent-one --machine ${SPAWN_NODE_ID} --brief <file>`;
+      assert.match(notice, /closed/u);
+      assert.equal(command, reopen);
+      const database = new DatabaseSync(path, { readOnly: true });
+      try {
+        assert.partialDeepStrictEqual(JSON.parse(String(database.prepare("SELECT state FROM lane_attempts").get()?.state)), { phase: "done", oneShot: true });
+        assert.partialDeepStrictEqual(readLaneAttemptPage(database, 0), { kind: "rows", rows: [{ phase: "done", name: "agent-one", managed: false }] });
+      } finally { database.close(); }
+    } finally { pool.close(); }
+  });
 });
