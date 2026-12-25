@@ -664,14 +664,18 @@ async function proveProbedStart(context: TestContext, scenario: typeof fallbackS
     await checkScriptRefusalReplay(world, store, attempt.id, admitted);
     return;
   }
-  // A typed line is followed by at least one sample interval of quiet shell.
-  if (scenario !== "fish") assert.equal(started(), 0, "agent.start ran before the shell settled");
-  for (let sample = 0; sample < samples && started() === 0; sample++) {
+  await stepUntilStarted(world, started, scenario === "fish" ? 0 : samples);
+  assert.deepEqual([started(), replies(world.link)[0]?.outcome], [1, "ok"]);
+}
+
+/** A typed line is followed by at least one sample interval of quiet shell, unless no step is allowed. */
+async function stepUntilStarted(world: ActionWorld, started: () => number, steps: number): Promise<void> {
+  if (steps > 0) assert.equal(started(), 0, "agent.start ran before the shell settled");
+  for (let sample = 0; sample < steps && started() === 0; sample++) {
     world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
     world.clock.runDueTimers();
     await flushActionWork();
   }
-  assert.deepEqual([started(), replies(world.link)[0]?.outcome], [1, "ok"]);
 }
 
 async function checkScriptRefusalReplay(world: ActionWorld, store: StartAttempts, attemptId: string, admitted: boolean): Promise<void> {
