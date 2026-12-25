@@ -527,6 +527,7 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "herdr-native-restore-unverified": "Herdr still restores agents itself.",
   "herdr-config-unverified": "Herdr's restore setting could not be checked.",
   "gemini-marked-platform-unsupported": "Gemini gateway does not support Windows yet.",
+  "pane-shell-unsupported": "This pane's shell can't run the Gemini launcher.",
   "missing-route-key": "Gateway route missing.",
   "unknown-route-key": GEMINI_UNEXPLAINED_REFUSAL,
   "bad-label": GEMINI_UNEXPLAINED_REFUSAL,

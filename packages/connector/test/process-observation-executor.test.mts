@@ -1407,7 +1407,9 @@ void test("Windows Gemini capture proves the pane's agent after a connector rest
   const attempts = new StartAttempts(root, NODE_ID);
   stores.push(attempts);
   const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy.exe", argv }] };
-  const table = tableOk([row(5, 1, "herdr.exe"), row(10, 5, "pwsh.exe"), row(11, 10, "agy.exe")]);
+  const table = tableOk([row(5, 1, "herdr.exe"), row(10, 5, "pwsh.exe"), row(12, 10, "node.exe"), row(11, 12, "agy.exe")]);
+  // The claim names the starter, which Herdr doesn't list.
+  await writeFile(join(root, "launch.claim-12"), "");
   let identityReadable = false;
   let reads = 0;
   const clock = new StepClock();
@@ -1432,6 +1434,9 @@ void test("Windows Gemini capture proves the pane's agent after a connector rest
     const frame = await reply.promise;
     assert.ok(frame.type === "connector.action.reply" && frame.action === "pane.processes" && frame.outcome === "ok");
     assert.equal(frame.result.status, "observed");
+    if (frame.result.agent?.kind === "identified") {
+      assert.equal(frame.result.processes.find(member => member.pid === 12)?.label, "launcher");
+    }
     return frame.result.agent?.kind;
   };
   assert.equal(await capture(), "unknown");

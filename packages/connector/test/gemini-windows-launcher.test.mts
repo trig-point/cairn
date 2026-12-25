@@ -8,6 +8,7 @@ import { isMarkedGeminiAgent } from "../src/gemini-agent-proof.ts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import { runGeminiStarter } from "../src/gemini-starter.ts";
 import { expireGeminiLaunches, geminiLaunchLine, prepareGeminiWindowsLauncher, protectGeminiLaunchRoot } from "../src/gemini-windows-launcher.ts";
+import { retireLauncherAfterExit } from "../src/managed-pane-launch.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 
 const bounded = { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS };
@@ -215,4 +216,16 @@ void test("the typed line quotes paths for the pane's shell, and cmd refuses wha
   const { root } = await fixture(context);
   assert.equal(await protectGeminiLaunchRoot(root, { makePrivateDirectory: () => Promise.resolve(false) }), undefined);
   assert.equal(await protectGeminiLaunchRoot(root, { makePrivateDirectory: () => Promise.resolve(true) }), join(root, "gemini-windows"));
+});
+
+void test("retiring a launcher removes a marker folder and never a real program's folder", bounded, async context => {
+  const { root } = await fixture(context);
+  const [program, marker] = [join(root, "agy"), join(root, "cairn-agent-fixture")];
+  await mkdir(program);
+  await mkdir(marker);
+  // No process has this ID, so both would be retired at once.
+  retireLauncherAfterExit(join(program, "agy.exe"), 2_147_483_600);
+  retireLauncherAfterExit(join(marker, "agy"), 2_147_483_600);
+  while (existsSync(marker)) await new Promise(setImmediate);
+  assert.ok(existsSync(program));
 });

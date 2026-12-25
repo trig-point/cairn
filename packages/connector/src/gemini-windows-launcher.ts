@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readdir, readFile, rename, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { quotePowerShell } from "@cairn/host-service";
 import { writeFileDurably } from "./durable-write.ts";
@@ -47,6 +47,12 @@ async function cancel(argumentsFile: string, cancelled: string): Promise<boolean
   return true;
 }
 
+/** The starter's process ID, from the name of its claim; `argumentsFile` is the marker's script. */
+export async function geminiLaunchOwner(argumentsFile: string): Promise<number | undefined> {
+  const id = basename(argumentsFile, ".args.json");
+  return claimPid(id, claimName(await readdir(dirname(argumentsFile)), id));
+}
+
 function processId(value: unknown): number | undefined {
   return typeof value === "number" && value > 0 && value === (value | 0) ? value : undefined;
 }
@@ -59,7 +65,7 @@ function claimPid(id: string, claim: string | undefined): number | undefined {
   return processId(Number(claim?.slice(`${id}.claim-`.length)));
 }
 
-function isRunning(pid: number, onError?: (error: unknown) => void): boolean {
+export function isRunning(pid: number, onError?: (error: unknown) => void): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -132,8 +138,9 @@ export type GeminiWindowsLaunch = Readonly<{
   executable: string;
   args: readonly string[];
   childEnv: GeminiChildEnvironment;
-  /** The role and attempt variables of this launch. */
+  /** The role variables of this launch, and the names it must not inherit. */
   variables: Readonly<Record<string, string>>;
+  unset?: readonly string[];
 }>;
 
 /** The Windows form of `prepareManagedLauncher`; undefined when the pane's shell can't quote a path. */
@@ -145,7 +152,8 @@ export function prepareGeminiWindowsLauncher(launch: GeminiWindowsLaunch): Prepa
   const starter = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./gemini-starter.ts" : "./gemini-starter.js", import.meta.url));
   const command = geminiLaunchLine(launch.shell, [process.execPath, starter, argumentsFile]);
   if (command === undefined) return undefined;
-  const request: GeminiStarterArguments = { executable, args, set: { ...launch.variables, ...childEnv.set }, unset: childEnv.unset };
+  const request: GeminiStarterArguments = { executable, args, set: { ...launch.variables, CAIRN_START_ATTEMPT: id, ...childEnv.set },
+    unset: [...launch.unset ?? [], ...childEnv.unset] };
   const written = writeFileDurably(argumentsFile, JSON.stringify(request), 0o600);
   if (!written.written) throw new Error(written.error);
   let disarming: Promise<boolean> | undefined;

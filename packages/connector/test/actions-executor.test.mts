@@ -1,3 +1,5 @@
+import { Deadline } from "@cairn/herdr-client";
+import { runGeminiStarter } from "../src/gemini-starter.ts";
 import { geminiRefusal } from "../src/gemini-refusal.ts";
 import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn/contract/fleet";
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
@@ -327,6 +329,7 @@ function actionWorld(
     startAttempts?: ActionExecutorOptions["startAttempts"];
     unroutedGemini?: ActionExecutorOptions["unroutedGemini"];
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
+    windowsPrivacy?: ActionExecutorOptions["windowsPrivacy"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
     accounts?: Pick<ActionExecutorOptions, "providerAccounts">;
@@ -386,6 +389,7 @@ function actionWorld(
     ...(options.codexResumeIsLegacy === undefined ? {} : { codexResumeIsLegacy: options.codexResumeIsLegacy }),
     ...(options.startAttempts === undefined ? {} : { startAttempts: options.startAttempts }),
     startProcessReader: options.startProcessReader,
+    windowsPrivacy: options.windowsPrivacy,
     unroutedGemini: options.unroutedGemini,
     ...(options.observesProfileEpoch === undefined ? {} : { observesProfileEpoch: options.observesProfileEpoch }),
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
@@ -6025,4 +6029,121 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
   assert.equal(readFileSync(settings, "utf8"), JSON.stringify({ modelProvider: "gemini" }));
 
   assert.deepEqual(await start([], "nowhere"), { args: [], trust: "failed" });
+});
+
+/** A Windows pane whose typed line runs the real starter, with this Node standing in for agy. */
+function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false) {
+  const root = mkdtempSync(join(tmpdir(), "cairn-gemini-windows-"));
+  const previous = process.env.CAIRN_AGY_PATH;
+  process.env.CAIRN_AGY_PATH = process.execPath;
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => {
+    if (previous === undefined) delete process.env.CAIRN_AGY_PATH;
+    else process.env.CAIRN_AGY_PATH = previous;
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const pane = { pane_id: "pane-a", workspace_id: "work-a", terminal_id: "term-a", cwd: root };
+  const launches = join(root, "gemini-windows");
+  const typed: string[] = [];
+  let ran: { argv: string[]; record: { processId: number; clockBeforeStartMs: number } } | undefined;
+  let processReads = 0;
+  const shell = { pid: 4242, name: shellName };
+  const foreground = () => ran === undefined
+    ? { shell_pid: shell.pid, foreground_process_group_id: shell.pid, foreground_processes: [shell] }
+    : { shell_pid: shell.pid, foreground_process_group_id: ran.record.processId,
+      foreground_processes: [{ pid: ran.record.processId, name: "agy.exe", argv: ran.argv }] };
+  const launch = async (line: string) => {
+    const argumentsFile = /'([^']+\.args\.json)'$/u.exec(line)?.[1] ?? assert.fail(line);
+    const request = JSON.parse(readFileSync(argumentsFile, "utf8")) as { executable: string; args: string[] };
+    await runGeminiStarter(argumentsFile, process.env, () => {});
+    ran = { argv: [request.executable, ...request.args],
+      record: JSON.parse(readFileSync(argumentsFile.replace(/args\.json$/u, "record.json"), "utf8")) as { processId: number; clockBeforeStartMs: number } };
+  };
+  let launching: Promise<void> | undefined;
+  let child: string | undefined;
+  const client = new FakeDaemonClient();
+  const clock = new FakeClock();
+  client.request = async (_node, method, params, _type, options = {}) => {
+    if (method === "pane.send_input") {
+      if (sendFails) throw new Error("the connection to Herdr is gone");
+      await options.beforeWrite?.();
+      assert.equal(options.admission?.admit().kind ?? "ok", "ok");
+      typed.push(String(params.text));
+      options.onAdmitted?.(DAEMON_GENERATION);
+      launching = launch(typed.at(-1)!);
+      return {};
+    }
+    if (method === "pane.get") return { pane };
+    if (method === "agent.list") return { agents: [] };
+    // One read sees only the shell, as before the starter has run.
+    if (ran !== undefined || (launching !== undefined && processReads++ > 0)) await launching;
+    return processInfoResult(foreground());
+  };
+  const world = actionWorld(client, {
+    platform: "win32", startAttempts: store, isAdmittedLink: () => true, clock,
+    // A poll steps the clock only once the launch has run, so a slow child never spends the deadline.
+    timer: (callback, delayMs) => {
+      if (delayMs > 50) return clock.timer(callback, delayMs);
+      void Promise.resolve(launching).then(() => setImmediate(() => { clock.advance(delayMs); callback(); }));
+      return () => {};
+    },
+    windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true),
+      makePrivateDirectory: path => { mkdirSync(path, { recursive: true }); return Promise.resolve(true); } },
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    launchClock: { readLaunchProcessClockMs: () => Promise.resolve(1) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined),
+      readStartedAtMs: pid => Promise.resolve(pid === shell.pid ? 1 : ran?.record.clockBeforeStartMs ?? 1) }),
+    githubLane: { supportsStartRefusalCause: () => true, processTable: { platform: "windows", identityPlatform: "windows",
+      maxBufferBytes: 1_000_000, read: () => Promise.resolve({ kind: "ok", durationMs: 1, rows: [
+        { kind: "valid", pid: 5, parentPid: 1, startedAtMs: 1, state: undefined, basename: "herdr.exe" },
+        { kind: "valid", pid: shell.pid, parentPid: 5, startedAtMs: 2, state: undefined, basename: shellName },
+        ...(child === undefined ? [] : [{ kind: "valid" as const, pid: 50, parentPid: shell.pid, startedAtMs: 3, state: undefined, basename: child }])] }) } },
+    launchRoute: () => ({ accepted: true, flags: ["--no-server"], childEnv: geminiChildEnvironment("http://127.0.0.1:18470"),
+      managedRoute: { label: "Gemini gateway", revision: "fixture" }, verify: () => Promise.resolve(undefined) }),
+  });
+  const run = async () => {
+    world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "gemini-lane", kind: "gemini", args: [] }, "gemini-windows-start"),
+      world.link);
+    while (replies(world.link).length === 0) await new Promise(setImmediate);
+    return world.link.frames.map(frame => JSON.parse(frame) as { outcome?: string; reason?: { cause?: string } }).at(-1)!;
+  };
+  const begin = (name: string) => { child = name; };
+  return { world, typed, run, begin, left: () => existsSync(launches) ? readdirSync(launches) : [] };
+}
+
+const windowsStarts = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
+
+void test("a Windows Gemini launch types the launcher's line and samples the process of its record", windowsStarts, async context => {
+  const { typed, run, left } = windowsGeminiStart(context, "powershell.exe");
+  const reply = await run();
+  assert.equal(typed.length, 1, JSON.stringify(reply));
+  assert.match(typed[0]!, /^& '[^']*node\.exe' '[^']*gemini-starter\.ts' '[^']*\.args\.json'$/u);
+  assert.ok(left().some(name => name.endsWith(".record.json.started")));
+});
+
+void test("a Windows pane whose shell can't be quoted gets a named refusal and nothing is typed", windowsStarts, async context => {
+  const { typed, run, left } = windowsGeminiStart(context, "bash.exe");
+  const reply = await run();
+  assert.equal(reply.reason?.cause, GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"], JSON.stringify(reply));
+  assert.deepEqual(typed, []);
+  assert.deepEqual(left(), []);
+});
+
+void test("a Windows Gemini launch whose line is never sent leaves nothing to run", windowsStarts, async context => {
+  const { typed, run, left } = windowsGeminiStart(context, "powershell.exe", true);
+  await run();
+  assert.deepEqual(typed, []);
+  assert.deepEqual(left(), []);
+});
+
+void test("a Windows gateway terminal is released only when the shell has no child", windowsStarts, async context => {
+  const { world, begin } = windowsGeminiStart(context, "powershell.exe");
+  const ended = () => world.executor["agyHasEnded"]({ request: actionRequest("agent.start", {}, "release"), link: world.link,
+    abort: new AbortController(), deadline: Deadline.after(2_000, world.clock.clock), executionDurationMs: 0 } as never, "pane-a");
+  world.executor["assertRunnable"] = () => {};
+  assert.equal(await ended(), true);
+  // The starter is the shell's child. agy is below it, and Herdr lists neither.
+  begin("node.exe");
+  assert.equal(await ended(), false);
 });
