@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ReviewRound } from "@cairn/contract/tracked-work";
-import { BOARD_STEPS, BOARD_STOPS, boardStep, type BoardInput, type BoardSettings } from "../src/tracked-work-board-step.ts";
+import { BOARD_STEPS, BOARD_STOPS, boardStep, endsWithTicket, isStopGone, type BoardInput, type BoardSettings } from "../src/tracked-work-board-step.ts";
 
 const NOW = Date.parse("2026-12-24T12:00:00.000Z");
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -242,4 +242,131 @@ void test("a cleared stop that comes back on another commit or machine is a stop
     ["a step needs the operator again", "step-needs-operator", {}, { operatorSteps: new Set(["start-build"] as const) }],
   ];
   assert.deepEqual(returning.map(([rule, , patch, settings]) => [rule, again(patch, patch, settings)]), expected(returning));
+});
+
+type Change = (input: BoardInput) => Partial<BoardInput>;
+const ticketAs = (patch: Partial<Ticket>): Change => ({ ticket: old }) => "value" in old ? { ticket: { ...old, value: { ...old.value, ...patch } } } : {};
+const tasksAs = (change: (tasks: readonly Task[]) => readonly Task[]): Change => ({ plan: old }) => "value" in old ? { plan: { ...old, value: change(old.value ?? []) } } : {};
+const pullsAs = (patch: Partial<PullRequest>): Change => ({ pullRequests: old }) => ({ pullRequests: { ...old, open: old.open.map((open) => ({ ...open, ...patch })) } });
+const EVENT_TASK: Task = { task: "0.1", ticketClass: null, noPr: false, hold: { event: "another release" } };
+/** What can happen to a ticket, whatever its stop is. */
+const HAPPENS: Readonly<Record<string, Change>> = {
+  // A finished ticket's own pull requests are read as its delivery only.
+  finished: (input) => ({ ...DONE_ALONE, ...noPull({}), ...ticketAs({ category: "completed" })(input) }), "merge-unread": (input) => ({ ...DONE, delivery: { doubt: "pending" }, ...noPull({}), ...ticketAs({ category: "completed" })(input) }),
+  started: ticketAs({ category: "started" }), triage: ticketAs({ category: "triage" }), blocked: ticketAs({ blockedBy: ["CAI-8"] }), urgent: ticketAs({ urgent: true }),
+  "ticket-unread": () => ({ ticket: { doubt: "failed" } }), "plan-unread": () => ({ plan: { doubt: "stale" } }), "questions-unread": () => ({ questions: { doubt: "failed" } }),
+  "lanes-unread": ({ lanes: old }) => ({ lanes: { ...old, doubt: "lanes-not-read" } }), "pulls-unread": ({ pullRequests: old }) => ({ pullRequests: { ...old, doubt: "pull-requests-failed" } }),
+  "links-unread": () => noPull({ doubt: "pull-requests-failed" }), "starts-unread": () => ({ unconfirmed: "not-recorded" }), "class-unread": ticketAs({ classLabels: null }), "approach-unread": () => ({ approach: { doubt: "failed" } }),
+  "review-unread": pullsAs({ review: { doubt: "failed" } }), "checks-unread": pullsAs({ checks: "unknown" }),
+  held: () => ({ unconfirmed: "held" }), sending: () => ({ unconfirmed: "sending" }), question: () => ({ questions: { value: ["ask-9"], readAt: null } }),
+  turn: () => lanes(["running"]), asks: () => lanes(["question"]), asleep: () => HIDDEN, "more-lanes": ({ lanes: { seen } }) => lanes([...seen.map(({ state }) => state), "waiting", "waiting"]),
+  "more-pulls": ({ pullRequests: old }) => ({ pullRequests: { ...TWO_OPEN, open: [...old.open, ...TWO_OPEN.open.map((open, index) => ({ ...open, id: `o/r#${index + 11}` }))] } }), draft: pullsAs({ draft: true }),
+  unplanned: tasksAs(() => []), event: tasksAs((tasks) => [EVENT_TASK, ...tasks]), "by-hand": tasksAs((tasks) => tasks.map((task) => ({ ...task, noPr: true }))),
+};
+const checksAre = (checks: PullRequest["checks"]) => pull(round("SHIP", "A", "none"), { checks });
+const SHIPPED = checksAre("passed");
+const REVIEWED = pull(round("SHIP", "A", "low", { number: 4 }));
+const UNREAD = "ticket-unread plan-unread";
+const BEFORE_LANES = `${UNREAD} merge-unread held asleep more-lanes more-pulls`;
+const NOBODY_FREE = `${UNREAD} questions-unread lanes-unread held sending question asleep`;
+const AT_WORK = `${NOBODY_FREE} turn asks more-lanes`;
+const ON_PULL = `${AT_WORK} merge-unread pulls-unread links-unread more-pulls`;
+const ON_REVIEW = `${ON_PULL} review-unread`;
+const HELD_BACK = `${AT_WORK} finished merge-unread started more-pulls`;
+const BEFORE_BUILD = `${HELD_BACK} pulls-unread links-unread triage blocked unplanned event by-hand`;
+/** For each stop: facts that give it, a change after which its condition is gone, what hides it while it stays, and what else ends it. Any other change leaves it the answer. */
+type Ending = readonly [given: Partial<BoardInput>, solved: Partial<BoardInput>, hidden: string, gone: string];
+const ENDINGS: Readonly<Record<string, Ending>> = {
+  "tickets-not-read": [{ ticket: { doubt: "failed" } }, ticket(), "", "finished merge-unread"],
+  "plan-not-read": [{ plan: { doubt: "stale" } }, plan({}), "ticket-unread finished merge-unread", ""],
+  "earlier-task-not-read": [plan({ hold: "not-read" }), plan({}), `${HELD_BACK} event`, "unplanned"],
+  "questions-not-read": [{ questions: { doubt: "failed" } }, { questions: read([]) }, `${BEFORE_LANES} finished`, "question"],
+  "lanes-not-read": [lanes([], { doubt: "lanes-not-read" }), lanes([]), `${UNREAD} merge-unread questions-unread held question asleep more-pulls`, "turn asks more-lanes"],
+  "lane-state-unknown": [lanes(["unknown"]), IDLE, `${BEFORE_LANES} questions-unread question`, "turn asks"],
+  "lane-not-visible": [HIDDEN, lanes([]), `${UNREAD} merge-unread held`, "turn asks more-lanes"],
+  "pull-requests-not-read": [{ ...STARTED, ...noPull({ doubt: "pull-requests-failed" }) }, noPull({}), `${AT_WORK} merge-unread triage`, "finished more-pulls"],
+  "checks-not-read": [checksAre("unknown"), SHIPPED, `${ON_REVIEW} draft`, "finished"],
+  "review-not-read": [pull({ doubt: "failed" }), SHIPPED, ON_PULL, "finished"],
+  "review-too-old": [pull({ doubt: "too-old" }), SHIPPED, ON_REVIEW, "finished"],
+  "review-result-not-recorded": [pull(round("not-recorded", "A", "none")), SHIPPED, `${ON_REVIEW} draft`, "finished"],
+  "review-worst-not-recorded": [pull(round("SHIP", "A", "not-recorded")), SHIPPED, `${ON_REVIEW} draft`, "finished"],
+  "review-touches-not-recorded": [pull(round("SHIP", "A", "none", { touches: ["not-recorded"] })), SHIPPED, `${ON_REVIEW} draft`, "finished"],
+  "class-not-read": [ticket({ classLabels: null }), ticket(), BEFORE_BUILD, ""],
+  "approach-not-read": [{ ...JUDGMENT, approach: { doubt: "not-read" } }, check("approved"), `${BEFORE_BUILD} class-unread`, ""],
+  "requirements-not-recorded": [check("approved-with-requirements"), { requirements: { run: "run-2", inTicket: true } }, `${BEFORE_BUILD} class-unread approach-unread`, ""],
+  "merge-not-read": [DONE, DONE_ALONE, "ticket-unread", "finished started triage"],
+  "start-not-confirmed": [{ unconfirmed: "held" }, { unconfirmed: "none" }, `${UNREAD} merge-unread starts-unread`, "sending"],
+  "waits-for-task": [plan({ hold: { task: "1.0", ticket: "CAI-9" } }), plan({}), `${HELD_BACK} event`, "unplanned"],
+  "waits-for-event": [plan({ hold: { event: "a release" } }), plan({}), `${HELD_BACK} event`, "unplanned"],
+  "waits-for-blocker": [ticket({ blockedBy: ["CAI-9"] }), ticket(), `${HELD_BACK} unplanned event`, "blocked"],
+  "checks-pending": [checksAre("pending"), SHIPPED, `${ON_REVIEW} checks-unread draft`, "finished"],
+  "two-lanes": [lanes(["waiting", "waiting"]), IDLE, `${UNREAD} merge-unread held asleep`, "turn asks"],
+  "two-pull-requests": [{ ...STARTED, pullRequests: TWO_OPEN }, SHIPPED, `${BEFORE_LANES} pulls-unread links-unread`, "finished"],
+  "operator-question": [{ questions: { value: ["ask-1"], readAt: null } }, { questions: read([]) }, `${BEFORE_LANES} finished questions-unread`, "question"],
+  "lane-asks": [lanes(["question"]), IDLE, `${BEFORE_LANES} questions-unread question`, "turn"],
+  "lane-blocked": [lanes(["blocked"]), IDLE, `${BEFORE_LANES} questions-unread question`, "turn asks"],
+  "lane-without-pull-request": [{ ...STARTED, ...IDLE }, SHIPPED, `${AT_WORK} merge-unread pulls-unread links-unread`, "finished more-pulls"],
+  "started-without-work": [STARTED, SHIPPED, `${NOBODY_FREE} pulls-unread links-unread`, "finished merge-unread triage turn asks more-lanes more-pulls"],
+  "pull-request-closed": [{ ...STARTED, ...noPull({ closed: "o/r#7" }) }, SHIPPED, `${AT_WORK} merge-unread pulls-unread links-unread`, "finished more-pulls"],
+  "findings-without-lane": [pull(round("SHIP", "A", "high")), IDLE, `${NOBODY_FREE} merge-unread pulls-unread links-unread more-pulls review-unread draft`, "finished turn asks more-lanes"],
+  "failed-checks-without-lane": [checksAre("failed"), IDLE, `${NOBODY_FREE} merge-unread pulls-unread links-unread more-pulls review-unread checks-unread draft`, "finished turn asks more-lanes"],
+  "no-checks": [checksAre("none"), SHIPPED, `${ON_REVIEW} checks-unread draft`, "finished"],
+  "hold-without-findings": [pull(round("HOLD", "A", "low")), SHIPPED, `${ON_REVIEW} draft`, "finished"],
+  "head-not-reviewed": [pull(round("SHIP", "B", "low")), SHIPPED, `${ON_REVIEW} draft`, "finished"],
+  "round-needs-operator": [pull(round("HOLD", "B", "critical", { number: 3 })), REVIEWED, `${ON_REVIEW} draft`, "finished"],
+  "step-needs-operator before a build": [check("approved"), check("not-approved"), `${NOBODY_FREE} merge-unread pulls-unread links-unread triage blocked unplanned event by-hand class-unread approach-unread`, "finished started turn asks more-lanes more-pulls"],
+  "step-needs-operator": [SHIPPED, pull(round("SHIP", "B", "low")), `${ON_REVIEW} checks-unread draft`, "finished"],
+  draft: [pull(round("SHIP", "A", "none"), { draft: true }), SHIPPED, ON_REVIEW, "finished"],
+  "not-in-plan": [plan(), plan({}), `${HELD_BACK} urgent`, "event"],
+  "no-pull-request-task": [plan({ noPr: true }), plan({}), `${HELD_BACK} blocked event`, "unplanned"],
+  "no-class": [{ ...ticket({ classLabels: [] }), ...plan({ ticketClass: null }) }, ticket(), `${BEFORE_BUILD} class-unread`, ""],
+  "class-label-differs": [plan({ ticketClass: "judgment" }), check("approved"), `${BEFORE_BUILD.replace(" unplanned", "")} class-unread`, "unplanned"],
+  "approach-not-approved": [check("not-approved"), check("approved"), `${BEFORE_BUILD} class-unread approach-unread`, ""],
+  "open-after-finish": [delivery(["o/r#8"], "o/r#7"), DONE_ALONE, "ticket-unread merge-unread", "finished started triage"],
+  "finished-without-merge": [{ ...delivery([], null), ...IDLE }, lanes([]), `${AT_WORK} merge-unread more-pulls`.replace("plan-unread ", ""), "finished started triage"],
+  "not-covered": [ticket({ category: "triage" }), ticket(), `${AT_WORK} more-pulls blocked unplanned event by-hand`, "finished merge-unread started"],
+};
+
+void test("every stop is cleared once its condition is gone, and by nothing that only hides it", () => {
+  const words = (list: string) => list.split(" ").filter((word) => word !== "").sort();
+  assert.deepEqual([...new Set(Object.keys(ENDINGS).map((name) => name.split(" ")[0]!))].sort(), Object.keys(STOPS).filter((type) => type !== "same-stop-again").sort());
+  for (const [type, [given, solved, hidden, gone]] of Object.entries(ENDINGS)) {
+    const settings: BoardSettings = { ...SETTINGS, operatorSteps: new Set(["clear-to-merge", "start-build"] as const) };
+    const before = inputOf(given);
+    const stopped = boardStep(before, settings);
+    assert.ok(stopped.kind === "stop" && stopped.type === type.split(" ")[0], type);
+    const { cause } = stopped;
+    assert.ok(isStopGone(cause, { ...before, ...solved }, settings), `${type} is solved`);
+    const found = { hidden: [] as string[], gone: [] as string[] };
+    for (const [what, change] of Object.entries(HAPPENS)) {
+      const after = { ...before, ...change(before) };
+      const answered = boardStep(after, settings);
+      const isGone = isStopGone(cause, after, settings);
+      if (answered.kind === "stop" && answered.cause === cause) assert.ok(!isGone, `${type} is still the answer after ${what}`);
+      else found[isGone ? "gone" : "hidden"].push(what);
+    }
+    assert.deepEqual({ hidden: found.hidden.sort(), gone: found.gone.sort() }, { hidden: words(hidden), gone: words(gone) }, type);
+  }
+});
+
+void test("a stop that named two of something stays while one of them is left, or the other two are", () => {
+  const goneAfter = (first: Partial<BoardInput>, second: Partial<BoardInput>) => {
+    const stopped = answer(first);
+    assert.ok(stopped.kind === "stop");
+    return isStopGone(stopped.cause, inputOf(second), SETTINGS);
+  };
+  const asks = (...value: string[]) => ({ questions: { value, readAt: null } });
+  const opened = (...ids: string[]) => ({ ...STARTED, pullRequests: { ...TWO_OPEN, open: ids.map((id) => ({ ...TWO_OPEN.open[0]!, id })) } });
+  assert.deepEqual([goneAfter(asks("ask-1", "ask-2"), asks("ask-2")), goneAfter(asks("ask-1"), asks("ask-1", "ask-2")), goneAfter(asks("ask-1"), asks("ask-2"))], [false, false, true]);
+  assert.deepEqual([goneAfter(ticket({ blockedBy: ["CAI-8", "CAI-9"] }), ticket({ blockedBy: ["CAI-9"] })), goneAfter(ticket({ blockedBy: ["CAI-8"] }), ticket({ blockedBy: ["CAI-9"] }))], [false, true]);
+  assert.deepEqual([goneAfter(opened("o/r#7", "o/r#8"), opened("o/r#7", "o/r#8", "o/r#9")), goneAfter(opened("o/r#7", "o/r#8"), opened("o/r#7"))], [false, true]);
+  assert.deepEqual([goneAfter(delivery(["o/r#7", "o/r#8"], null), delivery(["o/r#8"], null)), goneAfter(pull(null, { draft: true }), delivery(["o/r#7"], null))], [false, false]);
+});
+
+void test("a stop that no longer has a line is never cleared, and a finished ticket with nothing left ends only the stops that its work gave it", () => {
+  const cause = JSON.stringify(["issue-1", "an-older-stop", {}]);
+  assert.deepEqual([isStopGone(cause, inputOf({}), SETTINGS), endsWithTicket(cause)], [false, false]);
+  const stays = ["plan-not-read", "earlier-task-not-read", "questions-not-read", "lanes-not-read", "lane-state-unknown", "lane-not-visible", "class-not-read", "approach-not-read", "requirements-not-recorded", "start-not-confirmed",
+    "waits-for-task", "waits-for-event", "waits-for-blocker", "two-lanes", "operator-question", "lane-asks", "lane-blocked", "not-in-plan", "no-pull-request-task", "no-class", "class-label-differs", "approach-not-approved", "not-covered"];
+  assert.deepEqual(Object.keys(ENDINGS).filter((name) => !endsWithTicket(JSON.stringify(["issue-1", name.split(" ")[0], {}]))).sort(), stays.sort());
 });

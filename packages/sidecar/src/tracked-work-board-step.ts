@@ -311,3 +311,149 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
 const groupAndAction = (type: StopType) => ({ group: BOARD_STOPS[type].group, action: BOARD_STOPS[type].action });
 const laneRef = ({ node, name }: Lane): Lane => ({ node, name });
 const works = ({ state, onRun }: BoardInput["lanes"]["seen"][number]): boolean => state === "running" || state === "starting" || (state === "waiting" && onRun);
+
+/** What can take the place of a stop's answer while its condition still holds. "work" is a lane, a pull request or a started or finished ticket. */
+type Hiding = "finished" | "start" | "other-lane" | "silent-lane" | "lane-state" | "lanes-doubt" | "question" | "other-pull-request" | "draft" | "review"
+  | "not-started" | "work" | "not-in-plan" | "urgent" | "other-hold" | "hold" | "blocker" | "by-hand" | "triage";
+type Needed = "starts" | "lanes" | "questions" | "pull-requests" | "delivery" | "reviews" | "checks" | "check-result" | "class" | "approach";
+/** `needs` are the reads that must not be in doubt; the ticket and its plan always are such reads. What a needed read covers is not in `hiddenBy` again. */
+type Clearing = Readonly<{ hiddenBy: readonly Hiding[]; needs?: readonly Needed[] }>;
+
+const PULL_REQUESTS = ["pull-requests", "delivery"] as const;
+const BEFORE_PULL_REQUESTS = ["start", "other-lane", "silent-lane", "question", "lane-state", "lanes-doubt"] as const;
+const BEFORE_ONE_PULL_REQUEST = [...BEFORE_PULL_REQUESTS, "other-pull-request"] as const;
+const WITHOUT_LANE = ["start", "silent-lane", "question", "lanes-doubt", "other-pull-request", "draft"] as const;
+const BEFORE_HOLDS = ["start", "silent-lane", "question", "lanes-doubt", "work"] as const;
+const BEFORE_CLASS = [...BEFORE_HOLDS, "hold", "blocker", "by-hand", "triage"] as const;
+const OF_REVIEW: Clearing = { hiddenBy: [...BEFORE_ONE_PULL_REQUEST, "draft"], needs: [...PULL_REQUESTS, "reviews"] };
+const OF_CHECKS: Clearing = { hiddenBy: [...BEFORE_ONE_PULL_REQUEST, "draft", "review"], needs: [...PULL_REQUESTS, "checks"] };
+const OF_LANE_STATE: Clearing = { hiddenBy: ["finished", "start", "other-lane", "question", "other-pull-request"], needs: ["lanes"] };
+
+/** One line for each stop that a cause can name, so a new stop does not compile without its own. */
+const CLEARING: Readonly<Record<Exclude<StopType, "same-stop-again">, Clearing>> = {
+  "tickets-not-read": { hiddenBy: [] },
+  "plan-not-read": { hiddenBy: ["finished"] },
+  "earlier-task-not-read": { hiddenBy: [...BEFORE_HOLDS, "other-hold"] },
+  "questions-not-read": { hiddenBy: ["finished"], needs: ["questions"] },
+  "lanes-not-read": { hiddenBy: ["finished"], needs: ["lanes"] },
+  "lane-state-unknown": OF_LANE_STATE,
+  "lane-not-visible": { hiddenBy: ["finished"], needs: ["lanes"] },
+  "pull-requests-not-read": { hiddenBy: [...BEFORE_PULL_REQUESTS, "not-started"], needs: ["delivery"] },
+  "checks-not-read": { hiddenBy: [], needs: [...PULL_REQUESTS, "checks"] },
+  "review-not-read": { hiddenBy: [], needs: [...PULL_REQUESTS, "reviews"] },
+  "review-too-old": { hiddenBy: [], needs: [...PULL_REQUESTS, "reviews"] },
+  "review-result-not-recorded": OF_REVIEW,
+  "review-worst-not-recorded": OF_REVIEW,
+  "review-touches-not-recorded": OF_REVIEW,
+  "class-not-read": { hiddenBy: ["work"], needs: ["class"] },
+  "approach-not-read": { hiddenBy: ["work"], needs: ["approach"] },
+  "requirements-not-recorded": { hiddenBy: [...BEFORE_CLASS, "not-in-plan"], needs: ["class", "approach"] },
+  "merge-not-read": { hiddenBy: [] },
+  "start-not-confirmed": { hiddenBy: ["finished"], needs: ["starts"] },
+  "waits-for-task": { hiddenBy: [...BEFORE_HOLDS, "other-hold"] },
+  "waits-for-event": { hiddenBy: [...BEFORE_HOLDS, "other-hold"] },
+  // A blocker or question that is left keeps its stop by name.
+  "waits-for-blocker": { hiddenBy: ["work"] },
+  "checks-pending": OF_CHECKS,
+  "two-lanes": { hiddenBy: ["finished", "start"], needs: ["lanes"] },
+  "two-pull-requests": { hiddenBy: [], needs: PULL_REQUESTS },
+  "operator-question": { hiddenBy: ["finished"], needs: ["questions"] },
+  "lane-asks": OF_LANE_STATE,
+  "lane-blocked": OF_LANE_STATE,
+  "lane-without-pull-request": { hiddenBy: ["start", "other-lane", "question", "lane-state"], needs: ["lanes", ...PULL_REQUESTS] },
+  "started-without-work": { hiddenBy: ["start", "silent-lane", "question", "lanes-doubt"], needs: ["pull-requests"] },
+  "pull-request-closed": { hiddenBy: BEFORE_PULL_REQUESTS, needs: PULL_REQUESTS },
+  "findings-without-lane": { hiddenBy: WITHOUT_LANE, needs: [...PULL_REQUESTS, "reviews"] },
+  "failed-checks-without-lane": { hiddenBy: [...WITHOUT_LANE, "review"], needs: [...PULL_REQUESTS, "check-result"] },
+  "no-checks": OF_CHECKS,
+  "hold-without-findings": OF_REVIEW,
+  "head-not-reviewed": OF_REVIEW,
+  "round-needs-operator": OF_REVIEW,
+  // The kept step can be any one, so everything before each of them counts.
+  "step-needs-operator": { hiddenBy: [...BEFORE_ONE_PULL_REQUEST, "draft", "not-in-plan", "hold", "blocker", "by-hand", "triage"], needs: [...PULL_REQUESTS, "reviews", "checks", "class", "approach"] },
+  "draft": { hiddenBy: [...BEFORE_ONE_PULL_REQUEST, "review"], needs: PULL_REQUESTS },
+  "not-in-plan": { hiddenBy: [...BEFORE_HOLDS, "urgent"] },
+  "no-pull-request-task": { hiddenBy: [...BEFORE_HOLDS, "hold", "blocker"] },
+  "no-class": { hiddenBy: [...BEFORE_CLASS, "not-in-plan"], needs: ["class"] },
+  "class-label-differs": { hiddenBy: BEFORE_CLASS, needs: ["class"] },
+  "approach-not-approved": { hiddenBy: [...BEFORE_CLASS, "not-in-plan"], needs: ["class", "approach"] },
+  "open-after-finish": { hiddenBy: [], needs: ["delivery"] },
+  "finished-without-merge": { hiddenBy: ["start", "other-lane", "question", "lane-state", "other-pull-request"], needs: ["lanes", "delivery"] },
+  "not-covered": { hiddenBy: [...BEFORE_HOLDS, "not-in-plan", "hold", "blocker", "by-hand"] },
+};
+
+const withLanes = (input: BoardInput, lanes: Partial<BoardInput["lanes"]>): BoardInput => ({ ...input, lanes: { ...input.lanes, ...lanes } });
+const withOpen = (input: BoardInput, open: readonly PullRequest[]): BoardInput => ({ ...input, pullRequests: { ...input.pullRequests, open } });
+type TicketFacts = Extract<BoardInput["ticket"], { value: unknown }>["value"];
+const withTicket = (input: BoardInput, change: (ticket: TicketFacts) => Partial<TicketFacts>): BoardInput =>
+  "doubt" in input.ticket ? input : { ...input, ticket: { ...input.ticket, value: { ...input.ticket.value, ...change(input.ticket.value) } } };
+const withTasks = (input: BoardInput, change: Partial<PlanTask>): BoardInput =>
+  "doubt" in input.plan || input.plan.value === null ? input : { ...input, plan: { ...input.plan, value: input.plan.value.map((task) => ({ ...task, ...change })) } };
+const idle = (lane: BoardInput["lanes"]["seen"][number]) => ({ ...lane, state: "waiting", onRun: false } as const);
+
+/** The input without one hiding fact. Of several lanes, pull requests or holds, each alone is looked at. */
+const WITHOUT: Readonly<Record<Hiding, (input: BoardInput) => BoardInput | readonly BoardInput[]>> = {
+  "finished": (input) => withTicket(input, ({ category }) => isOpen(category) ? {} : { category: "started" }),
+  "start": (input) => ({ ...input, unconfirmed: "none" }),
+  "other-lane": (input) => input.lanes.seen.length < 2 ? input : input.lanes.seen.map((lane) => withLanes(input, { seen: [lane] })),
+  "silent-lane": (input) => withLanes(input, { lastSeenOn: [] }),
+  "lane-state": (input) => withLanes(input, { seen: input.lanes.seen.map(idle) }),
+  "lanes-doubt": (input) => withLanes(input, { doubt: null }),
+  "question": (input) => ({ ...input, questions: { value: [], readAt: null } }),
+  "other-pull-request": (input) => input.pullRequests.open.length < 2 ? input : input.pullRequests.open.map((pullRequest) => withOpen(input, [pullRequest])),
+  "draft": (input) => withOpen(input, input.pullRequests.open.map((pullRequest) => ({ ...pullRequest, draft: false }))),
+  "review": (input) => withOpen(input, input.pullRequests.open.map((pullRequest) =>
+    ({ ...pullRequest, review: { value: { number: 1, result: "SHIP", commit: pullRequest.head, at: pullRequest.readAt, worst: "none", touches: [] }, readAt: null } }))),
+  "not-started": (input) => withTicket(input, ({ category }) => isOpen(category) ? { category: "started" } : {}),
+  "work": (input) => withTicket({ ...withLanes(input, { seen: [] }), pullRequests: { open: [], closed: null, doubt: null, readAt: null } },
+    ({ category }) => category === "started" || !isOpen(category) ? { category: "unstarted" } : {}),
+  "not-in-plan": (input) => withTicket(input, () => ({ urgent: true })),
+  "urgent": (input) => withTicket(input, () => ({ urgent: false })),
+  "other-hold": (input) => "doubt" in input.plan || (input.plan.value?.length ?? 0) < 2 ? input : input.plan.value!.map((task) => ({ ...input, plan: { value: [task], readAt: null } })),
+  "hold": (input) => withTasks(input, { hold: null }),
+  "blocker": (input) => withTicket(input, () => ({ blockedBy: [] })),
+  "by-hand": (input) => withTasks(input, { noPr: false }),
+  "triage": (input) => withTicket(input, ({ category }) => category === "triage" ? { category: "unstarted" } : {}),
+};
+
+const checksOf = ({ pullRequests }: BoardInput) => pullRequests.open.map(({ checks }) => checks);
+const IN_DOUBT: Readonly<Record<Needed, (input: BoardInput) => boolean>> = {
+  "starts": ({ unconfirmed }) => unconfirmed === "not-recorded",
+  "lanes": ({ lanes }) => lanes.doubt !== null || lanes.lastSeenOn.length > 0,
+  "questions": ({ questions }) => "doubt" in questions,
+  "pull-requests": ({ ticket, pullRequests }) => "value" in ticket && isOpen(ticket.value.category) && pullRequests.doubt !== null,
+  "delivery": ({ ticket, delivery }) => "value" in ticket && !isOpen(ticket.value.category) && "doubt" in delivery,
+  "reviews": ({ pullRequests }) => pullRequests.open.some(({ review }) => "doubt" in review),
+  "checks": (input) => checksOf(input).includes("unknown"),
+  "check-result": (input) => checksOf(input).some((checks) => checks === "unknown" || checks === "pending"),
+  "class": ({ ticket }) => "value" in ticket && ticket.value.classLabels === null,
+  "approach": ({ approach }) => "doubt" in approach,
+};
+
+type Named = Readonly<{ pullRequest?: string; pullRequests?: readonly string[]; questions?: readonly string[]; blockers?: readonly string[] }>;
+/** A cause as `stop` wrote it. A later version may no longer have its type, and then it has no line. */
+function causeOf(cause: string): Readonly<{ named: ReadonlySet<string>; clearing: Clearing | undefined }> {
+  const [, type, { pullRequest, pullRequests = [], questions = [], blockers = [] }] = JSON.parse(cause) as [string, string, Named];
+  return { named: new Set([...pullRequest === undefined ? [] : [pullRequest], ...pullRequests, ...questions, ...blockers]), clearing: (CLEARING as Readonly<Record<string, Clearing>>)[type] };
+}
+
+/** Whether the condition of an earlier stop is gone: no fact that can hide it does, its lane counts as idle, and it is still not the answer. */
+export function isStopGone(cause: string, input: BoardInput, settings: Omit<BoardSettings, "clearedCauses">): boolean {
+  const { named, clearing } = causeOf(cause);
+  const { ticket, plan, delivery, questions, pullRequests } = input;
+  if (clearing === undefined || "doubt" in ticket || "doubt" in plan || clearing.needs?.some((read) => IN_DOUBT[read](input))) return false;
+  // One more or one less of several gives another cause, while what the stop named may still be there.
+  const left = [...ticket.value.blockedBy, ..."value" in questions ? questions.value : [], ...!isOpen(ticket.value.category) && "value" in delivery ? delivery.value.open : []];
+  if (left.some((id) => named.has(id)) || pullRequests.open.filter(({ id }) => named.has(id)).length > 1) return false;
+  const rested = withLanes(input, { seen: input.lanes.seen.map((lane) => works(lane) ? idle(lane) : lane) });
+  return clearing.hiddenBy.reduce<readonly BoardInput[]>((inputs, hiding) => inputs.flatMap(WITHOUT[hiding]), [rested]).every((shown) => {
+    const answer = boardStep(shown, { ...settings, clearedCauses: new Set() });
+    return answer.kind === "step" || answer.cause !== cause;
+  });
+}
+
+/** Whether a stop is gone once its ticket is finished with nothing left on it, when no facts are loaded for it any more. */
+export function endsWithTicket(cause: string): boolean {
+  const { clearing } = causeOf(cause);
+  return clearing !== undefined && !clearing.hiddenBy.some((hiding) => hiding === "finished" || hiding === "work");
+}

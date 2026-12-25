@@ -848,6 +848,25 @@ When a machine that is not connected last had a lane of the ticket that was not 
 - **WHEN** a cancelled ticket's pull requests were last read too long ago
 - **THEN** it is named among the finished tickets that nobody reads again, not among those that a later read will answer
 
+### Requirement: A stop is cleared only when its condition is gone
+
+For each type of stop the rules SHALL say which facts can hide it and which reads it depends on, and a type without this SHALL not compile. A stop SHALL be cleared only when it is not the answer with every such fact taken away and the ticket's lanes kept but idle, and when the ticket, its plan and every read it depends on are not in doubt. A pull request, question or blocker that the stop named SHALL keep it while it is still there, except that a stop for two open pull requests is gone when only one is left. A type that the rules no longer know SHALL never be cleared.
+
+#### Scenario: A question is asked while a plan holds the ticket
+
+- **WHEN** a ticket waits for another task of the plan, and a question for the operator becomes its answer
+- **THEN** the stop that waits for the task is not cleared, and it is cleared once that task no longer holds the ticket
+
+#### Scenario: A lane takes one more turn
+
+- **WHEN** a ticket's idle lane has no pull request, and the lane works again without opening one
+- **THEN** the stop is not cleared
+
+#### Scenario: The read that a stop depends on fails
+
+- **WHEN** a pull request has no checks, and its checks cannot be read afterwards
+- **THEN** the stop is not cleared
+
 ### Requirement: The board's next steps have a record that survives a restart
 
 The tracked work store SHALL keep one entry each time a ticket's next step or stop changes. An entry SHALL hold the issue, the ticket's key at that time, the tracked projects that held the ticket, the whole answer as first given, the version of the rules, the number of the board setting, and when the answer was first seen. A step SHALL be the same while its target is the same, and a stop while its type and its cause are the same. A doubt about a whole project SHALL be one entry for the project. The record SHALL start, send and merge nothing.
