@@ -1209,8 +1209,8 @@ type AgentSessionsListActionPayload = Readonly<{
   sessionId?: string;
 }>;
 
-const MAX_SESSION_TOKENS_SESSIONS = 32;
-const MAX_SESSION_TOKENS_SPANS = 64;
+export const MAX_SESSION_TOKENS_SESSIONS = 32;
+export const MAX_SESSION_TOKENS_SPANS = 64;
 
 /** `from` is inside the span and `to` is not, so two spans that touch never count a use twice. */
 type SessionTokensSpan = Readonly<{ from: string; to: string }>;
