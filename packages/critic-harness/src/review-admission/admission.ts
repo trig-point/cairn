@@ -9,6 +9,7 @@ import { reviewPanelProfile, type ReviewProfileInput } from "./profile.ts";
 import { readMuseContributorMode } from "../seat-cli-profile.ts";
 import { installedAdmissionDirectory } from "./admission-host.ts";
 import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform } from "./platform.ts";
+import { jobHolderPid } from "./job-holder.ts";
 import type { SeatLaunchRecord } from "../seat-cli-process.ts";
 import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibrationProcesses, paidLaunchRetainReason,
   retryIncompleteCensus, signalCalibrationProcess, validPaidLaunchIdentity, type BoundPaidLaunch,
@@ -102,18 +103,23 @@ const noPaidChild = (launch: PaidLaunch) => launch.role === "paid-permit" && lau
 const unreceipted = (launch: PaidLaunch) => launch.role === "paid-permit" && launch.pid === null && launch.birth === null;
 /** A judge's row, which takes no panel slot. */
 const judgeRow = (panel: Panel) => panel.id.startsWith("@paid:");
+const freedByRestart = "restart this machine to clear it";
+const freedByExit = "it comes free when its programs end, restart only if it stays held";
 // Only an unresolved panel or judge row is offered a restart: any other may still be working, or outlast one.
 // A judge's process is the connector, so it goes unnamed.
-function heldRefusal(holders: Iterable<Panel>, self?: string): string {
+function heldRefusal(holders: Iterable<Panel>, comesFree: (holder: Panel) => boolean, self?: string): string {
   const others = [...holders].filter(holder => holder.id !== self);
   const [first] = others;
   if (!first || others.some(holder => holder.step !== null || holder.phase !== "unresolved")) return unknownOwnership;
   const owner = judgeRow(first) || first.pid <= 0 ? "" : ` (process ${first.pid})`;
-  return `Review held by run ${first.id.replace(/^@paid:/u, "")}${owner}; restart this machine to clear it`;
+  const way = others.every(comesFree) ? freedByExit : freedByRestart;
+  return `Review held by run ${first.id.replace(/^@paid:/u, "")}${owner}; ${way}`;
 }
 /** Whether a refusal names the run that holds it: no path or address fits this shape. */
 export function namesHoldingRun(message: string): boolean {
-  return /^Review held by run [\w.-]+(?: \(process \d+\))?; restart this machine to clear it$/u.test(message);
+  const [held, way, ...rest] = message.split("; ");
+  return rest.length === 0 && /^Review held by run [\w.-]+(?: \(process \d+\))?$/u.test(held ?? "")
+    && (way === freedByRestart || way === freedByExit);
 }
 const paidRecoveryCandidate = (panel: Panel) => judgeRow(panel) && panel.step === null && !panel.settled &&
   (panel.phase === "reserved" || panel.phase === "running" || panel.phase === "unresolved");
@@ -422,7 +428,7 @@ export class ReviewAdmission {
     const owner = this.owner(remaining);
     this.reconcile((unknown, unknownRuns) => {
       checkPaidReviewTime(window, signal);
-      if (unknown) throw new Error(heldRefusal(unknownRuns.values(), id));
+      if (unknown) throw new Error(this.refusal(unknownRuns.values(), id));
       this.database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES (?,?,?,?,?,'queued')")
         .run(id, owner.boot, owner.pid, owner.birth, profile);
       if (!this.eligible(this.panel(id))) throw new ReviewCapacityUnavailable();
@@ -445,7 +451,7 @@ export class ReviewAdmission {
           const panel = this.panel(id);
           if (panel.phase !== "reserved" && panel.phase !== "running") throw new Error(unknownOwnership);
           if (panel.phase === "running" ? unknownRuns.has(id) : unknown)
-            throw new Error(panel.phase === "running" ? unknownOwnership : heldRefusal(unknownRuns.values(), id));
+            throw new Error(panel.phase === "running" ? unknownOwnership : this.refusal(unknownRuns.values(), id));
           checkPaidReviewTime(window, signal);
           // Other processes must see an overdue drain even if this owner cannot write again.
           const cutoff = this.host.now() + Math.floor(window.drainUntil - window.now());
@@ -559,10 +565,34 @@ export class ReviewAdmission {
     const possibleSpawn = evidence === "dead" && this.database.prepare(
       "SELECT 1 FROM launches WHERE run=? AND (pid IS NULL OR pid>0) LIMIT 1").get(panel.id);
     if (evidence === "dead" && (panel.phase === "queued" || panel.boot !== this.host.boot)) return "reclaim";
+    if (evidence === "dead" && this.freedByExit(panel) && this.programsGone(panel.id)) return "reclaim";
     if (evidence === "dead" && !possibleSpawn && (panel.phase === "reserved" || panel.phase === "burst") &&
       (!paidRecoveryCandidate(panel) || this.paidLaunches(panel.id).every(noPaidChild))) return "reclaim";
     if (panel.phase === "unresolved" || evidence === "unknown" || evidence === "dead" || this.expiredPaidPermit(panel)) return "unknown";
     return "keep";
+  }
+
+  private jobLaunches(id: string): Array<{ pid: number | null; birth: string | null }> {
+    return this.database.prepare("SELECT pid, birth FROM launches WHERE run=?").all(id) as Array<{ pid: number | null; birth: string | null }>;
+  }
+
+  /** Whether the end of its programs can free this row: each launched program has a recorded job holder. */
+  private freedByExit(panel: Panel): boolean {
+    return platform.windows && !judgeRow(panel) && panel.step === null && panel.boot === this.host.boot
+      && this.jobLaunches(panel.id).every(launch => !launch.pid || jobHolderPid(launch.birth) !== undefined);
+  }
+
+  // The holder ends only after its job does, but a program can outlive a broken holder, so both must be gone.
+  private programsGone(id: string): boolean {
+    return this.jobLaunches(id).every(({ pid, birth }) => {
+      if (!pid) return true;
+      const holder = jobHolderPid(birth);
+      return holder !== undefined && this.host.inspect(holder) === "dead" && this.host.inspect(pid) === "dead";
+    });
+  }
+
+  private refusal(holders: Iterable<Panel>, self?: string): string {
+    return heldRefusal(holders, holder => this.freedByExit(holder), self);
   }
 
   private expiredPaidPermit(panel: Panel): boolean {
@@ -707,7 +737,7 @@ export class ReviewAdmission {
     } else if (step && (step.phase !== "pending" || panel.seq > step.cutoff)) return false;
     const others = this.panels().filter(other => other.id !== panel.id && (!other.settled || other.phase === "unresolved"));
     const unresolved = others.filter(other => other.phase === "unresolved");
-    if (unresolved.length > 0) throw new Error(heldRefusal(unresolved));
+    if (unresolved.length > 0) throw new Error(this.refusal(unresolved));
     if (judgeRow(panel)) return !others.some(other => judgeRow(other) && (other.phase === "reserved" || other.phase === "running"));
     const panels = others.filter(other => !judgeRow(other));
     if (panels.some(other => other.phase === "reserved" || other.phase === "burst" ||
@@ -744,7 +774,7 @@ export class ReviewAdmission {
       while (true) {
         signal.throwIfAborted();
         const granted = this.recoveringUnknownOwner(signal, reported, () => this.reconcile((unknown, unknownRuns) => {
-          if (unknown) throw new UnknownOwner(heldRefusal(unknownRuns.values(), id));
+          if (unknown) throw new UnknownOwner(this.refusal(unknownRuns.values(), id));
           if (this.host.wall() >= deadline) throw new Error(`No review slot came free in ${reviewSlotWaitMs / 60_000} minutes; no seat was started`);
           const panel = this.panel(id);
           if (!this.eligible(panel)) return false;
@@ -945,7 +975,7 @@ export class ReviewAdmission {
   }
 
   async launch<TResult>(id: string, signal: AbortSignal,
-    action: (record: (pid: number | undefined) => void) => TResult,
+    action: (record: SeatLaunchRecord) => TResult,
     role: CalibrationLaunch["role"] = "seat", seat?: string): Promise<Awaited<TResult>> {
     while (true) {
       signal.throwIfAborted();
@@ -957,7 +987,7 @@ export class ReviewAdmission {
           // Another run's unknown row stops new starts, not a panel already under way.
           const underWay = !panel.step && (panel.phase === "burst" || panel.phase === "running");
           if (underWay ? unknownRuns.has(id) : unknown)
-            throw new Error(underWay ? unknownOwnership : heldRefusal(unknownRuns.values(), id));
+            throw new Error(underWay ? unknownOwnership : this.refusal(unknownRuns.values(), id));
           this.checkStep(id, false);
           if (panel.settled) throw new Error(unknownOwnership);
           const preparing = role === "preparation" && panel.phase === "reserved";
@@ -979,8 +1009,10 @@ export class ReviewAdmission {
         catch (error) { this.database.prepare("UPDATE launches SET pid=0 WHERE id=?").run(attempt); throw error; }
         const panel = this.panel(id);
         const firstBurst = role === "seat" && panel.phase === "burst";
-        return { work: action(pid => {
-          const birth = pid !== undefined && panel.step ? (this.host.launchIdentity ?? this.host.inspect)(pid) : null;
+        const record = (pid: number | undefined, holder?: string | null) => {
+          const job = platform.windows && pid !== undefined;
+          if (job && jobHolderPid(holder) === undefined) throw new Error(unknownOwnership);
+          const birth = job ? holder! : pid !== undefined && panel.step ? (this.host.launchIdentity ?? this.host.inspect)(pid) : null;
           transaction(this.database, () => {
             this.authority();
             if (platform.windows) {
@@ -1006,10 +1038,19 @@ export class ReviewAdmission {
           });
           if (birth === "unknown") throw new Error(unknownOwnership);
           this.checkStep(id, false);
-        }) };
+        };
+        return { work: action(Object.assign(record, { ended: () => this.launchEnded(id, attempt) })) };
       });
       if (result !== undefined) return await result.work;
       await delay(pollMs, undefined, { signal });
+    }
+  }
+
+  // A launch can end after the round was aborted, so this takes no signal and expects no earlier state.
+  private launchEnded(id: string, attempt: number | bigint): void {
+    try { this.database.prepare("UPDATE launches SET pid=0 WHERE id=? AND run=?").run(attempt, id); }
+    catch (error) {
+      process.stderr.write(`Review launch end not recorded: ${error instanceof Error ? error.message : String(error)}\n`);
     }
   }
 
@@ -1087,7 +1128,7 @@ export class ReviewAdmission {
       while (true) {
         signal.throwIfAborted();
         if (this.reconcile((unknown, unknownRuns) => {
-          if (unknown) throw new Error(heldRefusal(unknownRuns.values()));
+          if (unknown) throw new Error(this.refusal(unknownRuns.values()));
           const step = this.step();
           if (step?.id !== id || step.phase !== "pending" || this.host.wall() >= step.wall_expires) throw new Error("Review calibration stopped");
           if (this.panels().some(panel => panel.seq <= step.cutoff)) return false;

@@ -48,7 +48,11 @@ export interface CliSeatCapture {
   readonly buffers?: { readonly limit: number; stdout: (chunk: Buffer) => void; stderr: (chunk: Buffer) => void };
 }
 
-export type SeatLaunchRecord = ((pid: number | undefined, birth?: string | null) => void) & { readonly paid?: true };
+export type SeatLaunchRecord = ((pid: number | undefined, birth?: string | null) => void) & {
+  readonly paid?: true;
+  /** The launch's job reported that all its processes are gone. */
+  readonly ended?: () => void;
+};
 
 export type SeatProcessGate = (<TResult>(
   start: (record: SeatLaunchRecord) => TResult,
