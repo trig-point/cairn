@@ -44,7 +44,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [x] 5.2 CAI-5888 (container, no PR): operator rulings live in one store on the Cairn host, so a ruling made on any machine binds agents on every machine
 - [x] 5.3 CAI-5810: a ruling can name a role (lane, orchestrator or director), so it reaches every orchestrator and no lane without a list of crew names (merged: agent-config#766)
 - [x] 5.3a CAI-6955: the host rulings store changes the scope of an accepted ruling when the operator accepts a new card (merged: #782)
-- [ ] 5.3b CAI-6956: agent-config's override.mts changes the scope of an accepted ruling through preview, card and confirm
+- [x] 5.3b CAI-6956: agent-config's override.mts changes the scope of an accepted ruling through preview, card and confirm (merged: agent-config#767)
 - [x] 5.4 CAI-6649: the hourly rulings sweep says when it did not run (merged: agent-config#765)
 
 ## 6. GitHub write lockdown

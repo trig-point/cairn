@@ -63,6 +63,7 @@ import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, herdrResumeLines, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume } from "./install-herdr-lanes.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
+import { returnHerdrRestoreFor } from "./herdr-restart-switch.ts";
 
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { installStep, installWait, timeInstallOperation, type ProgressContext } from "./install-progress.ts";
@@ -829,7 +830,10 @@ function hostRestoreGuard(config: CairnConfig, paths: HostPaths, context: HostIn
           if (launched === undefined) return ROLLBACK_INPUTS_UNVERIFIED;
           return launched !== null && releaseReadsRegistryV2(launched, component === "relay" ? "relay" : "host") ? undefined : ROLLBACK_TARGET_INCOMPATIBLE;
         }
-        if (backup !== undefined) await writeConfigFileAtomically(paths.configPath, backup, { replaceExisting: true }, context.writeOperations);
+        if (backup !== undefined) {
+          await writeConfigFileAtomically(paths.configPath, backup, { replaceExisting: true }, context.writeOperations);
+          await returnHerdrRestoreFor(backup, paths.configPath, paths, context);
+        }
         return undefined;
       } catch { return ROLLBACK_INPUTS_UNVERIFIED; }
     };
