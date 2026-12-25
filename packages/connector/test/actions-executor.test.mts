@@ -827,6 +827,8 @@ for (const [name, before, claimed] of [
       }
       client.enqueue("pane.process_info", { result: processInfoResult(launchForeground(999, "other")),
         afterAdmission: () => { writeFileSync(owner, "5150"); } });
+      // The reading after the claim is the one that ends the wait.
+      client.enqueue("pane.process_info", { result: processInfoResult(launchForeground(999, "other")) });
     } });
     const diagnostics: string[] = [];
     const clock = new FakeClock();
@@ -844,6 +846,8 @@ for (const [name, before, claimed] of [
     await until(() => replies(world.link).length > 0, context.signal);
     const sample = diagnostics.find(line => line.includes("phase=sample")) ?? "";
     assert.match(sample, before.length === 0 ? /"foregroundPid":5001/u : /"foregroundPid":999/u, diagnostics.join("\n"));
+    assert.ok(!diagnostics.some(line => line.includes("read_error")), diagnostics.join("\n"));
+    if (before.length > 0) assert.ok(clock.nowMs < 5_000, `${clock.nowMs} ms`);
     if (before.length === 0) {
       assert.ok(clock.nowMs >= 5_000, `${clock.nowMs} ms`);
       // The typed script claims by linking its file to the owner path, which fails once that path is taken or gone.
