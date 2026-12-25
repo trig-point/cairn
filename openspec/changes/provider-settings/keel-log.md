@@ -40,4 +40,4 @@
 - 2026-12-24 | 7.41 | dependency | split | It starts after 7.44, its connector part, and no longer needs 7.42.
 - 2026-12-24 | 7.47 | added | split | The patch of 7.34 is too large for one review.
 - 2026-12-24 | 7.34 | dependency | split | It starts after 7.47, the move of the key pool.
-- 2026-12-24 | 7.48 | added | director | The old account watch runs nowhere, so Cairn sends the alert itself.
+- 2026-12-24 | 7.48 | added | missed | The old account watch runs nowhere, so Cairn sends the alert itself.
