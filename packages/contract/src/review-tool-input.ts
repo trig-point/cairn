@@ -140,6 +140,13 @@ export const reportReplyText = z.object({ content: z.tuple([z.object({ text: z.s
 export const reportStoreError = z.object({ code: z.string(), message: z.string() });
 export const storedReport = z.looseObject({ markdown: z.string().min(1) });
 
+export const MAX_REVIEWS_PULL_REQUESTS = 1_000;
+/** The host's own read. Its size is checked where it is answered, so a list that is too long gets a named reason. */
+export const reviewsInput = z.strictObject({
+  pullRequests: z.array(z.strictObject({ repository: trimmedText, number: z.number().int().positive() })),
+});
+export type ReviewsInput = z.infer<typeof reviewsInput>;
+
 export function reviewDateError(filters: Pick<RecurrenceFilters, "from" | "to">): string | undefined {
   const { from, to } = filters;
   if (from !== undefined && !isISO8601DateTime(from)) return "from must be an ISO-8601 timestamp";

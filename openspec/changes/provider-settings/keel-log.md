@@ -49,3 +49,8 @@
 - 2026-12-24 | 4.3 | dependency | missed | Its proof includes the title call.
 - 2026-12-24 | 4.52 | added | missed | The saved mode decides new Gemini starts for the fleet, and nothing saved API.
 - 2026-12-24 | 4.3 | dependency | missed | Its proof needs API saved for Gemini.
+- 2026-12-24 | 7.49 | added | operator | "You tell me when you want me to sign in with the account", so no Gemini key goes in.
+- 2026-12-25 | 6.10 | added | split | Its approach check wants the proof in a pull request before the route opens.
+- 2026-12-25 | 6.9 | dependency | split | It starts after 6.10.
+- 2026-12-25 | 7.50 | added | split | Its approach check wants the gateway half in a pull request before the page.
+- 2026-12-25 | 7.49 | dependency | split | It is the page and starts after 7.50.

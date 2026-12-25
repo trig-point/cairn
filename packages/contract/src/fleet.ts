@@ -352,10 +352,10 @@ export {
   parseLocalReviewHistoryOperation, parseLocalReviewHistoryResult, localReviewHistoryResultLimit, parseReviewRequest,
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_LOCAL_JUDGE_REPLY_BYTES, parseLocalReviewJudgeRequest, parseLocalReviewJudgeReply,
   type LocalReviewJudgeRequest, type LocalReviewJudgeReply, type LocalReviewJudgeTier,
-  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, hostReviewReportRequest, authorizeReviewHistoryServe,
+  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, hostReviewRequest, authorizeReviewHistoryServe,
   acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryRequest, type ReviewHistoryServe, type ReviewHistoryReply, type ReviewHistoryServeReply,
-  type ReviewHistoryLeg, type ReviewHistoryOperation, type ReviewHistoryResult, type ReviewHistoryRelay,
+  type HostReviewOperation, type ReviewHistoryLeg, type ReviewHistoryOperation, type ReviewHistoryServeOperation, type ReviewHistoryResult, type ReviewHistoryRelay,
 } from "./fleet/review-history.ts";
 export {
   isReviewHistoryPart, isReviewHistoryControl, parseReviewHistoryControl, ReviewHistorySender, ReviewHistoryTransfer,

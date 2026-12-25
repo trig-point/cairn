@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { appendFile, readFile } from "node:fs/promises";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { changedPaths, readPackages, selectPlatforms, type WorkspacePackage } from "./ci-package-selection.mts";
+import { macosTestPackages } from "./macos-test-packages.mts";
 import { touchedNightlyPackageLaunches } from "./ci-nightly-selection.mts";
 import { reportsEmptyShard } from "./ci-test-shard.mts";
 import { TOUCHED_NIGHTLY_PROGRESS_SCOPE } from "./test-file-progress.mts";
@@ -50,33 +50,6 @@ export function packagesFromSelection(selectionJson: string, task: string, exclu
   const missing = [...only].filter(name => !packages.has(name));
   if (missing.length > 0) throw new Error(`--only names no ${task} task in the selection: ${missing.join(", ")}`);
   return [...(only.size > 0 ? only : packages)].sort();
-}
-
-function pullRequestPaths(environment: NodeJS.ProcessEnv): string[] | null {
-  // The checkout holds one commit, so the merge commit's first parent has to be fetched; a failed fetch leaves the diff unreadable.
-  if (environment.GITHUB_SHA) spawnSync("git", ["fetch", "--no-tags", "--depth=2", "origin", environment.GITHUB_SHA], { stdio: "inherit", windowsHide: true });
-  return changedPaths(process.cwd(), environment.GITHUB_EVENT_NAME);
-}
-
-/** A macOS pull request has time only for the packages it changed, those holding a file that starts the job first. */
-export function macosTestPackages(
-  selected: readonly string[],
-  task: string,
-  environment: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform = process.platform,
-  readPaths: () => string[] | null = () => pullRequestPaths(environment),
-  readWorkspace: () => WorkspacePackage[] = () => readPackages(process.cwd()),
-): readonly string[] {
-  if (task !== "test" || platform !== "darwin" || environment.GITHUB_EVENT_NAME !== "pull_request" || environment.CAIRN_TEST_SELECTION !== "pr") return selected;
-  const paths = readPaths();
-  if (paths === null) throw new Error("Cannot read the files this pull request changed, so macOS cannot choose which packages to test");
-  const workspace = readWorkspace();
-  const changed = selected.flatMap(name => {
-    const directory = workspace.find(entry => entry.name === name)?.directory;
-    const own = paths.filter(path => path.startsWith(`${String(directory)}/`));
-    return own.length > 0 ? [{ name, trigger: selectPlatforms(own).macos }] : [];
-  });
-  return changed.sort((left, right) => Number(right.trigger) - Number(left.trigger)).map(entry => entry.name);
 }
 
 const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[\\d;]*m`, "gu");

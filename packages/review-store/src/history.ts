@@ -10,6 +10,7 @@ import { checkJudgeOwner, judgeRefusal, prepareHostJudgeClock } from "./judge-ow
 import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRounds } from "./query-review.ts";
 import { queryReviewRecurrence } from "./query-recurrence.ts";
+import { queryLastRounds } from "./report-rounds.ts";
 import { queryReviewReport } from "./review-report-markdown.ts";
 import { listLegacyBatches, readLegacyPreviewBaseline } from "./query-legacy.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
@@ -18,7 +19,7 @@ import { queryReconciledScorecard } from "./scorecard-legacy.ts";
 import { queryScorecard } from "./scorecard-overlap.ts";
 import { AmbiguousRepoError } from "./repo-key.ts";
 import type { LiveScorecard, ReconciledScorecard, ReviewScorecard, ScorecardFilters } from "./scorecard-types.ts";
-import type { BackfillInput, DispositionFilters, RecurrenceFilters, RoundFilters } from "@cairn/contract/review-history-tools";
+import type { BackfillInput, DispositionFilters, RecurrenceFilters, ReviewsInput, RoundFilters } from "@cairn/contract/review-history-tools";
 import { historySchema, revision5Schema, verifySchema, type Table } from "./schema.ts";
 import type { HistoryKeyPrefix, HistoryRead, HistoryRow, HistoryTable, ReviewHistory, RoundKey } from "./types.ts";
 
@@ -130,6 +131,7 @@ export interface ReviewToolReads {
   queryJudgeRoutingCounts(roundKey: string): ReturnType<typeof queryJudgeRoutingCounts>;
   queryScorecard(filters: ScorecardFilters): ReviewScorecard;
   queryReport(date: string, now: string): ReturnType<typeof queryReviewReport>;
+  queryLastRounds(input: ReviewsInput): ReturnType<typeof queryLastRounds>;
 }
 
 interface ReviewScorecardRead {
@@ -261,6 +263,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryReconciledScorecard: (filters = {}) => readWithin(opened, () => queryReconciledScorecard(opened, filters, revisionFive)),
       queryScorecard: (filters) => readWithin(opened, () => queryScorecard(opened, filters, revisionFive)),
       queryReport: (date, now) => readWithin(opened, () => queryReviewReport(opened, date, now, options.judgeClock)),
+      queryLastRounds: (input) => readWithin(opened, () => queryLastRounds(opened, input)),
       readTransaction,
       close: () => {
         if (!opened.isOpen) return;

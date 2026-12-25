@@ -17,6 +17,7 @@ import { openReviewHistory, provisionReviewReceipts } from "@cairn/review-store"
 import type { ReviewRoundInput } from "@cairn/review-store/round";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { CorpusReadRouter } from "../src/corpus-read/index.ts";
+import { readReviews } from "../src/host-review-reads.ts";
 import { openUplinkSocket, scriptedFeedSource, startUplink, uplinkUrlFor, type ResourceRegistrar } from "./connector-uplink-harness.mts";
 import { UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
@@ -124,17 +125,22 @@ async function historyWorld(register: ResourceRegistrar, canonicalNodeId = corpu
     drop: (callback: () => void) => { dropReply = () => { dropReply = undefined; callback(); }; } };
 }
 
-void test("the host reads a report from the data host, and names a data host that is not connected", async () => {
+const report = { name: "review_report", arguments: { date: "2026-12-23" } } as const;
+
+void test("the host reads a report and last rounds from the data host, and names a data host that is not connected", async () => {
   await withBoundedUplinkFixture(historyWorld, async (world) => {
-    assert.deepEqual(await world.server.readReviewReport(member.nodeId, "2026-12-23"),
+    assert.deepEqual(await world.server.readReviewHistory(member.nodeId, report),
       { outcome: "unavailable", reason: "data-host-unavailable" });
     await world.openHost(world.adapterHost);
-    const reply = await world.server.readReviewReport(member.nodeId, "2026-12-23");
+    const reply = await world.server.readReviewHistory(member.nodeId, report);
     assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true);
     const [content] = reply.result.content;
     assert.ok(typeof content?.text === "string");
-    const report = JSON.parse(content.text) as { date: string; day: { rounds: number } };
-    assert.deepEqual([report.date, report.day.rounds], ["2026-12-23", 0]);
+    const body = JSON.parse(content.text) as { date: string; day: { rounds: number } };
+    assert.deepEqual([body.date, body.day.rounds], ["2026-12-23", 0]);
+    const pullRequests = [{ repository: "owner/repo", number: 7 }];
+    const reviews = await readReviews((operation) => world.server.readReviewHistory(member.nodeId, operation), { pullRequests }, () => new Date(timestamp));
+    assert.deepEqual(reviews, { outcome: "read", snapshot: { pullRequests: [{ ...pullRequests[0], round: null }] }, readAt: new Date(timestamp).toISOString(), sourceChangedAt: null });
   });
 });
 
@@ -146,7 +152,7 @@ void test("a data host that leaves during the host's own read is reported as a f
       await (stopped = dataHost.stop());
       return reply;
     } });
-    assert.deepEqual(await world.server.readReviewReport(member.nodeId, "2026-12-23"), { outcome: "delivery-unconfirmed" });
+    assert.deepEqual(await world.server.readReviewHistory(member.nodeId, report), { outcome: "delivery-unconfirmed" });
     await stopped;
   });
 });
