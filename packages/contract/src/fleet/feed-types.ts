@@ -90,6 +90,8 @@ export type RawAgentSnapshot = Readonly<{
   cairn_agent_id_status?: RawCairnAgentIdStatus;
   // Stamped from the agent's launch record; present only for an agent launched in bypass.
   permission_mode?: "bypass";
+  /** Present only for a Gemini lane on the gateway. */
+  gemini_route?: "gateway";
   live_permission_mode?: LivePermissionMode;
   // The owner/repo verified when Cairn launched this agent; absent when none was, or the launch cannot be matched.
   github_repo?: string;

@@ -97,6 +97,7 @@ import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
+import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
@@ -393,6 +394,7 @@ export type FleetConnectorOptions = Readonly<{
   reviewCredentials?: () => import("@cairn/contract/fleet").ReviewCredentials | undefined;
   reviewCapacity?: ReviewCapacityPublisher | undefined;
   providerUsage?: ProviderUsageOptions;
+  paidConversationsPath?: string;
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
   geminiMode?: ActionExecutorOptions["geminiMode"];
@@ -538,11 +540,12 @@ function transcriptOptions(
 function launchOptions(
   options: FleetConnectorOptions,
 ): Pick<ActionExecutorOptions,
-  "corpusMcpFlags" | "launchRoute" | "ownSignIn" | "geminiMode" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
+  "corpusMcpFlags" | "launchRoute" | "paidConversationsPath" | "ownSignIn" | "geminiMode" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
 > {
   return {
     ...(options.corpusMcpFlags === undefined ? {} : { corpusMcpFlags: options.corpusMcpFlags }),
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    ...(options.paidConversationsPath === undefined ? {} : { paidConversationsPath: options.paidConversationsPath }),
     ...(options.ownSignIn === undefined ? {} : { ownSignIn: options.ownSignIn }),
     ...(options.geminiMode === undefined ? {} : { geminiMode: options.geminiMode }),
     ...(options.workspaceEnvironment === undefined ? {} : { workspaceEnvironment: options.workspaceEnvironment }),
@@ -2200,7 +2203,7 @@ export class FleetConnector {
     return stampAgentReadings(event, {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
-      identities: { apply: (list) => this.stampIdentities(list, panes) },
+      identities: { apply: (list) => stampGeminiRoute(this.stampIdentities(list, panes), this.startAttempts, this.onDiagnostic) },
       laneTickets: tickets === undefined ? undefined
         : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
       dispatchRoster: this.dispatchRoster,

@@ -28,6 +28,7 @@ export interface JudgeExecutionOptions extends Pick<EvidenceRequest, "signal" | 
   readonly checkout?: typeof withEvidenceCheckout;
   readonly openTransport?: JudgeScorerOptions["openTransport"];
   readonly route?: JudgeScorerOptions["route"];
+  readonly deadline?: JudgeScorerOptions["deadline"];
 }
 
 export const zeroJudgeCost: JudgeRoundCost = { costUsd: 0, ratedCostUsd: 0, costUnavailable: null };
@@ -121,7 +122,7 @@ export async function executeRecordedJudgeRound(
   try {
     const findings: JudgeFinding[] = round.findings.map(finding =>
       ({ ...finding, reviewRevision: revision, claimPolarity: "other" }));
-    scorer = openJudgeScorer(tier, { environment, signal, gate, unverifiedDrain, route: options.route,
+    scorer = openJudgeScorer(tier, { environment, signal, gate, unverifiedDrain, route: options.route, deadline: options.deadline,
       ...(options.openTransport ? { openTransport: options.openTransport } : {}) });
     const decision = await judgeFindings(findings, prepared, scorer.scorer, tier.identity, now);
     signal.throwIfAborted();

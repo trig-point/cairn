@@ -658,3 +658,11 @@ void test("a feed keeps the terminal support it was told of until the connection
   source.setTransportState("down");
   assert.equal(source.snapshot().feeds[0]?.terminals, undefined);
 });
+
+void test("carries a gateway Gemini lane's route to the agent row and adds no key without one", () => {
+  const gateway = mapAgentStateMessage({ ...agentState("machine-a", "gateway"), geminiRoute: "gateway" }, "live");
+  const own = mapAgentStateMessage(agentState("machine-a", "own"), "live");
+
+  assert.equal(gateway.geminiRoute, "gateway");
+  assert.equal("geminiRoute" in own, false);
+});

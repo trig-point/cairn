@@ -27,22 +27,30 @@ A calibration run SHALL raise a node's limit only from a valid step. It SHALL ke
 - **THEN** calibration artifacts use separate run identities and no calibration write changes production review history
 
 ### Requirement: The review service enforces panel admission
-The service SHALL enforce the node's measured concurrency and spacing across all panel callers. It SHALL reserve a slot before launching seats and reconcile reservations after restart. It SHALL release a recovered slot only after verifying that the prior launch never started or has terminated. A round's time SHALL start when it has its slot. A wait for a slot SHALL end after 60 minutes without starting a seat. The seats' credentials SHALL last through both the wait and the run. When calibration is unknown and ownership is known, it SHALL allow up to the number of panels the machine's `connector.reviewPanelSlots` setting names, 1 without the setting, whatever seats each panel has, and with at least 30 seconds between starts when that number is above 1. A judge SHALL take no panel slot; only another running judge or a calibration step refuses it. Unknown local ownership SHALL prevent starts. An approved calibration run SHALL use an exclusive, bounded maintenance reservation. A safety stop or reservation expiry SHALL stop calibration dispatch and cancel active calibration work. Regular starts SHALL remain blocked until calibration processes have exited and recovery is verified.
+The service SHALL enforce the node's measured concurrency and spacing across all panel callers. It SHALL reserve a slot before launching seats. A round's or judge's reservation SHALL end with the process that runs the review, without a restart: that process holds a lock the operating system frees when it ends, and the reservation is over once the lock is free, the machine has restarted, or the reservation's end time has passed. A calibration reservation SHALL be released only after verifying that the prior launch never started or has terminated. A round's time SHALL start when it has its slot. A wait for a slot SHALL end after 60 minutes without starting a seat. The seats' credentials SHALL last through both the wait and the run. When calibration is unknown and ownership is known, it SHALL allow up to the number of panels the machine's `connector.reviewPanelSlots` setting names, 1 without the setting, whatever seats each panel has, and with at least 30 seconds between starts when that number is above 1. A judge SHALL take no panel slot; only another running judge or a calibration step refuses it. Unknown local ownership SHALL prevent starts. An approved calibration run SHALL use an exclusive, bounded maintenance reservation. A safety stop or reservation expiry SHALL stop calibration dispatch and cancel active calibration work. Regular starts SHALL remain blocked until calibration processes have exited and recovery is verified.
 
 #### Scenario: Concurrent callers contend for the last slot
 - **WHEN** drydock and the approach panel request the last slot together and the spacing interval has elapsed
 - **THEN** only one request starts and the other observes a wait until capacity and spacing permit it
 
 #### Scenario: The launcher stops after reserving a slot
-- **WHEN** the service restarts with a reservation whose launch outcome is unresolved
+- **WHEN** the process that runs a round or judge ends, however it ends
+- **THEN** the next caller gets the slot, stops the reviewers it can identify, and records an accepted request without a result as ended
+
+#### Scenario: A review runs past its end time
+- **WHEN** a review is still running after the end time of its reservation
+- **THEN** the slot is free for the next review, and the late one stores no result and says that it ran past its end time
+
+#### Scenario: A calibration launcher stops after reserving a slot
+- **WHEN** the service restarts with a calibration reservation whose launch outcome is unresolved
 - **THEN** it recovers the live run if found, releases the slot if evidence proves no live panel can still own it, or keeps it reserved and reports unknown ownership
 
 #### Scenario: Unrelated processes run while a launch ends
-- **WHEN** a launch's recorded processes, their process groups and their sessions are gone, and no process descends from them
+- **WHEN** a calibration launch's recorded processes, their process groups and their sessions are gone, and no process descends from them
 - **THEN** the launch counts as terminated, also while other processes run whose origin cannot be traced
 
 #### Scenario: A process of the launch is still running
-- **WHEN** a process is in a recorded group or session of the launch, or descends from one that is
+- **WHEN** a process is in a recorded group or session of a calibration launch, or descends from one that is
 - **THEN** the launch does not count as terminated until that process has ended
 
 ### Requirement: Fleet consumers receive panel capacity and activity

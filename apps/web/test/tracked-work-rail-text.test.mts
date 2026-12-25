@@ -67,7 +67,7 @@ void test("a number above the projects opens to its detail, and none leaves no l
   const markup = (numbers: Parameters<typeof NumberLinesComponent>[0]["numbers"]) => renderToStaticMarkup(createElement(NumberLines, { numbers }));
   assert.deepEqual([...markup({ openToMerge, reviewTokens }).matchAll(/<summary>(.*?)<\/summary>(.*?)<\/details>/gu)].flatMap((found) => found.slice(1)), ["Opening to merge: too few to tell (4 of 5)",
     "Last 7 days, pull requests linked to a ticket. Left out: 1 with no opening time. Oldest read Dec 25, 1:06 PM ET",
-    "Review tokens: too few to tell (4 of 5)", "Last 7 days, merged pull requests linked to a ticket. Left out: 1 with no review round. Counted 9 of 9 seat runs. Not counted: the judge, Claude&#x27;s cache writes, seats without a meter, builds. Read Dec 25, 1:06 PM ET"]);
+    "Review tokens: too few to tell (4 of 5)", "Last 7 days, merged pull requests linked to a ticket. Left out: 1 with no review round. Counted 9 of 9 seat runs. Not counted: the judge, Claude&#x27;s cache writes, seats without a meter. Read Dec 25, 1:06 PM ET"]);
   assert.equal(markup(undefined), "");
 });
 

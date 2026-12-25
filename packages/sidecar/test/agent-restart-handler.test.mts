@@ -583,6 +583,17 @@ void test("working Gemini gets a wrap-up prompt only with an empty composer", as
   assert.deepEqual(typed.port.writes(), []);
 });
 
+void test("a Gemini gateway lane refuses the switch before writing to the pane", async () => {
+  const target = world({ snapshot: agent({ agent: "agy", gemini_route: "gateway",
+    agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: SESSION_ID } }) });
+  target.port.readProcess = () => Promise.resolve({ ...target.port.process, permissionMode: "default" });
+  target.port.screen = readPromptFixture("agy-1.5.27-empty-plain.txt");
+  target.port.typeStep = { kind: "refused", code: "no-lease" };
+  const result = errorOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent));
+  assert.equal(result.message, "Gemini gateway cannot switch permissions");
+  assert.deepEqual(target.port.writes(), []);
+});
+
 void test("a Gemini switch confirms the replacement process has the requested mode", async () => {
   const emptyBox = readPromptFixture("agy-1.5.27-empty-plain.txt");
   const exitDraft = emptyBox.replace("\n>\n", "\n> /exit\n").replace("? for shortcuts", [

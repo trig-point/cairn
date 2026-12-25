@@ -1,3 +1,4 @@
+import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
 import { providerKeysRequestSchema, providerKeysResultSchema, type ProviderKeysRequest, type ProviderKeysResult } from "../provider-keys.ts";
@@ -551,6 +552,10 @@ export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 export const START_REFUSAL_CAUSES = Object.freeze([
+  "Resume it in Cairn Web", "Launch it in Cairn Web",
+  "This conversation does not run on that paid key.",
+  "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
+  "A paid key runs only on this machine's Claude gateway route.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
@@ -682,6 +687,8 @@ export type AgentStartActionPayload = Readonly<{
    * hello carries `resume: true`; an older one would drop the field and start a new conversation.
    */
   resumeSessionId?: string;
+  paidKey?: string;
+  relayed?: true;
   /** The managed lane's ticket, recorded on the start's attempt after the launch is written. */
   ticket?: string;
   /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
@@ -1209,8 +1216,8 @@ type AgentSessionsListActionPayload = Readonly<{
   sessionId?: string;
 }>;
 
-const MAX_SESSION_TOKENS_SESSIONS = 32;
-const MAX_SESSION_TOKENS_SPANS = 64;
+export const MAX_SESSION_TOKENS_SESSIONS = 32;
+export const MAX_SESSION_TOKENS_SPANS = 64;
 
 /** `from` is inside the span and `to` is not, so two spans that touch never count a use twice. */
 type SessionTokensSpan = Readonly<{ from: string; to: string }>;
@@ -3016,6 +3023,8 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
+    ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+    ...(payload.relayed === true ? { relayed: true as const } : {}),
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),

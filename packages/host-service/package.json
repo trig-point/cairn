@@ -20,6 +20,10 @@
       "types": "./dist/cliproxy-install.d.ts",
       "import": "./dist/cliproxy-install.js"
     },
+    "./cliproxy-paid-keys": {
+      "types": "./dist/cliproxy-paid-keys.d.ts",
+      "import": "./dist/cliproxy-paid-keys.js"
+    },
     "./cliproxy-management": {
       "types": "./dist/cliproxy-management.d.ts",
       "import": "./dist/cliproxy-management.js"
