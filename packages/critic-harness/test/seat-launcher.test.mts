@@ -20,7 +20,9 @@ import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, reviewSeatScratchRoot, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
+import { MessageChannel } from "node:worker_threads";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
+import { createRepoReader } from "../src/seat-repo-reader.ts";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, runSeatCli, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
 import { createCredentialDirectory, credentialOwnerRoot, ownerFailure, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
@@ -3321,4 +3323,72 @@ void test("only a successful event stream's own [DONE] line ends a seat request"
   assert.deepEqual(seen(stream + 'data: {"text":"data: [DONE]"}\n'), [false]);
   assert.deepEqual(seen(head(500, "text/event-stream") + "data: [DONE]\n"), [false]);
   assert.deepEqual(seen(head(200, "application/json") + "data: [DONE]\n"), [false]);
+});
+
+function searchable(context: TestContext) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-reader-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  for (let index = 0; index < 20; index++) writeFileSync(join(root, `file-${index}.txt`), "filler line\n".repeat(15_000));
+  writeFileSync(join(root, "needle.txt"), "needle\n");
+  return root;
+}
+
+// Resolves once a message posted now has crossed the event loop.
+function roundTrip(): Promise<void> {
+  const { port1, port2 } = new MessageChannel();
+  return new Promise(resolve => {
+    port2.once("message", () => { port1.close(); resolve(); });
+    port1.postMessage("ping");
+  });
+}
+
+void test("the process keeps answering while two reviewers search", async context => {
+  const root = searchable(context);
+  const reviewers = [0, 1].map(() => {
+    const tools = seatToolDependencies(discoverSeatTools(root, undefined), root, new AbortController().signal);
+    context.after(tools.closeSemantic);
+    return tools.buildToolRuntime(root, false);
+  });
+  let finished = 0;
+  const searches = reviewers.flatMap(runtime => [0, 1].map(async () => {
+    const found = await runtime.run("grep", { pattern: "needle" });
+    finished++;
+    return found;
+  }));
+  await roundTrip();
+  assert.equal(finished, 0);
+  for (const found of await Promise.all(searches)) assert.equal(found, "needle.txt:1:needle");
+});
+
+void test("a stopped review ends its running search", async context => {
+  const root = searchable(context);
+  const stopped = new AbortController();
+  const tools = seatToolDependencies({ ...discoverSeatTools(root, undefined), pagedReads: true }, root, stopped.signal);
+  context.after(tools.closeSemantic);
+  const runtime = tools.buildToolRuntime(root, false);
+  const search = runtime.run("grep", { pattern: "needle" });
+  const page = assert.rejects(async () => runtime.run("read_file", { path: "needle.txt" }),
+    { name: "Error", message: "read_file failed", constructor: RepoReadFailure });
+  stopped.abort();
+  assert.equal(await search, "ERROR: grep failed");
+  await page;
+  assert.equal(await runtime.run("list_dir", { path: "." }), "ERROR: list_dir failed");
+});
+
+void test("a read thread that dies fails its call and the next call gets a new one", async context => {
+  const root = searchable(context);
+  const opened: Worker[] = [];
+  const reader = createRepoReader(new AbortController().signal, () => {
+    const worker = new Worker(new URL("../src/seat-repo-worker.ts", import.meta.url));
+    opened.push(worker);
+    return worker;
+  });
+  context.after(reader.close);
+  const search = reader.run(root, "grep", { pattern: "needle" }, false);
+  await opened[0]!.terminate();
+  assert.equal(await search, "ERROR: grep failed");
+  assert.equal(await reader.run(root, "grep", { pattern: "needle" }, false), "needle.txt:1:needle");
+  assert.equal(opened.length, 2);
+  await assert.rejects(reader.run(root, "read_file", { path: "absent.txt" }, true),
+    { message: "no such file", constructor: RepoReadFailure });
 });
