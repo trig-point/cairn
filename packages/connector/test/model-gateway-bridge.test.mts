@@ -141,6 +141,14 @@ async function roundTrip(near: Socket, far: Socket): Promise<void> {
   await back;
 }
 
+function judgePeer(state: string, outcome: string | undefined, received: number, written: number): void {
+  // Linux can report a reset sent behind queued bytes as data then a clean end, so its peer is not judged here.
+  if (process.platform === "linux" && state === "bytes unsent") assert.ok(outcome);
+  else if (outcome === "clean end") assert.equal(received, written, `peer side, ${state}: a cut-off reply ended cleanly`);
+  // EPIPE is the same reset, met by the peer's own write.
+  else assert.match(String(outcome), /^(?:ECONNRESET|EPIPE)$/u, `peer side, ${state}`);
+}
+
 void test("resetting a connection closes it in every state of its end, and never shows a cut-off reply as complete", options, async () => {
   for (const state of ["bytes unsent", "end waiting on the system", "end finished"] as const) {
     const server = createServer({ allowHalfOpen: true });
@@ -181,11 +189,7 @@ void test("resetting a connection closes it in every state of its end, and never
       }
       if (outcome === undefined) peer.write("x");
       await seen;
-      // Linux can report a reset sent behind queued bytes as data then a clean end, so its peer is not judged here.
-      if (process.platform === "linux" && state === "bytes unsent") assert.ok(outcome);
-      else if (outcome === "clean end") assert.equal(received, written, `peer side, ${state}: a cut-off reply ended cleanly`);
-      // EPIPE is the same reset, met by the peer's own write.
-      else assert.match(String(outcome), /^(?:ECONNRESET|EPIPE)$/u, `peer side, ${state}`);
+      judgePeer(state, outcome, received, written);
       assert.deepEqual(connectionErrors, [], `connection side, ${state}`);
     } finally {
       for (const socket of [peer, connection, probe, echo]) socket.destroy();
