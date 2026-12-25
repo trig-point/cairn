@@ -134,8 +134,10 @@ export function geminiTrustFlags(flags: readonly string[], workingDirectory: str
     const trustedWorkspaces = [...new Set([resolve(workingDirectory), realpathSync.native(workingDirectory)])];
     const contents = JSON.stringify({ ...settings, trustedWorkspaces });
     const path = `${base.replace(/\.json$/u, "")}-${createHash("sha256").update(contents).digest("hex").slice(0, 16)}.json`;
-    const written = writeFileDurably(path, contents, 0o600, operations);
-    if (!written.written) return { accepted: false, reason: `could not write ${path}: ${written.error}` };
+    if (readText(path, operations) !== contents) {
+      const written = writeFileDurably(path, contents, 0o600, operations);
+      if (!written.written) return { accepted: false, reason: `could not write ${path}: ${written.error}` };
+    }
     return { accepted: true, flags: flags.with(at, path) };
   } catch (error: unknown) {
     return { accepted: false, reason: `could not add it to ${base}: ${String(error)}` };

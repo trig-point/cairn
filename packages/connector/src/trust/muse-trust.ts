@@ -23,26 +23,27 @@ export async function checkRunTrust(options: RunTrustOptions): Promise<TrustSeed
     return "not-applicable";
   }
   const spawnRoot = options.spawnRoot;
-  if (spawnRoot === undefined) {
-    return await outsideSpawnRoot(options);
-  }
   let canonicalCwd: string;
-  let canonicalSpawnRoot: string;
   let canonicalHome: string;
+  let canonicalSpawnRoot: string | undefined;
   try {
-    [canonicalCwd, canonicalSpawnRoot, canonicalHome] = await Promise.all([
+    [canonicalCwd, canonicalHome, canonicalSpawnRoot] = await Promise.all([
       realpath(options.workingDirectory),
-      realpath(spawnRoot),
       realpath(options.homeDirectory),
+      spawnRoot === undefined ? undefined : realpath(spawnRoot),
     ]);
     if (!(await lstat(canonicalCwd)).isDirectory()) {
       return "failed";
     }
   } catch {
-    return "failed";
+    return spawnRoot === undefined ? "outside-spawn-root" : "failed";
   }
+  // Ahead of any saved list, so no entry can stand for the home folder or a parent of it.
   if (isInsideRoot(canonicalCwd, canonicalHome)) {
     return "not-applicable";
+  }
+  if (canonicalSpawnRoot === undefined) {
+    return await outsideSpawnRoot(options);
   }
   // An exact spawnRoot match is refused rather than widened, matching Codex trust seeding.
   if (!isInsideRoot(canonicalSpawnRoot, canonicalCwd) || isSameDirectory(canonicalSpawnRoot, canonicalCwd)) {

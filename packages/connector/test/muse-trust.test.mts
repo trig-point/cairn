@@ -142,3 +142,15 @@ void test("gemini trust is per run inside spawnRoot, and outside it only agy's o
   assert.equal(await check(inside), "seeded");
   assert.equal(await readFile(configuration, "utf8"), "{ not json");
 });
+
+void test("gemini trust never reads a saved list for the home folder or its parents without a spawn root", async (context) => {
+  const sandbox = await makeSandbox(context);
+  const configuration = join(sandbox.home, ".gemini", "antigravity-cli", "settings.json");
+  await mkdir(dirname(configuration), { recursive: true });
+  await writeFile(configuration, JSON.stringify({ trustedWorkspaces: [sandbox.home, sandbox.root] }), "utf8");
+  for (const workingDirectory of [sandbox.home, sandbox.root]) {
+    assert.equal(await checkRunTrust({
+      kind: "gemini", workingDirectory, spawnRoot: undefined, homeDirectory: sandbox.home, readTrusted: true,
+    }), "not-applicable");
+  }
+});

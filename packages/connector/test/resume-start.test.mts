@@ -2534,3 +2534,47 @@ void test("a settings read refuses a model picked in the picker until a reply na
     assert.deepEqual([harness.reply().outcome, harness.reply().result], row.expected, row.name);
   }
 });
+
+async function geminiUpgrade(context: test.TestContext, seedTrust: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"]>, folder?: string) {
+  const harness = await world(context, { gatewayMember: "configured", seedTrust, platform: "win32" });
+  const cwd = folder ?? await mkdtemp(join(harness.directory, "lane-"));
+  harness.daemon.cwd = cwd;
+  const target = { ...restoreTarget(cwd), kind: "gemini", sessionId: SESSION,
+    duringUpgrade: true } as const;
+  return { harness, target };
+}
+
+void test("a gemini upgrade resume outside the spawn root starts only in a folder agy already trusts", async (context) => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), "cairn-agy-home-"));
+  const listed = join(home, "listed");
+  const unlisted = join(home, "unlisted");
+  const spawnRoot = join(home, "spawn");
+  for (const folder of [listed, unlisted, spawnRoot, join(home, ".gemini", "antigravity-cli")]) await mkdir(folder, { recursive: true });
+  await writeFile(join(home, ".gemini", "antigravity-cli", "settings.json"), JSON.stringify({ trustedWorkspaces: [listed] }));
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  Object.assign(process.env, { HOME: home, USERPROFILE: home });
+  context.after(async () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(home, { recursive: true, force: true });
+  });
+  const seedTrust = createTrustSeeder({ connector: { paths: { spawnRoot }, daemon: { protocolVersion: 20 } } } as unknown as CairnConfig);
+
+  const trusted = await geminiUpgrade(context, seedTrust, listed);
+  await trusted.harness.resume(trusted.target, 0);
+  assert.equal(trusted.harness.daemon.starts.length, 1);
+
+  const untrusted = await geminiUpgrade(context, seedTrust, unlisted);
+  await assert.rejects(untrusted.harness.resume(untrusted.target, 0), /not-authorized/u);
+  assert.equal(untrusted.harness.daemon.starts.length, 0);
+});
+
+void test("a gemini upgrade resume starts nothing when the trusted-folder copy cannot be made", async (context) => {
+  const { harness, target } = await geminiUpgrade(context, async (request) => {
+    await rm(request.workingDirectory, { recursive: true });
+    return "seeded";
+  });
+  await assert.rejects(harness.resume(target, 0), /not-authorized/u);
+  assert.equal(harness.daemon.starts.length, 0);
+});
