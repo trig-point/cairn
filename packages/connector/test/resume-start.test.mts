@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { paidConversationsPath, readPaidConversations, recordPaidConversation } from "../src/paid-conversations.ts";
+import { paidConversationsPath } from "../src/paid-conversations.ts";
 import { closeSync, openSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -346,6 +346,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const gateway = route === undefined ? undefined : new GatewayLaunchRoute({
     ports: { codex: route.codex.port, claude: route.claude.port }, claudeCaCertPath, routeDirectory: directory,
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
+    paidConversationsPath: paidConversationsPath(directory),
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
   const { attempts, unrouted } = startRecords(directory, daemon, options, () => nowMs, diagnostics);
@@ -2589,9 +2590,11 @@ const NEW_SESSION = "00000000-0000-4000-8000-000000000001";
 const paidWorld = async (context: test.TestContext, listed: Readonly<Record<string, string>> = { [SESSION]: "work" },
   gatewayMember: "configured" | "missing" = "configured") => {
   const harness = await world(context, { gatewayMember, trustWorkspace: true, causes: true });
+  context.after(() => rm(`${harness.directory}.ran`, { recursive: true, force: true }));
   harness.daemon.cwd = harness.directory;
   for (const [sessionId, key] of Object.entries(listed)) {
-    assert.equal(await recordPaidConversation(paidConversationsPath(harness.directory), sessionId, key, assert.fail), true);
+    await mkdir(paidConversationsPath(harness.directory), { recursive: true });
+    await writeFile(join(paidConversationsPath(harness.directory), sessionId), key);
   }
   return harness;
 };
@@ -2615,9 +2618,11 @@ void test("every path that launches a paid conversation bills its key, and a sub
     await harness.replied();
     assert.equal(harness.reply().outcome, "ok", `${name}: ${JSON.stringify(harness.reply())}`);
     assert.deepEqual(await harness.launchedKeys(), keys, name);
-    const list = readPaidConversations(paidConversationsPath(harness.directory));
-    assert.ok(list.kind === "ok");
-    assert.deepEqual(Object.fromEntries(list.keys), name === "new start" ? { [NEW_SESSION]: "work" } : listed, name);
+    // Claude's own hook writes a new session down; a launch adds nothing to the records.
+    const records = await readdir(paidConversationsPath(harness.directory)).catch(() => []);
+    assert.deepEqual(records.sort(), Object.keys(listed).sort(), name);
+    const markers = await readdir(`${harness.directory}.ran`).catch(() => []);
+    assert.equal(markers.length, name === "new start" || keys[0] === undefined ? 0 : 1, `${name}: only a conversation on record waits for no hook`);
   }
 });
 
@@ -2659,18 +2664,15 @@ void test("the restart sweep's resume and an upgrade restore keep the paid key o
   }
 });
 
-void test("an unreadable list resumes on the subscriptions and refuses a new paid start", async (context) => {
-  const harness = await paidWorld(context, {});
-  await writeFile(paidConversationsPath(harness.directory), "{");
-  harness.receive(resumePayload("claude"));
-  await harness.replied();
-  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
-  assert.deepEqual(await harness.launchedKeys(), [undefined]);
-
-  const refused = await paidWorld(context, {});
-  await writeFile(paidConversationsPath(refused.directory), "{");
-  refused.receive(startPayload("claude", { paidKey: "work" }));
-  await refused.replied();
-  assert.match(JSON.stringify(refused.reply().reason), /could not be recorded/u);
-  assert.deepEqual(refused.daemon.starts, []);
+void test("a paid record that cannot be read refuses the resume instead of billing the subscriptions", async (context) => {
+  for (const [name, damage] of [["no key name", (folder: string) => writeFile(join(folder, SESSION), "Not A Name")],
+    ["unreadable folder", async (folder: string) => { await rm(folder, { recursive: true }); await writeFile(folder, ""); }]] as const) {
+    const harness = await paidWorld(context);
+    await damage(paidConversationsPath(harness.directory));
+    harness.receive(resumePayload("claude"));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply().reason), /paid record for this conversation cannot be read/u, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+  }
 });

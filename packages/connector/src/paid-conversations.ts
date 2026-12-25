@@ -1,66 +1,64 @@
-import { mkdir } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { paidKeyName } from "@cairn/contract";
-
-import { writeStore } from "./agent-identities.ts";
-import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
+import { isResumeSessionId, paidKeyName, RESUME_SESSION_ID_PATTERN } from "@cairn/contract";
 
 export type LaunchAccount = string | null;
 
-const PAID_CONVERSATIONS_FILE_NAME = "paid-conversations.json";
-
+/** One file per paid session, named by its ID and holding the key's name. No folder means none is paid. */
 export function paidConversationsPath(stateRoot: string): string {
-  return join(stateRoot, PAID_CONVERSATIONS_FILE_NAME);
+  return join(stateRoot, "paid-sessions");
 }
 
-export type PaidConversationsRead =
-  | Readonly<{ kind: "ok"; keys: ReadonlyMap<string, string> }>
-  | Readonly<{ kind: "unreadable"; reason: string }>;
+/** A record is there and cannot be trusted, so what it names must not be guessed. */
+export class PaidRecordUnreadable extends Error {}
 
-export function readPaidConversations(path: string): PaidConversationsRead {
+export function paidAccount(folder: string | undefined, sessionId: string): LaunchAccount {
+  if (folder === undefined || !isResumeSessionId(sessionId)) return null;
+  const path = join(folder, sessionId);
+  let name: string;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as { version?: unknown; conversations?: unknown } | null;
-    const entries = typeof parsed?.conversations === "object" && parsed.conversations !== null ? Object.entries(parsed.conversations) : undefined;
-    if (parsed?.version !== 1 || entries === undefined || entries.some(([, name]) => !paidKeyName.safeParse(name).success)) {
-      return { kind: "unreadable", reason: "not a paid conversation list" };
-    }
-    return { kind: "ok", keys: new Map(entries as [string, string][]) };
+    name = readFileSync(path, "utf8");
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "ok", keys: new Map() };
-    return { kind: "unreadable", reason: error instanceof Error ? error.message : String(error) };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new PaidRecordUnreadable(`${path} could not be read`, { cause: error });
   }
+  if (!paidKeyName.safeParse(name).success) throw new PaidRecordUnreadable(`${path} holds no paid key name`);
+  return name;
 }
 
 /**
- * The one answer to which account a conversation bills. An unreadable list answers the subscriptions,
- * so a damaged file never stops a resume.
+ * The hook Claude runs on a paid port. It writes the session down before the prompt is sent and then leaves
+ * the marker the port waits for. A session opened by /resume is written at its first prompt, not before.
  */
-export function paidAccount(path: string | undefined, sessionId: string, onDiagnostic?: (message: string) => void): LaunchAccount {
-  if (path === undefined) return null;
-  const read = readPaidConversations(path);
-  if (read.kind === "ok") return read.keys.get(sessionId) ?? null;
-  onDiagnostic?.(`paid conversations unreadable (${read.reason}); ${sessionId} goes on with the subscriptions`);
-  return null;
-}
-
-export async function recordPaidConversation(path: string, sessionId: string, name: string,
-  onDiagnostic: (message: string, error?: unknown) => void): Promise<boolean> {
-  try {
-    await mkdir(dirname(path), { recursive: true });
-    const lock = await acquireRosterKernelLock(`${path}.lock`);
-    try {
-      const read = readPaidConversations(path);
-      if (read.kind === "unreadable") throw new Error(read.reason);
-      if (read.keys.get(sessionId) === name) return true;
-      const conversations = Object.fromEntries([...read.keys, [sessionId, name]]);
-      await writeStore(path, `${JSON.stringify({ version: 1, conversations }, null, 2)}\n`, {});
-      return true;
-    } finally {
-      await lock.release();
-    }
-  } catch (error: unknown) {
-    onDiagnostic("could not record a paid conversation", error);
-    return false;
+export const PAID_HOOK_PROGRAM = `import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+const [folder, name, marker] = process.argv.slice(2);
+const stop = (cause) => { process.stderr.write("Cairn did not send this: the paid key could not be recorded (" + cause + ").\\n"); process.exit(2); };
+setTimeout(() => stop("it took too long"), 10_000);
+try {
+  let text = "";
+  for await (const chunk of process.stdin) text += chunk;
+  const input = JSON.parse(text);
+  if (input.hook_event_name !== "SessionStart" || input.source === "startup" || input.source === "clear") {
+    if (!${String(RESUME_SESSION_ID_PATTERN)}.test(input.session_id)) throw new Error("no session ID");
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const file = join(folder, input.session_id);
+    writeFileSync(file + "." + process.pid, name, { mode: 0o600 });
+    renameSync(file + "." + process.pid, file);
   }
+  mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
+  writeFileSync(marker, "");
+  process.exit(0);
+} catch (error) {
+  stop(error.code ?? error.message);
+}
+`;
+
+/** Beside the folder, where an update of Cairn leaves it in place for the lanes already running. */
+export function writePaidHook(folder: string): string {
+  const path = `${folder}-hook.mjs`;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.${String(process.pid)}`, PAID_HOOK_PROGRAM, { mode: 0o600 });
+  renameSync(`${path}.${String(process.pid)}`, path);
+  return path;
 }

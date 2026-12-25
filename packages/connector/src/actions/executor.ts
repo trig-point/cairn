@@ -24,7 +24,7 @@ import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, gi
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
-import { paidAccount, recordPaidConversation, type LaunchAccount } from "../paid-conversations.ts";
+import { paidAccount, type LaunchAccount } from "../paid-conversations.ts";
 import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
@@ -3929,6 +3929,7 @@ export class ActionExecutor {
     const route = gemini ?? await resolveRoute();
     this.requirePaidRoute(account, route, request.requestId);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
+    if (resume !== undefined && "resumesRecorded" in route) route.resumesRecorded?.();
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
     let releaseProfile: (() => void) | undefined;
@@ -3985,7 +3986,13 @@ export class ActionExecutor {
       if (relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
       return paidKey ?? null;
     }
-    const listed = paidAccount(this.paidConversationsPath, resumeSessionId, this.onDiagnostic);
+    let listed: LaunchAccount;
+    try {
+      listed = paidAccount(this.paidConversationsPath, resumeSessionId);
+    } catch (error: unknown) {
+      this.onDiagnostic(`paid record unreadable for ${resumeSessionId}`, error);
+      throw startRefusal("The paid record for this conversation cannot be read.");
+    }
     const refusal = paidKey !== undefined && (kind !== "claude" || paidKey !== listed) ? "This conversation does not run on that paid key."
       : relayed === true && listed !== null ? "Resume it in Cairn Web" : undefined;
     if (refusal !== undefined) throw startRefusal(refusal);
@@ -4627,7 +4634,6 @@ export class ActionExecutor {
       if (pinned !== undefined && resume !== undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
       finishGit = await this.githubWorktreeStep(async () => await github.worktree?.install());
       // Before Claude runs: a paid conversation the list misses would later resume on the subscriptions.
-      await this.recordPaidStart(account, resume, identity.reportSession);
       start = await this.writeAgentStart(entry, request, launch, [
         ...ownPane.process, ...identity.prefixArgs,
         ...run.flags, ...museTrustFlags(request.payload.kind, trustSeeded),
@@ -4665,16 +4671,6 @@ export class ActionExecutor {
     }
     const grouping = await this.updateDispatchRoster(request, paneId, verifiedCairnAgentId(request.payload, identity), restoring);
     return { ...startResult, sessionId, ...grouping };
-  }
-
-  private async recordPaidStart(account: LaunchAccount, resume: ResumeTarget | undefined, sessionId: string | undefined): Promise<void> {
-    if (account === null || resume !== undefined) return;
-    const path = this.paidConversationsPath;
-    if (path === undefined || sessionId === undefined
-      || !await recordPaidConversation(path, sessionId, account, (message, error) => this.onDiagnostic(message, error))) {
-      const cause = "The paid key could not be recorded.";
-      throw new ActionRefusalError("launch-precondition-failed", cause, cause);
-    }
   }
 
   private async observeCanaryStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { monotonicNowMs } from "@cairn/herdr-client";
 import type { DaemonFeedSource, RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import type { LaunchRouteOutcome } from "../actions/launch-flags.ts";
@@ -22,8 +22,7 @@ export type ClaudeSettingsFilesOptions = Readonly<{
   now?: () => number;
 }>;
 
-type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void;
-  paidKey?: string };
+type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void };
 
 /** Where the connector writes the settings files it passes to Claude outside the gateway route. */
 export function claudeSettingsDirectory(stateRoot: string): string {
@@ -125,17 +124,13 @@ export class ClaudeSettingsFiles {
    */
   public recover(): void {
     const nowMs = this.now();
-    // Oldest first, so a pane's newest file stays its current one.
-    const names = [...this.settingsNames()].sort((left, right) =>
-      (modifiedAtMs(join(this.options.routeDirectory, left)) ?? 0) - (modifiedAtMs(join(this.options.routeDirectory, right)) ?? 0));
-    for (const name of names) {
+    for (const name of this.settingsNames()) {
       const path = join(this.options.routeDirectory, name);
       const paneId = SETTINGS_FILE.exec(name)?.[1];
       if (paneId === undefined) {
         rmSync(path, { force: true });
         continue;
       }
-      const paidKey = this.filePaidKey?.(path);
       const adopted = this.adopt?.(path);
       if (adopted === "retire") {
         rmSync(path, { force: true });
@@ -143,15 +138,12 @@ export class ClaudeSettingsFiles {
       }
       const ageMs = Math.min(Math.max(Date.now() - (modifiedAtMs(path) ?? Date.now()), 0), SETTINGS_READ_GRACE_MS);
       this.settingsFiles.set(name, { paneId: Buffer.from(paneId, "hex").toString("utf8"), settledAtMs: nowMs - ageMs, seen: true, missed: 0,
-        ...(adopted === undefined ? {} : { onRemove: adopted }), ...(paidKey === undefined ? {} : { paidKey }) });
+        ...(adopted === undefined ? {} : { onRemove: adopted }) });
     }
   }
 
   /** Subclass policy for a recovered file: remove it now, or the cleanup to run when it is removed. */
   protected adopt?(path: string): "retire" | (() => void) | undefined;
-
-  /** Subclass policy: the paid key a recovered file's port bills. */
-  protected filePaidKey?(path: string): string | undefined;
 
   public observe(event: RawFeedEvent): void {
     if (event.event === "pane.closed" || event.event === "pane.exited") {
@@ -159,19 +151,7 @@ export class ClaudeSettingsFiles {
       for (const [name, file] of this.settingsFiles) if (file.settledAtMs !== undefined && file.paneId === paneId) this.removeFile(name);
     } else if (event.event === "agent.list") {
       this.listed(event.agents);
-      this.agentsListed?.(event.agents);
     }
-  }
-
-  protected agentsListed?(agents: readonly RawAgentSnapshot[]): void;
-
-  protected hasPaidFile(): boolean {
-    return [...this.settingsFiles.values()].some((file) => file.paidKey !== undefined);
-  }
-
-  protected paidKeyOfSettings(path: string): string | undefined {
-    const name = basename(path);
-    return join(this.options.routeDirectory, name) === path ? this.settingsFiles.get(name)?.paidKey : undefined;
   }
 
   /**
@@ -225,16 +205,23 @@ export class ClaudeSettingsFiles {
     }
   }
 
+  protected settingsName(paneId: string): string {
+    return `claude-${Buffer.from(paneId, "utf8").toString("hex")}-${randomBytes(6).toString("hex")}.json`;
+  }
+
+  /** Left by a paid file's hook once it has run; it goes when the file goes. */
+  protected markerPath(name: string): string {
+    return join(`${this.options.routeDirectory}.ran`, name);
+  }
+
   protected writeSettingsFile(paneId: string, settings: Readonly<Record<string, unknown>>, onRemove?: () => void,
-    paidKey?: string): string | undefined {
-    const name = `claude-${Buffer.from(paneId, "utf8").toString("hex")}-${randomBytes(6).toString("hex")}.json`;
+    name: string = this.settingsName(paneId)): string | undefined {
     if (!SETTINGS_FILE.test(name)) return undefined;
     const path = join(this.options.routeDirectory, name);
     const staging = `${path}.${process.pid}.tmp`;
     writeFileSync(staging, `${JSON.stringify(settings)}\n`, { mode: 0o600, flag: "w" });
     renameSync(staging, path);
-    this.settingsFiles.set(name, { paneId, settledAtMs: undefined, seen: false, missed: 0, ...(onRemove === undefined ? {} : { onRemove }),
-      ...(paidKey === undefined ? {} : { paidKey }) });
+    this.settingsFiles.set(name, { paneId, settledAtMs: undefined, seen: false, missed: 0, ...(onRemove === undefined ? {} : { onRemove }) });
     return name;
   }
 
@@ -250,6 +237,7 @@ export class ClaudeSettingsFiles {
     this.settingsFiles.delete(name);
     file.onRemove?.();
     rmSync(join(this.options.routeDirectory, name), { force: true });
+    rmSync(this.markerPath(name), { force: true });
   }
 
 }

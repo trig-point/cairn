@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
 import { teamClaudeConnectHead } from "./acceptance.ts";
@@ -8,6 +9,9 @@ import { createGeminiIngressServer, GEMINI_BODY_LIMIT } from "./gemini-ingress.t
 const MAX_HEAD_BYTES = 16 * 1024;
 /** A refused upload that has not arrived by this long after the refusal is cut. */
 const REFUSED_UPLOAD_MILLISECONDS = 10_000;
+/** A new paid start's first connections wait this long for its hook to run. */
+const HOOK_WAIT_MILLISECONDS = 10_000;
+const HOOK_LOOK_MILLISECONDS = 100;
 const MODEL_DOMAIN = "anthropic.com";
 const MODEL_PORT = 443;
 /** codex-lb serves the Codex responses API, WebSocket included, under this path. */
@@ -25,6 +29,8 @@ export type LaneIngressOptions = Readonly<{
   readKey: () => string | undefined;
   /** The TeamClaude row this port's requests are billed to; omitted leaves them on the subscriptions. */
   row?: string;
+  /** Nothing is billed to the row until this file is there: its hook has run, so sessions get written down. */
+  marker?: string;
   /** A recovered lane's existing port; omitted picks a free one. */
   port?: number;
   /** The model API or CONNECT proxy served on this listener. */
@@ -106,13 +112,24 @@ function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOp
     const key = options.readKey();
     if (key === undefined) return refused(503);
     const head = Buffer.from(teamClaudeConnectHead(`${host}:${String(port)}`, key, options.row), "latin1");
-    splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track, (status) => {
+    const open = (): void => splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track, (status) => {
       options.onUnreachable?.();
       refused(status);
     });
-    return;
+    return whenHookRan(lane, options, open, () => refused(403));
   }
   splice(lane, connect({ host, port, allowHalfOpen: true }), rest, "HTTP/1.1 200 Connection Established\r\n\r\n", track, refused);
+}
+
+function whenHookRan(lane: Socket, { marker, clock = systemClock }: LaneIngressOptions, open: () => void, refused: () => void): void {
+  const until = clock.now() + HOOK_WAIT_MILLISECONDS;
+  const look = (): void => {
+    if (lane.destroyed) return;
+    if (marker === undefined || existsSync(marker)) return open();
+    if (clock.now() >= until) return refused();
+    clock.setTimeout(look, HOOK_LOOK_MILLISECONDS);
+  };
+  look();
 }
 
 /**
