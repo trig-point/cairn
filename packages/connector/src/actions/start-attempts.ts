@@ -525,7 +525,7 @@ export class StartAttempts {
       SELECT pane, json_extract(result, '$.launch.folder') AS folder
       FROM start_attempts JOIN start_receipts USING (id)
         LEFT JOIN launch_settlements ON attempt = id
-      WHERE started = 1 AND refusal IS NULL AND (outcome IS NULL OR outcome = 'ready')
+      WHERE started = 1 AND refusal IS NULL AND (outcome IS NULL OR outcome = 'ready' OR json_extract(result, '$.launch.ran') = 1)
         AND json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL
         AND id NOT IN (SELECT start FROM gemini_conversations)
     `).all() ?? [];
@@ -797,23 +797,25 @@ export function readLaneTickets(database: DatabaseSync, cairnAgentIds: readonly 
     .flatMap(([agent, { ticket }]) => ticket === undefined ? [] : [[agent, ticket] as const]));
 }
 
-/** The one rule for which launch counts: each agent's newest, by journal order, and the ticket it reads now. */
-/** Whether the script in this launcher folder can no longer run or be running; fences one that never ran. */
-function launcherEnded(folder: string): boolean {
-  if (!existsSync(folder)) return true;
+/**
+ * How the script in this launcher folder ended, or undefined while it can still run or be running. Fences one that
+ * never ran. A folder that is gone says nothing, so it counts as having run.
+ */
+function launcherEnd(folder: string): "never-ran" | "ran" | undefined {
+  if (!existsSync(folder)) return "ran";
   const owner = join(folder, "pid");
-  if (writeFileDurablyExclusive(owner, "fenced:restart\n", 0o600).written) return true;
+  if (writeFileDurablyExclusive(owner, "fenced:restart\n", 0o600).written) return "never-ran";
   const claim = readFileSync(owner, "utf8");
-  if (claim.startsWith("fenced:")) return true;
+  if (claim.startsWith("fenced:")) return "never-ran";
   const pid = Number(claim);
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
   try { process.kill(pid, 0); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return "ran";
     // Another user's process holds the number; anything else is unexpected.
     if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
   }
-  return false;
+  return undefined;
 }
 
 /**
@@ -822,17 +824,20 @@ function launcherEnded(folder: string): boolean {
  */
 function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnostic: (message: string, error: unknown) => void): void {
   const left = database.prepare(`
-    SELECT settlement.request AS request, json_extract(receipt.result, '$.launch.link') AS link
+    SELECT settlement.request AS request, settlement.attempt AS attempt, json_extract(receipt.result, '$.launch.link') AS link
     FROM launch_settlements AS settlement JOIN start_receipts AS receipt ON receipt.id = settlement.attempt
     WHERE settlement.attempt = settlement.request AND settlement.outcome IS NULL
   `).all();
-  for (const { request, link } of left) {
+  for (const { request, attempt, link } of left) {
     // Only a folder directly under the root is ever removed, so a wrong link cannot take the root with it.
     if (typeof link !== "string" || dirname(dirname(link)) !== launcherRoot) continue;
     const folder = dirname(link);
     // Each launch on its own: none may keep the connector from starting.
     try {
-      if (!launcherEnded(folder)) continue;
+      const end = launcherEnd(folder);
+      if (end === undefined) continue;
+      // It may have made a conversation before it ended, which must stay unknown rather than read as own sign-in.
+      if (end === "ran") database.prepare("UPDATE start_receipts SET result = json_set(result, '$.launch.ran', 1) WHERE id = ?").run(String(attempt));
       rmSync(folder, { recursive: true, force: true });
       database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
     } catch (error: unknown) {
@@ -841,6 +846,7 @@ function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnost
   }
 }
 
+/** The one rule for which launch counts: each agent's newest, by journal order, and the ticket it reads now. */
 function readLaneReadings(database: DatabaseSync, cairnAgentIds: readonly string[]) {
   const readings = new Map<string, Readonly<{ launch: number; ticket: string | undefined }>>();
   const names = new Set(database.prepare(`

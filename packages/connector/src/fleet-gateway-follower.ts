@@ -1,7 +1,7 @@
 import { missingGatewayBalancer } from "./model-gateway/index.ts";
 import { readFileSync } from "node:fs";
 import type { CairnConfig } from "@cairn/contract/config";
-import { GEMINI_GATEWAY_REFUSALS, MODEL_BALANCER_IDS, type LaunchRoutes, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
+import { MODEL_BALANCER_IDS, type LaunchRoutes, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
 import type { LaunchRoute } from "@cairn/contract";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import { geminiRefusal } from "./gemini-refusal.ts";
@@ -76,7 +76,8 @@ export class FleetGatewayFollower {
     const refusal = this.#geminiMode === "unreadable" ? "mode-unreadable"
       : this.#geminiRefusalReason() ?? (platform === "win32" ? "gemini-marked-platform-unsupported" as const : undefined);
     const gemini = refusal === undefined ? gatewayReading() : undefined;
-    return { ...routes, gemini: gemini ?? { route: "unusable", reason: GEMINI_GATEWAY_REFUSALS[refusal ?? "route-missing"] } };
+    // The wire takes the table's key; who shows it looks the sentence up.
+    return { ...routes, gemini: gemini ?? { route: "unusable", reason: refusal ?? "route-missing" } };
   }
 
   public acknowledged(fleet: FleetModelGateway | undefined, geminiMode?: ConnectorHelloAckFrame["geminiMode"]): void {

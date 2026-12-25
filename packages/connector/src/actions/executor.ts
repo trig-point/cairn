@@ -3328,11 +3328,19 @@ export class ActionExecutor {
         this.recordMadeStartRefusal(entry, error);
         throw error;
       });
-      if (entry.madeStart?.bound === true) settleFinalStart(this.requireStartAttempts(entry), entry.madeStart.id, result);
+      this.recordMadeStartResult(entry, result);
       return result;
     } finally {
       entry.madeStart?.release();
     }
+  }
+
+  /** The agent runs, so a changed link or fence cannot refuse it now, and a failed write only loses the record. */
+  private recordMadeStartResult(entry: PendingAction, result: unknown): void {
+    const made = entry.madeStart;
+    if (made?.bound !== true || this.startAttempts === undefined) return;
+    try { settleFinalStart(this.startAttempts, made.id, result); }
+    catch (error: unknown) { this.onDiagnostic("Could not record the started agent", error); }
   }
 
   /** A failure to record never replaces the error that caused it. */

@@ -1381,11 +1381,12 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     ["no route named", undefined, "machine", "Gemini start was not sent\\."],
     ["link replaced after the send", undefined, "relinked", "Gemini start was not sent\\."],
     ["start time spent", undefined, "late", "Gemini start was not sent\\."],
+    ["resume on a machine whose new starts use their own sign-in", undefined, "resumed", "Gemini start was not sent\\."],
   ] as const) {
     const time = steppedTimers();
     const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, clock: time.clock,
       managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }),
-      geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }) });
+      geminiRouteFor: () => start === "resumed" ? { route: "none" } : { route: "configured", label: "Gemini gateway" } });
     for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
     const reservation: LaneReservation = {
       id: "attempt-agy", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,
@@ -1394,7 +1395,7 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     };
     const route = { label: "Gemini gateway", revision: "fixture" } as const;
     const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
-      ...(start === "unread" ? {} : { reservation }), ...(start === "machine" ? {} : { expectedRoute: { kind: "gemini" as const, route } }) };
+      ...(start === "unread" ? {} : { reservation }), ...(start === "machine" || start === "resumed" ? {} : { expectedRoute: { kind: "gemini" as const, route } }) };
     const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
     harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "reply" } as never);
     harness.dispatcher.onDispatch = (action) => {
@@ -1403,11 +1404,12 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
       if (start === "late") time.stepTo(TEST_HANG_CEILING_MILLISECONDS * 2);
     };
     harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: {
-      kind: "bound", pane, start: start === "machine" || start === "relinked" || start === "late" ? "revoked" : start, ...(settlement === undefined ? {} : { settlement, refusal: "daemon-refused" }),
+      kind: "bound", pane, start: start === "machine" || start === "relinked" || start === "late" || start === "resumed" ? "revoked" : start, ...(settlement === undefined ? {} : { settlement, refusal: "daemon-refused" }),
     } });
     harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
     await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [],
-      deadlineMs: TEST_HANG_CEILING_MILLISECONDS },
+      deadlineMs: TEST_HANG_CEILING_MILLISECONDS,
+      ...(start === "resumed" ? { resumeSessionId: "22222222-2222-4222-8222-222222222222" } : {}) },
       requester), { message: new RegExp(`^${line} `, "u") }, name);
     assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1, name);
     const readAt = harness.dispatcher.actions.indexOf("agent.start.attempt");

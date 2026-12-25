@@ -491,7 +491,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     try {
       await recheckSpawnWorkspace(requester.recheckWorkspace);
       // Read before the send: a machine whose link drops can no longer say which route it was on.
-      const onGateway = this.startsOnGateway(entry.nodeId, requester, options.kind);
+      const onGateway = this.startsOnGateway(entry.nodeId, requester, options);
       const answer = { sent: false, onGateway };
       const result = await this.dispatch(
         entry,
@@ -520,8 +520,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         if (fenced !== undefined) throw new SpawnLaunchFenced(fenced.proof, result.dispatch);
       }
       // A legacy resume can settle from the feed. A pinned resume needs the connector's verification.
-      if (result.outcome !== "ok" && !(result.outcome === "unknown" && !needsSessionProof && options.resumeSessionId !== undefined
-        && entry.claudeProfilePinned !== true)) {
+      if (result.outcome !== "ok" && !this.settlesFromTheFeed(result.outcome, needsSessionProof || onGateway, entry, options)) {
         throw await this.failedStart(result, entry, requester, options, forbiddenOccurrences, onGateway);
       }
       const acknowledged = result.outcome === "ok" ? result.result : undefined;
@@ -607,11 +606,20 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     }
   }
 
-  /** A machine applies the saved mode itself, so a start that named no route can be on the gateway too. */
-  private startsOnGateway(nodeId: string, requester: SpawnRequester, kind: string): boolean {
+  /**
+   * Whether a lost answer may stand for a gateway start. The machine applies the saved mode to a new start, and a
+   * resume keeps its conversation's own route, which no report of the machine says.
+   */
+  private startsOnGateway(nodeId: string, requester: SpawnRequester, options: StartAgentOptions): boolean {
     if (requester.expectedRoute?.route.label === "Gemini gateway") return true;
-    const reported = kind === "gemini" ? this.#geminiRouteFor?.(nodeId) : undefined;
+    if (options.kind !== "gemini") return false;
+    if (options.resumeSessionId !== undefined) return true;
+    const reported = this.#geminiRouteFor?.(nodeId);
     return reported?.route === "configured" && reported.label === "Gemini gateway";
+  }
+
+  private settlesFromTheFeed(outcome: string, mustBeAnswered: boolean, entry: RemoteEntry, options: StartAgentOptions): boolean {
+    return outcome === "unknown" && !mustBeAnswered && options.resumeSessionId !== undefined && entry.claudeProfilePinned !== true;
   }
 
   /** A dropped link throws after the send, so its answer is as lost as a missing one. */

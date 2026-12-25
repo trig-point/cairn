@@ -1,5 +1,5 @@
 import { Deadline } from "@cairn/herdr-client";
-import { sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
@@ -628,6 +628,11 @@ function cairnAgentIdentity(
     cairnAgentIdStatus: source.cairnAgentIdStatus,
     ...(source.cairnAgentIdReason === undefined ? {} : { cairnAgentIdReason: source.cairnAgentIdReason }),
   };
+}
+
+function routeReasonText(kind: string, reason: string): string {
+  return kind === "gemini" && Object.hasOwn(GEMINI_GATEWAY_REFUSALS, reason)
+    ? GEMINI_GATEWAY_REFUSALS[reason as keyof typeof GEMINI_GATEWAY_REFUSALS] : reason;
 }
 
 function routeFact(route: StartedAgent["route"]): Pick<StartedAgent, "route"> {
@@ -1287,6 +1292,11 @@ export class SpawnHandler {
     };
   }
 
+  private startTimeoutText(message: AgentSpawnMessage, paneId: string, dispatch: string): string {
+    if (message.kind === "gemini" && dispatch !== NOT_DISPATCHED) return "Gemini start is unconfirmed";
+    return `Starting agent ${message.name} on machine ${message.nodeId} timed out within the ${this.#startTimeoutMs}ms spawn budget; start still pending, so pane ${paneId} was left open.`;
+  }
+
   private async handleStartOutcome(
     message: AgentSpawnMessage,
     createdPane: CreatedPane,
@@ -1360,7 +1370,7 @@ export class SpawnHandler {
       return this.errorMessage(
         message,
         "spawn-failed",
-        withDispatchDetail(`Starting agent ${message.name} on machine ${message.nodeId} timed out within the ${this.#startTimeoutMs}ms spawn budget; start still pending, so pane ${createdPane.paneId} was left open.`, startOutcome.dispatch),
+        withDispatchDetail(this.startTimeoutText(message, createdPane.paneId, startOutcome.dispatch), startOutcome.dispatch),
         startOutcome.dispatch,
       );
     }
@@ -1570,7 +1580,7 @@ export class SpawnHandler {
   private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
     // A recorded Gemini conversation keeps its own route, so what a new start does says nothing about it.
     return route?.route === "unusable" && !(message.kind === "gemini" && message.resumeSessionId !== undefined)
-      ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`
+      ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${routeReasonText(message.kind, route.reason)}`
       : this.#accountRefusalFor(message.nodeId, message.kind);
   }
 
