@@ -67,3 +67,5 @@
 - 2026-12-25 | 12.84 | added | missed | The sync skips the fixed cleanup tool, so no machine gets it
 - 2026-12-25 | 12.85 | added | bug | Lane starts on the M1 fail at random: Cairn looks once, before the shell has run the launch line
 - 2026-12-25 | 12.86 | added | bug | The Windows proof of 12.81 left one agent out, because two old records claimed its pane ID
+- 2026-12-25 | 12.87 | added | bug | Found in the real proof of CAI-6990
+- 2026-12-25 | 12.88 | added | missed | The macOS and Linux half left Windows out

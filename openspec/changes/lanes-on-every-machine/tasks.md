@@ -558,8 +558,11 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - On the host Mac a slow prompt hook makes Herdr refuse the start as busy, and each new try types the line again.
 - [x] 12.84 CAI-7037 agent-config: the hourly sync installs herdr-reap too (depends on: 12.82)
   - The installer skips every file named herdr-*, so the fix of 12.82 reaches no machine.
-- [ ] 12.85 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 12.83)
+- [x] 12.85 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 12.83)
 - [ ] 12.86 CAI-7050 An agent comes back after a restart when Herdr gave it the pane ID of an older agent that is gone (depends on: 12.66)
+- [ ] 12.87 CAI-7062 A permission switch works for a Claude agent in a worktree, instead of hanging at Claude Code's question or losing the worktree (depends on: 12.73)
+  - Claude Code deletes an unchanged worktree at /exit and asks about a changed one; ended by a signal it does neither.
+- [ ] 12.88 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 12.66, 12.79)
 
 ## Keel
 
@@ -813,7 +816,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.83", "ticket": "CAI-7035", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" },
     { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
-    { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" }
+    { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" },
+    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.73"], "complexity": "standard", "gate": "none" },
+    { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "waitsFor": "CAI-6975, which opens Gemini starts on Windows", "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
