@@ -22,6 +22,7 @@ import {
   type EvidenceRole,
   type ExternalRef,
   type Observation,
+  type PullRequestReview,
   type RefreshScope,
   type ScopeFor,
 } from "./tracked-work.ts";
@@ -272,11 +273,30 @@ const classChangesSchema = zod.object({
 }).strict();
 export type PageClassChanges = zod.output<typeof classChangesSchema>;
 
+/** The words for a pull request's last review round, on the page and in the command. They hold no age, so a list's revision stays still. */
+export function reviewRoundText(review: PullRequestReview): string {
+  switch (review.state) {
+    case "not-read": return "Not read yet";
+    case "none": return "No review yet";
+    case "failed": return review.lastGood === null ? "Could not be read" : `${reviewRoundText(review.lastGood.review)} (could not be read again)`;
+    case "round": {
+      const { number, result } = review.round;
+      const judged = { "current-commit": "", "other-commit": ", not the current commit", "current-commit-unknown": ", current commit unknown" }[review.judged];
+      return `Round ${number}: ${result === "not-recorded" ? "result not recorded" : result}${judged}`;
+    }
+  }
+}
+/** Present only on an open pull request. */
+const reviewRound = label(100).optional();
+
 export const MAX_MEMBER_PULL_REQUESTS = 3;
 const memberPullRequestSchema = prStatusFields.extend({
   prRef: externalRefSchema,
   name: label(200),
   url: webLink.nullable(),
+  reviewRound,
+  /** `#12`, with the repository's name in front when it is not the plan's. Beside `reviewRound` only. */
+  shortName: label(120).optional(),
 }).strict();
 
 const memberSchema = zod.object({
@@ -373,7 +393,7 @@ const pullRequestSchema = zod.object({
   title: label(1000).optional(),
   url: webLink.nullable(),
   merge: zod.union([mergeSnapshotSchema, zod.object({ state: zod.literal("missing") }).strict()]).nullable(),
-  review: zod.object({ round: zod.number().int().positive(), url: webLink }).strict().nullable(),
+  reviewRound,
 }).strict();
 
 /**
@@ -439,6 +459,50 @@ export const projectDetailSchema = zod.object({
 }).strict();
 export type ProjectDetail = zod.output<typeof projectDetailSchema>;
 
+/** Under this many durations a percentile says nothing, so none is given. */
+export const NUMBER_MIN_DURATIONS = 10;
+export const NUMBERS_WINDOW_DAYS = 7;
+const milliseconds = zod.number().int().nonnegative();
+/** `measured` of `total` pull requests have a duration; the four reasons add up to the rest. `oldestReadAt` leaves out reads that are final. */
+const openToMergeFields = {
+  measured: count, total: count, noOpeningTime: count, timesNotKnown: count, noAccess: count, notRead: count,
+  incomplete: zod.boolean(), oldestReadAt: timestamp.nullable(),
+};
+const openToMergeSchema = zod.discriminatedUnion("state", [
+  zod.object({ state: zod.literal("measured"), medianMs: milliseconds, slowestTenthMs: milliseconds, ...openToMergeFields }).strict(),
+  zod.object({ state: zod.enum(["too-few", "none-merged", "not-read"]), ...openToMergeFields }).strict(),
+]);
+export type OpenToMerge = zod.output<typeof openToMergeSchema>;
+/** The numbers above the projects, over every tracked project. One optional key for each; a number with no source has none. */
+const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional() }).strict();
+export type BoardNumbers = zod.output<typeof boardNumbersSchema>;
+
+/** One decimal at most: "48 min", "3 h", "2.5 d". */
+function durationText(duration: number): string {
+  const minutes = Math.round(duration / 60_000);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = minutes / 60;
+  return hours < 48 ? `${Number(hours.toFixed(1))} h` : `${Number((hours / 24).toFixed(1))} d`;
+}
+
+function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+  const coverage = ` (${number.measured} of ${number.total}${number.incomplete ? ", incomplete" : ""})`;
+  const value = number.state === "measured" ? `${durationText(number.medianMs)} median, ${durationText(number.slowestTenthMs)} slowest tenth${coverage}`
+    : number.state === "too-few" ? `too few to tell${coverage}` : number.state === "none-merged" ? "none merged" : "not read";
+  const rest = ([[number.noOpeningTime, "with no opening time"], [number.timesNotKnown, "with times not known"], [number.noAccess, "in a repository without access"], [number.notRead, "not read"]] as const)
+    .flatMap(([left, reason]) => left === 0 ? [] : [`${left} ${reason}`]);
+  return { line: `Opening to merge: ${value}`, detail: [
+    `Last ${NUMBERS_WINDOW_DAYS} days, pull requests linked to a ticket`,
+    ...(rest.length === 0 ? [] : [`Left out: ${rest.join(", ")}`]),
+    ...(number.incomplete ? ["Some reads are missing or old"] : []),
+    ...(number.oldestReadAt === null ? [] : [`Oldest read ${formatTime(number.oldestReadAt)}`]),
+  ].join(". ") };
+}
+
+/** One line for each number, in the words the page and the command share; `detail` is what the page shows when the line is opened, and the command's second line. */
+export const boardNumberLines = (numbers: BoardNumbers | undefined, formatTime: (timestamp: string) => string): readonly Readonly<{ line: string; detail: string }>[] =>
+  numbers?.openToMerge === undefined ? [] : [openToMergeText(numbers.openToMerge, formatTime)];
+
 const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   request: trackedWorkPageRequestSchema,
   readAt: timestamp,
@@ -461,6 +525,8 @@ const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   linearUpdatesPaused: zod.array(linearConnectionNameSchema).max(LINEAR_VAULT_MAX_ROWS).optional(),
   /** Lane admission headroom for planning across connected machines; each start still goes through placement. Absent reads as unknown. */
   freeLanes: freeLanesSchema.optional(),
+  /** Absent when no number has a source yet; an older page skips it. */
+  numbers: boardNumbersSchema.optional(),
 });
 
 export const trackedWorkPageSchema = zod.object(pageShape(projectDetailSchema)).strict();
@@ -479,6 +545,8 @@ const listSchema = zod.object({ rows: count, revision: revisionSchema }).strict(
  */
 export const summaryDetailSchema = projectDetailSchema.omit({ members: true, keelNotes: true, pullRequests: true, notes: true }).extend({
   members: zod.array(memberSchema).nullable(),
+  /** The open pull requests of finished tickets, each once, which the summary's lists otherwise leave to the slices. Absent when there are none. */
+  openPullRequests: zod.array(zod.object({ name: label(200), reviewRound }).strict()).optional(),
   /** Null exactly when members is null. `count` is done keel tasks plus `list.rows`, the completed members outside the keel. */
   completed: zod.object({
     count,

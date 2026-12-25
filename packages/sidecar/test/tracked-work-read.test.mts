@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { LINEAR_WEB_ORIGIN, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { readKeel } from "@cairn/contract/keel";
-import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, REVIEWS_SUBJECT, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPage,
   decodeTrackedWorkSlice,
@@ -49,7 +49,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; ready?: ReadonlySet<string>; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -62,7 +62,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const connections = options.connections ?? new Set(["linear"]);
   const diagnostics: unknown[] = [];
   const access: TrackedWorkAccess = {
-    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [], readsTeam: options.readsTeam ?? (() => true),
+    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), readyTickets: () => new Set(options.ready), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [], readsTeam: options.readsTeam ?? (() => true),
     readyWaits: options.readyWaits, mayStart: () => Promise.resolve({ kind: "ready" }),
     get connections() {
       return [...connections].map((connectionId) => ({ connectionId, ...(options.workspaces?.has(connectionId) ? { workspace: options.workspaces.get(connectionId)! } : {}) }));
@@ -431,6 +431,26 @@ function writeStartedPrs(store: TrackedWorkStore, issueRef: ExternalRef, repo: s
   });
 }
 
+void test("the summary counts a merged pull request of a started ticket from the store, and a ready ticket's unread links make it incomplete", (context) => {
+  const ready = new Set<string>();
+  const { store, register, call } = harness(context, { ...SEEDED, mergeReader: true, ready });
+  assert.equal(register(registration()).type, "tracked-work.registered");
+  seed(store, [{ id: "CAI-1", title: "Merged", open: true, started: true, minute: 1 }, { id: "CAI-2", title: "Ready", open: true, minute: 2 }], new Map(), new Map(), { readAt: "2026-12-06T09:59:30.000Z" });
+  const issueRef = { connectionId: "linear", externalId: "CAI-1" };
+  writeStartedPrs(store, issueRef, "trig-point/cairn", ["passed"]);
+  const prRef = { connectionId: "github", externalId: "trig-point/cairn#1" };
+  const readAt = "2026-12-06T09:59:30.000Z";
+  const begun = store.beginRefresh(prRef, { role: "pr-status" }, readAt);
+  assert.equal(begun.kind, "begun");
+  assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" },
+    headOid: "a".repeat(40), state: "merged", draft: false, checks: "passed", openedAt: "2026-12-06T08:00:00.000Z", mergedAt: "2026-12-06T09:00:00.000Z" } }).kind, "accepted");
+  const number = () => summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: null }))).numbers?.openToMerge;
+  assert.partialDeepStrictEqual(number(), { state: "too-few", measured: 1, total: 1 });
+  const before = number()?.incomplete;
+  ready.add(JSON.stringify(["linear", "CAI-2"]));
+  assert.deepEqual([before, number()?.incomplete], [false, true]);
+});
+
 void test("started PR rows carry current checks and age out while completed delivery and the reducer stay the same", (context) => {
   const { store, register, read, call } = harness(context, SEEDED);
   const registered = register(registration());
@@ -710,6 +730,28 @@ const pullRequestsOf = (reply: Reply) => {
   return decoded.value.selection.detail.pullRequests.map((row) => [row.prRef.externalId, row.merge?.state ?? null]);
 };
 const projectPage = (call: ReturnType<typeof harness>["call"], itemId: string) => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: itemId }));
+
+void test("the page and a slice read the stored review rounds and the status reads beside them", (t) => {
+  const { register, call, store } = harness(t, { ...SEEDED, mergeReader: true });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const prs = ["trig-point/cairn#1", "trig-point/cairn#2"];
+  seed(store, [{ id: "CAI-1", title: "One", open: false, minute: 1 }], new Map([["CAI-1", prs]]), new Map(prs.map((pr) => [pr, "open"] as const)));
+  const commit = (subject: ExternalRef, scope: RefreshScope, snapshot: object) => {
+    const begun = store.beginRefresh(subject, scope, at(0));
+    assert.ok(begun.kind === "begun");
+    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", snapshot, readAt: at(2000), sourceChangedAt: null } as never).kind, "accepted");
+  };
+  commit(REVIEWS_SUBJECT, { role: "reviews" }, { pullRequests: [1, 2].map((number) => ({ repository: "trig-point/cairn", number, round: { number: 3, result: "HOLD", commit: "a".repeat(40), at: at(0), worst: "none", touches: [] } })), tickets: [] });
+  commit({ connectionId: "github", externalId: prs[1]! }, { role: "pr-status" }, { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state: "merged", draft: false, checks: "none", headOid: "a".repeat(40) });
+  const expected = [[prs[0], "Round 3: HOLD, current commit unknown"], [prs[1], undefined]];
+  const { detail } = selectedDetail(projectPage(call, registered.itemId));
+  assert.deepEqual(detail.pullRequests.map(({ name, reviewRound }) => [name, reviewRound]), expected);
+  const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId })));
+  assert.ok(summary.selection.kind === "project");
+  const sliced = sliceOf(call("tracked-work.slice.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId, list: "pull-requests", revision: summary.selection.detail.pullRequests!.list.revision })));
+  assert.deepEqual(sliced.kind === "pull-requests" ? sliced.rows.map(({ name, reviewRound }) => [name, reviewRound]) : sliced.kind, expected);
+});
 
 void test("CAI-5522: removing the project an issue moved out of leaves its merged PR on the destination project's page", (t) => {
   const { register, remove, call, store } = harness(t, SEEDED);

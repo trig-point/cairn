@@ -22,22 +22,6 @@ If a task is not `Running`, or there is no `ok`, first start each stopped task w
 `Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
 again. If Cairn works now, stop here.
 
-If every task is `Running` but there is no `ok`, and the machine was restarted, look at the sidecar's
-lock file. It can be left over from before the restart. (If you set `sidecar.fleet.statePath`, it is that
-file's path with `.lock` at the end.)
-
-```powershell
-$lock = "$env:USERPROFILE\.local\state\cairn\fleet-revocation.json.lock"
-Get-Content $lock
-$holder = [int](Get-Content $lock).Split(' ')[1]
-Get-CimInstance Win32_Process -Filter "ProcessId=$holder" | Format-List ProcessId,CommandLine
-```
-
-The last line shows the program that holds the lock. If its command line contains `sidecar` or
-`tracked-work`, leave the file alone. If it is another program, or nothing is shown, the lock file is
-left over: delete it with `Remove-Item -LiteralPath $lock`, wait a minute, and run the three commands
-again.
-
 - **All three good: do not go back**, even after an alert that says `FAILED`, `REFUSED` or
   `ROLLED-BACK`. Going back would only lose data.
 - The host cannot be reached: going back does not help. Check that the machine is on and online and

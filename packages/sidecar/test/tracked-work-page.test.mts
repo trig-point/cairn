@@ -3,7 +3,7 @@ import test from "node:test";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { EvidenceRole, ExternalRef, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
 import { encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type NotReportingReason, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, plannedTickets, readyTickets, type ConnectionPolicy } from "../src/tracked-work-page.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, plannedTickets, readyTickets, type ConnectionPolicy, type PageInput } from "../src/tracked-work-page.ts";
 import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
 import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
@@ -503,6 +503,65 @@ void test("open PRs rank ahead of closed PRs at the started member's row cap", (
   const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: item("a"), evidence: evidence([active]) }],
     policyFor: () => policy, neglectWindowMs: new Map(), claims: [], startedPrReads: new Map([[JSON.stringify(["linear", "CAI-1"]), reads]]) });
   assert.deepEqual(detail(built).members?.[0]?.pullRequests?.map(({ state }) => state), ["open", "closed", "closed"]);
+});
+
+const HEAD = "a".repeat(40);
+const reviewsScope = { role: "reviews" } as const;
+const lastRound = (number: number, commit = HEAD) => ({ repository: "trig-point/cairn", number: 1, round: { number, result: "SHIP" as const, commit, at: iso(0), worst: "none" as const, touches: [] } });
+const reviews = (...pullRequests: StoredSnapshot<"reviews">["pullRequests"]) => row(reviewsScope, { pullRequests, tickets: [] });
+const lastReadFailed = (stored: StoredObservation<"reviews">): StoredObservation<"reviews"> => ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure: "offline" } });
+const prRef = ref("trig-point/cairn#1", "github");
+const prStatus = (state: "open" | "merged") => row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"), state, draft: false, checks: "none", headOid: HEAD });
+/** CAI-1 is started and CAI-2 finished, and both link the one pull request. */
+const reviewInput = (stored?: StoredObservation<"reviews">, state: "open" | "merged" = "open", evaluatedAt = T0) => ({
+  request: ALL, evaluatedAt, policyFor: () => policy, neglectWindowMs: new Map<string, number>(), claims: [], reviews: stored,
+  items: [{ item: item("a"), evidence: evidence([member("CAI-1", "doing"), member("CAI-2", "done")], [["CAI-2", [prRef.externalId]]],
+    [[prRef.externalId, { state, repositoryRef: ref("trig-point/cairn", "github"), ...state === "merged" ? { deliveredRevision: HEAD } : {} } as StoredSnapshot<"merge">]]) }],
+  startedPrReads: new Map([[JSON.stringify(["linear", "CAI-1"]), [{ prRef, row: prStatus(state) }]]]),
+});
+const rounds = (input: ReturnType<typeof reviewInput>) => {
+  const built = detail(buildTrackedWorkPage(input));
+  return [built.members?.[0]?.pullRequests?.[0]?.reviewRound, built.pullRequests[0]?.reviewRound];
+};
+
+void test("a started ticket's open pull request is judged against its head, a finished one's against none", () => {
+  assert.deepEqual(rounds(reviewInput(reviews(lastRound(2)))), ["Round 2: SHIP", "Round 2: SHIP, current commit unknown"]);
+  assert.deepEqual(rounds(reviewInput(reviews(lastRound(2, "b".repeat(40))))), ["Round 2: SHIP, not the current commit", "Round 2: SHIP, current commit unknown"]);
+  assert.deepEqual(rounds(reviewInput()), ["Not read yet", "Not read yet"]);
+  assert.deepEqual(rounds(reviewInput(reviews(lastRound(2)), "merged")), [undefined, undefined]);
+  assert.deepEqual(detail(buildTrackedWorkPage(reviewInput(reviews(lastRound(2))))).members?.[0]?.pullRequests?.[0]?.shortName, "cairn#1");
+  const summary = buildTrackedWorkSummary(reviewInput(reviews(lastRound(2))));
+  assert.equal(encodeTrackedWorkSummary(summary).ok, true);
+  assert.deepEqual(summary.selection.kind === "project" && summary.selection.detail.openPullRequests,
+    [{ name: "trig-point/cairn#1", reviewRound: "Round 2: SHIP, current commit unknown" }]);
+});
+
+void test("a status read past its age limit no longer says which commit is current", () => {
+  const stored = reviews(lastRound(2));
+  const startedAt = (age: number) => rounds(reviewInput(stored, "open", T0 + age))[0];
+  assert.deepEqual([startedAt(PR_STATUS_MAX_AGE_MS), startedAt(PR_STATUS_MAX_AGE_MS + 1)], ["Round 2: SHIP", "Round 2: SHIP, current commit unknown"]);
+});
+
+void test("a finished row shows no round for a pull request the status read saw merged", () => {
+  const input = { ...reviewInput(reviews(lastRound(2))), startedPrReads: new Map() };
+  assert.equal(rounds({ ...input, prStatusOf: () => prStatus("merged") })[1], undefined);
+});
+
+void test("a list opened after its summary is not stale when the clock moved and the last review read failed", () => {
+  const stored = lastReadFailed(reviews(lastRound(2)));
+  const summary = buildTrackedWorkSummary(reviewInput(stored));
+  const listed = summary.selection.kind === "project" ? summary.selection.detail.pullRequests!.list : assert.fail("no project");
+  const later = reviewInput(stored, "open", T0 + 3_600_000);
+  const slice = buildTrackedWorkSlice({ request: { directors: ALL.directors, project: "a", list: "pull-requests", revision: listed.revision },
+    evaluatedAt: later.evaluatedAt, found: later.items[0], reviews: stored }).slice(1);
+  assert.deepEqual(slice.result.kind === "pull-requests" && slice.result.rows.map(({ reviewRound }) => reviewRound),
+    ["Round 2: SHIP, current commit unknown (could not be read again)"]);
+});
+
+void test("Review rounds leaves Not set up only once a good answer is stored", () => {
+  const notSetUp = (stored?: StoredObservation<"reviews">) => buildTrackedWorkPage(reviewInput(stored)).notSetUp?.includes("reviewRounds");
+  const neverRead: StoredObservation<"reviews"> = { ...lastReadFailed(reviews()), confirmed: null, lastGood: null };
+  assert.deepEqual([notSetUp(), notSetUp(neverRead), notSetUp(reviews()), notSetUp(lastReadFailed(reviews()))], [true, true, false, false]);
 });
 
 void test("a confirmed draft PR counts as work for the keel warning", () => {
@@ -1025,4 +1084,105 @@ void test("with nothing ready the next step names what the first open task waits
 
 void test("a project without a plan names its next step by priority, with no reason", () => {
   assert.equal(nextOf([step("CAI-1", 4), step("CAI-2", 1)], { plan: [], tracked: item("a"), ready: answer(["CAI-1"]) }), "CAI-2 undefined");
+});
+
+const cairnRepo = ref("trig-point/cairn", "github");
+const DAY = 24 * 60;
+type DonePull = Readonly<{ pr: string; took?: number; merged?: number }>;
+/** A project with one done ticket for each pull request, merged `merged` minutes from now after `took` minutes; without `took` it has no opening time. */
+function delivered(itemId: string, pulls: readonly DonePull[], open: readonly Member[] = []): Readonly<{ item: TrackedItem; evidence: ItemEvidence }> {
+  const ids = pulls.map((_pull, index) => `${itemId}-${index}`);
+  const rows = evidence([...ids.map((id) => member(id, "done")), ...open], pulls.map(({ pr }, index) => [ids[index]!, [pr]]));
+  const merges = pulls.map(({ pr, took, merged = -60 }, index) => {
+    const { completion } = member(ids[index]!, "done");
+    const read = row<"merge">({ role: "merge", memberRef: ref(ids[index]!), completion: completion!, linkGeneration: 1 },
+      { repositoryRef: cairnRepo, state: "merged", deliveredRevision: "r1", ...(took === undefined ? {} : { openedAt: iso(merged - took) }) });
+    return { subject: ref(pr, "github"), rows: [{ ...read, confirmed: { ...read.confirmed!, sourceChangedAt: iso(merged) } }] };
+  });
+  return { item: item(itemId), evidence: { ...rows, merges } };
+}
+const pulls = (many: number, first = 1): DonePull[] => Array.from({ length: many }, (_slot, index) => ({ pr: `trig-point/cairn#${first + index}`, took: 10 * (index + 1) }));
+function statusRow(state: "open" | "closed" | "merged", times: Readonly<{ openedAt?: string; mergedAt?: string }> = {}, readMinute = 0): StoredObservation<"pr-status"> {
+  const read = row<"pr-status">({ role: "pr-status" }, { repositoryRef: cairnRepo, state, draft: false, checks: "none", headOid: "a".repeat(40), ...times });
+  return { ...read, latest: { ...read.latest, readAt: iso(readMinute) }, confirmed: { ...read.confirmed!, readAt: iso(readMinute) } };
+}
+
+type OneRead = Readonly<{ at: number; failure?: string }>;
+/** A row whose good read began at `good` (null for none) and whose newest attempt is `latest`. */
+function aged<Role extends EvidenceRole>(read: StoredObservation<Role>, good: number | null, latest: OneRead): StoredObservation<Role> {
+  const times = (minute: number) => ({ startedAt: iso(minute), readAt: iso(minute) });
+  return { ...read, latest: { ...read.latest, ...times(latest.at), ...(latest.failure === undefined ? {} : { outcome: "failed" as const, failure: latest.failure }) },
+    ...(good === null ? { confirmed: null, lastGood: null } : { confirmed: { ...read.confirmed!, ...times(good) } }) };
+}
+/** A project with one ticket done at `doneAt` that links #70, whose links read is `links` and whose merge read is `merge`. */
+function doneTicket(doneAt: number, links: readonly [number | null, OneRead], merge?: readonly [number | null, OneRead]): Readonly<{ item: TrackedItem; evidence: ItemEvidence }> {
+  const sourceChangedAt = iso(doneAt);
+  const completion = { sourceChangedAt, sequence: 1, startedAt: sourceChangedAt };
+  const done: Member = { ...member("late", "done"), sourceChangedAt, completedAt: sourceChangedAt, completion };
+  const prRef = ref("trig-point/cairn#70", "github");
+  const rows = evidence([done]);
+  return { item: item("late"), evidence: { ...rows,
+    links: [{ subject: done.issueRef, rows: [aged(row<"links">({ role: "links", completion }, { links: [{ prRef, linkGeneration: 1 }] }), ...links)] }],
+    merges: merge === undefined ? [] : [{ subject: prRef, rows: [aged(row<"merge">({ role: "merge", memberRef: done.issueRef, completion, linkGeneration: 1 }, { repositoryRef: cairnRepo, state: "open" }), ...merge)] }] } };
+}
+
+void test("opening to merge counts each merged pull request of every project once, and says what it could not count", () => {
+  const started = [member("open-1", "doing")];
+  const ofOpen = (status: StoredObservation<"pr-status">, pr = "trig-point/cairn#90"): Partial<PageInput> => ({ openTicketReads: () => ({ ready: false,
+    links: row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref(pr, "github") }] }) }), prStatusOf: () => status });
+  const failedProject = projectHolding("failed", []);
+  const [membership] = failedProject.evidence.membership;
+  const failed = { ...failedProject, evidence: { ...failedProject.evidence, membership: [{ ...membership!, latest: { ...membership!.latest, outcome: "failed", failure: "timeout" } as const, confirmed: null, lastGood: null }] } };
+  const minutes = (median: number, slowest: number) => ({ state: "measured", medianMs: median * 60_000, slowestTenthMs: slowest * 60_000 });
+  const nineAndOpen = [delivered("a", pulls(9), started)];
+  const limited: Partial<PageInput> = { policyFor: () => ({ ...policy, staleAfterMs: 10 * 60_000 }) };
+  const old = doneTicket(-8 * DAY, [0, { at: 0 }], [0, { at: 0 }]);
+  const [oldMerge] = old.evidence.merges;
+  const lateMerge = { ...old, evidence: { ...old.evidence, merges: [{ ...oldMerge!, rows: oldMerge!.rows.map((read) => ({ ...read, confirmed: { ...read.confirmed!, outcome: "read" as const, sourceChangedAt: iso(-60),
+    snapshot: { repositoryRef: cairnRepo, state: "merged" as const, deliveredRevision: "r1", openedAt: iso(-160) } } })) }] } };
+  const cases: readonly [string, PageInput["items"], Partial<PageInput>, object][] = [
+    ["an even number of durations", [delivered("a", pulls(10))], {}, { ...minutes(55, 90), measured: 10, total: 10, incomplete: false, oldestReadAt: iso(0) }],
+    ["over two projects", [delivered("a", pulls(5)), delivered("b", pulls(6, 6))], {}, { ...minutes(30, 50), measured: 11, total: 11 }],
+    ["fewer than ten", [delivered("a", pulls(9))], {}, { state: "too-few", measured: 9, total: 9 }],
+    ["none merged", [delivered("a", [], started)], ofOpen(statusRow("open")), { state: "none-merged", total: 0, incomplete: false }],
+    ["a failed membership read", [delivered("a", pulls(10)), failed], {}, { ...minutes(55, 90), measured: 10, total: 10, incomplete: true }],
+    ["nothing but a failed membership read", [failed], {}, { state: "not-read", total: 0, incomplete: true, oldestReadAt: null }],
+    ["one without an opening time", [delivered("a", [...pulls(10), { pr: "trig-point/cairn#50" }])], {}, { state: "measured", measured: 10, total: 11, noOpeningTime: 1 }],
+    ["a merged one of an open ticket", nineAndOpen, ofOpen(statusRow("merged", { openedAt: iso(-160), mergedAt: iso(-60) })), { ...minutes(55, 90), measured: 10, total: 10 }],
+    ["one that two tickets link, once with a capital letter", [delivered("a", [...pulls(10), { pr: "Trig-Point/Cairn#1", took: 10 }])], {}, { ...minutes(55, 90), measured: 10, total: 10 }],
+    ["one read as merged at two times", [delivered("a", [...pulls(10), { pr: "Trig-Point/Cairn#1", took: 10, merged: -61 }])], {}, { state: "too-few", measured: 9, total: 10, timesNotKnown: 1 }],
+    ["one read as open and as merged", nineAndOpen, ofOpen(statusRow("open"), "trig-point/cairn#1"), { state: "too-few", measured: 9, total: 9, notRead: 0 }],
+    ["merged exactly seven days ago", [delivered("a", [...pulls(9), { pr: "trig-point/cairn#50", took: 100, merged: -7 * DAY }])], {}, { ...minutes(55, 90), measured: 10, total: 10 }],
+    ["merged a minute before that", [delivered("a", [...pulls(9), { pr: "trig-point/cairn#50", took: 100, merged: -7 * DAY - 1 }])], {}, { state: "too-few", measured: 9, total: 9 }],
+    ["a merged row stored without times", nineAndOpen, ofOpen(statusRow("merged")), { state: "too-few", measured: 9, total: 10, timesNotKnown: 1 }],
+    ["a merged row without times, read before the window", nineAndOpen, ofOpen(statusRow("merged", {}, -8 * DAY)), { state: "too-few", measured: 9, total: 9, timesNotKnown: 0 }],
+    ["last read open, too long ago", nineAndOpen, { ...ofOpen(statusRow("open", {}, -21)), policyFor: () => ({ ...policy, staleAfterMs: 10 * 60_000 }) }, { state: "too-few", measured: 9, total: 10, notRead: 1, incomplete: true, oldestReadAt: iso(-21) }],
+    ["a ticket done before the window, its links old and its pull request never read", [delivered("a", pulls(10)), doneTicket(-8 * DAY, [-9 * DAY, { at: -9 * DAY, failure: "timeout" }])], limited, { measured: 10, total: 10, notRead: 0, incomplete: false, oldestReadAt: iso(0) }],
+    ["a merge inside the window of a ticket done before it", [delivered("a", pulls(9)), lateMerge], limited, { ...minutes(55, 90), measured: 10, total: 10, incomplete: false }],
+    ["old links read after the ticket was done", [delivered("a", pulls(10)), doneTicket(-3 * DAY, [-3 * DAY + 1, { at: -2 * DAY, failure: "timeout" }], [0, { at: 0 }])], limited, { total: 10, incomplete: false, oldestReadAt: iso(0) }],
+    ["old links read before the ticket was done", [delivered("a", pulls(10)), doneTicket(-3 * DAY, [-3 * DAY - 1, { at: -3 * DAY - 1 }], [0, { at: 0 }])], limited, { total: 10, incomplete: true, oldestReadAt: iso(-3 * DAY - 1) }],
+    ["a repository the host may not read", [delivered("a", pulls(10)), doneTicket(-DAY, [0, { at: 0 }], [null, { at: -DAY, failure: "no-access" }])], limited, { measured: 10, total: 11, noAccess: 1, notRead: 0, incomplete: false }],
+    ["a repository refused after a good read", [delivered("a", pulls(10)), doneTicket(-DAY, [0, { at: 0 }], [-1, { at: 0, failure: "no-access" }])], limited, { measured: 10, total: 10, noAccess: 0, incomplete: true }],
+    ["another failure", [delivered("a", pulls(10)), doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "timeout" }])], limited, { measured: 10, total: 11, noAccess: 0, notRead: 1, incomplete: true }],
+    ["nothing but a repository the host may not read", [doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "no-access" }])], limited, { state: "not-read", total: 1, noAccess: 1, incomplete: false }],
+    ["a done ticket whose merge is not read yet, seen as merged before", [delivered("a", pulls(9)), doneTicket(-DAY, [0, { at: 0 }])], { ...limited, prStatusOf: () => statusRow("merged", { openedAt: iso(-160), mergedAt: iso(-60) }) }, { ...minutes(55, 90), measured: 10, total: 10, notRead: 0, incomplete: false }],
+    ["a done ticket whose merge is not read yet, last seen as open", [delivered("a", pulls(9)), doneTicket(-DAY, [0, { at: 0 }])], { ...limited, prStatusOf: () => statusRow("open") }, { measured: 9, total: 10, notRead: 1, incomplete: true }],
+    ["a started ticket's old links", nineAndOpen, { ...limited, openTicketReads: () => ({ ready: false, links: aged(row<"open-links">({ role: "open-links" }, { links: [] }), -8 * DAY, { at: -8 * DAY }) }) }, { incomplete: true, oldestReadAt: iso(-8 * DAY) }],
+  ];
+  const input = { request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], mergeReader: true };
+  for (const [name, items, options, expected] of cases) {
+    const built = buildTrackedWorkSummary({ ...input, items, ...options });
+    assert.partialDeepStrictEqual(built.numbers?.openToMerge, expected, name);
+    assert.equal(encodeTrackedWorkSummary(built).ok, true, name);
+  }
+  assert.equal(buildTrackedWorkSummary({ ...input, items: [delivered("a", pulls(10))], mergeReader: false }).numbers, undefined, "nothing reads GitHub");
+});
+
+void test("a stored opening time never enters the page's merge object", () => {
+  for (const pull of [{ pr: "trig-point/cairn#1", took: 10 }, { pr: "trig-point/cairn#1" }]) {
+    const built = page([delivered("a", [pull])]);
+    assert.deepEqual(detail(built).pullRequests[0]?.merge, { repositoryRef: cairnRepo, state: "merged", deliveredRevision: "r1" });
+    const encoded = encodeTrackedWorkPage(built);
+    assert.equal(encoded.ok, true, encoded.ok ? "" : encoded.detail);
+  }
 });

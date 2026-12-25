@@ -64,7 +64,7 @@ import {
 import { agentFeedStatusSchema } from "../generated/validators.ts";
 import {
   LAUNCH_ROUTE_LABEL_PATTERN,
-  LAUNCH_ROUTE_UNUSABLE_REASONS,
+  LAUNCH_ROUTE_UNUSABLE_REASONS, type LaunchRouteUnusableReason,
   isAgentPermissionMode,
   isResumeSessionId,
   type AgentPermissionMode,
@@ -264,6 +264,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.parent.set",
   "agent.ticket.set",
   "agent.sessions.list",
+  "agent.sessions.tokens",
   "agent.restarts",
   "agent.settings.read",
   "agent.command.proof",
@@ -402,7 +403,7 @@ const FILE_READ_REFUSAL_CODES = [
 
 /** Refusals a person can clear, made before any launch write, so the same start can be offered again. */
 export const SIGN_IN_START_REFUSALS = [
-  "claude-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out",
+  "claude-never-opened", "gemini-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out",
 ] as const;
 
 export const UPLINK_REFUSAL_CODES = [
@@ -454,6 +455,7 @@ export const UPLINK_REFUSAL_CODES = [
   // A start whose agent's own status command answered signed out, refused before any daemon call.
   "claude-signed-out",
   "claude-never-opened",
+  "gemini-never-opened",
   "codex-signed-out",
   "muse-signed-out",
   "gemini-signed-out",
@@ -491,7 +493,7 @@ export const MCP_LIST_REFUSAL_CAUSES = {
 
 export const GIT_IDENTITY_UNSET_CAUSE = 'Git identity unset. Run git config --global user.name "Your Name" and git config --global user.email "Your Email".';
 export const GIT_LONG_PATHS_OFF_CAUSE = "Git long paths off. Run git config --global core.longpaths true.";
-export const GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE = "Gemini gateway needs a managed start attempt";
+const GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE = "Gemini gateway needs a managed start attempt";
 
 export const EXPECTED_REPOSITORY_REFUSALS = {
   otherRepository: "This folder holds another repository.",
@@ -501,17 +503,56 @@ export const EXPECTED_REPOSITORY_REFUSALS = {
   unreadable: "Git could not read this folder.",
 } as const;
 
+const GEMINI_UNEXPLAINED_REFUSAL = "Gemini gateway start refused.";
+
+/** Every reason a Gemini gateway start or resume can be refused for, as the one sentence a person reads. */
+export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
+  "route-missing": "Gateway route missing.",
+  "route-mismatch": "Gateway route does not match fleet mode.",
+  "record-pending": "Fleet mode change pending.",
+  "record-unreadable": "Fleet mode record unreadable.",
+  "gateway-unreachable": "Model gateway unreachable.",
+  "port-not-ready": "Gemini gateway port not ready.",
+  "balancer-missing": "Gateway lacks gemini; rerun the gateway install with gemini.",
+  "model-not-served": "Gemini is not served by the gateway.",
+  "key-rejected": "Gateway rejected this machine's key.",
+  "start-refused": "Gateway refused the Gemini start.",
+  "agy-unregistered": "agy path is not registered.",
+  "agy-never-opened": "agy was never opened on this machine.",
+  "gateway-key-missing": "Gateway key missing.",
+  "gateway-key-unsafe": "Gateway key file is not private.",
+  "herdr-native-restore-unverified": "Herdr still restores agents itself.",
+  "herdr-config-unverified": "Herdr's restore setting could not be checked.",
+  "gemini-marked-platform-unsupported": "Gemini gateway does not support Windows yet.",
+  "missing-route-key": "Gateway route missing.",
+  "unknown-route-key": GEMINI_UNEXPLAINED_REFUSAL,
+  "bad-label": GEMINI_UNEXPLAINED_REFUSAL,
+  "bad-provider-name": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-not-absolute": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-missing": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-not-file": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-unreadable": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-invalid": GEMINI_UNEXPLAINED_REFUSAL,
+  // Connectors on #2988 still send this cause, and the sidecar parses the list strictly.
+  "resume-unavailable": "Gemini gateway resume unavailable",
+  "acp-unavailable": "Gemini gateway ACP unavailable",
+  "route-changed": "Gemini gateway route changed",
+  "attempt-required": GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
+  "receipt-unavailable": "Gemini gateway launch receipt unavailable",
+  "marked-launch-unavailable": "Gemini gateway marked launch unavailable",
+  "agy-unavailable": "Gemini gateway agy executable unavailable",
+  "agy-script": "Gemini gateway agy resolved to a script",
+  "conversation-on-gateway": "Conversation runs on the gateway.",
+  "conversation-on-own-sign-in": "Conversation runs on its own sign-in.",
+  "conversation-unrecorded": "Gateway conversation was not recorded.",
+  "conversations-unreadable": "Conversation records cannot be read.",
+} as const satisfies Readonly<Record<LaunchRouteUnusableReason, string>> & Readonly<Record<string, string>>);
+
+export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
+
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 export const START_REFUSAL_CAUSES = Object.freeze([
-  // Connectors on #2988 still send this cause, and the sidecar parses the list strictly.
-  "Gemini gateway resume unavailable",
-  "Gemini gateway ACP unavailable",
-  "Gemini gateway route changed",
-  GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
-  "Gemini gateway launch receipt unavailable",
-  "Gemini gateway marked launch unavailable",
-  "Gemini gateway agy executable unavailable",
-  "Gemini gateway agy resolved to a script",
+  ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
   "Managed launch process clock unavailable",
@@ -540,13 +581,6 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Invalid Claude settings filename",
   "Launch route cannot be confirmed",
   "Herdr refused the launch.",
-  "Model gateway unreachable.",
-  "Gateway route missing.",
-  "Gateway route does not match fleet mode.",
-  "Conversation runs on the gateway.",
-  "Conversation runs on its own sign-in.",
-  "Gateway conversation was not recorded.",
-  "Conversation records cannot be read.",
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
 ] as const);
 
@@ -1176,6 +1210,30 @@ type AgentSessionsListActionPayload = Readonly<{
   sessionId?: string;
 }>;
 
+const MAX_SESSION_TOKENS_SESSIONS = 32;
+const MAX_SESSION_TOKENS_SPANS = 64;
+
+/** `from` is inside the span and `to` is not, so two spans that touch never count a use twice. */
+type SessionTokensSpan = Readonly<{ from: string; to: string }>;
+/** The spans are in time order and do not overlap. */
+export type SessionTokensQuery = Readonly<{ kind: SessionListKind; sessionId: string; spans: readonly SessionTokensSpan[] }>;
+type AgentSessionsTokensActionPayload = Readonly<{ sessions: readonly SessionTokensQuery[] }>;
+
+const SESSION_TOKENS_GAPS = ["no-reader", "file-missing", "file-unreadable", "no-use", "not-reached"] as const;
+
+/**
+ * Tokens of one session inside its spans, or the one reason there is no count. `partial` says that a
+ * part of the use could not be read: a sub-agent's file, or a line that was cut off. A Claude count
+ * holds the session's sub-agents. A Codex count does not: Codex sub-agents and codex exec runs are
+ * sessions of their own.
+ */
+export type SessionTokens =
+  | Readonly<{ state: "counted"; newInput: number; cachedInput: number; output: number; lastWrittenAt: string; partial?: true }>
+  | Readonly<{ state: "not-counted"; reason: (typeof SESSION_TOKENS_GAPS)[number] }>;
+
+/** One entry for each session asked about, in the same order. */
+export type AgentSessionsTokensActionResult = Readonly<{ sessions: readonly SessionTokens[] }>;
+
 export type CancelActionPayload = Readonly<{
   targetRequestId: string;
 }>;
@@ -1347,6 +1405,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "transcript.read"; payload: TranscriptReadActionPayload }>
   | Readonly<{ action: "transcript.item.read"; payload: TranscriptItemReadActionPayload }>
   | Readonly<{ action: "agent.sessions.list"; payload: AgentSessionsListActionPayload }>
+  | Readonly<{ action: "agent.sessions.tokens"; payload: AgentSessionsTokensActionPayload }>
   | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>
   | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
   | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>;
@@ -1776,6 +1835,11 @@ type UplinkSuccessfulActionReply =
       result: AgentSessionsListActionResult;
     }>)
   | (UplinkActionReplyBase & Readonly<{
+      action: "agent.sessions.tokens";
+      outcome: "ok";
+      result: AgentSessionsTokensActionResult;
+    }>)
+  | (UplinkActionReplyBase & Readonly<{
       action: "agent.restarts";
       outcome: "ok";
       result: AgentRestartsResult;
@@ -1881,6 +1945,8 @@ export type ConnectorHelloFrame = Readonly<{
   agentRestarts?: true;
   /** Present when agent.settings.read is served; kept out of capabilities like agentRename. */
   agentSettingsRead?: true;
+  /** Present when agent.sessions.tokens is served; kept out of capabilities like agentRename. */
+  agentSessionsTokens?: true;
   /** Present when agent.command.proof and agent.prompt's requireIdleEmpty are served. */
   agentCommandProof?: true;
   /** Whether this machine's config allows a bypass start. Absent means it cannot start one. */
@@ -3146,6 +3212,62 @@ function parseAgentSessionsListPayload(value: unknown): AgentSessionsListActionP
   };
 }
 
+function sessionTokensTime(record: Record<string, unknown>, key: string, context: string): string {
+  const value = requiredString(record, key);
+  if (!ISO_ZONED_DATE_TIME_PATTERN.test(value) || !Number.isFinite(Date.parse(value))) {
+    throw new UplinkWireError(`${context} field ${key} must be an ISO 8601 date-time with a zone`);
+  }
+  return value;
+}
+
+function boundedList(record: Record<string, unknown>, key: string, most: number, context: string): readonly unknown[] {
+  const value = record[key];
+  if (!Array.isArray(value) || value.length === 0 || value.length > most) {
+    throw new UplinkWireError(`${context} field ${key} must hold 1 to ${String(most)} entries`);
+  }
+  return value;
+}
+
+function parseAgentSessionsTokensPayload(value: unknown): AgentSessionsTokensActionPayload {
+  const context = "Uplink agent.sessions.tokens payload";
+  const sessions = boundedList(asRecord(value, context), "sessions", MAX_SESSION_TOKENS_SESSIONS, context);
+  return { sessions: sessions.map((sessionValue) => {
+    const session = asRecord(sessionValue, context);
+    let previousEnd = Number.NEGATIVE_INFINITY;
+    const spans = boundedList(session, "spans", MAX_SESSION_TOKENS_SPANS, context).map((spanValue) => {
+      const span = asRecord(spanValue, context);
+      const from = sessionTokensTime(span, "from", context);
+      const to = sessionTokensTime(span, "to", context);
+      if (Date.parse(from) < previousEnd || Date.parse(to) < Date.parse(from)) {
+        throw new UplinkWireError(`${context} spans must be in time order and must not overlap`);
+      }
+      previousEnd = Date.parse(to);
+      return { from, to };
+    });
+    return { kind: oneOf(session, "kind", SESSION_LIST_KINDS, context), sessionId: requiredString(session, "sessionId"), spans };
+  }) };
+}
+
+function parseAgentSessionsTokensResult(value: unknown): AgentSessionsTokensActionResult {
+  const context = "Uplink agent.sessions.tokens result";
+  const sessions = boundedList(asRecord(value, context), "sessions", MAX_SESSION_TOKENS_SESSIONS, context);
+  return { sessions: sessions.map((entryValue): SessionTokens => {
+    const entry = asRecord(entryValue, context);
+    if (oneOf(entry, "state", ["counted", "not-counted"] as const, context) === "not-counted") {
+      return { state: "not-counted", reason: oneOf(entry, "reason", SESSION_TOKENS_GAPS, context) };
+    }
+    if (entry.partial !== undefined && entry.partial !== true) throw new UplinkWireError(`${context} field partial must be true or absent`);
+    return {
+      state: "counted",
+      newInput: requiredNonNegativeInteger(entry, "newInput"),
+      cachedInput: requiredNonNegativeInteger(entry, "cachedInput"),
+      output: requiredNonNegativeInteger(entry, "output"),
+      lastWrittenAt: sessionTokensTime(entry, "lastWrittenAt", context),
+      ...(entry.partial === true ? { partial: true } : {}),
+    };
+  }) };
+}
+
 function parseAgentCommandProofPayload(value: unknown): AgentCommandProofActionPayload {
   const context = "Uplink agent.command.proof payload";
   const payload = asRecord(value, context);
@@ -3678,6 +3800,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseTranscriptItemReadPayload(record.payload) };
     case "agent.sessions.list":
       return { ...base, action, payload: parseAgentSessionsListPayload(record.payload) };
+    case "agent.sessions.tokens":
+      return { ...base, action, payload: parseAgentSessionsTokensPayload(record.payload) };
     case "agent.restarts":
       return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
     case "agent.settings.read":
@@ -5242,6 +5366,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: parseAgentSessionsListResult(record.result),
         ...replyTiming,
       };
+    case "agent.sessions.tokens":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: parseAgentSessionsTokensResult(record.result),
+        ...replyTiming,
+      };
     case "agent.restarts":
       return {
         type: "connector.action.reply",
@@ -5494,6 +5627,7 @@ function parseHelloFrame(
     ...(record.agentTicketSet === true ? { agentTicketSet: true as const } : {}),
     ...offeredFlag(record, "agentRestarts"),
     ...offeredFlag(record, "agentSettingsRead"),
+    ...offeredFlag(record, "agentSessionsTokens"),
     ...offeredFlag(record, "agentCommandProof"),
     ...(bypass === undefined ? {} : { bypass }),
     ...(resume === undefined ? {} : { resume }),

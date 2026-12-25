@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type MayStartAnswer } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
-  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, readyTicketText, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  boardNumberLines, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, readyTicketText, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type NamedOrchestrator, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
@@ -118,6 +118,11 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     ...(state === "not-read" || state === "not-found" ? [`Task ${printable(task)}  ${ticket ? `${printable(ticket.identifier)}  ` : ""}${state === "not-found" ? "Not found" : "Not read"}${notRead === undefined ? "" : `: ${KEEL_NOT_READ_WORDS[notRead]}`}`] : []),
     ...(afterUnread === undefined ? [] : [`Task ${printable(task)}  After ${afterUnread.map(before => `${printable(before.ticket)} (${before.state.replace("-", " ")})`).join(", ")}`]),
   ]);
+  const started = (detail.members ?? []).flatMap(member => member.pullRequests ?? []);
+  const startedNames = new Set(started.map(({ name }) => name));
+  // A pull request both kinds of ticket link reads as the started row does, which knows its head.
+  const rounds = new Map([...started, ...(detail.openPullRequests ?? []).filter(({ name }) => !startedNames.has(name))]
+    .flatMap(({ name, reviewRound }) => reviewRound === undefined ? [] : [[name, `${printable(name)}  ${printable(reviewRound)}`] as const]));
   return [
     `${entry.itemId}  ${statusText(entry.status)}`,
     `${nameOf(entry)} (${printable(entry.tier)})`,
@@ -132,6 +137,8 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
     ...(detail.completed === null ? [] : [`Completed: ${detail.completed.count}`]),
     ...(detail.pullRequests === null ? [] : [`Pull requests: ${detail.pullRequests.distinct}`]),
+    ...rounds.values(),
+    ...boardNumberLines(summary.numbers, formatEastern).flatMap(({ line, detail: rest }) => [line, `  ${rest}`]),
   ];
 }
 
@@ -149,7 +156,7 @@ async function showItem(context: ItemsContext, itemId: string, json: boolean): P
   if (entry === undefined || summary.selection.kind === "missing" || summary.selection.kind === "none") throw new Error(`No tracked item ${printable(itemId)}`);
   if (summary.selection.kind === "too-large") throw new Error(`Item ${printable(itemId)} is too large to show`);
   const { detail } = summary.selection;
-  if (json) context.print(escapeUnprintable(JSON.stringify({ item: entry, sources: summary.sources, detail })));
+  if (json) context.print(escapeUnprintable(JSON.stringify({ item: entry, sources: summary.sources, numbers: summary.numbers, detail })));
   else for (const line of showLines(entry, summary, detail)) context.print(line);
   return 0;
 }

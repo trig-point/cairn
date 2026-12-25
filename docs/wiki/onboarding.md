@@ -19,7 +19,7 @@ Agents either use each machine's own logins or reach models through a gateway on
 
 ## Install in order
 
-1. Install the host. Download the installer bundle and its checksum from the [Cairn downloads page](https://cairn-downloads.pages.dev), check the checksum, unpack the bundle and run `sh install.sh` on macOS or `powershell -ExecutionPolicy Bypass -File .\install.ps1` on Windows. The exact commands are on the [macOS](install/macos.md) and [Windows](install/windows.md) pages. The host's run includes [Cloudflare](install/cloudflare.md) and makes the [corpus](install/corpus.md).
+1. Install the host. From **Assets** on the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest), download `cairn-bootstrap-<commit>.tar.gz` and `cairn-bootstrap-<commit>.tar.gz.sha256`, check the checksum, unpack the bundle and run `sh install.sh` on macOS or `powershell -ExecutionPolicy Bypass -File .\install.ps1` on Windows. The exact commands are on the [macOS](install/macos.md) and [Windows](install/windows.md) pages. The host's run includes [Cloudflare](install/cloudflare.md) and makes the [corpus](install/corpus.md).
 2. To run agents on another machine, add a member: [macOS](install/macos.md#member) or [Windows](install/windows.md#member). Run the same script with `--join` and the host's uplink hostname, which the host prints at the end. Start once the host's run has finished, because each member checks that it can read the corpus through the host.
 3. Run the [final check](install/final-check.md) on the host.
 

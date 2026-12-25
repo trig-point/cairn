@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test";
 import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
+import { decodeTrackedWorkSummary, encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 import { buildHostInstallConfig, buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { composeSidecar, TrackedWorkStore, trackedWorkStorePath } from "@cairn/sidecar";
@@ -237,6 +237,38 @@ void test("tracked-work show prints one line for each owner without access", SOC
   context.after(plane.close);
   const shown = await (await member(context, plane.endpoint.url, secret))("show", page.rail[0]!.itemId);
   assert.deepEqual(shown.out.filter(line => line.startsWith("No access")), ["No access to acme on GitHub", "No access to example-org on GitHub"], shown.err.join("\n"));
+});
+
+// Purpose: show prints one line for each open pull request's last review round, in the words the page shows.
+void test("tracked-work show prints one line for each open pull request's last review round", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  const decoded = decodeTrackedWorkSummary(hostileSummary());
+  if (!decoded.ok || decoded.value.selection.kind !== "project") return assert.fail("no sample summary");
+  const { detail } = decoded.value.selection;
+  const prRef = { connectionId: "github", externalId: "trig-point/cairn#12" };
+  const pull = { prRef, name: prRef.externalId, url: null, state: "open" as const, draft: false, checks: "none" as const, reviewRound: "Round 1: HOLD, not the current commit" };
+  const encoded = encodeTrackedWorkSummary({ ...decoded.value, selection: { kind: "project", detail: { ...detail,
+    members: [{ ...detail.members![0]!, pullRequests: [pull] }], openPullRequests: [{ name: prRef.externalId, reviewRound: "Round 1: HOLD, current commit unknown" }, { name: "trig-point/cairn#13", reviewRound: "No review yet" }] } } });
+  if (!encoded.ok) return assert.fail(encoded.detail);
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: encoded.value }] });
+  context.after(plane.close);
+  const { out } = await (await member(context, plane.endpoint.url, secret))("show", "tracker");
+  assert.deepEqual(out.filter(line => line.startsWith("trig-point/")), ["trig-point/cairn#12  Round 1: HOLD, not the current commit", "trig-point/cairn#13  No review yet"]);
+});
+
+// Purpose: show ends with the number above the page's projects and its reasons, and --json carries its values.
+void test("tracked-work show prints how long pull requests took to merge and why some are left out, plain and --json", SOCKET, async context => {
+  const numbers = { openToMerge: { state: "measured", medianMs: 2_880_000, slowestTenthMs: 10_800_000, measured: 41, total: 46, noOpeningTime: 5, timesNotKnown: 0, noAccess: 0, notRead: 0, incomplete: false, oldestReadAt: "2026-12-25T18:06:00.000Z" } };
+  const secret = randomBytes(32).toString("base64url");
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: JSON.stringify({ ...JSON.parse(hostileSummary()) as object, numbers }) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  assert.deepEqual((await cairn("show", "tracker")).out.slice(-2), ["Opening to merge: 48 min median, 3 h slowest tenth (41 of 46)",
+    "  Last 7 days, pull requests linked to a ticket. Left out: 5 with no opening time. Oldest read Dec 25, 1:06 PM ET"]);
+  const parsed = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { numbers: object };
+  assert.deepEqual(parsed.numbers, numbers);
 });
 
 // Purpose: a collaborator-edited Linear or GitHub title cannot steer the terminal, split a printed row, or break the JSON text.

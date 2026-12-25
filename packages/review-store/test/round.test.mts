@@ -58,6 +58,15 @@ void test("refuses invalid rounds and timestamps before projection", () => {
   for (const timestamp of ["2024-02-29T12:30:00.1234-05:00", "2026-11-01T12:30Z"]) {
     assert.equal(projectReviewRound(input, { ...resolved, timestamp }).ok, true);
   }
+  const marks: [object, string][] = [
+    [{ critical: "yes" }, "has a 'critical' that is not a boolean"],
+    ...["security", ["privacy"], [undefined]].map((touches): [object, string] => [{ touches }, "has 'touches' that is not a list of security, keys, money, concurrency, data-migration"]),
+    [{ touches: ["keys", "keys"] }, "lists a touch more than once"],
+  ];
+  for (const [mark, problem] of marks) {
+    const marked = { ...input, findings: [{ ...input.findings[0], ...mark }] } as unknown as ReviewRoundInput;
+    assert.deepEqual(projectReviewRound(marked, resolved), { ok: false, code: "INVALID_ROUND", problems: [`finding 'site-z' ${problem}`] });
+  }
   const malformed = { ...input, findings: [{ ...input.findings[0], corroboratedBy: "not-a-list" }] };
   assert.equal(projectReviewRound(malformed as unknown as ReviewRoundInput, resolved).ok, false);
 });

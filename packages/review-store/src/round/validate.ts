@@ -1,4 +1,5 @@
 import { isISO8601DateTime, isMuseRefusal, museRefusalStatuses, museReviewSeatId, previousReviewEnvelopeVersion } from "@cairn/contract/review-panel";
+import { REVIEW_TOUCHES } from "@cairn/contract/tracked-work";
 import { currentEnvelopeVersion, legacyEnvelopeVersion, isObject, isStringArray } from "./format.ts";
 import type { ReviewRoundInput } from "./format.ts";
 
@@ -124,6 +125,17 @@ const FINDING_ASSESSMENTS: ReadonlySet<string> = new Set([
   "hallucination",
   "unadjudicated",
 ]);
+const TOUCHES: ReadonlySet<unknown> = new Set(REVIEW_TOUCHES);
+function markProblems({ critical, touches }: Record<string, unknown>, label: string): string[] {
+  const problems: string[] = [];
+  if (critical !== undefined && typeof critical !== "boolean") problems.push(`${label} has a 'critical' that is not a boolean`);
+  if (touches === undefined) return problems;
+  if (!Array.isArray(touches) || !Array.from(touches).every((touch) => TOUCHES.has(touch))) {
+    problems.push(`${label} has 'touches' that is not a list of ${REVIEW_TOUCHES.join(", ")}`);
+  }
+  else if (new Set(touches).size !== touches.length) problems.push(`${label} lists a touch more than once`);
+  return problems;
+}
 function findingProblems(finding: unknown, label: string, seatIds: ReadonlySet<string>, reviewingSeatIds: ReadonlySet<string>): string[] {
   const problems: string[] = [];
   if (!isObject(finding))
@@ -138,6 +150,7 @@ function findingProblems(finding: unknown, label: string, seatIds: ReadonlySet<s
   if (typeof finding.summary !== "string" || finding.summary.trim() === "") {
     problems.push(`${label} has a missing or empty summary`);
   }
+  problems.push(...markProblems(finding, label));
   if (!isStringArray(finding.locations)) {
     problems.push(`${label} has 'locations' that is not an array of strings`);
   }

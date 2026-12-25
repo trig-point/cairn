@@ -84,7 +84,6 @@ async function withStore(
   const statePath = join(root, "state", "fleet-revocation.json");
   const store = new DurableRevocationStore({
     statePath,
-    lockPath: `${statePath}.lock`,
     filesystem: createNodeRevocationStateFilesystem(options),
   });
   try {
