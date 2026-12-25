@@ -199,7 +199,7 @@ void test("whether the ticket holds the requirements of its approach check comes
   const holding = (description: string) => answerAfter({ kind: "answered", found: true, description });
   assert.equal(nameOf(run.facts()), "requirements-not-recorded");
   assert.equal(holding("No list yet"), "copy-requirements");
-  assert.equal(holding("## Approach requirements, run run-1\n- codex 1"), "requirements-not-recorded");
+  assert.equal(holding("## Approach requirements, run run-1\n- codex 1"), "copy-requirements");
   assert.equal(holding("## Approach requirements, run run-2\n- codex 1"), "start-build");
   run.now = run.changed = START + MINUTE;
   run.poll();

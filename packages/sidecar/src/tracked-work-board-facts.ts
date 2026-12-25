@@ -138,7 +138,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const verdicts = requirementsOfTickets(store.ticketRequirements(connectionId), wanted, now, staleAfterMs);
     return new Map(wanted.flatMap(({ issueId, checkRun: run }) => {
       const outcome = verdicts.get(issueId)?.outcome;
-      return outcome === "in-ticket" || outcome === "not-in-ticket" ? [[issueId, { run, inTicket: outcome === "in-ticket" }] as const] : [];
+      return outcome === undefined || outcome === "not-read" ? [] : [[issueId, { run, inTicket: outcome === "in-ticket" }] as const];
     }));
   }
 
