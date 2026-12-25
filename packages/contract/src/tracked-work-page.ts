@@ -780,8 +780,16 @@ const directorWaitSchema = zod.discriminatedUnion("state", [
 ]);
 export type DirectorWait = zod.output<typeof directorWaitSchema>;
 
+const mergeGaps = { noAccess: count, notRead: count, incomplete: zod.boolean() };
+/** How the pull requests merged in the window stood against their last review round recorded before the merge. Each is in exactly one count. */
+const reviewedAtMergeSchema = zod.discriminatedUnion("state", [
+  zod.object({ state: zod.literal("read"), atReviewed: count, atOther: count, neverReviewed: count, commitNotKnown: count, resultNotRecorded: count, ...mergeGaps }).strict(),
+  zod.object({ state: zod.literal("not-read"), ...mergeGaps }).strict(),
+]);
+export type ReviewedAtMerge = zod.output<typeof reviewedAtMergeSchema>;
+
 /** The numbers above the projects, over every tracked project. One optional key for each; a number with no source has none. */
-const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional(), reviewTokens: reviewTokensSchema.optional(), buildTokens: buildTokensSchema.optional(), directorWait: directorWaitSchema.optional() }).strict();
+const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional(), reviewTokens: reviewTokensSchema.optional(), buildTokens: buildTokensSchema.optional(), directorWait: directorWaitSchema.optional(), reviewedAtMerge: reviewedAtMergeSchema.optional() }).strict();
 export type BoardNumbers = zod.output<typeof boardNumbersSchema>;
 
 /** One decimal at most: "48 min", "3 h", "2.5 d". */

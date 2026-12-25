@@ -675,6 +675,35 @@ The host SHALL record with each delivery between the director and another agent 
 - **WHEN** the host cannot read its delivery records
 - **THEN** the number says it was not read and gives no count
 
+### Requirement: The host counts merges at a commit that nobody reviewed
+
+With the merge of a pull request the host SHALL store the pull request's own last commit, never the squash commit, beside the merge agreement and never as part of it. It is stored with the first read of the merge, as null when GitHub gives none. A stored merge without it SHALL NOT be read again, and its commit stays not known. A status read's head SHALL NOT stand in for it.
+
+The board's numbers SHALL place every pull request merged in the last seven days, chosen as for the other numbers, in exactly one of five counts: merged at the reviewed commit, merged at another commit, never reviewed, commit not known, or review result not recorded. The round that counts SHALL be the last one recorded at or before the merge among those that no later record replaced. A round that started before the merge and was recorded after it SHALL NOT count. The commit is not known when the host has no head for the merge, when the round names no full commit, or when the merge time is not known and there is a round.
+
+The numbers SHALL read "not read", with no counts, when the newest read of the review store did not succeed in full or has no answer for a merged pull request, and when no pull request is seen to have merged while a merge read is missing. Merges that could not be read SHALL be said beside the counts. The page shows no line for these numbers yet, and nothing is started, sent or merged.
+
+#### Scenario: The approval arrives after the merge
+
+- **WHEN** a pull request merges and the round that approves its head is recorded afterwards
+- **THEN** that round does not count, and the pull request is placed by the rounds recorded before the merge, or as never reviewed
+
+#### Scenario: A commit is pushed after the last review
+
+- **WHEN** the last round recorded before the merge judged another commit than the pull request's own last commit
+- **THEN** the pull request counts as merged at another commit
+
+#### Scenario: A merge stored before the head was read
+
+- **WHEN** the host holds a merge without the pull request's own last commit
+- **THEN** the pull request counts as commit not known, if it has a round
+- **AND** the merge is not read again
+
+#### Scenario: The review store cannot be read
+
+- **WHEN** the newest read of the review store failed
+- **THEN** the numbers say "not read" and give no count
+
 ### Requirement: The host keeps each open pull request's last review round
 
 While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
