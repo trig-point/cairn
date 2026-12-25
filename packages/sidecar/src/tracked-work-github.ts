@@ -558,7 +558,7 @@ function queryFor(count: number, role: PrRole): string {
   const status = role === "pr-status";
   const fields = status
     ? "createdAt mergedAt isDraft headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }"
-    : "title createdAt merged mergedAt closedAt mergeCommit { oid }";
+    : "title createdAt merged mergedAt closedAt mergeCommit { oid } headRefOid";
   const aliases = indexes.map((index) => `pr${index}: repository(owner: $owner, name: $name${index}) {
       nameWithOwner
       pullRequest(number: $number${index}) { number state ${fields} }
@@ -629,8 +629,10 @@ function interpretMerge(pull: Fields, repositoryRef: ExternalRef, errors: readon
   if (errors.length > 0) return failed("read-error", readAt);
   const state = pullState(pull, repositoryRef);
   if (typeof state === "string") return failed(state, readAt);
-  // The title and the opening time are not merge evidence: one that fails validation is left out and the evidence stands.
-  const snapshot = { ...state.snapshot as object, ...timeField("openedAt", pull.createdAt) };
+  // The title, the opening time and the head are not merge evidence: one that fails validation is left out and the evidence stands.
+  // A merged PR always stores its head, as null when GitHub has none, so it is not asked for again.
+  const head = typeof pull.headRefOid === "string" && REVISION.test(pull.headRefOid) ? pull.headRefOid : null;
+  const snapshot = { ...state.snapshot as object, ...timeField("openedAt", pull.createdAt), ...pull.state === "MERGED" ? { headOid: head } : {} };
   const titled = sourceSnapshotSchemas.merge.safeParse({ ...snapshot, ...pull.title === undefined ? {} : { title: pull.title } });
   const parsed = titled.success ? titled : sourceSnapshotSchemas.merge.safeParse(snapshot);
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: state.changedAt } : failed("malformed-response", readAt);

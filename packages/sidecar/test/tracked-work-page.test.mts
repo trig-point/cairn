@@ -1089,15 +1089,16 @@ void test("a project without a plan names its next step by priority, with no rea
 
 const cairnRepo = ref("trig-point/cairn", "github");
 const DAY = 24 * 60;
-type DonePull = Readonly<{ pr: string; took?: number; merged?: number }>;
+type DonePull = Readonly<{ pr: string; took?: number; merged?: number; head?: string | null }>;
 /** A project with one done ticket for each pull request, merged `merged` minutes from now after `took` minutes; without `took` it has no opening time. */
 function delivered(itemId: string, pulls: readonly DonePull[], open: readonly Member[] = []): Readonly<{ item: TrackedItem; evidence: ItemEvidence }> {
   const ids = pulls.map((_pull, index) => `${itemId}-${index}`);
   const rows = evidence([...ids.map((id) => member(id, "done")), ...open], pulls.map(({ pr }, index) => [ids[index]!, [pr]]));
-  const merges = pulls.map(({ pr, took, merged = -60 }, index) => {
+  const merges = pulls.map(({ pr, took, merged = -60, head }, index) => {
     const { completion } = member(ids[index]!, "done");
     const read = row<"merge">({ role: "merge", memberRef: ref(ids[index]!), completion: completion!, linkGeneration: 1 },
-      { repositoryRef: cairnRepo, state: "merged", deliveredRevision: "r1", ...(took === undefined ? {} : { openedAt: iso(merged - took) }) });
+      { repositoryRef: { ...cairnRepo, externalId: pr.split("#")[0]!.toLowerCase() }, state: "merged", deliveredRevision: "r1", ...(took === undefined ? {} : { openedAt: iso(merged - took) }),
+        ...(head === undefined ? {} : { headOid: head }) });
     return { subject: ref(pr, "github"), rows: [{ ...read, confirmed: { ...read.confirmed!, sourceChangedAt: iso(merged) } }] };
   });
   return { item: item(itemId), evidence: { ...rows, merges } };
@@ -1179,8 +1180,8 @@ void test("opening to merge counts each merged pull request of every project onc
   assert.equal(buildTrackedWorkSummary({ ...input, items: [delivered("a", pulls(10))], mergeReader: false }).numbers, undefined, "nothing reads GitHub");
 });
 
-void test("a stored opening time never enters the page's merge object", () => {
-  for (const pull of [{ pr: "trig-point/cairn#1", took: 10 }, { pr: "trig-point/cairn#1" }]) {
+void test("a stored opening time or head never enters the page's merge object", () => {
+  for (const pull of [{ pr: "trig-point/cairn#1", took: 10, head: "a".repeat(40) }, { pr: "trig-point/cairn#1", head: null }]) {
     const built = page([delivered("a", [pull])]);
     assert.deepEqual(detail(built).pullRequests[0]?.merge, { repositoryRef: cairnRepo, state: "merged", deliveredRevision: "r1" });
     const encoded = encodeTrackedWorkPage(built);
@@ -1232,6 +1233,63 @@ void test("the review tokens are the medians of the merged pull requests with kn
     ["a merge not read", { ...window(merged(0)), notRead: 1 }, true], ["an incomplete read beside a merged one", { ...window(merged(1)), incomplete: true }, true]] as const) {
     assert.equal(reviewTokensList(read(all(1)), missing, T0).mergesNotRead, expected, name);
   }
+});
+
+type Recorded = NonNullable<StoredSnapshot<"review-tokens">["pullRequests"][number]["recorded"]>;
+const [HEAD_A, HEAD_B] = ["a".repeat(40), "b".repeat(40)];
+const recordedAt = (minutes: number, commit = HEAD_A, judged = true) => ({ recordedAt: iso(minutes), commit, judged });
+const reviewsOf = (answers: readonly (readonly [string, Recorded | undefined])[]) => row<"review-tokens">({ role: "review-tokens" }, { unnamedRounds: [],
+  pullRequests: answers.map(([pr, recorded]) => ({ repository: pr.split("#")[0]!, number: Number(pr.split("#")[1]), rounds: recorded?.length ?? 0,
+    counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, ...(recorded === undefined ? {} : { recorded }) })) });
+const reviewedAtMerge = (items: PageInput["items"], reviewTokens?: StoredObservation<"review-tokens">) => {
+  const built = buildTrackedWorkSummary({ request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], mergeReader: true, items, reviewTokens });
+  assert.equal(encodeTrackedWorkSummary(built).ok, true);
+  return built.numbers?.reviewedAtMerge;
+};
+const none = { atReviewed: 0, atOther: 0, neverReviewed: 0, commitNotKnown: 0, resultNotRecorded: 0 };
+const complete = { noAccess: 0, notRead: 0, incomplete: false };
+
+void test("each pull request merged in the window is in one count, by the last review round recorded before its merge", () => {
+  // Each merged 60 minutes ago.
+  const cases: readonly [string, string | null | undefined, Recorded, keyof typeof none][] = [
+    ["reviewed", HEAD_A, [recordedAt(-90, HEAD_B), recordedAt(-70)], "atReviewed"],
+    ["recorded at the merge", HEAD_A, [recordedAt(-60)], "atReviewed"],
+    ["listed out of order", HEAD_A, [recordedAt(-70), recordedAt(-90, HEAD_B)], "atReviewed"],
+    ["pushed after the review", HEAD_B, [recordedAt(-70)], "atOther"],
+    ["a later round judged another commit", HEAD_A, [recordedAt(-90), recordedAt(-70, HEAD_B)], "atOther"],
+    ["the approval was recorded after the merge", HEAD_A, [recordedAt(-90, HEAD_B), recordedAt(-59)], "atOther"],
+    ["only a round recorded after the merge", HEAD_A, [recordedAt(-59)], "neverReviewed"],
+    ["no round", undefined, [], "neverReviewed"],
+    ["a merge stored in today's form", undefined, [recordedAt(-70)], "commitNotKnown"],
+    ["GitHub gave no commit", null, [recordedAt(-70)], "commitNotKnown"],
+    ["a round that names a branch", HEAD_A, [recordedAt(-70, "agent/branch")], "commitNotKnown"],
+    ["a result that was not recorded", HEAD_A, [recordedAt(-90), recordedAt(-70, HEAD_A, false)], "resultNotRecorded"],
+  ];
+  for (const [name, head, recorded, counted] of cases) {
+    const items = [delivered("a", [{ pr: "trig-point/cairn#1", ...(head === undefined ? {} : { head }) }])];
+    assert.deepEqual(reviewedAtMerge(items, reviewsOf([["Trig-Point/cairn#1", recorded]])), { state: "read", ...none, [counted]: 1, ...complete }, name);
+  }
+});
+
+void test("two pull requests with one number in two repositories are each judged by their own rounds", () => {
+  const items = [delivered("a", [{ pr: "trig-point/cairn#1", head: HEAD_A }, { pr: "trig-point/other#1", head: HEAD_A }])];
+  assert.deepEqual(reviewedAtMerge(items, reviewsOf([["trig-point/cairn#1", [recordedAt(-70)]], ["trig-point/other#1", []]])),
+    { state: "read", ...none, atReviewed: 1, neverReviewed: 1, ...complete });
+});
+
+void test("a review store or a merge that cannot be read is said, and never counted as zero", () => {
+  const items = [delivered("a", [{ pr: "trig-point/cairn#1", head: HEAD_A }])];
+  const good = reviewsOf([["trig-point/cairn#1", [recordedAt(-70)]]]);
+  const notRead = { state: "not-read", ...complete };
+  assert.deepEqual(reviewedAtMerge(items), notRead, "the review store was never asked");
+  assert.deepEqual(reviewedAtMerge(items, aged(good, null, { at: 0, failure: "timeout" })), notRead, "never read well");
+  assert.deepEqual(reviewedAtMerge(items, aged(good, -10, { at: 0, failure: "timeout" })), notRead, "the newest read failed");
+  assert.deepEqual(reviewedAtMerge(items, reviewsOf([])), notRead, "no answer for the pull request");
+  assert.deepEqual(reviewedAtMerge(items, reviewsOf([["trig-point/cairn#1", undefined]])), notRead, "an answer stored before the rounds were read");
+  const refused = doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "no-access" }]);
+  assert.deepEqual(reviewedAtMerge([...items, refused], good), { state: "read", ...none, atReviewed: 1, ...complete, noAccess: 1 });
+  assert.deepEqual(reviewedAtMerge([refused], good), { state: "not-read", ...complete, noAccess: 1 });
+  assert.deepEqual(reviewedAtMerge([delivered("a", [])]), { state: "read", ...none, ...complete }, "nothing merged");
 });
 
 void test("the build tokens count a merged pull request that is the only one of its only ticket, and name why another is left out", () => {

@@ -2682,6 +2682,26 @@ async function disagreeingScopes(failedAfter = false) {
   return setup;
 }
 
+void test("a merge stored without the PR's own last commit is read once more, and only once when GitHub has none", async () => {
+  const run = mergeSetup();
+  run.link("a", [cairnPr(1)]);
+  run.states.set(cairnPr(1), "merged");
+  await run.poll(0);
+  const [row] = run.rows(cairnPr(1));
+  assert.ok(row !== undefined);
+  const begun = run.store.beginRefresh({ connectionId: "github-work", externalId: cairnPr(1) }, row.scope, NOW.toISOString());
+  assert.ok(begun.kind === "begun");
+  run.store.commitRefresh(begun.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: MERGED_AT.replace("Z", ".000Z"),
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "merged", deliveredRevision: "a".repeat(40) } });
+  assert.deepEqual((await run.poll(1)).map((call) => call.numbers), [[1]]);
+  const [again] = run.rows(cairnPr(1));
+  const snapshot = again?.confirmed?.snapshot;
+  assert.ok(snapshot?.state === "merged");
+  assert.equal(snapshot.headOid, null);
+  assert.deepEqual(await run.poll(120), [], "GitHub had none to give, so it is not asked again");
+  await run.refresher.stop();
+});
+
 void test("scopes that read a PR as merged and as closed are read again with one send for the PR, and the board settles", async () => {
   const { wake, state, pending, refresher } = await disagreeingScopes();
   assert.equal(state().state, "in-review");

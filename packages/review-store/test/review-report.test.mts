@@ -92,6 +92,17 @@ void test("a round belongs to the day it started, or was recorded when no start 
   assert.deepEqual([day.rounds, day.botRounds, day.datedByRecord], [3, 1, 1]);
 });
 
+void test("the host's read gives each pull request's recorded rounds, without one a later record replaced", (context) => {
+  const { add, tokens } = store(context);
+  const [first, second] = ["a".repeat(40), "b".repeat(40)];
+  const replaced = add({ pr: 7, commit: first, verdict: "SHIP", recordedAt: noon("2026-12-01") });
+  add({ pr: 7, commit: `agent/branch@${second}`, recordedAt: noon("2026-12-02"), supersedes: replaced });
+  add({ pr: 7, commit: first, verdict: "HOLD", recordedAt: noon("2026-12-03"), seats: [{ id: "codex", start: noon("2026-11-30") }] });
+  const [answer, unknown] = tokens(noon("2026-11-01"), ["owner/repo", 7], ["owner/none", 7]).pullRequests as { recorded: unknown }[];
+  assert.deepEqual(answer?.recorded, [{ recordedAt: noon("2026-12-03"), commit: first, judged: true }, { recordedAt: noon("2026-12-02"), commit: second, judged: false }]);
+  assert.deepEqual(unknown?.recorded, []);
+});
+
 void test("a day that is not over stays out of the week and an empty one says so", (context) => {
   const { report } = store(context);
   const { day, week, previousWeek, proposals, markdown } = report("2026-12-22", noon("2026-12-22"));
@@ -461,6 +472,6 @@ void test("the review tokens of a pull request count all its rounds, keep unknow
     ["a repository the store does not know", "owner/unknown", 1, row(null, [0, 0, 0], none)],
   ];
   const answer = tokens(noon("2026-12-20"), ...cases.map(([, repository, number]): [string, number] => [repository, number]));
-  for (const [index, [name, repository, number, expected]] of cases.entries()) assert.deepEqual(answer.pullRequests[index], { repository, number, ...expected }, name);
+  for (const [index, [name, repository, number, expected]] of cases.entries()) assert.partialDeepStrictEqual(answer.pullRequests[index], { repository, number, ...expected }, name);
   assert.deepEqual(answer.unnamedRounds, [{ repository: "owner/repo", rounds: 1 }]);
 });

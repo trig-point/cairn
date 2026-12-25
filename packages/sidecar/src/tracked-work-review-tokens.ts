@@ -1,11 +1,11 @@
 import type { ExternalRef, Observation, ReviewTokenCounts } from "@cairn/contract/tracked-work";
-import { NUMBER_MIN_DURATIONS, type BuildTokenGap, type BuildTokenRow, REVIEW_TOKENS_MAX_ROWS, type ReviewTokenGap, type ReviewTokenRow, type ReviewTokens, type ReviewTokensList } from "@cairn/contract/tracked-work-page";
+import { NUMBER_MIN_DURATIONS, type BuildTokenGap, type BuildTokenRow, REVIEW_TOKENS_MAX_ROWS, type ReviewTokenGap, type ReviewTokenRow, type ReviewTokens, type ReviewTokensList, type ReviewedAtMerge } from "@cairn/contract/tracked-work-page";
 import { REVIEW_TOKENS_INTERVAL_MS } from "./tracked-work-limits.ts";
 
 /** The one ticket whose only pull request this is, or why its sessions cannot be told from other work. */
 type PullTicket = Readonly<{ issueRef: ExternalRef; key: string }> | Readonly<{ gap: Extract<BuildTokenGap, "several-tickets" | "several-pull-requests" | "links-not-read"> }>;
 /** A pull request that merged inside the window; `mergedAt` is null when its reads give no one merge time. */
-export type MergedPull = Readonly<{ repository: string; number: number; mergedAt: string | null; ticket: PullTicket }>;
+export type MergedPull = Readonly<{ repository: string; number: number; mergedAt: string | null; headOid?: string; ticket: PullTicket }>;
 /** The merged pull requests of the window, and how much of the reads behind them is missing. */
 export type MergedWindow = Readonly<{ start: number; merged: readonly MergedPull[]; noAccess: number; notRead: number; incomplete: boolean }>;
 type TokenRead = Observation<"review-tokens">;
@@ -34,10 +34,10 @@ function gapOf({ rounds, counted, newInput }: ReviewTokenCounts): ReviewTokenGap
 function rowsOf(read: TokenRead, merged: readonly MergedPull[]): ReviewTokenRow[] {
   const answers = new Map(confirmedTokens(read)?.snapshot.pullRequests.map((counts) => [pullKey(counts), counts]));
   return merged.map(({ repository, number, mergedAt }) => {
-    const counts = answers.get(pullKey({ repository, number }));
-    return counts === undefined
+    const { recorded: _recorded, ...counts } = answers.get(pullKey({ repository, number })) ?? {};
+    return !("rounds" in counts)
       ? { repository, number, mergedAt, rounds: null, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, gap: "not-read" }
-      : { ...counts, repository, mergedAt, gap: gapOf(counts) };
+      : { ...counts as ReviewTokenCounts, repository, mergedAt, gap: gapOf(counts as ReviewTokenCounts) };
   });
 }
 
@@ -64,6 +64,33 @@ export function reviewTokensOf(read: TokenRead, { merged, noAccess: mergeNoAcces
       cachedInput: tokenMedian(measured, "cachedInput", lacksCounts), output: tokenMedian(measured, "output", lacksCounts), ...shared };
   }
   return { state: unmeasuredState(shared, shared.notRead), ...shared };
+}
+
+type RecordedRound = NonNullable<NonNullable<ReturnType<typeof confirmedTokens>>["snapshot"]["pullRequests"][number]["recorded"]>[number];
+const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+function standingAtMerge({ mergedAt, headOid }: MergedPull, rounds: readonly RecordedRound[]) {
+  // Without the merge time no round can be placed before it, but with no round at all it was never reviewed.
+  if (mergedAt === null) return rounds.length === 0 ? "neverReviewed" : "commitNotKnown";
+  const before = rounds.filter(({ recordedAt }) => Date.parse(recordedAt) <= Date.parse(mergedAt));
+  const last = before.toSorted((first, second) => Date.parse(first.recordedAt) - Date.parse(second.recordedAt)).at(-1);
+  if (last === undefined) return "neverReviewed";
+  if (!last.judged) return "resultNotRecorded";
+  const commit = last.commit.toLowerCase();
+  if (headOid === undefined || !FULL_COMMIT.test(commit)) return "commitNotKnown";
+  return commit === headOid ? "atReviewed" : "atOther";
+}
+
+/** Not read unless the newest review read succeeded in full and answers for every merged pull request. */
+export function reviewedAtMergeOf(read: TokenRead, { merged, noAccess, notRead, incomplete }: MergedWindow): ReviewedAtMerge {
+  const gaps = { noAccess, notRead, incomplete };
+  const answers = new Map(confirmedTokens(read)?.snapshot.pullRequests.map((answer) => [pullKey(answer), answer.recorded]));
+  const unanswered = merged.length > 0 && (lastReadFailed(read) || merged.some((pull) => answers.get(pullKey(pull)) === undefined));
+  // With nothing seen to merge, a missing merge read cannot be told from a week without merges.
+  if (unanswered || (merged.length === 0 && (noAccess + notRead > 0 || incomplete))) return { state: "not-read", ...gaps };
+  const counts = { atReviewed: 0, atOther: 0, neverReviewed: 0, commitNotKnown: 0, resultNotRecorded: 0 };
+  for (const pull of merged) counts[standingAtMerge(pull, answers.get(pullKey(pull))!)] += 1;
+  return { state: "read", ...counts, ...gaps };
 }
 
 type TokenKey = "newInput" | "cachedInput" | "output";

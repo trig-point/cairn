@@ -549,7 +549,7 @@ The line SHALL say how many of the pull requests it could measure, and why the o
 
 - **WHEN** a merge was stored before the opening time was read, or GitHub's opening time is unusable
 - **THEN** the merge evidence stands and the pull request is counted as having no opening time
-- **AND** the merge is not read again for it
+- **AND** the merge is not read again for the opening time alone
 
 #### Scenario: Reads of one pull request disagree
 
@@ -630,6 +630,35 @@ The host SHALL ask the machines on a timer of its own and never when the page op
 
 - **WHEN** no row of the session table names the ticket before the merge
 - **THEN** the pull request is left out as one with no session known
+
+### Requirement: The host counts merges at a commit that nobody reviewed
+
+With the merge of a pull request the host SHALL store the pull request's own last commit, never the squash commit, beside the merge agreement and never as part of it. A merge stored without it SHALL be read once more, and when GitHub has none to give, that answer SHALL be stored so that the merge is not read again for it. A status read's head SHALL NOT stand in for it.
+
+The board's numbers SHALL place every pull request merged in the last seven days, chosen as for the other numbers, in exactly one of five counts: merged at the reviewed commit, merged at another commit, never reviewed, commit not known, or review result not recorded. The round that counts SHALL be the last one recorded at or before the merge among those that no later record replaced. A round that started before the merge and was recorded after it SHALL NOT count. The commit is not known when the host has no head for the merge, when the round names no full commit, or when the merge time is not known and there is a round.
+
+The numbers SHALL read "not read", with no counts, when the newest read of the review store did not succeed in full or has no answer for a merged pull request, and when no pull request is seen to have merged while a merge read is missing. Merges that could not be read SHALL be said beside the counts. The page shows no line for these numbers yet, and nothing is started, sent or merged.
+
+#### Scenario: The approval arrives after the merge
+
+- **WHEN** a pull request merges and the round that approves its head is recorded afterwards
+- **THEN** that round does not count, and the pull request is placed by the rounds recorded before the merge, or as never reviewed
+
+#### Scenario: A commit is pushed after the last review
+
+- **WHEN** the last round recorded before the merge judged another commit than the pull request's own last commit
+- **THEN** the pull request counts as merged at another commit
+
+#### Scenario: A merge stored before the head was read
+
+- **WHEN** the host holds a merge without the pull request's own last commit
+- **THEN** it reads that merge once more
+- **AND** until then the pull request counts as commit not known, if it has a round
+
+#### Scenario: The review store cannot be read
+
+- **WHEN** the newest read of the review store failed
+- **THEN** the numbers say "not read" and give no count
 
 ### Requirement: The host keeps each open pull request's last review round
 
