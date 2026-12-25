@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
+import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
   boardNumberLines, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
@@ -8,6 +8,7 @@ import {
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { escapeUnprintable } from "./setup/cloudflare-client.ts";
+import { loadHostPlaneEndpoint, NotHostError } from "./setup-plane-client.ts";
 import { loadLanePlaneEndpoint, openPlaneConnection, openPlaneConnectionWithRetry, sendAndWait, type PlaneConnection, type PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 export const TRACKED_WORK_ITEMS_USAGE = [
@@ -15,6 +16,7 @@ export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work show <item id> [--json]",
   "  cairn tracked-work review-tokens [--json]",
   "  cairn tracked-work may-start <ticket key> [--json]",
+  "  cairn tracked-work board-setting [--projects <item id,item id or none>] [--limit <number>] [--operator-from-round <number>]",
 ].join("\n");
 
 const REQUEST_DEADLINE_MS = 10_000;
@@ -211,22 +213,86 @@ async function printMayStart(context: ItemsContext, key: string, json: boolean, 
   return answer.kind === "not-read" ? MAY_START_NOT_READ_EXIT : 0;
 }
 
-/** Runs list, show, review-tokens or may-start, or points register at the web form; undefined means the arguments are not one of them. */
+type BoardSetting = TrackedWorkBoardSettingResultMessage["setting"];
+type BoardSettingChange = NonNullable<TrackedWorkBoardSettingRequestMessage["change"]>;
+
+/** Undefined when an argument is unknown, repeated or has no usable value; no argument at all is a read. */
+function boardSettingChange(options: readonly string[]): BoardSettingChange | "read" | undefined {
+  const change: BoardSettingChange = {};
+  for (let index = 0; index < options.length; index += 2) {
+    const [option, value] = [options[index], options[index + 1]];
+    if (value === undefined) return undefined;
+    if (option === "--projects" && change.projects === undefined) {
+      change.projects = value === "none" ? [] : value.split(",").map(itemId => itemId.trim());
+      if (change.projects.includes("")) return undefined;
+      continue;
+    }
+    const field = option === "--limit" ? "limit" : option === "--operator-from-round" ? "operatorFromRound" : undefined;
+    if (field === undefined || change[field] !== undefined || !/^\d{1,9}$/u.test(value)) return undefined;
+    change[field] = Number(value);
+  }
+  return options.length === 0 ? "read" : change;
+}
+
+const projectList = (itemIds: readonly string[]) => itemIds.length === 0 ? "none" : itemIds.map(printable).join(", ");
+
+function boardSettingLines({ projects, skipped, listed, limit, operatorFromRound, unreadable, sequence, setAt, setBy, previous }: BoardSetting): string[] {
+  const over = listed.slice(limit);
+  const author = setBy === null ? "unknown" : setBy.kind === "host-command" ? "command on the host" : printable(setBy.name ?? "director");
+  return [
+    `Projects: ${projectList(projects)}`,
+    ...(skipped.length === 0 ? [] : [`Not tracked: ${projectList(skipped)}`]),
+    ...(over.length === 0 ? [] : [`Over the limit: ${projectList(over)}`]),
+    `Limit: ${limit}`,
+    `Operator from round: ${operatorFromRound}`,
+    ...(unreadable.length === 0 ? [] : [`Could not read: ${unreadable.join(", ")}`]),
+    ...(sequence === null ? [] : [sequence === 0 ? "Never changed" : `Change ${sequence}: ${setAt === null ? "time unknown" : formatEastern(setAt)}, ${author}`]),
+    // A fallback here would offer a command that switches projects off.
+    ...(previous === null || previous.unreadable.length > 0 ? [] : [`Before: --projects ${previous.listed.length === 0 ? "none" : previous.listed.map(printable).join(",")} --limit ${previous.limit} --operator-from-round ${previous.operatorFromRound}`]),
+  ];
+}
+
+/** Over the host's own connection, which no lane has. */
+async function boardSetting(context: ItemsContext, asked: BoardSettingChange | "read"): Promise<number> {
+  const setting = await waiting(context, asked === "read" ? "Reading the board setting" : "Saving the board setting", async () => {
+    const endpoint = await loadHostPlaneEndpoint(context.environment, context.warn).catch((error: unknown) => {
+      throw new Error(error instanceof NotHostError ? "Run this command on the host" : "Could not load the host's Cairn connection", { cause: error });
+    });
+    // Starts after the protected reads, which can take seconds on Windows.
+    const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
+    const plane = await openPlaneConnection(endpoint, signal);
+    try {
+      const reply = await sendAndWait(plane, { type: "tracked-work.board-setting.request", requestId: randomUUID(), ...(asked === "read" ? {} : { change: asked }) }, signal)
+        .catch((error: unknown) => { throw new Error(asked === "read" ? "The host did not answer" : "Not known if saved; read the setting again", { cause: error }); });
+      if (reply.type === "error") throw new Error(reply.message);
+      if (reply.type !== "tracked-work.board-setting.result") throw new Error("The host sent an unexpected reply");
+      if (reply.setting.sequence === null) throw new Error("The host could not read the board setting");
+      return reply.setting;
+    } finally { plane.close("terminate"); }
+  });
+  for (const line of boardSettingLines(setting)) context.print(line);
+  return 0;
+}
+
+/** Runs list, show, review-tokens, may-start or board-setting, or points register at the web form; undefined means the arguments are not one of them. */
 export async function runTrackedWorkItems(args: readonly string[], context: ItemsContext, clock: MayStartClock = mayStartClock): Promise<number | undefined> {
   const [verb, ...rest] = args;
   if (verb === "register") {
     context.warn(REGISTER_LINE);
     return 1;
   }
-  if (verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start") return undefined;
+  const asked = verb === "board-setting" ? boardSettingChange(rest) : undefined;
+  if (verb === "board-setting" && asked === undefined) return undefined;
+  if (verb !== "board-setting" && verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start") return undefined;
   const json = rest.includes("--json");
   const operands = rest.filter(argument => argument !== "--json");
-  if (rest.length - operands.length > 1 || operands.length !== (verb === "list" || verb === "review-tokens" ? 0 : 1) || operands.some(operand => operand.startsWith("-"))) return undefined;
+  if (asked === undefined && (rest.length - operands.length > 1 || operands.length !== (verb === "list" || verb === "review-tokens" ? 0 : 1) || operands.some(operand => operand.startsWith("-")))) return undefined;
   if (verb === "may-start") {
     const key = normalizeTicketKey(operands[0]!);
     return key === undefined ? undefined : printMayStart(context, key, json, clock);
   }
   try {
+    if (asked !== undefined) return await boardSetting(context, asked);
     if (verb === "review-tokens") return await showReviewTokens(context, json);
     return verb === "list" ? await listItems(context, json) : await showItem(context, operands[0]!, json);
   } catch (error) {
