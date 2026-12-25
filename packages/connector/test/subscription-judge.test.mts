@@ -235,7 +235,7 @@ void test("a new round takes the judge whose best account has the most room", as
 
 void test("a round with no judge to take says what each had, in fixed words", async context => {
   const under = 100 - judgeRoomFloor + 1;
-  const secret = "token-value at http://10.0.0.9 for person@example.com";
+  const secret = "token-value in a credential file of the account owner";
   for (const [name, read, message] of [
     ["both under the floor", reading(provider(under), provider(under)),
       `No review judge has room: Claude ${judgeRoomFloor - 1}%, Codex ${judgeRoomFloor - 1}%`],
