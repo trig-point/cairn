@@ -7,6 +7,7 @@
 These apply to the first step on the [macOS](macos.md#get-the-bootstrap) and [Windows](windows.md#get-the-bootstrap) pages.
 
 - **The checksum doesn't match.** Download both files again.
+- **On a Mac, the check says `no matches found: cairn-bootstrap-*.tar.gz`.** Safari unpacked the bundle to `.tar`, so its checksum no longer matches. Use the `curl` command on the [macOS page](macos.md#get-the-bootstrap).
 - **Edge shows the bundle's name ending in `.tar`, with the type Compressed Archive Folder.** Leave it as is; the saved file keeps its full `.tar.gz` name.
 
 ## Windows file ownership

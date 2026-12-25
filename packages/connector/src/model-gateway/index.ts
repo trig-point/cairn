@@ -131,7 +131,8 @@ export class ModelGateway {
       retireKeyedIn: [directories.profile],
       codexIngressPortPath: join(options.stateRoot, "codex-ingress-port"),
       ...(config.claude === undefined ? {} : { claudeIngressPortPath: claudeIngressPortPath(options.stateRoot) }),
-      ...(config.gemini === undefined ? {} : { geminiIngressPortPath: join(options.stateRoot, "gemini-ingress-port") }),
+      ...(config.gemini === undefined ? {} : { geminiIngressPortPath: join(options.stateRoot, "gemini-ingress-port"),
+        paidCodexIngressPortPath: join(options.stateRoot, "paid-codex-ingress-port") }),
       ...(this.geminiRestoreGate === undefined ? {} : { geminiRestoreGate: this.geminiRestoreGate }),
       ...(options.agyProblem === undefined ? {} : { agyProblem: options.agyProblem }),
       onDiagnostic: options.onDiagnostic,
@@ -213,6 +214,8 @@ export class ModelGateway {
       if (!signal.aborted) this.options.onDiagnostic("Gemini relay client port unavailable");
       return;
     }
+    if (signal.aborted) return;
+    await this.openPaidCodexPort();
     const clock = this.options.clock ?? systemClock;
     for (const delay of GEMINI_INGRESS_RETRY_DELAYS_MS) {
       if (signal.aborted) return;
@@ -220,6 +223,16 @@ export class ModelGateway {
       if (signal.aborted) return;
       await this.route.startGeminiIngress(signal);
       if (this.route.geminiBaseUrl !== undefined) return;
+    }
+  }
+
+  /** On a member only once its Gemini port is bound: a program that holds it would be sent this machine's key. */
+  private async openPaidCodexPort(): Promise<void> {
+    this.route.geminiUpstreamBound();
+    try {
+      await this.route.openPaidCodexIngress();
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`model gateway: the paid Codex port is unavailable: ${error instanceof Error ? error.message : "unknown"}`);
     }
   }
 
@@ -233,8 +246,11 @@ export class ModelGateway {
     await Promise.all([this.pool?.stop(), this.clientPorts?.stop(), this.geminiClientPort?.stop()]);
   }
 
-  /** Checks every hop this machine's agents of `kind` take to the balancer, sending no model request. */
-  public async probe(kind: SupportedAgentKind, waitMs: number): Promise<GatewayReach> {
+  /**
+   * Checks every hop this machine's agents of `kind` take to the balancer, sending no model request.
+   * `reachOnly` asks whether the balancer answers, without asking it for Gemini's models.
+   */
+  public async probe(kind: SupportedAgentKind, waitMs: number, reachOnly = false): Promise<GatewayReach> {
     if (kind === "muse") {
       return { reachable: false, hop: "balancer", detail: `${kind} has no gateway balancer` };
     }
@@ -244,7 +260,7 @@ export class ModelGateway {
     if (port === undefined) {
       return { reachable: false, hop: "balancer", detail: `${kind} has no gateway balancer` };
     }
-    if (kind === "gemini") return await this.probeGemini(port, clock, waitMs);
+    if (kind === "gemini" && !reachOnly) return await this.probeGemini(port, clock, waitMs);
     if (config.mode === "gateway") return await probeBalancerPort(kind, port, clock, waitMs);
     return await probeRelayStream({ relayUrl: config.relayUrl, secret, balancer: kind, clock, waitMs });
   }
@@ -381,9 +397,9 @@ export function launchArgsWith(
   managed?: boolean,
   requireGateway?: boolean,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
-  if (account !== null && (kind !== "claude" || profileSettings !== undefined || !gateway?.route.covers(kind))) {
-    return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: PAID_ROUTE_REFUSAL };
-  }
+  const paid = account === null ? undefined
+    : paidLaunch(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed);
+  if (paid !== undefined) return paid;
   if (kind === "gemini" && requireGateway === true) {
     if (!gateway?.route.covers(kind)) return geminiRefusal("route-missing");
     return geminiGatewayLaunchArgs(gateway, paneId, waitMs, workingDirectory, profileSettings, managed);
@@ -417,6 +433,21 @@ async function launchManagedStatic(table: LaunchRouteTable, kind: string, paneId
   return outcome.accepted ? { ...outcome, managedRoute: selected.route } : outcome;
 }
 
+/** The refusal of a paid start, or a paid Codex launch; undefined lets a paid Claude start go on. */
+function paidLaunch(account: string, gateway: Pick<ModelGateway, "route" | "probe"> | undefined, kind: string, paneId: string,
+  waitMs: number, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>,
+  managed?: boolean): LaunchRouteOutcome | Promise<LaunchRouteOutcome> | undefined {
+  // A paid Codex key is in the Gemini balancer.
+  const balancer = kind === "codex" ? "gemini" : kind;
+  if (kind !== "claude" && kind !== "codex" || profileSettings !== undefined
+    || gateway?.route.covers(balancer) !== true) {
+    return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration",
+      reason: kind === "codex" ? PAID_CODEX_ROUTE_REFUSAL : PAID_ROUTE_REFUSAL };
+  }
+  // Never the Codex route's own check, a configured route or the machine's login.
+  return kind === "codex" ? gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed) : undefined;
+}
+
 type GeminiPortWait = Partial<Pick<ModelGateway, "waitForGeminiPort">>;
 
 /** A Gemini start asks this machine first, so a gateway that is down never hides a reason found here. */
@@ -435,10 +466,14 @@ async function geminiGatewayLaunchArgs(
 
 /** Probes before building the route, so a refused spawn leaves no settings file behind. */
 async function gatewayLaunchArgs(
-  account: LaunchAccount, gateway: Pick<ModelGateway, "route" | "probe">, kind: SupportedAgentKind, paneId: string, waitMs: number,
+  account: LaunchAccount, gateway: Pick<ModelGateway, "route" | "probe"> & GeminiPortWait, kind: SupportedAgentKind, paneId: string, waitMs: number,
   workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
 ): Promise<LaunchRouteOutcome> {
-  const reach = waitMs > 0 ? await gateway.probe(kind, waitMs) : { reachable: false, hop: "relay", detail: "no time left to probe" } as const;
+  const paidCodex = account !== null && kind === "codex";
+  const startedAt = systemClock.now();
+  if (paidCodex) await gateway.waitForGeminiPort?.(waitMs);
+  const probeMs = waitMs - (systemClock.now() - startedAt);
+  const reach = probeMs > 0 ? await (paidCodex ? gateway.probe("gemini", probeMs, true) : gateway.probe(kind, probeMs)) : { reachable: false, hop: "relay", detail: "no time left to probe" } as const;
   if (!reach.reachable) {
     if (kind === "gemini") return gateway.route.refuseGemini(geminiProbeReason(reach), `${reach.hop}: ${reach.detail}`);
     if ("refusal" in reach && reach.refusal === "unknown-balancer") {
@@ -452,6 +487,7 @@ async function gatewayLaunchArgs(
 }
 
 export const PAID_ROUTE_REFUSAL = "A paid key runs only on this machine's Claude gateway route.";
+const PAID_CODEX_ROUTE_REFUSAL = "A paid Codex key needs this machine's Gemini gateway route.";
 function geminiProbeReason(reach: Extract<GatewayReach, { reachable: false }>): GeminiGatewayRefusalReason {
   if ("refusal" in reach && reach.refusal === "unknown-balancer") return "balancer-missing";
   if (reach.detail === GEMINI_NO_UPSTREAM) return "model-not-served";

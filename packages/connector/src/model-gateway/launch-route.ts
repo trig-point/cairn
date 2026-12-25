@@ -17,7 +17,7 @@ import { readClientKey, type ClientKeyRead } from "./client-key.ts";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import type { RelayClock } from "@cairn/model-relay";
-import { codexProviderSettings } from "./codex-default.ts";
+import { codexPaidProviderSettings, codexProviderSettings } from "./codex-default.ts";
 import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
 import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
@@ -99,6 +99,8 @@ export type GatewayLaunchRouteOptions = Readonly<{
   /** Stores the Codex ingress port, so a Codex lane that outlives a connector restart keeps its route. */
   codexIngressPortPath?: string;
   geminiIngressPortPath?: string;
+  /** Running paid Codex agents hold this number, so no other is ever used in its place. */
+  paidCodexIngressPortPath?: string;
   /** Names the port of the one Claude listener kept open for programs started by hand. */
   claudeIngressPortPath?: string;
   geminiRestoreGate?: HerdrRestoreGate;
@@ -136,6 +138,8 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   private codexIngress: Promise<LaneIngress> | undefined;
   private geminiIngress: Promise<LaneIngress> | undefined;
   private claudeIngress: Promise<LaneIngress> | undefined;
+  private paidCodexIngress: Promise<LaneIngress> | undefined;
+  private geminiUpstreamIsOurs = false;
   private geminiPort: number | undefined;
 
   public constructor(options: GatewayLaunchRouteOptions) {
@@ -255,20 +259,27 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   ): Promise<LaunchRouteOutcome> {
     const refuse = (reason: LaunchRouteUnusableReason): LaunchRouteOutcome => ({ accepted: false, reason: `the ${kind} launch route is unusable: ${reason}` });
     if (kind === "gemini") return this.geminiLaunchArgs();
-    const port = this.gatewayOptions.ports[kind];
-    const unusable = this.unusable(kind);
+    // A paid Codex key is in the Gemini balancer, so that route carries it.
+    const balancer = kind === "codex" && account !== null ? "gemini" : kind;
+    const port = this.gatewayOptions.ports[balancer];
+    const unusable = this.unusable(balancer);
     if (port === undefined || unusable !== undefined) return refuse(unusable ?? "missing-route-key");
     const key = this.readKey(this.gatewayOptions.clientKeyPath);
     if (key.kind !== "read") return refuse(key.reason);
     if (!await this.windowsKeyIsPrivate(key.identity)) return refuse("gateway-key-unsafe");
     const routeField = (credential: string) => managed === true ? { managedRoute: this.routeRevision(kind, credential) } : {};
     if (kind === "codex") {
-      try {
-        return { accepted: true, flags: this.codexFlags((await this.openCodexIngress()).port), ...routeField(key.key) };
-      } catch {
-        return refuse("route-target-unreadable");
-      }
+      const flags = await this.codexLaneFlags(account);
+      return flags === undefined ? refuse("route-target-unreadable") : { accepted: true, flags, ...routeField(key.key) };
     }
+    const outcome = await this.claudeLaneLaunch(port, account, paneId, profileSettings, refuse);
+    return outcome.accepted ? { ...outcome, ...routeField(key.key) } : outcome;
+  }
+
+  private async claudeLaneLaunch(
+    port: number, account: LaunchAccount, paneId: string, profileSettings: Readonly<Record<string, unknown>> | undefined,
+    refuse: (reason: LaunchRouteUnusableReason) => LaunchRouteOutcome,
+  ): Promise<LaunchRouteOutcome> {
     if (!await this.ensurePrivateDirectory()) return refuse("route-target-unreadable");
     const file = this.settingsName(paneId);
     const paid = account === null ? undefined : { key: account, marker: join(`${this.gatewayOptions.routeDirectory}.ran`, file) };
@@ -280,7 +291,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       if (paid !== undefined) paidFields = paidSettings(folder!, paid);
       ingress = await this.openIngress(port, undefined, undefined, paid);
     } catch (error: unknown) {
-      this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorCode(error)})`);
+      this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorReason(error)})`);
       return refuse("route-target-unreadable");
     }
     const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
@@ -298,7 +309,17 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (paid !== undefined) this.openPaid.set(name, paid);
     const outcome = await this.settingsOutcome(name, profileSettings === undefined ? undefined : settings);
     if (outcome === undefined) return refuse("route-target-unreadable");
-    return { ...outcome, ...routeField(key.key), ...(paid === undefined ? {} : { resumesRecorded: () => leaveMarker(paid.marker) }) };
+    return { ...outcome, ...(paid === undefined ? {} : { resumesRecorded: () => leaveMarker(paid.marker) }) };
+  }
+
+  private async codexLaneFlags(account: LaunchAccount): Promise<readonly string[] | undefined> {
+    try {
+      return account === null ? this.codexFlags((await this.openCodexIngress()).port)
+        : toFlags(codexPaidProviderSettings((await this.openPaidCodexIngress()).port, account));
+    } catch (error: unknown) {
+      this.gatewayOptions.onDiagnostic?.(`model gateway: no Codex port (${errorReason(error)})`);
+      return undefined;
+    }
   }
 
   private geminiRouteProblem(): LaunchRouteUnusableReason | undefined {
@@ -393,6 +414,28 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return this.codexIngress;
   }
 
+  /**
+   * On a member the connector itself now holds the Gemini port, so its relay answers there. On the gateway machine the
+   * balancer holds it and nothing checks that, as with that machine's Claude and Codex ports.
+   */
+  public geminiUpstreamBound(): void {
+    this.geminiUpstreamIsOurs = true;
+  }
+
+  /** One listener for every paid Codex lane, on the number its file holds or not at all. */
+  public openPaidCodexIngress(): Promise<LaneIngress> {
+    const upstreamPort = this.gatewayOptions.ports.gemini;
+    const portPath = this.gatewayOptions.paidCodexIngressPortPath;
+    if (upstreamPort === undefined || portPath === undefined) return Promise.reject(new Error("no paid Codex port"));
+    if (!this.geminiUpstreamIsOurs) return Promise.reject(new Error("this machine's Gemini port is not bound"));
+    this.paidCodexIngress ??= this.listenRemembered("paid Codex", { upstreamPort, protocol: "paid-codex", readKey: this.ingressKey }, portPath, true)
+      .catch((error: unknown) => {
+        this.paidCodexIngress = undefined;
+        throw error;
+      });
+    return this.paidCodexIngress;
+  }
+
   /** Only the connector's gateway start opens this: a lane or a review round gets a port of its own. */
   public async openClaudeIngress(): Promise<void> {
     const upstreamPort = this.gatewayOptions.ports.claude;
@@ -466,14 +509,18 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
 
   /** A saved number is reused, so a program that outlived a connector restart keeps its route. */
   private async listenRemembered(
-    name: "Claude" | "Codex" | "Gemini", options: Omit<LaneIngressOptions, "port">, portPath: string | undefined,
+    name: "Claude" | "Codex" | "Gemini" | "paid Codex", options: Omit<LaneIngressOptions, "port">, portPath: string | undefined,
+    onlySaved = false,
   ): Promise<LaneIngress> {
     const remembered = portPath === undefined ? undefined : rememberedPort(portPath);
+    if (onlySaved && remembered === undefined && portPath !== undefined && existsSync(portPath)) {
+      throw new Error(`The ${name} port file cannot be read`);
+    }
     let ingress: LaneIngress;
     try {
       ingress = await openLaneIngress({ ...options, ...(remembered === undefined ? {} : { port: remembered }) });
     } catch (error: unknown) {
-      if (remembered === undefined) throw error;
+      if (remembered === undefined || onlySaved) throw error;
       this.gatewayOptions.onDiagnostic?.(`${name} ingress could not reopen its saved port (${errorCode(error)})`);
       ingress = await openLaneIngress(options);
     }
@@ -514,9 +561,11 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   /** Claude settings files and remembered ports stay for the next start. */
   public override stop(): void {
     super.stop();
-    for (const opening of [this.codexIngress, this.claudeIngress]) void opening?.then((ingress) => ingress.close(), () => undefined);
+    for (const opening of [this.codexIngress, this.claudeIngress, this.paidCodexIngress]) void opening?.then((ingress) => ingress.close(), () => undefined);
     this.codexIngress = undefined;
     this.claudeIngress = undefined;
+    this.paidCodexIngress = undefined;
+    this.geminiUpstreamIsOurs = false;
     const geminiOpening = this.geminiIngress;
     this.geminiIngress = undefined;
     this.geminiPort = undefined;
@@ -572,8 +621,12 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   private codexFlags(ingressPort: number): readonly string[] {
-    return codexProviderSettings(ingressPort).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+    return toFlags(codexProviderSettings(ingressPort));
   }
+}
+
+function toFlags(settings: readonly (readonly [string, string])[]): string[] {
+  return settings.flatMap(([key, value]) => ["-c", `${key}=${value}`]);
 }
 
 /** A file that outlives its port sends a hand-started program to whatever listens there next. A normal stop keeps it. */
@@ -587,6 +640,12 @@ export function removeClaudePortFile(path: string, onDiagnostic?: (message: stri
 
 function errorCode(error: unknown): string {
   return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+}
+
+/** The code, or the words of an error made here, which has none. */
+function errorReason(error: unknown): string {
+  const code = errorCode(error);
+  return code === "unknown" && error instanceof Error ? error.message : code;
 }
 
 function listenerRefusal(error: unknown): string {
