@@ -54,3 +54,5 @@
 - 2026-12-25 | 6.9 | dependency | split | It starts after 6.10.
 - 2026-12-25 | 7.50 | added | split | Its approach check wants the gateway half in a pull request before the page.
 - 2026-12-25 | 7.49 | dependency | split | It is the page and starts after 7.50.
+- 2026-12-25 | 4.53 | added | bug | An update of the host Mac gave it no Gemini route and did not say so.
+- 2026-12-25 | 4.54 | added | bug | Two connector tests failed by chance in the CI of another change.
