@@ -591,6 +591,10 @@ release then fails every project's page and summary with `Could not read tracked
 taken before the upgrade. The restore also reverts the operator asks (and the rulings, if the backup has them), and
 `--if-unchanged` refuses it when something was added since.
 
+A release that shows how long pull requests took to merge stores when each one was opened and merged, on its first reads
+of them, with no store migration. An older release then fails every project's page and summary with `Could not read
+tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
+
 ## Uninstall details
 
 [Uninstall](day-two.md#uninstall) previews what it will remove before making changes.

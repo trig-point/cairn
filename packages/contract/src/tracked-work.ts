@@ -245,11 +245,9 @@ export const KEEL_NOT_FOUND = "keel-not-found";
 /** A PR read as anything but open is never read again under the same scope, so the read is final. */
 export const isFinalMergeSnapshot = (snapshot: Readonly<{ state: "open" | "closed-unmerged" | "superseded-unmerged" | "merged" }>): boolean => snapshot.state !== "open";
 
-/** What a merge read stores: the agreement plus the PR title, which is display only and never part of the agreement. */
-const storedMergeSchema = zod.discriminatedUnion("state", [
-  unmergedSnapshot.extend({ title: label(1000).optional() }),
-  mergedSnapshot.extend({ title: label(1000).optional() }),
-]);
+/** Stored beside the agreement and never part of it: the PR title, and when GitHub says the PR was opened. */
+const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional() };
+const storedMergeSchema = zod.discriminatedUnion("state", [unmergedSnapshot.extend(besideMerge), mergedSnapshot.extend(besideMerge)]);
 
 /** Provisional until the host deploy record exists; ancestry is answered by the deploy reader and stored as `contained`. */
 const deploySnapshotSchema = zod.object({
@@ -296,6 +294,8 @@ const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
   firstFailureAt: timestamp.optional(),
+  openedAt: timestamp.optional(),
+  mergedAt: timestamp.optional(),
 }).strict();
 /** What a review finding can touch, in the order every answer lists them. Words are only ever added: stored rounds and board rows parse strictly. */
 export const REVIEW_TOUCHES = ["security", "keys", "money", "concurrency", "data-migration"] as const;
