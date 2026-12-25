@@ -3610,26 +3610,8 @@ export class ActionExecutor {
       const terminalId = asOptionalRecord(pane.pane)?.terminal_id;
       if (typeof terminalId === "string" && terminalId.length > 0) reading = "terminal-mismatch";
       if (terminalId === expectedTerminal) {
-        const read = async () => (await this.readStartForeground(request, "pane.process_info", "pane_process_info")).process_info;
         reading = "read-failed";
-        do {
-          const info = await read();
-          const pid = markedProcess(info, launcher.marker);
-          const recordPending = pid !== undefined && await geminiRecordPending(launcher.marker, this.onDiagnostic);
-          if (pid !== undefined && !recordPending) {
-            process = await this.verifyMarkedProcess(launcher.marker, { info, pid }, read,
-              observed => { reading = observed; }, notBeforeMs,
-              // The launch's own time left, which the Windows proof limit never lengthens.
-              this.platform === "win32" ? { timeoutMs: deadline.remainingMs() } : undefined);
-            break;
-          }
-          reading = { first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted",
-            reason: recordPending ? "record-pending" : "marker-not-found" };
-          const pending = launcher.marker.record !== undefined ? await windowsLaunchPending(launcher)
-            : startingMarkedProcess(info, launcher.marker) || await launcherStillStarting(info, launcher);
-          if (!pending) break;
-          await this.waitForLaunchPoll(deadline);
-        } while (!deadline.expired());
+        process = await this.pollMarkedStart(request, launcher, notBeforeMs, deadline, observed => { reading = observed; });
       }
     } catch (error) {
       this.logStartDiagnostic(request.requestId, "sampling", `read_error=${safeErrorName(error)}`);
@@ -3646,6 +3628,30 @@ export class ActionExecutor {
       this.startAttempts?.sampleStart(attempt.id, request.daemonGeneration, paneId, process, process !== undefined, this.clock(), daemonIdentity);
     }
     return process;
+  }
+
+  /** Reads the pane until the launched process is proven, gone or out of time. */
+  private async pollMarkedStart(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    launcher: PreparedManagedLauncher, notBeforeMs: number, deadline: Deadline,
+    observe: (reading: MarkedProcessObservation) => void): Promise<ProcessIdentity | undefined> {
+    const read = async () => (await this.readStartForeground(request, "pane.process_info", "pane_process_info")).process_info;
+    do {
+      const info = await read();
+      const pid = markedProcess(info, launcher.marker);
+      const recordPending = pid !== undefined && await geminiRecordPending(launcher.marker, this.onDiagnostic);
+      if (pid !== undefined && !recordPending) {
+        return await this.verifyMarkedProcess(launcher.marker, { info, pid }, read, observe, notBeforeMs,
+          // The launch's own time left, which the Windows proof limit never lengthens.
+          this.platform === "win32" ? { timeoutMs: deadline.remainingMs() } : undefined);
+      }
+      observe({ first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted",
+        reason: recordPending ? "record-pending" : "marker-not-found" });
+      const pending = launcher.marker.record !== undefined ? await windowsLaunchPending(launcher)
+        : startingMarkedProcess(info, launcher.marker) || await launcherStillStarting(info, launcher);
+      if (!pending) break;
+      await this.waitForLaunchPoll(deadline);
+    } while (!deadline.expired());
+    return undefined;
   }
 
   private async listStartAgents(entry: PendingAction): Promise<readonly RawAgentSnapshot[]> {
@@ -3698,17 +3704,9 @@ export class ActionExecutor {
       const first = await readInfo();
       const pid = agentProcessId(first);
       if (pid === undefined) return undefined;
-      const bounds = () => capture === undefined ? undefined : { timeoutMs: capture.deadline.remainingMs(), signal: capture.signal };
-      const birth = await this.startProcessReader?.readBirth(pid, bounds());
-      if (birth?.pid !== pid || (capture !== undefined && options.deadline.expired())) return undefined;
-      const last = await readInfo();
-      if (!await paneMatches() || options.deadline.expired()) return undefined;
-      const matchesLive = ({ marker, process }: NonNullable<ReturnType<typeof candidates>>[number]) =>
-        sameLaunchProcess(birth, process) && markedProcess(first, marker) === pid && markedProcess(last, marker) === pid;
-      const initial = before.filter(matchesLive);
-      const matches = candidates()?.filter(matchesLive);
-      if (initial.length !== 1 || matches?.length !== 1 || matches[0]!.id !== initial[0]!.id) return undefined;
-      const matched = matches[0]!;
+      const live = await this.matchLiveCandidate(candidates, before, { first, pid, readInfo, paneMatches }, options.deadline, capture);
+      if (live === undefined) return undefined;
+      const { matched, birth, bounds } = live;
       // Claude and Codex have no marked launch on Windows.
       if (this.platform === "win32" && matched.marker.childEnv === undefined) return undefined;
       // A Windows proof is slow enough to outlast its limit, so it gets the time left and a late answer counts for nothing.
@@ -3722,6 +3720,25 @@ export class ActionExecutor {
       this.onDiagnostic(capture === undefined ? "Launch recovery proof could not be read" : "Gemini capture proof could not be read");
       return undefined;
     }
+  }
+
+  /** The one recorded launch whose process is the pane's, the same before and after the second read. */
+  private async matchLiveCandidate<Candidate extends Readonly<{ id: string; marker: LaunchMarker; process: ProcessIdentity }>>(
+    candidates: () => readonly Candidate[] | undefined, before: readonly Candidate[],
+    pane: Readonly<{ first: unknown; pid: number; readInfo: () => Promise<unknown>; paneMatches: () => Promise<boolean> }>,
+    deadline: Deadline, capture: { deadline: Deadline; signal: AbortSignal } | undefined) {
+    const { first, pid, readInfo, paneMatches } = pane;
+    const bounds = () => capture === undefined ? undefined : { timeoutMs: capture.deadline.remainingMs(), signal: capture.signal };
+    const birth = await this.startProcessReader?.readBirth(pid, bounds());
+    if (birth?.pid !== pid || (capture !== undefined && deadline.expired())) return undefined;
+    const last = await readInfo();
+    if (!await paneMatches() || deadline.expired()) return undefined;
+    const matchesLive = ({ marker, process }: Candidate) =>
+      sameLaunchProcess(birth, process) && markedProcess(first, marker) === pid && markedProcess(last, marker) === pid;
+    const initial = before.filter(matchesLive);
+    const matches = candidates()?.filter(matchesLive);
+    if (initial.length !== 1 || matches?.length !== 1 || matches[0]!.id !== initial[0]!.id) return undefined;
+    return { matched: matches[0]!, birth, bounds };
   }
 
   private markedProofScope(target: LaunchProofTarget, link: ActionControlLink, generation: number,

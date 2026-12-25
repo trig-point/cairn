@@ -6055,6 +6055,7 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
   const shell = { pid: 4242, name: shellName };
   const front = also.running === undefined ? shell : { pid: 4343, name: also.running };
   let hidden: string | undefined;
+  let agyReads = 0;
   let writeLimitMs: number | undefined;
   const foreground = () => ran === undefined
     ? { shell_pid: shell.pid, foreground_process_group_id: front.pid, foreground_processes: [front] }
@@ -6096,7 +6097,8 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
     else if (launching !== undefined && shellOnlyReads++ === 0) clock.advance(also.startsAfterMs ?? 0);
     const result = processInfoResult(foreground());
     // The record lands after the read that first saw agy.
-    if (ran !== undefined && hidden !== undefined) { const path = hidden; hidden = undefined; queueMicrotask(() => renameSync(`${path}.held`, path)); }
+    // Late enough that a proof made without waiting for the record finds none.
+    if (ran !== undefined && hidden !== undefined && ++agyReads === 3) { const path = hidden; hidden = undefined; queueMicrotask(() => renameSync(`${path}.held`, path)); }
     return result;
   };
   const world = actionWorld(client, {
@@ -6111,13 +6113,13 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
     },
     windowsPrivacy: { fileIsPrivate: () => { clock.advance(also.proofMs ?? 0); return Promise.resolve(true); },
       makePrivateDirectory: path => { protect(path); return Promise.resolve(true); } },
-    ...(also.laneCommands === true ? { githubLaneCommands: join(root, "lane-commands") } : {}),
     ...(also.diagnostics === undefined ? {} : { diagnostics: also.diagnostics }),
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
     launchClock: { readLaunchProcessClockMs: () => Promise.resolve(1) },
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined),
       readStartedAtMs: pid => Promise.resolve(pid === shell.pid ? 1 : ran?.record.clockBeforeStartMs ?? 1) }),
-    githubLane: { supportsStartRefusalCause: () => true, processTable: { platform: "windows", identityPlatform: "windows",
+    githubLane: { supportsStartRefusalCause: () => true,
+      ...(also.laneCommands === true ? { githubLaneCommands: join(root, "lane-commands") } : {}), processTable: { platform: "windows", identityPlatform: "windows",
       maxBufferBytes: 1_000_000, read: () => Promise.resolve({ kind: "ok", durationMs: 1, rows: [
         { kind: "valid", pid: 5, parentPid: 1, startedAtMs: 1, state: undefined, basename: "herdr.exe" },
         { kind: "valid", pid: shell.pid, parentPid: 5, startedAtMs: 2, state: undefined, basename: shellName },
