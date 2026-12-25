@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { ClientRequest, createServer, get, request, type IncomingMessage, type RequestListener } from "node:http";
 import { connect, createServer as createTcpServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -409,6 +409,7 @@ void test("member startup reopens the Gemini ingress and persists a new port whe
   await (await first.start()).geminiReady;
   const baseUrl = first.route.geminiBaseUrl;
   assert.ok(baseUrl);
+  assert.ok(Number(readFileSync(join(stateRoot, "paid-codex-ingress-port"), "utf8")) > 0, "the start opens the paid Codex port");
   await first.stop();
   const second = makeMember();
   context.after(() => second.stop());
@@ -456,6 +457,9 @@ void test("a Gemini member reports a client port bind failure without opening in
   await (await gateway.start()).geminiReady;
   assert.deepEqual(diagnostics, ["Gemini relay client port unavailable"]);
   assert.equal(gateway.route.geminiBaseUrl, undefined);
+  // The program on that port would be sent this machine's key.
+  assert.equal(existsSync(join(cwd, "paid-codex-ingress-port")), false);
+  await assert.rejects(gateway.route.openPaidCodexIngress(), /Gemini port is not bound/u);
 });
 
 void test("Gemini closes on an early 401 or a missing-key refusal only after the lane's upload", OPTIONS, async context => {

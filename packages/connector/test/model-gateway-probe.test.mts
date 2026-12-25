@@ -16,7 +16,8 @@ import { GatewayStreamPool, POOL_BALANCER_PROBE_MILLISECONDS } from "../src/mode
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
 import { probeBalancerPort, probeRelayStream } from "../src/model-gateway/probe.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway } from "../src/model-gateway/index.ts";
+import { launchArgsWith } from "./support/subscription-launch.mts";
+import { launchRoutesWith, ModelGateway } from "../src/model-gateway/index.ts";
 import { answering } from "./support/answering-balancer.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import {
@@ -518,6 +519,9 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
         assert.equal(JSON.stringify(reading).includes(canary), false);
         assert.equal(reading.reachable, attempt.detail === undefined);
         if (!reading.reachable && attempt.detail !== undefined) assert.match(reading.detail, attempt.detail);
+        if (body === '{"models":[]}') {
+          assert.equal((await instance.probe("gemini", WAIT_MS, true)).reachable, true, "a paid Codex start needs no Gemini model");
+        }
       }
     }
     assert.equal(catalogOnly, true);

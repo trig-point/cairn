@@ -299,7 +299,7 @@ void test("a permission switch is told which login began the Gemini conversation
   attempts.consumeStart("start", 7, "w9:p9", "term-9", { result: { sessionId: conversationId },
     launch: { childEnv: { set: {}, unset: [] } } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
   assert.equal(await capture({ startAttempts: attempts }, conversationId), "gateway");
-  context.mock.method(attempts, "geminiGatewayConversation", () => { throw new Error("database disk image is malformed"); });
+  context.mock.method(attempts, "rememberedGeminiRoute", () => { throw new Error("database disk image is malformed"); });
   assert.equal(await capture({ startAttempts: attempts }, conversationId), "unreadable");
 });
 
@@ -410,16 +410,24 @@ void test("a second conversation is recorded as a gateway one only inside a veri
   await writeFile(join(root, "pid"), "11\n");
   let conversation = first;
   let marked: boolean | undefined = true;
+  let shellOnly = false;
+  let child = "zsh";
+  let identity: string | undefined = "daemon";
+  let listed = true;
+  let processesRead = true;
   const clock = new StepClock();
   const detector = new UnroutedGemini({
     attempts, clock: clock.clock, timer: clock.timer, generation: () => 7, processStartResolutionMs: 1_000,
-    coverage: () => ({ served: true, baseUrl }), daemonIdentity: () => "daemon", listedAgent: () => undefined,
+    coverage: () => ({ served: true, baseUrl }), daemonIdentity: () => identity, listedAgent: () => undefined,
     readBirth: pid => Promise.resolve({ pid, startedAtMs: 1 }), readEnvironment: () => Promise.resolve(marked),
     diagnose: () => {}, signal: () => { throw new Error("nothing is stopped"); },
-    read: (method) => Promise.resolve(method === "pane.get"
-      ? { pane: { pane_id: current.paneId, terminal_id: current.terminalId, workspace_id: current.workspaceId, agent: "agy",
-          agent_session: { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: conversation } } }
-      : { process_info: { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy", argv }] } }),
+    readTable: () => Promise.resolve({ kind: "ok", durationMs: 0, rows: [{ kind: "valid", pid: 10, parentPid: 1, basename: "zsh", startedAtMs: 1, state: "S" },
+      { kind: "valid", pid: 12, parentPid: 10, basename: child, startedAtMs: 1, state: "S" }] }),
+    read: (method) => method !== "pane.get" && !processesRead ? Promise.reject(new Error("processes unread")) : Promise.resolve(method === "pane.get"
+      ? { pane: { pane_id: current.paneId, terminal_id: current.terminalId, workspace_id: current.workspaceId, ...(shellOnly ? {} : { agent: "agy" }),
+          ...(listed ? { agent_session: { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: conversation } } : {}) } }
+      : { process_info: shellOnly ? { shell_pid: 10, foreground_process_group_id: 10, foreground_processes: [{ pid: 10, name: "zsh", argv: ["-zsh"] }] }
+        : { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy", argv }] } }),
   });
   const check = (next: string) => {
     conversation = next;
@@ -445,6 +453,16 @@ void test("a second conversation is recorded as a gateway one only inside a veri
   assert.deepEqual([first, second, unverified, ownLogin].map(id => attempts.geminiConversationRoute(id, "w2:p2")),
     ["gateway", "gateway", "unrecorded", "own-login"]);
   assert.equal(attempts.geminiGatewayLane({ ...current, terminalId: "restored" }, "daemon", second)?.id, "gateway");
+  // A plain shell in a gateway lane's pane has nothing to refuse, unless a suspended agy is its child.
+  shellOnly = true;
+  assert.equal(await check(second), undefined);
+  child = "agy";
+  assert.equal(await check(second), "unrouted-agy");
+  // A shell whose lane cannot be told and that lists no conversation is clear without reading processes.
+  identity = undefined;
+  listed = false;
+  processesRead = false;
+  assert.equal(await check(second), undefined);
 });
 
 void test("marked Gemini capture survives reconnect while recovery requires the launch leg", {
@@ -1384,7 +1402,7 @@ void test("Windows Gemini proof accepts only the process of the starter's record
   assert.equal(await prove(11, 11_201), false);
   // The start time kept beside it does not stand in for a removed record.
   await rm(marker.record);
-  assert.equal(await prove(11, 11_200), false);
+  assert.equal(await prove(11, 11_200), undefined);
   const shell = row(10, 5, "pwsh.exe");
   assert.equal(windowsHerdrIdentity([row(5, 1, "herdr.exe"), shell], 10), "windows:5:5000");
   assert.equal(windowsHerdrIdentity([row(5, 1, "other.exe", 10_001), shell], 10), undefined);

@@ -4,7 +4,7 @@ import { isCodexSemVer, isHarnessVersion } from "@cairn/contract/fleet";
 import { shellArguments } from "./managed-pane-launch.ts";
 
 type PaneCli = "codex" | "claude";
-type PaneShellFamily = "posix" | "ps" | "cmd";
+export type PaneShellFamily = "posix" | "ps" | "cmd";
 type VersionReading = Readonly<{ kind: "version"; value: string }> | Readonly<{ kind: "unreadable" | "not-requested" }>;
 export type PaneCliReading = Readonly<{ kind: "absent" | "non-file" }> | Readonly<{
   kind: "file"; path: string; cwd: string; home: string; cliHome: string; shellPath: string; sqliteHome: string; version: VersionReading;

@@ -149,3 +149,42 @@ void test("CAI-3738: an unclosed corpus-sync run folder is removed with its bare
   assert.ok((await lstat(join(holding, "project", ".git"))).isDirectory());
   assert.equal(await readFile(join(elsewhere, "HEAD"), "utf8"), "ref: refs/heads/main\n");
 });
+
+void test("uninstall removes Cairn's agy settings folder and nothing else of agy's", async () => {
+  const { root } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  const data = join(paths.home, ".gemini", "antigravity-cli");
+  await mkdir(join(data, "cairn-acp", "log"), { recursive: true });
+  await mkdir(join(data, "conversations"), { recursive: true });
+  await writeFile(join(data, "settings.json"), "{}");
+  const plan = await planState(await stateLayout(paths, environment, process.platform, [], process.execPath, [], false, []));
+  assert.deepEqual(plan.remove.filter(path => path.includes(".gemini")), [join(data, "cairn-acp")]);
+});
+
+void test("a linked agy home keeps only Cairn's folder in it, and the rest is still uninstalled", async () => {
+  const { root } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  const elsewhere = join(root, "dotfiles");
+  const folder = join(paths.home, ".gemini", "antigravity-cli", "cairn-acp");
+  const connector = join(paths.cairnState, "connector");
+  await mkdir(connector, { recursive: true });
+  await mkdir(join(elsewhere, "antigravity-cli"), { recursive: true });
+  await linkDirectory(elsewhere, join(paths.home, ".gemini"));
+  const plan = async () => planState(await stateLayout(paths, environment, process.platform, [], process.execPath, [], false, []));
+  const without = await plan();
+  assert.ok(without.remove.includes(connector));
+  assert.deepEqual(without.kept.filter(kept => kept.path === folder), []);
+  await mkdir(join(elsewhere, "antigravity-cli", "cairn-acp"));
+  const linked = await plan();
+  assert.ok(linked.remove.includes(connector));
+  assert.deepEqual(linked.remove.filter(path => path.includes("cairn-acp")), []);
+  assert.deepEqual(linked.kept.filter(kept => kept.path === folder).map(kept => kept.reason), [`symlinked uninstall path ${join(paths.home, ".gemini")}`]);
+  // A link to itself cannot be opened at all; Windows reports it as missing.
+  await rm(join(paths.home, ".gemini"), { recursive: true });
+  await linkDirectory(join(paths.home, ".gemini"), join(paths.home, ".gemini"));
+  const unopened = await plan();
+  assert.ok(unopened.remove.includes(connector));
+  assert.equal(unopened.kept.filter(kept => kept.path === folder).length, process.platform === "win32" ? 0 : 1);
+});

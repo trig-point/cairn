@@ -1,13 +1,18 @@
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
+import { Transform } from "node:stream";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
+import { PAID_HOOK_WAIT_MILLISECONDS } from "../paid-conversations.ts";
 import { teamClaudeConnectHead } from "./acceptance.ts";
 import { createGeminiIngressServer, GEMINI_BODY_LIMIT } from "./gemini-ingress.ts";
+import { createPaidCodexServer } from "./paid-codex-port.ts";
 
 /** A head that has not ended by this size is refused rather than buffered further. */
 const MAX_HEAD_BYTES = 16 * 1024;
 /** A refused upload that has not arrived by this long after the refusal is cut. */
 const REFUSED_UPLOAD_MILLISECONDS = 10_000;
+const HOOK_LOOK_MILLISECONDS = 100;
 const MODEL_DOMAIN = "anthropic.com";
 const MODEL_PORT = 443;
 /** codex-lb serves the Codex responses API, WebSocket included, under this path. */
@@ -23,10 +28,12 @@ export type LaneIngressOptions = Readonly<{
   upstreamPort: number;
   /** The connector's key for the current model request. */
   readKey: () => string | undefined;
+  row?: string;
+  marker?: string;
   /** A recovered lane's existing port; omitted picks a free one. */
   port?: number;
   /** The model API or CONNECT proxy served on this listener. */
-  protocol?: "connect" | "codex" | "gemini";
+  protocol?: "connect" | "codex" | "gemini" | "paid-codex";
   /** Told when a model tunnel could not reach the upstream port at all. */
   onUnreachable?: () => void;
   /** Times a refused upload; a test steps its own. */
@@ -48,13 +55,13 @@ export async function openLaneIngress(options: LaneIngressOptions): Promise<Lane
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   };
-  const server = options.protocol === "gemini"
-    ? createGeminiIngressServer(options.upstreamPort, options.readKey)
-    : createServer({ allowHalfOpen: true }, (lane) => {
+  const http = options.protocol === "gemini" ? createGeminiIngressServer(options.upstreamPort, options.readKey)
+    : options.protocol === "paid-codex" ? createPaidCodexServer(options.upstreamPort, options.readKey) : undefined;
+  const server = http ?? createServer({ allowHalfOpen: true }, (lane) => {
         track(lane);
         readHead(lane, options, track);
       });
-  if (options.protocol === "gemini") server.on("connection", track);
+  http?.on("connection", track);
   server.listen(options.port ?? 0, "127.0.0.1");
   await once(server, "listening");
   server.unref();
@@ -103,14 +110,25 @@ function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOp
     if (port !== MODEL_PORT) return refused(403);
     const key = options.readKey();
     if (key === undefined) return refused(503);
-    const head = Buffer.from(teamClaudeConnectHead(`${host}:${String(port)}`, key), "latin1");
-    splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track, (status) => {
+    const head = Buffer.from(teamClaudeConnectHead(`${host}:${String(port)}`, key, options.row), "latin1");
+    const open = (): void => splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track, (status) => {
       options.onUnreachable?.();
       refused(status);
-    });
-    return;
+    }, options.marker);
+    return whenHookRan(lane, options, open, () => refused(403));
   }
   splice(lane, connect({ host, port, allowHalfOpen: true }), rest, "HTTP/1.1 200 Connection Established\r\n\r\n", track, refused);
+}
+
+function whenHookRan(lane: Socket, { marker, clock = systemClock }: LaneIngressOptions, open: () => void, refused: () => void): void {
+  const until = clock.now() + PAID_HOOK_WAIT_MILLISECONDS;
+  const look = (): void => {
+    if (lane.destroyed) return;
+    if (marker === undefined || existsSync(marker)) return open();
+    if (clock.now() >= until) return refused();
+    clock.setTimeout(look, HOOK_LOOK_MILLISECONDS);
+  };
+  look();
 }
 
 /**
@@ -139,7 +157,7 @@ function underCodexPath(target: string): boolean {
 }
 
 function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: string | undefined, track: (socket: Socket) => void,
-  refused: (status: RefusalStatus) => void): void {
+  refused: (status: RefusalStatus) => void, marker?: string): void {
   track(upstream);
   let connected = false;
   upstream.on("error", () => {
@@ -150,7 +168,12 @@ function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: stri
     connected = true;
     if (toLane !== undefined) lane.write(toLane);
     if (toUpstream.length > 0) upstream.write(toUpstream);
-    lane.pipe(upstream);
+    (marker === undefined ? lane : lane.pipe(new Transform({ transform(chunk: Buffer, _encoding, done) {
+      if (existsSync(marker)) return done(null, chunk);
+      lane.destroy();
+      upstream.destroy();
+      done();
+    } }))).pipe(upstream);
     upstream.pipe(lane);
     lane.resume();
   });

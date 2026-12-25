@@ -2131,6 +2131,7 @@ export type AgentStateMessage = {
   cairnAgentIdStatus?: "bound" | "unproven" | "none" | "store-unreadable" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
+  geminiRoute?: "gateway" | undefined;
   ticket?: ({
     status: "known";
     key: string;
@@ -2363,6 +2364,7 @@ export type AgentSessionsListedMessage = {
     title: string;
     lastActiveAt: string;
     profileStatus?: "pinned" | "unpinned" | "unavailable" | undefined;
+    paidKey?: string | undefined;
   }>;
   olderCount: number;
   complete: boolean;

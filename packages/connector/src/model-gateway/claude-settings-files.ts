@@ -30,7 +30,7 @@ export type ClaudeSettingsFilesOptions = Readonly<{
 type AgentRecord = Readonly<{ terminalId: string; sessionId?: string }>;
 
 type SettingsFile = {
-  paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void;
+  paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: (removed?: boolean) => void;
   agent?: AgentRecord; savedRecord?: string; saveFailureSaid?: boolean;
 };
 
@@ -123,7 +123,7 @@ export class ClaudeSettingsFiles {
       ...(source.refresh === undefined ? {} : { refresh: source.refresh.bind(source) }),
       subscribe: (listener, lifecycle) => source.subscribe((event) => {
         this.observe(event);
-        listener(event);
+        listener(this.marked(event));
       }, lifecycle),
     };
   }
@@ -159,7 +159,16 @@ export class ClaudeSettingsFiles {
   }
 
   /** Subclass policy for a recovered file: remove it now, or the cleanup to run when it is removed. */
-  protected adopt?(path: string): "retire" | (() => void) | undefined;
+  protected adopt?(path: string): "retire" | ((removed?: boolean) => void) | undefined;
+
+  protected filePanes(): readonly (readonly [name: string, paneId: string])[] {
+    return [...this.settingsFiles].map(([name, file]) => [name, file.paneId] as const);
+  }
+
+  /** Subclass policy: the event as the feed carries it on. */
+  protected marked(event: RawFeedEvent): RawFeedEvent {
+    return event;
+  }
 
   public observe(event: RawFeedEvent): void {
     if (event.event === "pane.closed" || event.event === "pane.exited") {
@@ -242,8 +251,12 @@ export class ClaudeSettingsFiles {
     }
   }
 
-  protected writeSettingsFile(paneId: string, settings: Readonly<Record<string, unknown>>, onRemove?: () => void): string | undefined {
-    const name = `claude-${Buffer.from(paneId, "utf8").toString("hex")}-${randomBytes(6).toString("hex")}.json`;
+  protected settingsName(paneId: string): string {
+    return `claude-${Buffer.from(paneId, "utf8").toString("hex")}-${randomBytes(6).toString("hex")}.json`;
+  }
+
+  protected writeSettingsFile(paneId: string, settings: Readonly<Record<string, unknown>>, onRemove?: (removed?: boolean) => void,
+    name: string = this.settingsName(paneId)): string | undefined {
     if (!SETTINGS_FILE.test(name)) return undefined;
     const path = join(this.options.routeDirectory, name);
     const staging = `${path}.${process.pid}.tmp`;
@@ -263,7 +276,7 @@ export class ClaudeSettingsFiles {
     const file = this.settingsFiles.get(name);
     if (file === undefined) return;
     this.settingsFiles.delete(name);
-    file.onRemove?.();
+    file.onRemove?.(true);
     this.deleteFiles(name);
   }
 

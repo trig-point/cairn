@@ -21,7 +21,7 @@ export { credentialEndpoint, currentCredentialBoot, privateCredentialDirectory, 
 export type { ReviewSeatTools, UnavailableSeatTool } from "./seat-tools.ts";
 export type { ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 export { readReviewCredentials, recordReviewCredentials } from "./review-credentials.ts";
-export { findPatchRefusal, launchSignedInReviewSeat, removeEndedSeatScratch, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, signedInReviewSeatPins } from "./seat-signed-in.ts";
+export { findPatchRefusal, launchSignedInReviewSeat, removeEndedSeatScratch, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, signedInReviewSeatPins } from "./seat-signed-in.ts";
 export type { SignedInReviewSeatInput } from "./seat-signed-in.ts";
 export type { ClaudeGatewayRoute, CodexGatewayRoute } from "./seat-cli-profile.ts";
 export type { PaidReviewPermit, PaidReviewWindow } from "./review-admission/paid-admission.ts";
@@ -33,7 +33,7 @@ export { snapshotGitEnvironment } from "./seat-snapshot.ts";
 export { discoverSeatTools, externalToolPath, trustedSeatPath, unofferedSeatTools } from "./seat-tools.ts";
 export { installedAdmissionDirectory, privateReviewFile, reviewBootIdentity, reviewProcessIdentity } from "./review-admission/admission-host.ts";
 export { apiStageBudgetMs, reviewSlotWaitMs } from "./review-time-limits.ts";
-export { installedReviewAdmissionService, namesHoldingRun, provisionReviewAdmission, ReviewAdmission, ReviewRequestTaken } from "./review-admission/admission.ts";
+export { installedReviewAdmissionService, provisionReviewAdmission, ReviewAdmission, ReviewRequestTaken, reviewRanPastEnd } from "./review-admission/admission.ts";
 export type { RecoverySample, ReviewAdmissionService, ReviewCapacitySnapshot, ReviewRequestResult, ReviewRequestState, ReviewStep } from "./review-admission/admission.ts";
 export { observeCalibrationProcesses } from "./review-admission/calibration-processes.ts";
 export type { CalibrationLaunch } from "./review-admission/calibration-processes.ts";

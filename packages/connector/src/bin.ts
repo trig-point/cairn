@@ -53,6 +53,8 @@ import {
 } from "@cairn/contract/config";
 import { CONNECTOR_REVOKED_EXIT_CODE, CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_RELAY_REPLY_MARGIN_MS, sameAgentProfileIdentity, type DaemonFeedSource, type LaneCredential } from "@cairn/contract/fleet";
 import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
+import { codexSessionRoute } from "./codex-paid-session.ts";
+import { paidAccount, paidConversationsPath } from "./paid-conversations.ts";
 import { createAgentIdentities } from "./agent-identity-runtime.ts";
 import { createCommandProofReader } from "./claude-command-proof.ts";
 import { createSessionSettingsReader } from "./session-settings.ts";
@@ -652,10 +654,10 @@ export async function buildConnector(
         const launch = await prepareMemberClaudeResume(connectorConfig, credential, {
           sessionId, cwd, paneId, permissionMode, executable, environment, signal, invoke, seedTrust, additionalFlags: flags,
           ownedGateway: modelGateway !== undefined,
-          route: (pane, settings) => fleetGateway.launchRoute((kind, boundPane, waitMs, directory) => launchArgsWith(
-            launchRouteTable, modelGateway, kind, boundPane, waitMs, claudeSettingsFiles,
+          route: (pane, settings) => fleetGateway.launchRoute((account, kind, boundPane, waitMs, directory) => launchArgsWith(
+            account, launchRouteTable, modelGateway, kind, boundPane, waitMs, claudeSettingsFiles,
             resolveClaudeHome(connectorConfig.transcript.claudeHome, environment, homedir()).path, directory, undefined, settings,
-          ))("claude", pane, 3_000, cwd),
+          ))(paidAccount(paidConversationsPath(connectorConfig.paths.stateRoot), sessionId), "claude", pane, 3_000, cwd),
           readApproval: (current, lifetime) => {
             if (!sameAgentProfileIdentity(current, identity)) throw new Error("Claude session pin changed.");
             return readResumeApproval(current, lifetime);
@@ -805,9 +807,12 @@ export async function buildConnector(
     harness: harnessReport,
     laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
     ownSignIn: () => fleetGateway.usesOwnSignIn(),
+    paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
+    codexSessionRoute: (sessionId, signal, codexHome) => codexSessionRoute(
+      codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, onDiagnostic),
     geminiMode: () => fleetGateway.geminiMode(),
-    launchRoute: fleetGateway.launchRoute((kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
-      launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
+    launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
+      account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       workingDirectory,
       async () => {
@@ -842,6 +847,7 @@ export async function buildConnector(
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
+      geminiHome: connectorConfig.transcript.geminiHome,
     },
     sessionTokens: createSessionTokensReader({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,

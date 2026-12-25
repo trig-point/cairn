@@ -33,7 +33,7 @@ import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import type { MemberInstallContext, MemberInstallMetadata, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
 import type { ServicePlan } from "./host-install-record.ts";
 import { installStep, installWait } from "./install-progress.ts";
-import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, startsHerdr, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
+import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, requireHerdrConsent, serviceRestartProgress, startsHerdr, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
 import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr, withOwnCommandGroup, withTakeOverSignal } from "./member-herdr-take-over.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
 import { connectorWatch, putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
@@ -346,9 +346,9 @@ function interruptedRerunHint(failure: unknown): string {
 
 /** Planning problems, then the pass's Herdr consent check, then a follow-up pass's fleet-mode settlement, all before any write. */
 async function passGate(manager: ServiceManager, problems: readonly string[], services: readonly ServicePlan[], legacy: readonly LegacyService[], consent: boolean,
-  settleFleetMode: (() => string | undefined) | undefined, hasRestoreHandler: boolean): Promise<InstallOutcome | undefined> {
+  settleFleetMode: (() => string | undefined) | undefined): Promise<InstallOutcome | undefined> {
   if (problems.length > 0) return settledRefusal(conflicts(problems), settleFleetMode);
-  const refusal = herdrConsentRefusal(services, legacy, consent) ?? missingHerdrRestoreHandler(services, consent, hasRestoreHandler);
+  const refusal = herdrConsentRefusal(services, legacy, consent);
   if (refusal !== undefined) return refusal;
   const problem = settleFleetMode?.() ?? await checkLaunchdServiceChanges(manager, services);
   return problem === undefined ? undefined : { status: "refused", reason: problem };
@@ -523,7 +523,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   // Every pass refuses here, before the prepare hook and before the receipt, config, record or fleet-mode file is written.
   const consent = request.restartHerdr === true;
   const restoreHerdr = memberHerdrRestore(plan, config, context);
-  const gated = await passGate(manager, problems, services, legacy, consent, settleFleetMode, restoreHerdr !== undefined);
+  const gated = await passGate(manager, problems, services, legacy, consent, settleFleetMode);
   if (gated !== undefined) return gated;
   // An interrupted Herdr restore is put back only once the Herdr question is past, and before prepare reads its config.
   await recoverMemberHerdrConfig(plan.paths, context.platform, context.writeOperations);

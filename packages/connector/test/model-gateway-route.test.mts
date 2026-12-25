@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
+import { paidAccount, paidConversationsPath, writePaidHook } from "../src/paid-conversations.ts";
+import { Worker } from "node:worker_threads";
 import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createConnection, createServer, Server, type AddressInfo, type Socket } from "node:net";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
+import { launchArgsWith, SubscriptionRoute as GatewayLaunchRoute } from "./support/subscription-launch.mts";
+import { launchArgsWith as launchArgsBilling, launchRoutesWith, PAID_ROUTE_REFUSAL, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
 import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
 import { agyProblem } from "../src/gemini-launch-env.ts";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
@@ -19,7 +22,7 @@ import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
 import { GatewayStreamPool } from "../src/model-gateway/gateway-pool.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
-import { GatewayLaunchRoute, openReviewClaudeRoute, openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
+import { openReviewClaudeRoute, openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import type { WindowsPrivacy } from "../src/model-gateway/windows-privacy.ts";
@@ -346,7 +349,7 @@ void test("no proxy variable, settings file, route file or launch flag handed to
     gateway.route.recover();
     await gateway.route.prepare();
     for (const managed of [false, true]) {
-      const outcome = await gateway.route.launchArgs("claude", `w1:${mode}-${String(managed)}`, undefined, managed ? { model: "opus" } : undefined, managed);
+      const outcome = await gateway.route.launchArgs(null, "claude", `w1:${mode}-${String(managed)}`, undefined, managed ? { model: "opus" } : undefined, managed);
       context.after(() => { if (outcome.accepted) outcome.release?.(); });
       const flags = flagsOf(outcome);
       const proxies = PROXY_NAMES.map((name) => settingsEnv(flags)[name] ?? "");
@@ -431,7 +434,7 @@ void test("nothing handed to a Codex lane holds the gateway key, and its provide
       config: { mode, relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, codex: { port: 18455 } },
     });
     context.after(() => gateway.route.stop());
-    const flags = flagsOf(await gateway.route.launchArgs("codex", `w1:${mode}`));
+    const flags = flagsOf(await gateway.route.launchArgs(null, "codex", `w1:${mode}`));
     assert.deepEqual(flags, [
       "-c", "model_providers.cairn-gateway.name='openai'",
       "-c", `model_providers.cairn-gateway.base_url='http://127.0.0.1:${String(codexPort(flags))}${CODEX_PATH}'`,
@@ -699,11 +702,11 @@ void test("a gateway client starts and routes both agents on the configured port
       try { await once(socket, "connect"); }
       finally { socket.destroy(); }
     }
-    const claudeFlags = flagsOf(await gateway.route.launchArgs("claude", "w1:p1"));
+    const claudeFlags = flagsOf(await gateway.route.launchArgs(null, "claude", "w1:p1"));
     const claudeProxy = (JSON.parse(readFileSync(claudeFlags[1]!, "utf8")) as { env: Record<string, string> }).env["HTTPS_PROXY"] ?? "";
     assert.match(claudeProxy, /^http:\/\/127\.0\.0\.1:\d+$/u);
     assert.notEqual(new URL(claudeProxy).port, String(claude.port), "the lane's port sits in front of the gateway listener");
-    const codexFlags = flagsOf(await gateway.route.launchArgs("codex", "w1:p2"));
+    const codexFlags = flagsOf(await gateway.route.launchArgs(null, "codex", "w1:p2"));
     assert.notEqual(codexPort(codexFlags), codex.port, "the lane's port sits in front of the gateway listener");
     assert.ok(codexPort(codexFlags) > 0);
   } finally { await Promise.all([gateway.stop(), collision.stop()]); }
@@ -910,7 +913,7 @@ void test("a released route removes its settings file, and a gateway stop closes
       claudeHome: paths.root,
       onDiagnostic: () => undefined,
     });
-    const keptFlags = flagsOf(await gateway.route.launchArgs("claude", "w1:p2"));
+    const keptFlags = flagsOf(await gateway.route.launchArgs(null, "claude", "w1:p2"));
     const kept = keptFlags[1] ?? "";
     const ingress = Number(new URL(settingsEnv(keptFlags)["HTTPS_PROXY"] ?? "").port);
     const lane = createConnection({ host: "127.0.0.1", port: ingress });
@@ -1464,7 +1467,7 @@ void test("a port file that cannot be written closes the listener and lanes stil
   await gateway.start();
   assert.equal(diagnostics.filter((line) => line.includes("Claude port for programs started by hand is unavailable")).length, 1);
   assert.deepEqual(servers.map((server) => server.listening), [false], "the one listener opened was closed again");
-  const lane = await gateway.route.launchArgs("claude", "w1:p1");
+  const lane = await gateway.route.launchArgs(null, "claude", "w1:p1");
   context.after(() => { if (lane.accepted) lane.release?.(); });
   assert.equal(lane.accepted, true);
 });
@@ -1697,4 +1700,299 @@ void test("a record whose settings file is gone is removed at the next connector
   rmSync(lane.file);
   lane.files().recover();
   assert.deepEqual(readdirSync(lane.routeDirectory), []);
+});
+
+const TUNNEL = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n";
+const portOf = (flags: readonly string[]) => Number(new URL(settingsEnv(flags)["HTTPS_PROXY"] ?? "").port);
+
+function paidRoute(context: TestContext, paths: Scratch, upstreamPort: number, clock?: StepClock) {
+  const options = { ports: { claude: upstreamPort }, clientKeyPath: paths.keyPath, claudeCaCertPath: paths.caPath,
+    claudeHome: paths.root, routeDirectory: paths.routeDirectory, paidConversationsPath: paidConversationsPath(paths.root),
+    windowsPrivacy: fakePrivacy({ file: true, directory: true }, { files: [], directories: [] }), ...(clock === undefined ? {} : { clock }) };
+  return () => {
+    const route = new GatewayLaunchRoute(options);
+    context.after(() => route.stop());
+    return route;
+  };
+}
+
+async function runHook(program: string, args: readonly string[], input: Readonly<Record<string, string>>) {
+  // Notes each write reaching the disk in the order the program makes it.
+  const worker = new Worker(`
+    const fs = require("node:fs"), { basename } = require("node:path"), { parentPort, workerData } = require("node:worker_threads");
+    const names = new Map(), note = (name, act) => { parentPort.postMessage(name); return act(); };
+    const { openSync, fsyncSync, renameSync, writeFileSync, writeSync } = fs;
+    fs.openSync = (path, ...rest) => { const descriptor = openSync(path, ...rest); names.set(descriptor, basename(String(path))); return descriptor; };
+    fs.fsyncSync = (descriptor) => note("fsync " + names.get(descriptor), () => fsyncSync(descriptor));
+    fs.renameSync = (from, to) => note("rename " + basename(to), () => renameSync(from, to));
+    fs.writeFileSync = (path, ...rest) => path === process.argv[4] ? note("marker", () => writeFileSync(path, ...rest)) : writeFileSync(path, ...rest);
+    fs.writeSync = (descriptor, text, ...rest) => descriptor > 2 ? writeSync(descriptor, text, ...rest)
+      : (descriptor === 1 ? process.stdout : process.stderr).write(text);
+    require("node:module").syncBuiltinESMExports();
+    import(workerData);`, { eval: true, workerData: pathToFileURL(program).href, argv: [...args], stdin: true, stdout: true, stderr: true });
+  let said = "", answered = "";
+  const writes: string[] = [];
+  worker.on("message", (name: string) => writes.push(name));
+  worker.stdout.on("data", (chunk: Buffer) => { answered += chunk.toString("utf8"); });
+  worker.stderr.on("data", (chunk: Buffer) => { said += chunk.toString("utf8"); });
+  worker.stdin?.end(JSON.stringify(input));
+  const [code] = await once(worker, "exit") as [number];
+  if (answered !== "") {
+    const { decision, reason } = JSON.parse(answered) as { decision: string; reason: string };
+    assert.equal(decision, "block");
+    said += `${reason}\n`;
+  }
+  return { code, said, blocked: answered !== "", writes };
+}
+
+void test("a paid lane's settings hook every way a prompt is sent and keep that hook on, and a subscription lane's have none", async (context) => {
+  const paths = scratch(context);
+  const route = paidRoute(context, paths, 18456)();
+  const paid = await route.launchArgs("work", "claude", "w1:p1");
+  const plain = await route.launchArgs(null, "claude", "w1:p2");
+  assert.ok(paid.accepted && plain.accepted);
+  type Hook = { command: string; timeout: number; onFailure: string };
+  const settings = (flags: readonly string[]) => JSON.parse(readFileSync(flags[1] ?? "", "utf8")) as
+    { disableAllHooks?: boolean; disableAgentView?: boolean; cairnPaidMarker?: string; hooks?: Record<string, { hooks: Hook[] }[]> };
+  const { disableAllHooks, disableAgentView, cairnPaidMarker, hooks } = settings(paid.flags);
+  assert.deepEqual([disableAllHooks, disableAgentView], [false, true]);
+  assert.equal(cairnPaidMarker, join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? "")));
+  assert.deepEqual(Object.keys(hooks ?? {}).sort(), ["PreCompact", "SessionStart", "UserPromptSubmit"]);
+  for (const [group] of Object.values(hooks ?? {})) {
+    const hook = group?.hooks[0];
+    assert.match(hook?.command ?? "", /paid-sessions-hook\.mjs.{1,3}\S*paid-sessions.{1,3}'?work'?.+\.ran.+\|\| \{ \[ \$\? = 2 \] \|\| echo "Cairn: resume this agent" >&2; exit 2; \}$/u);
+    assert.deepEqual([hook?.timeout, hook?.onFailure], [11, "block"]);
+  }
+  const program = `${paidConversationsPath(paths.root)}-hook.mjs`;
+  assert.equal(existsSync(program), true);
+  assert.deepEqual([settings(plain.flags).hooks, settings(plain.flags).disableAllHooks], [undefined, undefined]);
+  rmSync(program);
+  mkdirSync(program);
+  assert.equal((await route.launchArgs("work", "claude", "w1:p3")).accepted, false);
+});
+
+void test("the paid hook marks the pane only for a session on record, and stops the prompt of any other", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const paths = scratch(context);
+  const folder = paidConversationsPath(paths.root);
+  const marker = join(paths.root, "ran", "lane");
+  const program = writePaidHook(folder);
+  const id = (digit: string) => `${digit.repeat(8)}-1111-4111-8111-111111111111`;
+  const run = (sessionId: string, event: string, source = "", name = "work", store = folder) =>
+    runHook(program, [store, name, marker], { session_id: sessionId, hook_event_name: event, source });
+  const unrecorded = "Cairn: this conversation is not recorded on this paid key. Type /clear or start a new agent on it.\n";
+  const otherKey = "Cairn: this conversation runs on another paid key. Start a new agent on it.\n";
+  const first = await run(id("1"), "SessionStart", "startup");
+  const folderFlushes = process.platform === "win32" ? [] : [`fsync ${basename(folder)}`, `fsync ${basename(paths.root)}`];
+  assert.deepEqual(first.writes.map((write) => write.replace(/(\.json)?\.\d+$/u, "")),
+    [`fsync ${id("1")}`, `rename ${id("1")}`, ...folderFlushes, "marker"], "the record is on disk before the marker");
+  for (const [sessionId, event, source, name, recorded, marked, said] of [
+    [id("1"), "SessionStart", "startup", "work", "work", true, ""],
+    [id("2"), "SessionStart", "fork", "work", "work", true, ""],
+    [id("3"), "SessionStart", "resume", "work", null, false, ""],
+    [id("3"), "UserPromptSubmit", "", "work", null, false, unrecorded],
+    [id("3"), "PreCompact", "", "work", null, false, unrecorded],
+    [id("4"), "SessionStart", "fork", "work", null, false, ""],
+    [id("5"), "SessionStart", "clear", "work", "work", true, ""],
+    [id("5"), "UserPromptSubmit", "", "work", "work", true, ""],
+    [id("5"), "SessionStart", "compact", "work", "work", true, ""],
+    [id("1"), "UserPromptSubmit", "", "other", "work", true, otherKey],
+    [id("1"), "SessionStart", "startup", "other", "work", false, ""],
+  ] as const) {
+    const row = `${sessionId} ${event} ${source} ${name}`;
+    const ran = await run(sessionId, event, source, name);
+    assert.deepEqual([ran.code, ran.said, ran.blocked], [0, said, said !== ""], row);
+    assert.deepEqual([paidAccount(folder, sessionId), existsSync(marker)], [recorded, marked], row);
+  }
+  const blocked = join(paths.root, "a-file");
+  writeFileSync(blocked, "");
+  for (const [sessionId, store] of [["../escape", folder], [id("6"), blocked]] as const) {
+    await run(id("5"), "SessionStart", "resume");
+    const { code, said } = await run(sessionId, "SessionStart", "startup", "work", store);
+    assert.equal(code, 2, sessionId);
+    assert.match(said, /^Cairn did not send this: the paid record cannot be used \(.+\)\.$/mu);
+    assert.equal(existsSync(marker), false);
+  }
+});
+
+void test("a paid lane's port names its key only while its marker is there, also after a restart", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const paths = scratch(context);
+  const upstream = await recordingUpstream(context);
+  const clock = new StepClock();
+  const open = paidRoute(context, paths, upstream.port, clock);
+  const first = open();
+  const paid = await first.launchArgs("work", "claude", "w1:p1");
+  const plain = await first.launchArgs(null, "claude", "w1:p2");
+  assert.ok(paid.accepted && plain.accepted);
+  paid.settle?.();
+  const port = portOf(paid.flags);
+  await exchange(portOf(plain.flags), TUNNEL);
+  assert.equal(headerOf(upstream.heads.pop() ?? "", "Proxy-Authorization"), `Bearer ${KEY}`);
+  const basic = `Basic ${Buffer.from(`paid-work:${KEY}`).toString("base64")}`;
+  const held = async () => {
+    const reply = exchange(port, TUNNEL);
+    await until(() => clock.pending() > 0, context.signal);
+    return { reply };
+  };
+  const unheard = await held();
+  clock.advance(10_000);
+  assert.match(await unheard.reply, /^HTTP\/1\.1 403 /u);
+  assert.deepEqual(upstream.heads, []);
+
+  const waiting = await held();
+  const marker = join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? ""));
+  mkdirSync(dirname(marker), { recursive: true });
+  writeFileSync(marker, "");
+  clock.advance(100);
+  await waiting.reply;
+  assert.equal(headerOf(upstream.heads.at(-1) ?? "", "Proxy-Authorization"), basic);
+
+  first.stop();
+  const second = open();
+  second.recover();
+  await second.prepare();
+  await exchange(port, TUNNEL);
+  assert.equal(headerOf(upstream.heads[1] ?? "", "Proxy-Authorization"), basic);
+  rmSync(marker);
+  const again = await held();
+  clock.advance(10_000);
+  assert.match(await again.reply, /^HTTP\/1\.1 403 /u);
+
+  writeFileSync(marker, "");
+  const tunnel = createConnection({ port, host: "127.0.0.1" });
+  context.after(() => tunnel.destroy());
+  const closed = once(tunnel, "close");
+  tunnel.write(TUNNEL);
+  await once(tunnel, "data");
+  rmSync(marker);
+  tunnel.write("sent on a tunnel already open");
+  await closed;
+
+  const resumed = await second.launchArgs("work", "claude", "w1:p2");
+  assert.ok(resumed.accepted);
+  resumed.resumesRecorded?.();
+  await exchange(portOf(resumed.flags), TUNNEL);
+  assert.equal(upstream.heads.length, 4);
+  resumed.release?.();
+  assert.equal(existsSync(join(`${paths.routeDirectory}.ran`, basename(resumed.flags[1] ?? ""))), false);
+});
+
+void test("the feed marks a Claude as paid from its pane's open port and its recorded session, and no other", async (context) => {
+  const paths = scratch(context);
+  const open = paidRoute(context, paths, 18456);
+  let route = open();
+  const paid = await route.launchArgs("work", "claude", "w1:p1");
+  assert.ok(paid.accepted);
+  assert.ok((await route.launchArgs(null, "claude", "w1:p2")).accepted);
+  const marker = join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? ""));
+  const recorded = "11111111-1111-4111-8111-111111111111";
+  mkdirSync(paidConversationsPath(paths.root), { recursive: true });
+  writeFileSync(join(paidConversationsPath(paths.root), recorded), "work");
+  const marks = () => {
+    const rows = [["w1:p1", recorded], ["w1:p1", "22222222-2222-4222-8222-222222222222"], ["w1:p2", recorded]] as const;
+    const listed: RawFeedEvent = { event: "agent.list", agents: rows.map(([pane, value]) =>
+      ({ ...agentIn(pane), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value } })) };
+    let carried: (string | undefined)[] = [];
+    route.tapFeed({ nodeId: "node-a", subscribe: (listener) => { listener(listed); return () => undefined; } }).subscribe((event) => {
+      if (event.event === "agent.list") carried = event.agents.map((agent) => agent.paid_key);
+    }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
+    return carried;
+  };
+  assert.deepEqual(marks(), [undefined, undefined, undefined], "a closed port bills nothing");
+  mkdirSync(dirname(marker), { recursive: true });
+  writeFileSync(marker, "");
+  assert.deepEqual(marks(), ["work", undefined, undefined]);
+
+  paid.settle?.();
+  for (const [held, expected] of [[true, undefined], [false, "work"]] as const) {
+    route.stop();
+    const holder = createServer().listen(portOf(paid.flags), "127.0.0.1");
+    await once(holder, "listening");
+    if (!held) await new Promise((done) => holder.close(done));
+    route = open();
+    route.recover();
+    await route.prepare();
+    assert.deepEqual(marks(), [expected, undefined, undefined], held ? "a port that cannot reopen bills nothing" : "reopened");
+    if (held) await new Promise((done) => holder.close(done));
+  }
+});
+
+void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
+  const paths = scratch(context);
+  const open = paidRoute(context, paths, 18456);
+  const first = open();
+  const paid = await first.launchArgs("work", "claude", "w1:p1");
+  assert.ok(paid.accepted);
+  const file = paid.flags[1] ?? "";
+  const port = portOf(paid.flags);
+  first.stop();
+  writeFileSync(file, readFileSync(file, "utf8").replace('"work"', '"Not A Name"'));
+  const second = open();
+  second.recover();
+  await second.prepare();
+  await assert.rejects(exchange(port, TUNNEL), /ECONNREFUSED/u);
+});
+
+void test("a paid launch with no gateway route or with a pinned profile is refused, not sent another way", async (context) => {
+  const paths = scratch(context);
+  const table = new LaunchRouteTable(undefined);
+  const gateway = { route: routeFor(paths), probe: () => assert.fail("a refused launch probes nothing") };
+  for (const [name, route, profile] of [["no gateway", undefined, undefined], ["pinned profile", gateway, { permissions: {} }]] as const) {
+    const outcome = await launchArgsBilling("work", table, route, "claude", "w1:p1", 1000, paths.files, paths.root, undefined, undefined, profile);
+    assert.equal(outcome.accepted ? "accepted" : outcome.reason, PAID_ROUTE_REFUSAL, name);
+  }
+});
+
+void test("a paid Codex lane keeps its port's number across a restart, and takes no other", async (context) => {
+  const paths = scratch(context);
+  const portPath = join(paths.root, "state", "paid-codex-ingress-port");
+  const routeAt = () => new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    paidCodexIngressPortPath: portPath, platform: "linux", readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+  const flags = async (route: GatewayLaunchRoute) => {
+    route.geminiUpstreamBound();
+    return await route.launchArgs("work", "codex", "w1:p1");
+  };
+  const port = (values: readonly string[]) => Number(/127\.0\.0\.1:(\d+)\/paid\/work\/v1/u.exec(values.join(" "))?.[1]);
+
+  const first = routeAt();
+  const before = port(flagsOf(await flags(first)));
+  assert.ok(before > 0);
+  assert.equal(readFileSync(portPath, "utf8"), `${String(before)}\n`);
+  first.stop();
+
+  const holder = createServer().listen(before, "127.0.0.1");
+  await once(holder, "listening");
+  const taken = routeAt();
+  context.after(() => taken.stop());
+  assert.equal((await flags(taken)).accepted, false);
+  assert.equal(readFileSync(portPath, "utf8"), `${String(before)}\n`, "the number running agents hold is kept");
+  holder.close();
+  await once(holder, "close");
+  assert.equal(port(flagsOf(await flags(taken))), before, "a later start gets the port once it is free");
+
+  writeFileSync(portPath, "not a port\n");
+  const unreadable = routeAt();
+  context.after(() => unreadable.stop());
+  assert.equal((await flags(unreadable)).accepted, false);
+});
+
+void test("a paid Codex launch waits for the Gemini port and asks only whether its balancer answers", async (context) => {
+  const paths = scratch(context);
+  const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    paidCodexIngressPortPath: join(paths.root, "state", "paid-codex-ingress-port"), platform: "linux",
+    readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+  context.after(() => route.stop());
+  const probes: unknown[] = [];
+  const gateway = { route,
+    probe: (kind: string, _waitMs: number, reachOnly?: boolean) => { probes.push([kind, reachOnly]); return Promise.resolve({ reachable: true } as const); },
+    waitForGeminiPort: () => { route.geminiUpstreamBound(); return Promise.resolve(); } };
+  const outcome = await launchArgsBilling("work", new LaunchRouteTable(undefined), gateway, "codex", "w1:p1", 1_000, paths.files, paths.root);
+  assert.equal(outcome.accepted, true);
+  assert.deepEqual(probes, [["gemini", true]]);
+});
+
+void test("a paid Codex launch without a gateway route is refused, never sent to a configured route or own login", async (context) => {
+  const paths = scratch(context);
+  const table = new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } });
+  const outcome = await launchArgsBilling("work", table, undefined, "codex", "w1:p1", 1_000, paths.files, paths.root);
+  assert.deepEqual([outcome.accepted, outcome.accepted ? "" : outcome.reason], [false, "A paid Codex key needs this machine's Gemini gateway route."]);
 });

@@ -36,10 +36,13 @@ export type CorpusMcpFlagOutcome = Extract<LaunchFlagOutcome, { accepted: true }
  * A refusal carries `code` only when the spawn form must say why; otherwise it is invalid-payload.
  */
 export type StandardLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv?: never;
-  managedRoute?: ManagedRoute; gateway?: true; release?: () => void; settle?: () => void; verifySettings?: () => void }>;
+  managedRoute?: ManagedRoute; gateway?: true; release?: () => void; resumesRecorded?: () => void;
+  /** Puts a new Codex session on the paid list; runs before its pane starts. */
+  recordSession?: (sessionId: string) => void;
+      settle?: () => void; verifySettings?: () => void }>;
 
 export type GeminiGatewayLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv: GeminiChildEnvironment;
-  managedRoute: ManagedRoute; gateway?: true; release?: never; settle?: never; verifySettings?: never;
+  managedRoute: ManagedRoute; gateway?: true; release?: never; recordSession?: never; settle?: never; verifySettings?: never; resumesRecorded?: () => void;
   verify: () => Promise<StartRefusalCause | undefined> }>;
 
 export type LaunchRouteOutcome =

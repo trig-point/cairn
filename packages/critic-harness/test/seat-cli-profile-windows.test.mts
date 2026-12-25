@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import fs, { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { museMachineConfigRefusal, museVersionText, prepareCli, qualifyCli, readMuseContributorMode, reviewCodexStore, reviewMachinePolicy, SeatUnavailable } from "../src/seat-cli-profile.ts";
-import { approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
-import { launchSignedInReviewSeat } from "../src/seat-signed-in.ts";
+import { approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
+import { launchSignedInReviewSeat, reviewSeatScratchRoot } from "../src/seat-signed-in.ts";
+import { reviewLauncherFingerprint } from "../src/review-launcher.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 import { readReviewCredentials } from "../src/review-credentials.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
@@ -214,6 +215,77 @@ void test("Windows Muse review seat needs admission and the approach seat is ref
   assert.deepEqual(review.outcome, { status: "unavailable", reason: "Windows CLI seats require review admission" });
   const gate: SeatProcessGate = () => assert.fail("Nothing launches");
   const approach = await launchApproachSeat({ seat: approachSeats.find(seat => seat.kind === "muse")!, round: "R1", prompt: "Review",
-    signal: new AbortController().signal, processGate: gate, preparationGate: gate, unverifiedDrain: () => {}, launcher: null, cwd: "fixture" });
+    signal: new AbortController().signal, processGate: gate, preparationGate: gate, unverifiedDrain: () => {}, launcher: null, cwd: "fixture", deadline: 0 });
   assert.deepEqual(approach, { exitCode: 3, reason: "Muse approach seats are unavailable on Windows" });
+});
+
+void test("a Windows Codex approach seat answers from programs run in admitted jobs and removes its folder", {
+  skip: process.platform !== "win32" || fileSymlinkSkip,
+}, async context => {
+  const { home, repo, codex } = codexProfileFixture(context);
+  // A round without a checkout may start above the scratch root.
+  const cwd = join(home, ".local");
+  // Admission makes this folder on a real machine.
+  mkdirSync(join(home, ".local", "state", "cairn"), { recursive: true });
+  const prior = [["USERPROFILE", process.env.USERPROFILE], ["CODEX_HOME", process.env.CODEX_HOME]] as const;
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  });
+  Object.assign(process.env, { USERPROFILE: home, CODEX_HOME: codex });
+  const command = join(repo, "..", "codex.js");
+  writeFileSync(command, `
+    const args = process.argv.slice(2);
+    if (args[0] === "--version") console.log("codex-cli 0.172.0");
+    else if (args.includes("login")) console.log("Logged in using ChatGPT");
+    else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+    else process.stdin.resume().on("end", () => {
+      require("node:fs").writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "APPROVE" }));
+      console.log(JSON.stringify({ type: "turn.completed" }));
+    });
+  `);
+  const deadline = Date.now() + 15_000;
+  const gate: SeatProcessGate = action => Promise.resolve(action(() => {}));
+  const preparing: SeatProcessGate = action => Promise.resolve(action(() => {}));
+  const preparationGate = Object.assign(preparing,
+    { windowsPreparation: { deadline, unverifiedDrain: () => assert.fail("Job did not drain") } });
+  const result = await launchApproachSeat({ seat: approachSeats.find(seat => seat.id === "codex")!, round: "R1", prompt: "Review",
+    signal: context.signal, processGate: gate, preparationGate, unverifiedDrain: () => assert.fail("Job did not drain"), deadline,
+    cwd, launcher: { path: command, digest: reviewLauncherFingerprint(command), resolvedPath: process.env.PATH } });
+  assert.deepEqual([result.exitCode, result.text], [0, "APPROVE"], result.reason);
+  assert.deepEqual(readdirSync(reviewSeatScratchRoot()), []);
+});
+
+void test("a Windows approach launcher is the program behind an npm shim", { skip: process.platform !== "win32" }, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-npm-layout-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, "npm"), repo = join(root, "checkout"), modules = join(bin, "node_modules");
+  const codex = join(modules, "@openai", "codex", "bin", "codex.js");
+  const claude = join(modules, "@anthropic-ai", "claude-code", "bin", "claude.exe");
+  const native = join(modules, "@openai", "codex", "vendor",
+    process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc", "bin", "codex.exe");
+  for (const file of [codex, claude, native, join(repo, "plan.md")]) {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, "fixture");
+  }
+  writeFileSync(join(bin, "codex.cmd"), '"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
+  writeFileSync(join(bin, "claude.cmd"), '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*\r\n');
+  const paths = [];
+  for (const id of ["codex", "claude-opus"]) {
+    const found = await approachLauncher(approachSeats.find(seat => seat.id === id)!, repo, [], { ...process.env, PATH: bin });
+    paths.push(found?.path);
+  }
+  assert.deepEqual(paths, [codex, claude]);
+});
+
+void test("a Claude approach reviewer with a repository view keeps the machine's own login folder", context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-claude-seat-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  // A home with no settings folder: Windows looks no higher than the home, other systems look above it too.
+  const home = join(root, "home"), scratch = join(home, "scratch"), workspace = join(scratch, "workspace"), repo = join(root, "checkout");
+  for (const directory of [workspace, repo]) mkdirSync(directory, { recursive: true });
+  const configured = process.env.CLAUDE_CONFIG_DIR;
+  context.after(() => { if (configured !== undefined) process.env.CLAUDE_CONFIG_DIR = configured; });
+  delete process.env.CLAUDE_CONFIG_DIR;
+  const profile = prepareCli("claude", process.execPath, "", repo, home, scratch, workspace, true, join(scratch, "view"));
+  assert.equal(profile.env.CLAUDE_CONFIG_DIR, undefined);
 });

@@ -1,16 +1,27 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { text } from "node:stream/consumers";
+import test, { type TestContext } from "node:test";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
-import { pausedSeatIds, ReviewAdmission, reviewPanelProfile, reviewPanelRoster } from "@cairn/critic-harness";
+import { createCredentialDirectory, credentialEndpoint, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, reviewPanelRoster,
+  REVIEW_SEAT_SCRATCH_PREFIX, reviewSeatScratchRoot, writeOwnerCredential } from "@cairn/critic-harness";
 import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { openSeatLogins, readSeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
+import { preparationGateFor } from "../src/review-panel/windows-gate.ts";
+import { gitIn } from "./support/backup-sandbox.mts";
+import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 
 const windows = { skip: process.platform !== "win32" };
 
@@ -77,20 +88,6 @@ void test("Windows seat transport refusal settles only the seat and admission fa
   assert.deepEqual([reason.message, reason.cause], ["Launch refused for seat gemini-4-neon", failure]);
 });
 
-void test("Windows seat gate hands the job holder and the confirmed end to admission", windows, async () => {
-  const panel = new AbortController();
-  const seen: unknown[] = [];
-  const admission: Pick<ReviewAdmission, "launch"> = {
-    launch(_request, _signal, start) {
-      return Promise.resolve(start(Object.assign((pid: number | undefined, holder?: string | null) => { seen.push([pid, holder]); },
-        { ended: () => { seen.push("ended"); } })));
-    },
-  };
-  const gate = panelSeatGate(admission, "fixture", panel.signal, panel, "gemini-4-neon", () => {});
-  await gate(record => { record(42, "win32job:43"); record.ended?.(); });
-  assert.deepEqual(seen, [[42, "win32job:43"], "ended"]);
-});
-
 void test("Windows panel names a missing owner handoff for an API seat", windows, async context => {
   const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fixture-round",
     "--include", "qwen3.8"]);
@@ -127,7 +124,7 @@ void test("Windows Claude seats keep the machine's own login while the pool sett
   await logins.release();
 });
 
-void test("Windows opens admission for a CLI panel and refuses approach before admission", windows, async context => {
+void test("Windows opens admission for a CLI panel", windows, async context => {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-review-cli-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
   const prompt = join(scratch, "prompt.md");
@@ -140,11 +137,7 @@ void test("Windows opens admission for a CLI panel and refuses approach before a
   assert.equal(await runReviewPanelCommand([...args, "--include", "codex-gpt-6.2-sol"], line => output.push(line),
     { openAdmission, artifactRoot: scratch }), 2);
   assert.equal(openAdmission.mock.callCount(), 1);
-  const approach = ["--mode", "approach", ...args, "--ticket", "CAI-6182", "--round", "R1", "--include", "muse-wonder"];
-  assert.equal(await runReviewPanelCommand(approach, line => output.push(line), { openAdmission, artifactRoot: scratch }), 2);
-  assert.deepEqual(messages, ["cairn review-panel: Admission fixture reached\n",
-    "cairn review-panel: Approach rounds are unavailable on Windows\n"]);
-  assert.equal(openAdmission.mock.callCount(), 1);
+  assert.deepEqual(messages, ["cairn review-panel: Admission fixture reached\n"]);
   assert.deepEqual(output, []);
   assert.deepEqual(readdirSync(scratch), ["prompt.md"]);
 });
@@ -177,4 +170,149 @@ void test("Windows activation creates and reopens temporary review admission", w
   const admission = await ReviewAdmission.open(directory);
   try { assert.equal(admission.node, "review-fixture"); }
   finally { admission.close(); }
+});
+
+/** A home, a gateway with a stand-in reviewer and activated admission, all under one scratch folder. */
+async function approachSandbox(context: TestContext, asked: () => string | undefined) {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-approach-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }));
+  const server = createServer((request, response) => {
+    void text(request).then(body => {
+      const { model } = JSON.parse(body) as { model: string };
+      const review = asked();
+      if (review === undefined) return;
+      const chunks = [{ model, choices: [{ index: 0, delta: { role: "assistant", content: review }, finish_reason: null }] },
+        { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        { model, choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } }];
+      response.writeHead(200, { "content-type": "text/event-stream" })
+        .end(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n");
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const home = join(scratch, "home");
+  const account = os.userInfo();
+  const userInfo = context.mock.method(os, "userInfo", () => ({ ...account, homedir: home }));
+  syncBuiltinESMExports();
+  context.after(() => { userInfo.mock.restore(); syncBuiltinESMExports(); });
+  // Where the credential owner keeps a Windows seat's key.
+  const credentials = join(home, ".local", "state", "cairn", "review-credentials");
+  mkdirSync(credentials, { recursive: true });
+  const set = { USERPROFILE: home, XDG_STATE_HOME: scratch, XDG_CONFIG_HOME: scratch,
+    CAIRN_REVIEW_GATEWAY_BASE_URL: baseUrl, CAIRN_REVIEW_GATEWAY_HEADER_FILE: writeOwnerCredential(
+      createCredentialDirectory(credentials), "gateway", credentialEndpoint("gateway", baseUrl), "fixture-only") };
+  const prior = Object.keys(set).map(name => [name, process.env[name]] as const);
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  });
+  Object.assign(process.env, set);
+  const directory = join(scratch, "admission");
+  await provisionReviewAdmission("review-fixture", directory);
+  const prompt = join(scratch, "brief.md");
+  writeFileSync(prompt, "Check the plan.");
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  gitIn(repo, ["init", "--quiet"]);
+  writeFileSync(join(repo, "plan.md"), "The plan.\n");
+  gitIn(repo, ["add", "plan.md"]);
+  gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "plan"]);
+  const commit = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  context.mock.method(process.stderr, "write", () => true);
+  const run = async (id: string, include: string, more: readonly string[], signal?: AbortSignal) => {
+    const stored: { complete: boolean; seats: unknown }[] = [];
+    const output: string[] = [];
+    const exitCode = await runReviewPanelCommand(["--mode", "approach", "--prompt-file", prompt, "--request-id", id,
+      "--ticket", "CAI-7026", "--round", "R2", "--include", include, "--asked", include, ...more], line => output.push(line), {
+      openAdmission: () => ReviewAdmission.open(directory), ...(signal && { signal }),
+      storeApproach: operation => { stored.push(operation.arguments as typeof stored[number]); return Promise.resolve(undefined); },
+    });
+    const receipt = JSON.parse(output[0] ?? "{}") as { seats?: { path: string }[] };
+    return { exitCode, stored: stored.map(({ complete, seats }) => ({ complete, seats })),
+      answers: (receipt.seats ?? []).map(seat => readFileSync(seat.path, "utf8")) };
+  };
+  const left = () => {
+    const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+    try { return { places: database.prepare("SELECT phase FROM panels").all().length, scratch: readdirSync(reviewSeatScratchRoot()) }; }
+    finally { database.close(); }
+  };
+  return { run, left, home, repository: ["--repo", repo, "--commit", commit] };
+}
+
+void test("a Windows approach round stores what its reviewer answered and ends non-zero when nobody answers", windows, async context => {
+  let reply = "APPROVE";
+  const during: string[][] = [];
+  const { run, left, repository } = await approachSandbox(context, () => {
+    during.push(readdirSync(reviewSeatScratchRoot()));
+    return reply;
+  });
+  const viewed = await run("approach-view", "qwen3.8,muse-wonder", repository);
+  assert.deepEqual([viewed.exitCode, viewed.stored], [0, [{ complete: true,
+    seats: [{ seatId: "muse-wonder", noWord: "unavailable" }, { seatId: "qwen3.8", word: "APPROVE" }] }]], viewed.answers.join("\n"));
+  assert.match(viewed.answers[0]!, /^SEAT_STATUS: UNAVAILABLE Muse approach seats are unavailable on Windows$/mu);
+  assert.ok(during[0]!.some(name => name.startsWith(`${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`)), during[0]!.join());
+  assert.deepEqual(left(), { places: 0, scratch: [] });
+  const brief = await run("approach-brief", "qwen3.8", []);
+  assert.deepEqual([brief.exitCode, brief.stored], [0, [{ complete: true, seats: [{ seatId: "qwen3.8", word: "APPROVE" }] }]], brief.answers.join("\n"));
+  reply = "No verdict";
+  const silent = await run("approach-silent", "qwen3.8", []);
+  assert.deepEqual([silent.exitCode, silent.stored], [2, [{ complete: false, seats: [{ seatId: "qwen3.8", noWord: "no-verdict" }] }]]);
+  assert.deepEqual(left(), { places: 0, scratch: [] });
+});
+
+void test("a stopped Windows approach round leaves no place and no folder", windows, async context => {
+  const stop = new AbortController();
+  const { run, left, repository } = await approachSandbox(context, () => { stop.abort(); return undefined; });
+  const stopped = await run("approach-stopped", "qwen3.8,muse-wonder", repository, stop.signal);
+  assert.equal(stopped.exitCode, 2);
+  assert.equal(stop.signal.aborted, true);
+  assert.deepEqual(left(), { places: 0, scratch: [] });
+});
+
+void test("a settled preparation gate keeps the role it was asked for", async () => {
+  const roles: unknown[] = [];
+  const gate = preparationGateFor((start, role) => { roles.push(role); return Promise.resolve(start(() => {})); },
+    { deadline: 1, unverifiedDrain: () => {} });
+  await gate(() => "ran", "preparation");
+  assert.deepEqual(roles, ["preparation"]);
+});
+
+void test("the next approach round removes the folder a dead panel left with a read-only view", windows, async context => {
+  const { run, left } = await approachSandbox(context, () => "APPROVE");
+  const view = join(reviewSeatScratchRoot(), `${REVIEW_SEAT_SCRATCH_PREFIX}2147483646-dead`, "committed-view", "sub");
+  mkdirSync(view, { recursive: true });
+  writeFileSync(join(view, "plan.md"), "The plan.", { mode: 0o400 });
+  chmodSync(view, 0o500);
+  assert.equal((await run("approach-after-dead", "qwen3.8", [])).exitCode, 0);
+  assert.deepEqual(left(), { places: 0, scratch: [] });
+});
+
+void test("a Windows Codex round without a repository answers when it starts in the home folder", {
+  skip: process.platform !== "win32" || fileSymlinkSkip,
+}, async context => {
+  const { run, home } = await approachSandbox(context, () => undefined);
+  const npm = join(home, "npm"), codex = join(npm, "node_modules", "@openai", "codex");
+  const native = join(codex, "vendor", process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc", "bin");
+  for (const directory of [join(codex, "bin"), native, join(home, ".codex")]) mkdirSync(directory, { recursive: true });
+  writeFileSync(join(native, "codex.exe"), "fixture");
+  writeFileSync(join(home, ".codex", "auth.json"), "fixture");
+  writeFileSync(join(npm, "codex.cmd"), '"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
+  writeFileSync(join(codex, "bin", "codex.js"), `
+    const args = process.argv.slice(2);
+    if (args[0] === "--version") console.log("codex-cli 0.172.0");
+    else if (args.includes("login")) console.log("Logged in using ChatGPT");
+    else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+    else process.stdin.resume().on("end", () => {
+      require("node:fs").writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "APPROVE" }));
+      console.log(JSON.stringify({ type: "turn.completed" }));
+    });
+  `);
+  const prior = [["PATH", process.env.PATH], ["CODEX_HOME", process.env.CODEX_HOME]] as const;
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  });
+  Object.assign(process.env, { PATH: npm, CODEX_HOME: join(home, ".codex") });
+  context.mock.method(process, "cwd", () => home);
+  const round = await run("approach-home", "codex", []);
+  assert.equal(round.exitCode, 0, round.answers.join("\n"));
 });

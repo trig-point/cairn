@@ -12,6 +12,7 @@ export {
   type ReviewCapacityUpdate,
   type ReviewCapacityWireSample,
 } from "./fleet/review-capacity.ts";
+export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
 export * from "./fleet/roster.ts";
 export * from "./fleet/provider-usage-wire.ts";
@@ -151,6 +152,8 @@ export {
   type AgentCommandProof,
   type AgentSessionsListActionResult,
   type AgentSessionsTokensActionResult,
+  MAX_SESSION_TOKENS_SESSIONS,
+  MAX_SESSION_TOKENS_SPANS,
   type SessionTokens,
   type SessionTokensQuery,
   CONVERSATION_CHECKS,

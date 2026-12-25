@@ -18,6 +18,8 @@ export const DEPLOY_RECORD_CONNECTION_ID = "host-deploy-record";
 export const REVIEWS_SUBJECT: ExternalRef = { connectionId: "host-review-history", externalId: "reviews" };
 /** The one subject of the read of what the reviews of merged pull requests took, kept apart so neither read can lose the other's answer. */
 export const REVIEW_TOKENS_SUBJECT: ExternalRef = { connectionId: "host-review-history", externalId: "review-tokens" };
+/** The one subject of what the machines say about the sessions that built the merged pull requests. */
+export const BUILD_TOKENS_SUBJECT: ExternalRef = { connectionId: "host-session-tokens", externalId: "build-tokens" };
 
 /** The only V1 done check: every PR linked to the completed members is merged or closed, with at least one merged. */
 export const doneCheckSchema = zod.object({ kind: zod.literal("merged-prs") }).strict();
@@ -124,7 +126,7 @@ export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   version: number;
 }>;
 
-export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens"]);
+export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens", "build-tokens"]);
 export type EvidenceRole = zod.output<typeof evidenceRoleSchema>;
 
 export const workflowCategorySchema = zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]);
@@ -246,6 +248,8 @@ export const KEEL_NOT_FOUND = "keel-not-found";
 
 /** A PR read as anything but open is never read again under the same scope, so the read is final. */
 export const isFinalMergeSnapshot = (snapshot: Readonly<{ state: "open" | "closed-unmerged" | "superseded-unmerged" | "merged" }>): boolean => snapshot.state !== "open";
+/** Closed without a merge, in the words of a merge read or of a status read. */
+export const isClosedUnmerged = (state: string | null): boolean => state === "closed" || state === "closed-unmerged" || state === "superseded-unmerged";
 
 /** Stored beside the agreement and never part of it: the PR title, and when GitHub says the PR was opened. */
 const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional() };
@@ -367,6 +371,30 @@ const reviewTokensSnapshotSchema = zod.object({
   /** Set by the host when a part of the read failed; the pull requests of that part keep their last good answer. */
   failure: label(500).optional(),
 }).strict();
+
+/** Why a session has no count, or not all of it. The first five are a machine's own answers. */
+export const BUILD_SESSION_GAPS = ["no-reader", "file-missing", "file-unreadable", "no-use", "not-reached", "machine-off", "no-session-id", "seen-once", "partial", "ticket-unknown"] as const;
+export type BuildSessionGap = (typeof BUILD_SESSION_GAPS)[number];
+/** Tokens of one session on one machine, inside its times on the ticket up to the merge, as [from, to] in epoch milliseconds. */
+const buildSessionSchema = zod.object({
+  nodeId: zod.string().min(1),
+  agentKind: zod.string().nullable(),
+  sessionId: zod.string().min(1).nullable(),
+  spans: zod.array(zod.tuple([nonNegative, nonNegative])),
+  /** The last good answer, which a later failed ask keeps; `gap` then says why the newest one has no count. */
+  counts: zod.object({ newInput: nonNegative, cachedInput: nonNegative, output: nonNegative }).strict().nullable(),
+  gap: zod.enum(BUILD_SESSION_GAPS).nullable(),
+  /** The session also had times whose ticket is not known. They are in no span. */
+  unknownTime: zod.boolean(),
+  /** Counted in full by a request sent long enough after the last span ended, so it is not asked again for these spans. */
+  final: zod.boolean(),
+  /** When a request with this session was last sent. */
+  askedAt: timestamp.nullable(),
+}).strict();
+export type BuildSession = zod.output<typeof buildSessionSchema>;
+const buildTokensSnapshotSchema = zod.object({
+  pullRequests: zod.array(zod.object({ repository: zod.string().min(1), number: sequence, sessions: zod.array(buildSessionSchema) }).strict()),
+}).strict();
 const openLinksSnapshotSchema = zod.object({ links: zod.array(linkInputSchema) }).strict().superRefine(checkLinks);
 
 /** What a reader hands the store. Completion identity and link generations are the store's to set, so they are absent here. */
@@ -383,6 +411,7 @@ export const sourceSnapshotSchemas = {
   "pr-status": prStatusSnapshotSchema,
   reviews: reviewsSnapshotSchema,
   "review-tokens": reviewTokensSnapshotSchema,
+  "build-tokens": buildTokensSnapshotSchema,
 } as const;
 
 /** What the store holds and returns: membership members carry their completion observation and retained history, links their generation. */
@@ -403,6 +432,7 @@ export const storedSnapshotSchemas = {
   /** A row stored before approach checks were read has no tickets. */
   reviews: reviewsSnapshotSchema.partial({ tickets: true }).extend({ pullRequests: zod.array(reviewedPullRequest(storedReviewRoundSchema)) }),
   "review-tokens": reviewTokensSnapshotSchema,
+  "build-tokens": buildTokensSnapshotSchema,
 } as const;
 
 export type SourceSnapshot<Role extends EvidenceRole> = zod.output<(typeof sourceSnapshotSchemas)[Role]>;
@@ -456,6 +486,7 @@ export const refreshScopeSchema = zod.discriminatedUnion("role", [
   zod.object({ role: zod.literal("pr-status") }).strict(),
   zod.object({ role: zod.literal("reviews") }).strict(),
   zod.object({ role: zod.literal("review-tokens") }).strict(),
+  zod.object({ role: zod.literal("build-tokens") }).strict(),
   zod.object({ role: zod.literal("links"), completion: completionObservationSchema }).strict(),
   zod.object({
     role: zod.literal("merge"),

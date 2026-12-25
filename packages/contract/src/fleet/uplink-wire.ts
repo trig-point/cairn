@@ -1,3 +1,4 @@
+import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
 import { providerKeysRequestSchema, providerKeysResultSchema, type ProviderKeysRequest, type ProviderKeysResult } from "../provider-keys.ts";
@@ -517,6 +518,8 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "model-not-served": "Gemini is not served by the gateway.",
   "key-rejected": "Gateway rejected this machine's key.",
   "start-refused": "Gateway refused the Gemini start.",
+  "agy-settings-unwritten": "Cairn could not write agy's gateway settings.",
+  "agy-option-unsupported": "Update Cairn to use this agy version.",
   "agy-unregistered": "agy path is not registered.",
   "agy-never-opened": "agy was never opened on this machine.",
   "gateway-key-missing": "Gateway key missing.",
@@ -551,6 +554,16 @@ export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 export const START_REFUSAL_CAUSES = Object.freeze([
+  "Resume it in Cairn Web", "Launch it in Cairn Web",
+  "This conversation does not run on that paid key.",
+  "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
+  "A paid key runs only on this machine's Claude gateway route.",
+  "A paid Codex key needs this machine's Gemini gateway route.",
+  "A paid Codex agent needs a model and a recorded session.",
+  "This paid agent's session could not be recorded.",
+  "A paid Codex agent cannot use a pinned profile.",
+  "This Codex session ran on a paid key that has no record.",
+  "This Codex session's file was not found or cannot be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
@@ -682,6 +695,8 @@ export type AgentStartActionPayload = Readonly<{
    * hello carries `resume: true`; an older one would drop the field and start a new conversation.
    */
   resumeSessionId?: string;
+  paidKey?: string;
+  relayed?: true;
   /** The managed lane's ticket, recorded on the start's attempt after the launch is written. */
   ticket?: string;
   /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
@@ -1209,8 +1224,8 @@ type AgentSessionsListActionPayload = Readonly<{
   sessionId?: string;
 }>;
 
-const MAX_SESSION_TOKENS_SESSIONS = 32;
-const MAX_SESSION_TOKENS_SPANS = 64;
+export const MAX_SESSION_TOKENS_SESSIONS = 32;
+export const MAX_SESSION_TOKENS_SPANS = 64;
 
 /** `from` is inside the span and `to` is not, so two spans that touch never count a use twice. */
 type SessionTokensSpan = Readonly<{ from: string; to: string }>;
@@ -1518,6 +1533,8 @@ type SessionListEntry = Readonly<{
   title: string;
   lastActiveAt: string;
   profileStatus?: ClaudeResumeProfileStatus;
+  /** The paid key a resume of this conversation bills. */
+  paidKey?: string;
 }>;
 
 /**
@@ -3016,6 +3033,8 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
+    ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+    ...(payload.relayed === true ? { relayed: true as const } : {}),
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
@@ -3585,7 +3604,8 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
     const profileStatus = CLAUDE_RESUME_PROFILE_STATUSES.find(status => status === entry.profileStatus);
     if (profileStatus === undefined && entry.profileStatus !== undefined) throw new UplinkWireError("Unknown Claude profile status");
     return { sessionId: requiredString(entry, "sessionId"), title: requiredString(entry, "title"), lastActiveAt,
-      ...(profileStatus === undefined ? {} : { profileStatus }) };
+      ...(profileStatus === undefined ? {} : { profileStatus }),
+      ...(entry.paidKey === undefined ? {} : { paidKey: requiredString(entry, "paidKey") }) };
   });
   return {
     entries,

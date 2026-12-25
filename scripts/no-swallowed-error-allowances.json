@@ -243,10 +243,6 @@
     "count": 2,
     "reason": "runGeminiUsageCommand: catch without a binding; readUsage: silent rejection handler."
   },
-  "packages/cli/src/cliproxy-usage.ts": {
-    "count": 1,
-    "reason": "parseJson: catch without a binding."
-  },
   "packages/cli/src/command-telemetry.ts": {
     "count": 1,
     "reason": "emitComponentRun: catch without a binding."
@@ -1032,8 +1028,8 @@
     "reason": "module scope: catch without a binding."
   },
   "packages/connector/src/model-gateway/launch-route.ts": {
-    "count": 11,
-    "reason": "recover: caught error not rethrown, returned or recorded; launchArgs: catch without a binding (x2); verify: catch without a binding; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
+    "count": 9,
+    "reason": "recover: caught error not rethrown, returned or recorded; verify: catch without a binding; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
   },
   "packages/connector/src/model-gateway/probe.ts": {
     "count": 1,
@@ -1532,8 +1528,8 @@
     "reason": "readCapacity: catch without a binding; readCalibration: catch without a binding; capacitySnapshot: catch without a binding; reclaimStoppedCalibration: silent rejection handler."
   },
   "packages/critic-harness/src/review-admission/calibration-processes.ts": {
-    "count": 3,
-    "reason": "inspectCalibrationLaunch: catch without a binding; probePid: caught error not rethrown, returned or recorded; paidLaunchRetainReason: caught error not rethrown, returned or recorded."
+    "count": 1,
+    "reason": "inspectCalibrationLaunch: catch without a binding."
   },
   "packages/critic-harness/src/review-admission/calibration-recovery.ts": {
     "count": 1,
@@ -1644,6 +1640,10 @@
     "reason": "mint: catch without a binding; read: silent rejection handler; parseJson: catch without a binding."
   },
   "packages/host-service/src/cliproxy-gemini-pool.ts": {
+    "count": 1,
+    "reason": "parseJson: catch without a binding."
+  },
+  "packages/host-service/src/cliproxy-gemini-usage.ts": {
     "count": 1,
     "reason": "parseJson: catch without a binding."
   },
@@ -2076,8 +2076,8 @@
     "reason": "readPrivateSecret: catch without a binding (x2)."
   },
   "scripts/bootstrap-checkout.mts": {
-    "count": 3,
-    "reason": "downloadsBase: catch without a binding; checkPrivateRelease: catch without a binding; printPartialInstallHint: silent rejection handler."
+    "count": 2,
+    "reason": "downloadsBase: catch without a binding; printPartialInstallHint: silent rejection handler."
   },
   "scripts/bootstrap-tools.mts": {
     "count": 3,

@@ -1397,6 +1397,7 @@ export class FeedLeaseRouterController {
       ...(principal === undefined ? {} : { admissionOwner: principal }),
       ...(message.oneShot === true ? { oneShot: true } : {}),
       ...(profileException === undefined ? {} : { profileException }),
+      ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
       ...(read === undefined ? { profile: null } : { readApprovedProfile: () => read(this.connectionSignal(context)) }),
       isCurrent: () => setup
         ? this.isLiveConnection(context) && context.setupHostCurrent?.() === true

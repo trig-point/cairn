@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { LINEAR_WEB_ORIGIN, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { readKeel } from "@cairn/contract/keel";
-import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, REVIEWS_SUBJECT, BUILD_TOKENS_SUBJECT, REVIEW_TOKENS_SUBJECT, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPage,
   decodeTrackedWorkSlice,
@@ -450,8 +450,13 @@ void test("the summary counts a merged pull request of a started ticket from the
   assert.equal(tokens.kind, "begun");
   const counts = { repository: "trig-point/cairn", number: 1, rounds: 2, counted: 9, uncounted: 1, withoutPool: 0, newInput: 100, cachedInput: 20, output: 3 };
   assert.equal(store.commitRefresh(tokens.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { pullRequests: [counts], unnamedRounds: [] } }).kind, "accepted");
+  const builds = store.beginRefresh(BUILD_TOKENS_SUBJECT, { role: "build-tokens" }, readAt);
+  assert.equal(builds.kind, "begun");
+  const session = { nodeId: "box", agentKind: "claude", sessionId: "s1", spans: [[0, 1] as [number, number]], counts: { newInput: 7, cachedInput: 8, output: 9 }, gap: null, unknownTime: false, final: true, askedAt: readAt };
+  assert.equal(store.commitRefresh(builds.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { pullRequests: [{ repository: "trig-point/cairn", number: 1, sessions: [session] }] } }).kind, "accepted");
   const reply = call("tracked-work.slice.get", JSON.stringify({ list: "review-tokens" }));
-  assert.deepEqual(JSON.parse(reply.type === "tracked-work.slice.snapshot" ? reply.slice : ""), { readAt: "2026-12-06T10:00:00.000Z", mergesNotRead: false, leftOut: 0, rows: [{ ...counts, mergedAt: "2026-12-06T09:00:00.000Z", gap: null }] });
+  assert.deepEqual(JSON.parse(reply.type === "tracked-work.slice.snapshot" ? reply.slice : ""), { readAt: "2026-12-06T10:00:00.000Z", mergesNotRead: false, leftOut: 0, rows: [{ ...counts, mergedAt: "2026-12-06T09:00:00.000Z", gap: null,
+    build: { gap: null, sessions: 1, inFull: 1, notInFull: [], newInput: 7, cachedInput: 8, output: 9 } }] });
   const before = number()?.incomplete;
   ready.add(JSON.stringify(["linear", "CAI-2"]));
   assert.deepEqual([before, number()?.incomplete], [false, true]);

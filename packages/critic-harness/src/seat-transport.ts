@@ -10,6 +10,7 @@ import {
 } from "./seat-credential.ts";
 import { LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, OWNER_CEILING_MS } from "./seat-listener-owner.ts";
 import { windowsDirectory } from "./windows-directory.ts";
+import { apiStageBudgetMs } from "./review-time-limits.ts";
 import { WINDOWS_OWNER_CEILING_MS } from "./seat-listener-owner-windows.ts";
 import { runWindowsReviewJob } from "./review-job-windows.ts";
 
@@ -84,7 +85,12 @@ export function windowsCurlDirectory(): string {
 }
 
 type WindowsTransport = { cwd: string; deadline: number; start?: Parameters<typeof runWindowsReviewJob>[2] };
-type SeatTransportOptions = { readonly ownerCeilingMs?: number | undefined };
+type SeatTransportOptions = { readonly ownerCeilingMs?: number | undefined;
+  /** When the caller's budget ends, in wall time. */
+  readonly deadline?: number | undefined };
+// curl's own limit comes after the owner's timer; it ends a request whose owner was killed.
+const postMarginSeconds = 5;
+const postLimitSeconds = (deadline: number) => Math.ceil(Math.max(0, deadline - Date.now()) / 1_000) + postMarginSeconds;
 
 export interface CredentialProviderRoute {
   readonly kind: CredentialKind;
@@ -183,22 +189,23 @@ export function streamDoneWatcher(): (chunk: Buffer) => boolean {
   };
 }
 
-function requestArguments(endpoint: string, protocol: string, headerFile: string, post = true): string[] {
+function requestArguments(endpoint: string, protocol: string, headerFile: string, postDeadline?: number): string[] {
   return [
     "-q", "--silent", "--no-buffer", "--suppress-connect-headers", "--dump-header", "-",
     "--noproxy", "*", "--no-netrc", "--no-netrc-optional", "--proto", "=" + protocol, "--no-location", "--max-redirs", "0",
     "--globoff", "--connect-timeout", "10", "--header", "@" + headerFile,
     // The list read limits its own run, so it ends even when the process that started it is killed.
-    ...(post ? ["--header", "Content-Type: application/json", "--header", "Expect:", "--data-binary", "@-"] : ["--max-time", String(OWNER_CEILING_MS / 1000)]),
+    ...(postDeadline === undefined ? ["--max-time", String(OWNER_CEILING_MS / 1000)]
+      : ["--header", "Content-Type: application/json", "--header", "Expect:", "--data-binary", "@-", "--max-time", String(postLimitSeconds(postDeadline))]),
     "--url", endpoint,
   ];
 }
 
 // Plain HTTP runs curl behind the guard, which is told which receipt the credential must still carry.
 function windowsLaunch(endpoint: string, protocol: string, cwd: string, header: { path: string; identity: string },
-  body: boolean, ownerCeilingMs: number) {
+  postDeadline: number | undefined, ownerCeilingMs: number) {
   const curl = join(cwd, curlExecutable);
-  const args = requestArguments(endpoint, protocol, header.path, body);
+  const args = requestArguments(endpoint, protocol, header.path, postDeadline);
   if (protocol === "https") return { command: curl, args, guarded: false };
   const url = new URL(endpoint);
   const receipt = Buffer.from(JSON.stringify([header.path, header.identity])).toString("base64url");
@@ -208,9 +215,9 @@ function windowsLaunch(endpoint: string, protocol: string, cwd: string, header: 
 
 function sendWindowsSeatRequest(endpoint: string, protocol: string, header: { path: string; identity: string }, check: () => void,
   body: string | undefined, signal: AbortSignal, ownerCeilingMs: number, gate: SeatProcessGate, windows: WindowsTransport,
-  unverifiedDrain?: (words: string) => void, activity?: () => void): Promise<Response> {
+  unverifiedDrain?: (words: string) => void, activity?: () => void, postDeadline?: number): Promise<Response> {
   return gate(async record => {
-    const target = windowsLaunch(endpoint, protocol, windows.cwd, header, body !== undefined, ownerCeilingMs);
+    const target = windowsLaunch(endpoint, protocol, windows.cwd, header, postDeadline, ownerCeilingMs);
     const idle = new AbortController();
     const idleTimer = setTimeout(() => idle.abort(), PROVIDER_IDLE_MS);
     const requestSignal = AbortSignal.any([signal, idle.signal]);
@@ -272,6 +279,7 @@ export function bindSeatLaunch(record: SeatLaunchRecord, signal: AbortSignal) {
 function sendSeatRequest(
   endpoint: string, protocol: string, openHeader: () => number, body: string | undefined, signal: AbortSignal, ownerCeilingMs: number,
   gate?: SeatProcessGate, unverifiedDrain?: (words: string) => void, supervised = false, activity?: () => void,
+  postDeadline?: number,
 ): Promise<Response> {
   const start = (record: SeatLaunchRecord) => new Promise<Response>((resolve, reject) => {
     const idle = new AbortController();
@@ -298,7 +306,7 @@ function sendSeatRequest(
     const held = supervised || record.paid === true;
     try {
       requestSignal.throwIfAborted();
-      const target = curlLaunch(endpoint, protocol, requestArguments(endpoint, protocol, "/dev/fd/3", body !== undefined), ownerCeilingMs);
+      const target = curlLaunch(endpoint, protocol, requestArguments(endpoint, protocol, "/dev/fd/3", postDeadline), ownerCeilingMs);
       ({ removeSocket, guarded } = target);
       descriptor = openHeader();
       // Only curl reads the header file, through FD 3 bound to the file Cairn just verified. On plain HTTP the
@@ -433,7 +441,7 @@ export function openSeatTransport(
   supervised = false,
   activity?: () => void,
   windows?: WindowsTransport,
-  { ownerCeilingMs = process.platform === "win32" ? WINDOWS_OWNER_CEILING_MS : OWNER_CEILING_MS }: SeatTransportOptions = {},
+  { ownerCeilingMs = process.platform === "win32" ? WINDOWS_OWNER_CEILING_MS : OWNER_CEILING_MS, deadline }: SeatTransportOptions = {},
 ): (url: string, init: RequestInit) => Promise<Response> {
   const { credentialHeaderFile, credentialRoot, kind } = route;
   if (process.platform === "win32") {
@@ -447,6 +455,7 @@ export function openSeatTransport(
   if (endpoint.href !== endpointUrl) throw new SeatRouteUnavailable("Seat route endpoint does not match its credential");
   const initial = openCredentialHeader(credentialHeaderFile, kind, endpointUrl, undefined, credentialRoot);
   if (initial.kind === "descriptor") closeSync(initial.descriptor);
+  const budgetEnds = deadline ?? Date.now() + apiStageBudgetMs;
   return async (url, init) => {
     if (new URL(url).href !== endpointUrl || init.method !== "POST" || typeof init.body !== "string") {
       throw new Error("Request does not match the selected seat route");
@@ -461,7 +470,7 @@ export function openSeatTransport(
       return sendWindowsSeatRequest(endpointUrl, kind === "gateway" ? "http" : "https", initial, () => {
         const checked = openHeader();
         if (checked.kind !== "path" || checked.path !== initial.path) throw new SeatRouteUnavailable("Seat credential changed during the run");
-      }, init.body, signal, ownerCeilingMs, gate, windows, unverifiedDrain, activity);
+      }, init.body, signal, ownerCeilingMs, gate, windows, unverifiedDrain, activity, budgetEnds);
     }
     const openDescriptor = () => {
       const header = openHeader();
@@ -469,6 +478,6 @@ export function openSeatTransport(
       return header.descriptor;
     };
     return sendSeatRequest(endpointUrl, kind === "gateway" ? "http" : "https", openDescriptor, init.body, signal,
-      ownerCeilingMs, gate, unverifiedDrain, supervised, activity);
+      ownerCeilingMs, gate, unverifiedDrain, supervised, activity, budgetEnds);
   };
 }

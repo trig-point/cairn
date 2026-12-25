@@ -15,13 +15,13 @@ function learnProcessDescendants(rows: readonly ProcessRow[], owned: Set<string>
 }
 
 // The kernel does not hand out a PID still in use as a group or session, so a reused one starts an unrelated set.
-export function seatNumbers(rows: readonly ProcessRow[], owned: ReadonlySet<string>, groups: ReadonlySet<number>): Set<number> {
+function seatNumbers(rows: readonly ProcessRow[], owned: ReadonlySet<string>, groups: ReadonlySet<number>): Set<number> {
   const numbers = new Set(groups);
   for (const { pid, birth, vanished } of rows) if (!vanished && !owned.has(birth)) numbers.delete(pid);
   return numbers;
 }
 
-export const hasSeatNumber = (row: ProcessRow, numbers: ReadonlySet<number>): boolean =>
+const hasSeatNumber = (row: ProcessRow, numbers: ReadonlySet<number>): boolean =>
   numbers.has(row.group) || row.session !== undefined && numbers.has(row.session);
 
 export function inspectProcessOwnership(census: ProcessCensus, owned: Set<string>, groups: ReadonlySet<number>) {
