@@ -92,6 +92,8 @@ export type RawAgentSnapshot = Readonly<{
   permission_mode?: "bypass";
   /** The paid key the Claude in this pane bills, read from the pane's open proxy port. */
   paid_key?: string;
+  /** Present only for a Gemini lane on the gateway. */
+  gemini_route?: "gateway";
   live_permission_mode?: LivePermissionMode;
   // The owner/repo verified when Cairn launched this agent; absent when none was, or the launch cannot be matched.
   github_repo?: string;

@@ -153,6 +153,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...parsePaidKey(record),
     ...parsePermissionMode(record),
     ...parseLivePermissionMode(record),
+    ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
     ...parseGitHubRepo(record.github_repo),
     ...(record.slash_commands === undefined ? {} : { slash_commands: agentStateSchema.shape.slashCommands.parse(record.slash_commands)! }),
     ...parseClaudeSessionStatus(record),
