@@ -394,6 +394,7 @@ export type FleetConnectorOptions = Readonly<{
   reviewCredentials?: () => import("@cairn/contract/fleet").ReviewCredentials | undefined;
   reviewCapacity?: ReviewCapacityPublisher | undefined;
   providerUsage?: ProviderUsageOptions;
+  paidConversationsPath?: string;
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
   geminiMode?: ActionExecutorOptions["geminiMode"];
@@ -539,11 +540,12 @@ function transcriptOptions(
 function launchOptions(
   options: FleetConnectorOptions,
 ): Pick<ActionExecutorOptions,
-  "corpusMcpFlags" | "launchRoute" | "ownSignIn" | "geminiMode" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
+  "corpusMcpFlags" | "launchRoute" | "paidConversationsPath" | "ownSignIn" | "geminiMode" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
 > {
   return {
     ...(options.corpusMcpFlags === undefined ? {} : { corpusMcpFlags: options.corpusMcpFlags }),
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    ...(options.paidConversationsPath === undefined ? {} : { paidConversationsPath: options.paidConversationsPath }),
     ...(options.ownSignIn === undefined ? {} : { ownSignIn: options.ownSignIn }),
     ...(options.geminiMode === undefined ? {} : { geminiMode: options.geminiMode }),
     ...(options.workspaceEnvironment === undefined ? {} : { workspaceEnvironment: options.workspaceEnvironment }),

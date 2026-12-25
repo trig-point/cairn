@@ -25,6 +25,8 @@ import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, gi
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
+import { paidAccount, type LaunchAccount } from "../paid-conversations.ts";
+import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
@@ -111,6 +113,7 @@ import {
   type AgentCommandProof,
   type AgentSessionsListActionResult,
   type ConversationCheck,
+  type AgentStartActionPayload,
   type AgentStartActionResult,
   type PaneOccupant,
   type CorpusDiscardActionResult,
@@ -360,7 +363,8 @@ export type ActionExecutorOptions = Readonly<{
    * reason code only. If absent, agents start without route arguments.
    */
   /** `waitMs` is how long the route may take before the action's own reply would be late. */
-  launchRoute?: (kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
+  launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
+  paidConversationsPath?: string;
   /** The canonical machine's publisher. Absent, corpus.write is neither offered nor run. */
   corpusPublisher?: CorpusPublisherPort;
   reviewRoundCheckpoint?: ReviewRoundCheckpointQuery | undefined;
@@ -850,6 +854,7 @@ type LocalResumeAttempt = {
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
   asks?: true;
+  paidRefused?: boolean;
   settledUnwritten?: Promise<boolean>;
   /** Herdr refused the typed start without effect, so nothing of it is in the pane. */
   startRefused?: true;
@@ -864,8 +869,11 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
   LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
 ]);
 
+const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
+
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
+  if ("cause" in reason && reason.cause === PAID_RECORD_UNREADABLE) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
     && Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause)) return reason.cause;
   if (reason.code === "gateway-unreachable") {
@@ -881,6 +889,10 @@ function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorA
 function withRecordWarning(answer: string, local: LocalResumeAttempt): string {
   if (local.identityRestoreFailed !== true) return answer;
   return `${/[.!?]$/u.test(answer) ? answer : `${answer}.`} Its saved record could not be restored.`;
+}
+
+function startRefusal(cause: StartRefusalCause): ActionRefusalError {
+  return new ActionRefusalError("launch-precondition-failed", cause, cause);
 }
 
 export class ActionExecutor {
@@ -928,6 +940,7 @@ export class ActionExecutor {
   private readonly codexLaunches = new Map<string, { link: ActionControlLink; generation: number; terminalId: string; cwd: string; launch: CodexProfileLaunch; used: boolean }>();
   private pendingManagedCreates = 0;
   private readonly launchRoute: ActionExecutorOptions["launchRoute"];
+  private readonly paidConversationsPath: string | undefined;
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
   private readonly geminiMode: ActionExecutorOptions["geminiMode"];
   private readonly identities: ActionExecutorOptions["identities"];
@@ -1022,6 +1035,7 @@ export class ActionExecutor {
     this.corpusWriteResults = options.corpusWriteResults ?? new InMemoryRoutedWriteResults(options.corpusOperationCapacity);
     this.corpusMcpFlags = options.corpusMcpFlags;
     this.launchRoute = options.launchRoute;
+    this.paidConversationsPath = options.paidConversationsPath;
     this.ownSignIn = options.ownSignIn;
     this.geminiMode = options.geminiMode;
     this.agentCliPresence = options.agentCliPresence;
@@ -1231,7 +1245,7 @@ export class ActionExecutor {
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
     const argumentsRefused = reason.code === "daemon-refused"
       && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true);
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true, local.paidRefused === true);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -3970,13 +3984,14 @@ export class ActionExecutor {
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
       throw new ActionRefusalError("not-authorized", "Attempt pane changed");
     }
+    const account = this.startAccount(request.payload);
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
     const needsGateway = this.resumeNeedsGateway(local, kind);
     const folder = await this.geminiResumeFolder(entry, request.payload);
     const asksGateway = this.asksGeminiGateway(request.payload, folder);
-    const resolveRoute = () => this.resolveStartRoute(entry, request.payload, needsGateway, asksGateway);
+    const resolveRoute = () => this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway);
     const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway, resolveRoute);
     const permissionFlags = this.agentPermissionFlags(request);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
@@ -3990,7 +4005,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
-    const held = this.takeClaudeResume(entry, request);
+    const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
@@ -4010,6 +4025,7 @@ export class ActionExecutor {
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
     const route = gemini ?? await resolveRoute();
+    this.requirePaidRoute(account, route, request.requestId, resume !== undefined);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
@@ -4061,13 +4077,55 @@ export class ActionExecutor {
     return gemini;
   }
 
-  private resolveStartRoute(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+  private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount {
+    if (resumeSessionId === undefined) {
+      if (relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
+      return paidKey ?? null;
+    }
+    let listed: LaunchAccount;
+    try {
+      listed = paidAccount(this.paidConversationsPath, resumeSessionId);
+    } catch (error: unknown) {
+      this.onDiagnostic(`paid record unreadable for ${resumeSessionId}`, error);
+      throw startRefusal(PAID_RECORD_UNREADABLE);
+    }
+    const refusal = paidKey !== undefined && (kind !== "claude" || paidKey !== listed) ? "This conversation does not run on that paid key."
+      : relayed === true && listed !== null ? "Resume it in Cairn Web" : undefined;
+    if (refusal !== undefined) throw startRefusal(refusal);
+    return kind === "claude" ? listed : null;
+  }
+
+  private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string, resumed: boolean): void {
+    if (account === null) return;
+    if (route.accepted && route.gateway === true) {
+      try {
+        if (resumed && "resumesRecorded" in route) route.resumesRecorded?.();
+      } catch (error: unknown) {
+        route.release?.();
+        this.onDiagnostic("paid marker", error);
+        throw startRefusal("Cairn could not open the paid key's port.");
+      }
+      return;
+    }
+    if (route.accepted) route.release?.();
+    throw this.paidRefusal(requestId, route.accepted ? undefined : route);
+  }
+
+  private paidRefusal(requestId: string, route?: Extract<LaunchRouteOutcome, { accepted: false }>): ActionRefusalError {
+    const local = this.localResumes.get(requestId);
+    if (local !== undefined && route?.gatewayFailure !== "unavailable") local.paidRefused = true;
+    if (route !== undefined) return launchRouteRefusal(route, false);
+    return new ActionRefusalError("launch-precondition-failed", PAID_ROUTE_REFUSAL, PAID_ROUTE_REFUSAL);
+  }
+
+  private resolveStartRoute(account: LaunchAccount, entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
     restoring: boolean, asksGateway: boolean): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
     const { kind, paneId, workingDirectory, expectedRoute } = payload;
-    return this.launchRoute?.(kind, paneId, entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS,
+    return this.launchRoute?.(account, kind, paneId, entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS,
       workingDirectory, expectedRoute !== undefined || restoring,
       kind === "gemini" ? asksGateway : restoring)
-      ?? { accepted: true, flags: [] } satisfies StandardLaunchRoute;
+      ?? (account === null ? { accepted: true, flags: [] } satisfies StandardLaunchRoute
+        : { accepted: false, reason: PAID_ROUTE_REFUSAL, gatewayFailure: "configuration" });
   }
 
   private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
@@ -4400,7 +4458,7 @@ export class ActionExecutor {
   }
 
   private takeClaudeResume(
-    entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>, account: LaunchAccount,
   ) {
     const { paneId, kind, resumeSessionId, workingDirectory, model, effort, permissionMode = "default" } = request.payload;
     const held = this.claudeResumePanes.get(paneId);
@@ -4411,7 +4469,10 @@ export class ActionExecutor {
       throw new ActionRefusalError("profile-unverified", "Claude resume does not match its workspace.");
     }
     this.claudeResumePanes.delete(paneId);
-    return held.identity === undefined ? undefined : { ...held, identity: held.identity };
+    if (held.identity === undefined) return undefined;
+    // A pinned profile launches on its own login, never on the gateway.
+    if (account !== null) throw this.paidRefusal(request.requestId);
+    return { ...held, identity: held.identity };
   }
 
   private async startPinnedClaude(

@@ -17,8 +17,9 @@ const CODEX_LB_CATALOG_PATH = "/v1/models";
 export const GEMINI_CATALOG_PATH = "/v1beta/models";
 
 /** The CONNECT head read by TeamClaude's auth gate, with the key in the format it accepts. */
-export function teamClaudeConnectHead(target: string, key?: string): string {
-  const auth = key === undefined ? "" : `Proxy-Authorization: Bearer ${key}\r\n`;
+export function teamClaudeConnectHead(target: string, key?: string, row?: string): string {
+  const credential = row === undefined ? `Bearer ${key ?? ""}` : `Basic ${Buffer.from(`${row}:${key ?? ""}`).toString("base64")}`;
+  const auth = key === undefined ? "" : `Proxy-Authorization: ${credential}\r\n`;
   return `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${auth}\r\n`;
 }
 
