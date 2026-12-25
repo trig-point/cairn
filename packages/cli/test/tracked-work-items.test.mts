@@ -482,8 +482,8 @@ void test("tracked-work board-setting offers no way back it could not read, fail
   let answer: object | "closed" = setting;
   const plane = await startFakePlane({ statuses: [], trackedWorkReplies: message => {
     if (answer === "closed") { plane.closePeers(); return []; }
-    const { requestId } = message;
-    return [{ type: "tracked-work.board-setting.result", requestId, setting: answer } as ServerMessage];
+    const reply = { type: "tracked-work.board-setting.result", requestId: message.requestId, setting: answer };
+    return [reply as ServerMessage];
   } });
   context.after(plane.close);
   await toPort(Number(new URL(plane.endpoint.url).port));
