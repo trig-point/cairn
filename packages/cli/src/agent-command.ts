@@ -22,6 +22,12 @@ function parseCommand(args: readonly string[]): Command {
   return { agent, command: command as AgentCommandName, machine: values.machine, sendId: values["send-id"] };
 }
 
+function notFound(outcome: string, agent: string, machine: string): string {
+  if (outcome === "ambiguous") return `more than one agent is named ${agent} on ${machine}`;
+  if (outcome === "feed-unavailable") return `${machine} is not reporting its agents`;
+  return outcome === "unknown-machine" ? `the plane knows no machine ${machine}` : `no agent is named ${agent} on ${machine}`;
+}
+
 async function send(command: Command, pane: string, runtime: LaneCommandRuntime): Promise<number> {
   const budget = AbortSignal.timeout(AGENT_COMMAND_REQUEST_MILLISECONDS);
   const signal = runtime.signal === undefined ? budget : AbortSignal.any([runtime.signal, budget]);
@@ -33,14 +39,17 @@ async function send(command: Command, pane: string, runtime: LaneCommandRuntime)
       { feedId: `agent-command-feed-${randomUUID()}`, fenceId: `agent-command-fence-${randomUUID()}`, nodeId, signal }));
     const roster = readFleetRoster(plane.history(), nodeId);
     const found = findNamedParent(roster, command.agent, [command.machine ?? nodeId]);
-    if (found.outcome !== "found") {
-      runtime.warn(`cairn: refused: no single agent named ${command.agent} on ${command.machine ?? nodeId}; nothing typed`);
+    // A repeat is asked of the host even when the agent is no longer listed: it holds the first answer.
+    const target = found.outcome === "found" ? found.parent
+      : command.sendId === undefined ? undefined : { nodeId: command.machine ?? nodeId, occurrenceId: "not-listed" };
+    if (target === undefined) {
+      runtime.warn(`cairn: refused: ${notFound(found.outcome, command.agent, command.machine ?? nodeId)}; nothing typed`);
       return LANE_EXIT.refused;
     }
     const requestId = command.sendId ?? `agent-command-${randomUUID()}`;
     const start = plane.history().length;
     try {
-      plane.send({ type: "agent.command.request", requestId, nodeId: found.parent.nodeId, occurrenceId: found.parent.occurrenceId,
+      plane.send({ type: "agent.command.request", requestId, nodeId: target.nodeId, occurrenceId: target.occurrenceId,
         command: command.command, senderRef: { kind: "pane", value: pane } });
       const reply = await installWait(progress, "waiting for the command", installProgressClock,
         () => plane.waitFor(message => (message.type === "error" || message.type === "agent.command.result")

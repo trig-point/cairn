@@ -13,10 +13,10 @@ export const MAX_PROFILE_FRAME_BYTES = 4 * 1024 * 1024;
 export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<ClientMessageType>([
   "agent.feed.subscribe",
   "agent.kill",
+  "agent.command.request",
   // Gated like the web's picker: a current machine credential and the child's lease (CAI-5905).
   "agent.parent.set",
   // The not-back list and a dismiss, for whoever may release a stuck start.
-  "agent.command.request",
   "agent.restarts.request",
   // Writes the lane's ticket record and never its pane, so it needs the machine credential and no lease.
   "agent.ticket.set",

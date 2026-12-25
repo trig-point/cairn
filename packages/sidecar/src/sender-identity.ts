@@ -321,8 +321,24 @@ export class SenderIdentityStore {
   }
 
   /**
-   * Saves a command before anything is typed, as not confirmed. A repeat by the same caller of the same command
-   * for the same agent answers the saved row; any other use of the ID is "taken". Throws when it cannot write.
+   * The answer a send ID already has, matched only on what a repeating caller names: its own request, command,
+   * machine and pane. Not the target's occurrence or the sender's name, which change on their own.
+   */
+  public readAgentCommand({ requestId, command, nodeId, caller }: Pick<AgentCommandRecord, "requestId" | "command" | "nodeId" | "caller">):
+  AgentCommandOutcome | "taken" | undefined {
+    const row = this.#store().prepare("SELECT sender_json, command, node_id, outcome, reason FROM agent_commands WHERE request_id = ?").get(requestId);
+    if (row === undefined) return undefined;
+    const first = JSON.parse(String(row.sender_json)) as AgentCommandRecord["caller"];
+    if (first.nodeId !== caller.nodeId || row.command !== command || row.node_id !== nodeId) return "taken";
+    if (first.paneId !== caller.paneId) return { outcome: "not-confirmed", reason: "this send ID was sent from another pane" };
+    const outcome = row.outcome as AgentCommandOutcome["outcome"];
+    if (typeof row.reason === "string") return { outcome, reason: row.reason };
+    return outcome === "not-confirmed" ? { outcome, reason: "no answer was recorded for this send" } : { outcome };
+  }
+
+  /**
+   * Saves a command before anything is typed, as not confirmed. An ID already saved answers as
+   * `readAgentCommand` does. Throws when it cannot write.
    */
   public beginAgentCommand(record: AgentCommandRecord): "new" | "taken" | AgentCommandOutcome {
     const db = this.#store();
@@ -332,10 +348,7 @@ export class SenderIdentityStore {
     const inserted = db.prepare("INSERT INTO agent_commands (request_id, sender_json, command, node_id, occurrence_id, outcome, recorded_at) "
       + "VALUES (?, ?, ?, ?, ?, 'not-confirmed', ?) ON CONFLICT (request_id) DO NOTHING")
       .run(requestId, JSON.stringify(caller), command, nodeId, occurrenceId, recordedAt);
-    if (Number(inserted.changes) > 0) return "new";
-    const row = db.prepare("SELECT sender_json, command, node_id, occurrence_id, outcome, reason FROM agent_commands WHERE request_id = ?").get(requestId);
-    if (row?.sender_json !== JSON.stringify(caller) || row.command !== command || row.node_id !== nodeId || row.occurrence_id !== occurrenceId) return "taken";
-    return { outcome: row.outcome as AgentCommandOutcome["outcome"], ...(typeof row.reason === "string" ? { reason: row.reason } : {}) };
+    return Number(inserted.changes) > 0 ? "new" : this.readAgentCommand(record) ?? "taken";
   }
 
   public finishAgentCommand(requestId: string, { outcome, reason }: AgentCommandOutcome, entryId?: string): void {

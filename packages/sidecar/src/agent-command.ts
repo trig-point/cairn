@@ -15,6 +15,7 @@ import { toGroupable, type AgentCommandOutcome, type SenderIdentityStore } from 
 /** Past the connector's own wait, which is Claude's start limit for a server. */
 const PROOF_DEADLINE_MILLISECONDS = CLAUDE_MCP_START_TIMEOUT_MILLISECONDS + 15_000;
 const NOT_DIRECTED = "you do not direct this agent";
+const TAKEN = "this send ID was used for something else";
 const NO_OUTPUT = "no output in time; the text may still be in the input box, or went out with what the operator typed";
 /** Router codes that are only ever answered before a key is sent; any other leaves the send unknown. */
 const NOTHING_TYPED: ReadonlySet<ErrorMessage["code"]> = new Set(["operator-session-required", "stale-owner", "no-lease",
@@ -22,7 +23,7 @@ const NOTHING_TYPED: ReadonlySet<ErrorMessage["code"]> = new Set(["operator-sess
 
 export type AgentCommandOptions = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "rosterTargets">;
-  identities: Pick<SenderIdentityStore, "resolvePromptSender" | "resolvePaneIdentity" | "effectiveRoleForAgent" | "beginAgentCommand" | "finishAgentCommand">;
+  identities: Pick<SenderIdentityStore, "resolvePromptSender" | "resolvePaneIdentity" | "effectiveRoleForAgent" | "readAgentCommand" | "beginAgentCommand" | "finishAgentCommand">;
   asks: Parameters<typeof checkNamedDirector>[2]["asks"] & Readonly<{ readDirectedCrews(): string[] }>;
   leases: Pick<LeaseRegistry, "claim" | "release">;
   holderOf: MachineAuthorityRegistry["holderOf"];
@@ -30,6 +31,7 @@ export type AgentCommandOptions = Readonly<{
   input: Pick<SessionInputHandler, "handleClientMessage">;
   authority: Pick<MachineAuthorityRegistry, "dispatch">;
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[];
+  isConnected: (nodeId: string) => boolean;
   diagnostics: (error: unknown) => void;
   clock?: MonotonicClock;
 }>;
@@ -50,8 +52,9 @@ function mayCommand(options: AgentCommandOptions, context: RouterHandlerContext,
   if (sender?.kind === "orchestrator" && sender.relation === "your") return true;
   if (message.senderRef.kind !== "pane" || "refused" in checkNamedDirector(context, message.senderRef.value, options)) return false;
   const agents = roster.map(toGroupable);
+  // The asks page lists a crew by its orchestrator's Herdr name, as Tracked work does (`findOrchestrator`).
   const crews = new Set(options.asks.readDirectedCrews().flatMap((name) => {
-    const named = agents.filter((agent) => agent.name === name);
+    const named = agents.filter((_, index) => (roster[index]!.message.agentName ?? roster[index]!.message.restoredName) === name);
     return named.length === 1 && options.identities.effectiveRoleForAgent(named[0]!) === "orchestrator" ? [named[0]!] : [];
   }));
   const seen = new Set<unknown>();
@@ -124,6 +127,9 @@ async function prove(options: AgentCommandOptions, message: AgentCommandRequestM
       return { outcome: "not-confirmed", reason: result.reason ?? NO_OUTPUT,
         ...(result.entryId === undefined ? {} : { entryId: result.entryId }) };
     }
+    options.diagnostics(new Error("Agent command proof failed", { cause: settlement }));
+  } else {
+    options.diagnostics(new Error("Agent command proof was not sent", { cause: outcome }));
   }
   return { outcome: "not-confirmed", reason: NO_OUTPUT };
 }
@@ -132,6 +138,16 @@ export function agentCommandDisposition(options: AgentCommandOptions): RouterDis
   async function run(message: AgentCommandRequestMessage, context: RouterHandlerContext): Promise<AgentCommandOutcome> {
     const { requestId, nodeId, occurrenceId, command, senderRef } = message;
     if (context.laneNodeId === undefined || !isCurrentLane(context) || senderRef.kind !== "pane") return refused("only an agent can send a command");
+    const caller = { nodeId: context.laneNodeId, paneId: senderRef.value };
+    // Before every live check: a repeat of a sent command must never read as refused because the fleet moved on.
+    try {
+      const known = options.identities.readAgentCommand({ requestId, command, nodeId, caller: { ...caller, sender: { kind: "lane" } } });
+      if (known === "taken") return refused(TAKEN);
+      if (known !== undefined) return known;
+    } catch (error: unknown) {
+      options.diagnostics(error);
+      return { outcome: "not-confirmed", reason: "the command record could not be read" };
+    }
     const roster = options.feed.getRoster({ completedOnly: true });
     if (options.identities.resolvePaneIdentity(context.laneNodeId, senderRef.value, roster) === undefined) {
       return refused("your pane does not hold exactly one agent");
@@ -141,16 +157,17 @@ export function agentCommandDisposition(options: AgentCommandOptions): RouterDis
     const sender = options.identities.resolvePromptSender({ isOperator: false, laneNodeId: context.laneNodeId, senderRef,
       targetNodeId: nodeId, targetSessionId: target.sessionId, targetOccurrenceId: occurrenceId }, roster);
     if (sender === undefined || !mayCommand(options, context, message, target)) return refused(NOT_DIRECTED);
+    if (!options.isConnected(nodeId)) return refused("that machine is not connected");
     if (!options.capabilitiesFor(nodeId).includes("agent.command.proof")) return refused("update Cairn on that machine");
     let saved: ReturnType<SenderIdentityStore["beginAgentCommand"]>;
     try {
       saved = options.identities.beginAgentCommand({ requestId, command, nodeId, occurrenceId,
-        caller: { nodeId: context.laneNodeId, paneId: senderRef.value, sender } });
+        caller: { ...caller, sender } });
     } catch (error: unknown) {
       options.diagnostics(error);
       return refused("the command could not be recorded");
     }
-    if (saved === "taken") return refused("this send ID was used for something else");
+    if (saved === "taken") return refused(TAKEN);
     if (saved !== "new") return saved;
     let result: AgentCommandOutcome & { entryId?: string };
     try {

@@ -46,5 +46,8 @@ void test("agent command reads a lost answer as not confirmed, and sends nothing
     const result = await run(args, { outcome: "done" }, environment);
     assert.deepEqual([result.code, result.sent], [code, []], args.join(" "));
   }
+  assert.deepEqual((await run(["nobody", "reconnect-tools"])).warned, [`cairn: refused: no agent is named nobody on ${HERE}; nothing typed`]);
+  const repeat = await run(["nobody", "reconnect-tools", "--send-id", "send-1"]);
+  assert.deepEqual([repeat.code, repeat.sent.map(message => (message as { requestId: string }).requestId)], [0, ["send-1"]]);
   assert.deepEqual((await run(["--help"])).printed, [AGENT_COMMAND_USAGE]);
 });

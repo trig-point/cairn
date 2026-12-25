@@ -1765,6 +1765,7 @@ async function composeStartedSidecar(
         holdsOperatorView: (ownerId) => controller.ownsBrowserView(ownerId),
         input: inputHandler, authority: machineAuthority,
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+        isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
