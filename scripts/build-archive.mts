@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Packs a built checkout into the release archive the installer downloads, and prunes old build releases (CAI-3815).
+// Packs a built checkout into the release archive the installer downloads (CAI-3815).
 // Publishes each archive at a public URL and keeps the download page current (CAI-3921).
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +14,7 @@ import { TAG_PREFIX, archiveName, bootstrapName, bootstrapKeys, bootstrapDownloa
 import { stageBootstrap } from "./archive-bootstrap.mts";
 import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
-import { COMPARISONS, isWorkflowBuild, pageStep, type BuildRelease, type Comparison, type PageStep } from "./build-release-rules.mts";
+import { COMPARISONS, pageStep, type Comparison, type PageStep } from "./build-release-rules.mts";
 
 const CORPUS_ONNX = "node_modules/@cairn/corpus-core/node_modules/onnxruntime-node/bin/napi-v6";
 const WEB_REVISION_PATH = `apps/web/dist/${SOURCE_REVISION_FILE_NAME}`;
@@ -55,11 +55,6 @@ function buildsToDelete(builds: readonly Build[], pinned: ReadonlySet<string>, k
   return builds.map(({ commit, createdAt }) => ({ commit, created: Date.parse(createdAt) }))
     .filter(build => !Number.isNaN(build.created)).toSorted((left, right) => right.created - left.created)
     .slice(keep).filter(build => now - build.created >= KEEP_HOURS * 3_600_000 && !pinned.has(build.commit)).map(build => build.commit);
-}
-
-export function releasesToDelete(releases: readonly BuildRelease[], keep = KEEP_NEWEST, now = Date.now()): string[] {
-  const builds = releases.filter(isWorkflowBuild).map(release => ({ commit: release.tag.slice(TAG_PREFIX.length), createdAt: release.createdAt }));
-  return buildsToDelete(builds, new Set(), keep, now).map(commit => `${TAG_PREFIX}${commit}`);
 }
 
 const BUCKET = "cairn-downloads";
@@ -142,8 +137,8 @@ export function latestRedirects(commit: string, host: string): string {
   return `/latest/cairn-bootstrap.tar.gz https://${host}/${keys.archive} 302\n/latest/cairn-bootstrap.tar.gz.sha256 https://${host}/${keys.checksum} 302\n`;
 }
 
-function run(program: string, argumentList: readonly string[], cwd: string, environment: NodeJS.ProcessEnv = process.env, stderr: "inherit" | "pipe" = "inherit"): string {
-  return execFileSync(program, argumentList, { cwd, env: environment, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", stderr], windowsHide: true });
+function run(program: string, argumentList: readonly string[], cwd: string, environment: NodeJS.ProcessEnv = process.env): string {
+  return execFileSync(program, argumentList, { cwd, env: environment, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
 }
 
 function symlinksUnder(directory: string): string[] {
@@ -261,7 +256,7 @@ export function buildArchive(checkout: string, commit: string, out: string): { a
   return { archive, checksum };
 }
 
-function gh(argumentList: readonly string[], stderr: "inherit" | "pipe" = "inherit"): string { return run("gh", argumentList, process.cwd(), process.env, stderr); }
+function gh(argumentList: readonly string[]): string { return run("gh", argumentList, process.cwd()); }
 
 export function buildBootstrap(checkout: string, commit: string, out: string, downloads: string): { archive: string; checksum: string } {
   out = resolve(out);
@@ -279,25 +274,6 @@ export function buildBootstrap(checkout: string, commit: string, out: string, do
     process.stdout.write(`Bootstrap files:\n${files.join("\n")}\n`);
     return { archive, checksum };
   } finally { rmSync(stage, { recursive: true, force: true }); }
-}
-
-/** Deletes build releases outside the retention rule and prints each tag it removes. */
-export function pruneReleases(repository: string, keep = KEEP_NEWEST, command = gh, now = Date.now()): string[] {
-  const releases = (JSON.parse(command(["api", "--paginate", "--slurp", `repos/${repository}/releases?per_page=100`])) as { tag_name: string; published_at: string | null; author: { login: string } | null }[][])
-    .flat().map(release => ({ tag: release.tag_name, createdAt: release.published_at ?? "", author: release.author?.login ?? "" }));
-  const doomed = releasesToDelete(releases, keep, now);
-  for (const tag of doomed) {
-    try {
-      command(["release", "delete", tag, "--repo", repository, "--cleanup-tag", "--yes"], "pipe");
-      process.stdout.write(`deleted ${tag}\n`);
-    } catch (error) {
-      // Another main build can delete a release after this build lists it.
-      if (!(error instanceof Error) || (error as Error & { stderr?: unknown }).stderr !== "release not found\n") throw error;
-      process.stdout.write(`already removed ${tag}\n`);
-    }
-  }
-  process.stdout.write(`kept ${releases.filter(isWorkflowBuild).length - doomed.length} build releases, deleted ${doomed.length}\n`);
-  return doomed;
 }
 
 function requiredEnvironment(name: string): string {
@@ -600,7 +576,7 @@ export async function deployPage(
   return { step, shown: [shown] };
 }
 
-const USAGE = "Usage: build-archive.mts pack | pack-bootstrap --commit <sha> --out <dir> | prune --repo <owner/name> [--keep <n>] | publish-public --commit <sha> --dir <dir> | deploy-page --commit <sha> --repo <owner/name>";
+const USAGE = "Usage: build-archive.mts pack | pack-bootstrap --commit <sha> --out <dir> | publish-public --commit <sha> --dir <dir> | deploy-page --commit <sha> --repo <owner/name>";
 
 const readbackNonce = () => `${process.env.GITHUB_RUN_ID ?? Date.now()}-${process.env.GITHUB_RUN_ATTEMPT ?? 1}`;
 
@@ -629,10 +605,6 @@ async function main(argumentList: readonly string[]): Promise<void> {
     const bootstrap = buildBootstrap(checkout, commit, out, url);
     const { archive, checksum } = built ?? bootstrap;
     process.stdout.write(`${archive}\n${checksum}\n`);
-  } else if (command === "prune" && options.has("repo")) {
-    const keep = Number(options.get("keep") ?? KEEP_NEWEST);
-    if (!Number.isInteger(keep) || keep < 1) throw new Error("--keep must be a positive whole number");
-    pruneReleases(options.get("repo")!, keep);
   } else if (command === "publish-public" && options.has("commit") && options.has("dir")) {
     const [commit, host] = [options.get("commit")!, requiredEnvironment("CAIRN_DOWNLOADS_HOST")];
     const result = await publishPublic(commit, options.get("dir")!, host, readbackNonce());

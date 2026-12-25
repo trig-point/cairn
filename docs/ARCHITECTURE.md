@@ -7,7 +7,7 @@ When this page and the code disagree, the code wins; fix this page in the same P
 
 ## Release state
 
-Every merge to main publishes a `build-<sha>` prerelease (`.github/workflows/build-archive.yml`).
+Every merge to main adds its build's files to the `builds` prerelease (`.github/workflows/build-archive.yml`).
 A Windows host deploy requires green `ci-result` and a green nightly `windows` job on the
 candidate SHA before staging. The M5 also checks a versioned native Windows replica smoke
 receipt in the host-deploy state's `spawn-evidence` directory. The receipt ties the same

@@ -212,12 +212,14 @@ void test("the slot build stays on trig-point/cairn while Install runs come from
 });
 
 void test("the watcher's build check follows one release redirect to a GitHub asset host and refuses any other", async () => {
-  const keys = ["build-x/cairn-x.tar.gz", "build-x/cairn-x.tar.gz.sha256"], host = "https://localhost/downloads";
+  const build = "b".repeat(40), host = "https://localhost/downloads";
+  const files = [`cairn-${build}.tar.gz`, `cairn-bootstrap-${build}.tar.gz`].flatMap(name => [name, `${name}.sha256`]);
+  const shared = files.map(name => `builds/${name}`), own = files.map(name => `build-${build}/${name}`);
   const asset = `https://${RELEASE_ASSET_HOSTS[0]!}/signed`;
   const reply = (status: number, location?: string) => new Response(null, { status, headers: location ? { location } : {} });
   const check = async (downloads: string, answer: (url: string) => Response) => {
     const asked: string[] = [];
-    const outcome = await unpublishedBuildFile(downloads, keys, new AbortController().signal, "n1", input => {
+    const outcome = await unpublishedBuildFile(downloads, build, new AbortController().signal, "n1", input => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       asked.push(url);
       return Promise.resolve(answer(url));
@@ -225,12 +227,17 @@ void test("the watcher's build check follows one release redirect to a GitHub as
     return { ...outcome, asked };
   };
   const toAsset = (url: string) => url === asset ? reply(200) : reply(302, asset);
-  assert.deepEqual(await check(RELEASE_DOWNLOADS, toAsset), { resolved: "", asked: keys.flatMap(key => [`${RELEASE_DOWNLOADS}/${key}`, asset]) });
+  assert.deepEqual(await check(RELEASE_DOWNLOADS, toAsset), { resolved: "", asked: shared.flatMap(key => [`${RELEASE_DOWNLOADS}/${key}`, asset]) });
+  // A build from before the shared pre-release has a release of its own.
+  const older = await check(RELEASE_DOWNLOADS, url => url.includes("/builds/") ? reply(404) : toAsset(url));
+  assert.deepEqual(older, { resolved: "", asked: [`${RELEASE_DOWNLOADS}/${shared[0]}`, ...own.flatMap(key => [`${RELEASE_DOWNLOADS}/${key}`, asset])] });
+  assert.deepEqual(await check(RELEASE_DOWNLOADS, () => reply(404)), { resolved: `Install build is not published: ${RELEASE_DOWNLOADS}/${shared[0]} (HTTP 404)`,
+    asked: [`${RELEASE_DOWNLOADS}/${shared[0]}`, `${RELEASE_DOWNLOADS}/${own[0]}`] });
   // A 404 is a build not published yet; any other status is unreadable evidence, so it rejects.
   assert.deepEqual(await check(host, () => reply(404)),
-    { resolved: `Install build is not published: ${host}/${keys[0]} (HTTP 404)`, asked: [`${host}/${keys[0]}?verify=n1`] });
+    { resolved: `Install build is not published: ${host}/${own[0]} (HTTP 404)`, asked: [`${host}/${own[0]}?verify=n1`] });
   assert.deepEqual(await check(host, () => reply(500)),
-    { rejected: `Install build is not published: ${host}/${keys[0]} (HTTP 500)`, asked: [`${host}/${keys[0]}?verify=n1`] });
+    { rejected: `Install build is not published: ${host}/${own[0]} (HTTP 500)`, asked: [`${host}/${own[0]}?verify=n1`] });
   const refused: [string, string, (url: string) => Response, RegExp][] = [
     ["another host", RELEASE_DOWNLOADS, () => reply(302, "https://localhost/signed"), /redirect refused/u],
     ["plain HTTP", RELEASE_DOWNLOADS, () => reply(302, asset.replace("https:", "http:")), /redirect refused/u],

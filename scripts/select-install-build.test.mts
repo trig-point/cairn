@@ -6,16 +6,16 @@ import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 
 const api = "https://localhost:8443", build = "c".repeat(40);
 const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }));
-const assets = [`cairn-${build}.tar.gz`, `cairn-bootstrap-${build}.tar.gz`].flatMap(name => [name, `${name}.sha256`]).map(name => ({ name, state: "uploaded" }));
-const release = { tag_name: `build-${build}`, draft: false, created_at: "2026-12-20T00:00:00Z", author: { login: "github-actions[bot]" }, assets };
+const assets = [`cairn-${build}.tar.gz`, `cairn-bootstrap-${build}.tar.gz`].flatMap(name => [name, `${name}.sha256`]).map((name, id) => ({ id, name, state: "uploaded", digest: null, created_at: "2026-12-20T00:00:00Z", uploader: { login: "github-actions[bot]" } }));
 
-/** Answers the release listing, tag and compare reads for one complete build on main, and records each request. */
+/** Answers the shared pre-release, commit and compare reads for one complete build on main, and records each request. */
 function releases(requests: { url: string; authorization: string | undefined }[]): typeof fetch {
   return (url, init) => {
     requests.push({ url: url as string, authorization: (init?.headers as Record<string, string> | undefined)?.authorization });
     const path = (url as string).slice(`${api}/repos/trig-point/cairn/`.length);
-    if (path === "releases?per_page=100&page=1") return json([release]);
-    if (path === `releases/tags/build-${build}`) return json(release);
+    if (path === "releases/tags/builds") return json({ id: 5, draft: false, prerelease: true });
+    if (path === "releases/5/assets?per_page=100&page=1") return json(assets);
+    if (path === "commits?sha=main&per_page=100") return json([{ sha: build }]);
     if (path === `compare/main...${build}`) return json({ status: "behind" });
     return json({}, 404);
   };
@@ -25,11 +25,11 @@ void test("with no downloads host the newest complete release is selected and it
   const requests: { url: string; authorization: string | undefined }[] = [];
   const selected = await selectBuild({ DOWNLOADS_HOST: "", GITHUB_API_URL: api, GITHUB_TOKEN: "job-token" }, releases(requests));
   assert.deepEqual(selected, { build, downloads: `${GITHUB_WEB_ORIGIN}/trig-point/cairn/releases/download` });
-  assert.deepEqual(requests.map(request => request.authorization), ["Bearer job-token", "Bearer job-token"]);
+  assert.deepEqual(requests.map(request => request.authorization), Array(3).fill("Bearer job-token"));
 });
 
 void test("a requested build that is not a complete release is refused", async () => {
-  await assert.rejects(selectBuild({ REQUESTED_BUILD: "d".repeat(40), GITHUB_API_URL: api }, releases([])), /No published build: build-d{40} \(no release\)/u);
+  await assert.rejects(selectBuild({ REQUESTED_BUILD: "d".repeat(40), GITHUB_API_URL: api }, releases([])), /No published build: d{40} \(no build\)/u);
   await assert.rejects(selectBuild({ REQUESTED_BUILD: "main", GITHUB_API_URL: api }, releases([])), /main is not a full commit SHA/u);
 });
 

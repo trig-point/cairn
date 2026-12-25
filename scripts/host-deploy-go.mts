@@ -17,13 +17,13 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { decodeUnixSocketPath } from "../packages/herdr-client/src/endpoint.ts";
 import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/host-service/src/windows-powershell.ts";
-import { REPOSITORY, archiveName } from "./archive-names.mts";
-import { KEEP_HOURS, KEEP_NEWEST } from "./build-archive.mts";
-import { isWorkflowBuild } from "./build-release-rules.mts";
+import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, REPOSITORY, archiveName } from "./archive-names.mts";
+import { WORKFLOW_AUTHOR, isWorkflowBuild } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
 import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
+import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
 
 const STAGE_ROOT_WIN = (process.env.CAIRN_DEPLOY_STAGING_ROOT || "C:\\work").replace(/[\\/]+$/u, "");
@@ -54,20 +54,24 @@ export const LAUNCHER_SOCKET = ["'--socket-path', '((?:[^']|'')*)'", "^\\$env:HE
 const MID_PUSH = /\bgit(?:\s+-C\s+\S+)?\s+push\b|git-remote-https?\b|\bgh\s+pr\s+(?:create|merge)\b/u;
 
 type Asset = { id: number; digest: string; size: number };
-type ReleaseReading = { tag_name?: unknown; draft?: unknown; created_at?: unknown; author?: { login?: unknown }; assets?: { id?: unknown; name?: unknown; state?: unknown; digest?: unknown; size?: unknown }[] };
+type AssetReading = { id?: unknown; name?: unknown; state?: unknown; digest?: unknown; size?: unknown; uploader?: { login?: unknown } };
+type ReleaseReading = { tag_name?: unknown; draft?: unknown; created_at?: unknown; author?: { login?: unknown }; assets?: AssetReading[] };
 class UnavailableArchive extends Error {}
 
-/** The archive asset of a workflow-built `build-<sha>` release, or every reason it cannot be used. */
+/** The archive asset of a build's own `build-<sha>` release, from before the shared pre-release, or the reason it cannot be used. */
 export function pickAsset(release: ReleaseReading, sha: string): Asset {
   const tag = String(release.tag_name);
   if (release.draft !== false || !isWorkflowBuild({ tag, createdAt: String(release.created_at), author: String(release.author?.login) }) || tag !== `build-${sha}`) {
     throw new Error(`release ${tag} is not the workflow build of ${sha}`);
   }
-  const asset = release.assets?.find((entry) => entry.name === archiveName(sha));
-  if (asset?.state !== "uploaded") throw new UnavailableArchive(`release build-${sha} has no uploaded archive`);
+  return readAsset(release.assets?.find((entry) => entry.name === archiveName(sha)), sha);
+}
+
+function readAsset(asset: AssetReading | undefined, sha: string): Asset {
+  if (asset?.state !== "uploaded") throw new UnavailableArchive(`build ${sha} has no uploaded archive`);
   const digest = typeof asset.digest === "string" ? /^sha256:([0-9a-f]{64})$/u.exec(asset.digest)?.[1] : undefined;
   if (digest === undefined || typeof asset.id !== "number" || typeof asset.size !== "number") {
-    throw new Error(`release build-${sha} has invalid archive metadata`);
+    throw new Error(`build ${sha} has invalid archive metadata`);
   }
   return { id: asset.id, digest, size: asset.size };
 }
@@ -82,6 +86,31 @@ export type GateFacts = {
   windows: WindowsReading; spawnEvidence: SpawnEvidenceReading; archiveSha256: string;
 };
 
+/** A workflow run needs a tag or a branch, so this puts a tag on the commit first. The tag also keeps the build from the clean-up. */
+function nightlyCommand(target: string): string {
+  const tag = `${NIGHTLY_TAG_PREFIX}${target}`;
+  return `gh api --silent repos/${REPOSITORY}/git/ref/tags/${tag} || gh api --silent repos/${REPOSITORY}/git/refs -f ref=refs/tags/${tag} -f sha=${target}; ` +
+    `gh workflow run nightly.yml --repo ${REPOSITORY} --ref ${tag} -f windows-only=true`;
+}
+
+type GitHubCommand = (args: string[]) => string;
+type TagRef = { ref: string; object: { type: string; sha: string } };
+const nightlyTags = (command: GitHubCommand): TagRef[] =>
+  (JSON.parse(command(["api", "--paginate", "--slurp", `repos/${REPOSITORY}/git/matching-refs/tags/${NIGHTLY_TAG_PREFIX}`])) as TagRef[][]).flat();
+
+/** Tags the target so the clean-up keeps its build during the update. Refuses a tag that names another commit. */
+export function holdBuild(target: string, command: GitHubCommand): void {
+  const ref = `refs/tags/${NIGHTLY_TAG_PREFIX}${target}`;
+  const held = nightlyTags(command).find((tag) => tag.ref === ref);
+  if (held === undefined) command(["api", "--silent", "--method", "POST", "-f", `ref=${ref}`, "-f", `sha=${target}`, `repos/${REPOSITORY}/git/refs`]);
+  else if (held.object.type !== "commit" || held.object.sha !== target) throw new Error(`tag ${NIGHTLY_TAG_PREFIX}${target} names another commit. Delete the tag, then try again.`);
+}
+
+/** Once the release tag exists, it keeps the live build, so no nightly tag is needed. */
+export function releaseHeldBuilds(command: GitHubCommand): void {
+  for (const { ref } of nightlyTags(command)) command(["api", "--silent", "--method", "DELETE", `repos/${REPOSITORY}/git/${ref}`]);
+}
+
 function windowsProblem(target: string, windows: WindowsReading): string | undefined {
   if (windows.kind === "job" && windows.status === "completed" && windows.conclusion === "success") return undefined;
   const defect = windows.kind === "missing" ? windows.error : windows.status === "completed"
@@ -89,7 +118,7 @@ function windowsProblem(target: string, windows: WindowsReading): string | undef
   const status = windows.kind === "job" ? windows.status : windows.runStatus;
   const next = status === "queued" || status === "pending" || status === "in_progress"
     ? `Wait for ${windows.runUrl}`
-    : `gh workflow run nightly.yml --repo ${REPOSITORY} --ref build-${target} -f windows-only=true`;
+    : nightlyCommand(target);
   return `windows is not green on ${target}: ${defect}. ${next}`;
 }
 
@@ -356,15 +385,32 @@ export function readWindowsResult(target: string, api = gh): WindowsReading {
   }
 }
 
+/** The build's archive in the shared pre-release, or undefined when it is not there. */
+function findSharedAsset(target: string, api: typeof gh): AssetReading | undefined {
+  let release: { id?: unknown };
+  try { release = JSON.parse(api(`repos/${REPOSITORY}/releases/tags/${BUILDS_TAG}`)) as typeof release; }
+  catch (error) {
+    if (errorMessage(error).includes("(HTTP 404)")) return undefined;
+    throw error;
+  }
+  for (let page = 1; ; page += 1) {
+    const assets = JSON.parse(api(`repos/${REPOSITORY}/releases/${String(release.id)}/assets?per_page=100&page=${String(page)}`)) as AssetReading[];
+    const found = assets.find((entry) => entry.name === archiveName(target) && entry.uploader?.login === WORKFLOW_AUTHOR);
+    if (found !== undefined || assets.length < 100) return found;
+  }
+}
+
 export function readTargetArchive(target: string, api = gh): { asset: Asset } | { problem: string } {
   try {
+    const shared = findSharedAsset(target, api);
+    if (shared !== undefined) return { asset: readAsset(shared, target) };
     return { asset: pickAsset(JSON.parse(api(`repos/${REPOSITORY}/releases/tags/build-${target}`)) as ReleaseReading, target) };
   } catch (error) {
     const message = errorMessage(error);
     if (error instanceof UnavailableArchive || message.includes("(HTTP 404)")) {
-      return { problem: `build-${target} has no release archive. Pick a build from the last ${String(KEEP_HOURS)} hours or one of the newest ${String(KEEP_NEWEST)}.` };
+      return { problem: `build ${target} has no published archive. Pick one of the newest ${String(KEEP_BUILDS)} builds.` };
     }
-    return { problem: `Cannot verify build-${target}: ${message}` };
+    return { problem: `Cannot verify build ${target}: ${message}` };
   }
 }
 
@@ -727,6 +773,7 @@ function publishReleaseAndPages(target: string, rollback: string, record: (step:
   // The watch only waits; a skipped run is judged from its conclusion and jobs.
   const outcome = releasePagesOutcome(workflowRun, run("gh", ["run", "view", workflowRun, "--repo", REPOSITORY, "--json", "conclusion,jobs"]));
   if (outcome === "off") console.error("Public downloads are off; no downloads page was published.");
+  releaseHeldBuilds(command);
   return tag;
 }
 
@@ -833,6 +880,9 @@ async function main(): Promise<number> {
   const checked = preflight(mode, problems, makeGo(checkedAt), checkedAt);
   writeGates({ ...readings, problems: checked.problems, served: facts.served, staged: facts.staged });
   if (checked.refuse) return refuse(checked.problems);
+  if (mode === "run") {
+    try { holdBuild(target, (args) => run("gh", args)); } catch (error) { return refuse([errorMessage(error)]); }
+  }
   if (mode === "run" && toStage.send) {
     journal(folder, { step: "stage", targetStage });
     stage(alias, asset, target, targetStage);
