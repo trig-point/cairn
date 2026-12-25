@@ -1,7 +1,7 @@
 import { basename, extname } from "node:path";
 import { finished } from "node:stream/promises";
 import { AtomicSessionError, startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
-import type { SeatLaunchRecord } from "./seat-cli-process.ts";
+import type { SeatLaunchRecord } from "./seat-launch-record.ts";
 
 type ReviewJob = {
   command: string;

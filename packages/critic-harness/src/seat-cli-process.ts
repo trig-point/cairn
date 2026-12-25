@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import type { SeatLaunchRecord } from "./seat-launch-record.ts";
 import { Writable } from "node:stream";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { reviewProcessBaseline } from "./seat-process-ownership.ts";
@@ -22,7 +23,7 @@ const realDrainClock: SeatDrainClock = {
   },
 };
 
-export type SeatLaunchRecord = ((pid: number | undefined, birth?: string | null) => void) & { readonly paid?: true };
+export type { SeatLaunchRecord };
 export type SeatProcessWindow = Readonly<{ now(): number; executeUntil: number; drainUntil: number; drainDeadline?: () => number; schedule?: (deadline: number, callback: () => void) => () => void }>;
 
 export interface CliSeatCommand {
