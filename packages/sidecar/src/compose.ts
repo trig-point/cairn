@@ -122,7 +122,7 @@ import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
 import { fleetReader } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
-import { sessionTokensAsker } from "./tracked-work-build-tokens.ts";
+import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
@@ -1759,7 +1759,7 @@ async function composeStartedSidecar(
   const readLanes = fleetReader(consumer, { hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) }, machineNameFor);
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
-  const buildTokens = uplink === undefined ? undefined : { sessions: sessionTickets, ask: sessionTokensAsker({ authority: machineAuthority, capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) }) };
+  const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
   const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
@@ -2458,6 +2458,11 @@ function composeLaneReservations(options: Readonly<{
 function hostReviewReadFor(uplink: ConnectorUplinkServer | undefined, config: CairnConfig, hostNodeId: string): HostReviewRead | undefined {
   if (uplink === undefined || config.reviewHistory?.dataHostNodeId === undefined) return undefined;
   return (operation) => uplink.readReviewHistory(hostNodeId, operation);
+}
+
+/** Without a host connection no machine can be asked. */
+function buildTokenSourcesFor(uplink: ConnectorUplinkServer | undefined, authority: MachineAuthorityRegistry, sessions: SessionTicketStore): BuildTokenSources | undefined {
+  return uplink === undefined ? undefined : { sessions, ask: sessionTokensAsker({ authority, capabilitiesFor: (nodeId) => uplink.actionCapabilitiesFor(nodeId) }) };
 }
 
 function dailyReviewLineFor(read: HostReviewRead | undefined,

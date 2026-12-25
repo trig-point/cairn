@@ -453,7 +453,7 @@ function readDoneTicket(reads: PullReads, member: PresentMember, doneAt: number,
   const settled = links?.confirmed?.outcome === "read" && Date.parse(links.confirmed.startedAt) > doneAt;
   if (inWindow && !settled) reads.cover(links, limitMs);
   // A pull request can be linked after the ticket was done, so only a read that is not old rules out another one.
-  reads.addTicket(member, !settled || reads.isOld(links!.confirmed!.readAt, limitMs), links?.confirmed?.snapshot?.links ?? [], readsOf);
+  reads.addTicket(member, !settled || reads.isOld(links.confirmed.readAt, limitMs), links?.confirmed?.snapshot?.links ?? [], readsOf);
   for (const { prRef } of links?.confirmed?.snapshot?.links ?? []) {
     // An old ticket's pull request counts only for a merge, which can still lie in the window.
     for (const row of readsOf(prRef)) if (inWindow || isMerged(row)) reads.add(prRef, row, limitMs);

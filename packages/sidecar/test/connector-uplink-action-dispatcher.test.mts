@@ -1033,7 +1033,8 @@ void test("a connector with a token reader offers it in its hello and answers ov
     connector.daemonGenerationChanged(7);
     connector.start();
     await waitForUplinkCondition(() => authority.controlReadiness(nodeId).acknowledgedFence !== undefined, "the connector admitted");
-    assert.ok(server.actionCapabilitiesFor(nodeId).includes("agent.sessions.tokens"), "the hello offers the token count");
+    const action = "agent.sessions.tokens";
+    assert.ok(server.actionCapabilitiesFor(nodeId).includes(action), "the hello offers the token count");
     assert.deepEqual(await ask(nodeId, sessions), answer);
     assert.deepEqual(asked, [sessions]);
   }, "session tokens round trip");
