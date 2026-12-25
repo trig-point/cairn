@@ -104,7 +104,6 @@ export type PageInput = Readonly<{
   pullRequestsOf?: StatusInput["pullRequestsOf"];
   /** An unfinished ticket's stored link read; `ready` when the links of a ticket not started are read too. */
   openTicketReads?: (issueRef: ExternalRef) => Readonly<{ ready: boolean; links: Observation<"open-links"> }>;
-  prStatusOf?: (prRef: ExternalRef) => Observation<"pr-status">;
   /** True for the first minutes after a host start, while a machine that is not connected may still come back. */
   hostStarting?: boolean;
 }>;

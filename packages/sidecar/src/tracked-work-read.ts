@@ -448,7 +448,6 @@ export function createTrackedWorkDispositions(
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
       reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
-      prStatusOf: (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" }),
       ...asks === undefined ? {} : { asks },
     };
   }
