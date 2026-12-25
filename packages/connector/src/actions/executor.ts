@@ -3647,13 +3647,8 @@ export class ActionExecutor {
       const pid = markedProcess(info, launcher.marker);
       const recordPending = pid !== undefined && await geminiRecordPending(launcher.marker, this.onDiagnostic);
       if (pid !== undefined && !recordPending) {
-        let reason: MarkedProcessObservation["reason"];
-        const proven = await this.verifyMarkedProcess(launcher.marker, { info, pid }, read,
-          reading => { reason = reading.reason; observe(reading); }, notBeforeMs,
-          // The launch's own time left, which the Windows proof limit never lengthens.
-          this.platform === "win32" ? { timeoutMs: deadline.remainingMs() } : undefined);
-        // One slow read of a start time on Windows says nothing about the launch.
-        if (proven !== undefined || !this.windowsGemini(launcher) || reason !== "birth-unavailable") return proven;
+        const { proven, again } = await this.proveMarkedStart(launcher, { info, pid }, read, observe, notBeforeMs, deadline);
+        if (!again) return proven;
       } else {
         observe({ first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted",
           reason: recordPending ? "record-pending" : "marker-not-found" });
@@ -3664,6 +3659,17 @@ export class ActionExecutor {
       await this.waitForLaunchPoll(deadline);
     } while (!deadline.expired());
     return undefined;
+  }
+
+  /** One proof of the process the pane shows; `again` when a slow read on Windows says nothing about the launch. */
+  private async proveMarkedStart(launcher: PreparedManagedLauncher, first: { info: unknown; pid: number },
+    read: () => Promise<unknown>, observe: (reading: MarkedProcessObservation) => void, notBeforeMs: number, deadline: Deadline) {
+    let reason: MarkedProcessObservation["reason"];
+    const proven = await this.verifyMarkedProcess(launcher.marker, first, read,
+      reading => { reason = reading.reason; observe(reading); }, notBeforeMs,
+      // The launch's own time left, which the Windows proof limit never lengthens.
+      this.platform === "win32" ? { timeoutMs: deadline.remainingMs() } : undefined);
+    return { proven, again: proven === undefined && this.windowsGemini(launcher) && reason === "birth-unavailable" };
   }
 
   private async listStartAgents(entry: PendingAction): Promise<readonly RawAgentSnapshot[]> {

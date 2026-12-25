@@ -880,19 +880,28 @@ function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnost
     // On Windows the link is agy itself; what belongs to the launch are its files beside the arguments file.
     const argumentsFile = typeof script === "string" && dirname(script) === windowsRoot ? script : undefined;
     if (folder === undefined && argumentsFile === undefined || only !== undefined && !only.has(String(request))) continue;
-    // Each launch on its own: none may keep the connector from starting.
-    try {
-      const end = folder === undefined ? endGeminiLaunch(argumentsFile!, error => { onDiagnostic("A Gemini launch process could not be checked.", error); }) : launcherEnd(folder);
-      if (end === undefined) { unended.add(String(request)); continue; }
-      if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(String(attempt));
-      if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
-      database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
-    } catch (error: unknown) {
-      onDiagnostic("An unfinished launch could not be ended at start.", error);
+    if (!endOwnLaunch(database, { request: String(request), attempt: String(attempt), folder, argumentsFile }, onDiagnostic)) {
       unended.add(String(request));
     }
   }
   return unended;
+}
+
+/** Settles one launch that is over; false while it has no outcome. Each on its own, so none keeps the connector from starting. */
+function endOwnLaunch(database: DatabaseSync,
+  { request, attempt, folder, argumentsFile }: Readonly<{ request: string; attempt: string; folder: string | undefined; argumentsFile: string | undefined }>,
+  onDiagnostic: (message: string, error: unknown) => void): boolean {
+  try {
+    const end = folder === undefined ? endGeminiLaunch(argumentsFile!, error => { onDiagnostic("A Gemini launch process could not be checked.", error); }) : launcherEnd(folder);
+    if (end === undefined) return false;
+    if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(attempt);
+    if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
+    database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(request);
+    return true;
+  } catch (error: unknown) {
+    onDiagnostic("An unfinished launch could not be ended at start.", error);
+    return false;
+  }
 }
 
 /** The one rule for which launch counts: each agent's newest, by journal order, and the ticket it reads now. */
