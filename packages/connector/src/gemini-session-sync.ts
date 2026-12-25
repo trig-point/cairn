@@ -31,6 +31,8 @@ export interface GeminiSessionSyncOptions {
   readonly refresh: () => void;
   /** Changes whenever an agy may have taken another conversation. */
   readonly folderStamp?: () => string;
+  /** Changes whenever agy writes its conversation database. */
+  readonly summariesStamp?: () => string;
   readonly onDiagnostic: (message: string, error?: unknown) => void;
 }
 
@@ -42,9 +44,16 @@ interface PaneState {
   readonly session: string | undefined;
   emptyLeft: number;
   again: boolean;
+  /** A held conversation agy has not saved yet. */
+  unsaved?: string;
 }
 
 /** A new conversation adds a lock file; `/resume` to an older one only rewrites agy's last-conversations file. */
+export function geminiSummariesStamp(geminiHome: string): string {
+  return ["conversation_summaries.db", "conversation_summaries.db-wal"]
+    .map((name) => statSync(join(geminiHome, name), { throwIfNoEntry: false })?.mtimeMs ?? 0).join(":");
+}
+
 export function geminiFolderStamp(geminiHome: string): string {
   return [geminiPresenceFolder(geminiHome), join(geminiHome, "cache", "last_conversations.json")]
     .map((path) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0).join(":");
@@ -57,6 +66,7 @@ export class GeminiSessionSync {
   private readonly changed = new Set<string>();
   private readonly held = new Map<string, string>();
   private folder: string | undefined;
+  private summaries: string | undefined;
   private running: Promise<void> | undefined;
 
   public constructor(options: GeminiSessionSyncOptions) {
@@ -89,17 +99,22 @@ export class GeminiSessionSync {
     const folder = this.options.folderStamp?.();
     const folderChanged = folder !== this.folder;
     this.folder = folder;
+    const summaries = this.options.summariesStamp?.();
+    const written = summaries !== this.summaries;
+    this.summaries = summaries;
     const due = agents.filter((agent) => {
       const state = this.panes.get(agent.paneId);
       return folderChanged || this.changed.has(agent.paneId) || state === undefined || state.again
-        || state.emptyLeft > 0 || state.terminalId !== agent.terminalId || state.session !== agent.session;
+        || state.emptyLeft > 0 || state.terminalId !== agent.terminalId || state.session !== agent.session
+        // agy can save the row after the pane's last status change.
+        || (written && state.unsaved !== undefined && this.options.saved(state.unsaved));
     });
     const read: (GeminiForeground & { paneId: string })[] = [];
     for (const agent of due) {
       this.changed.delete(agent.paneId);
       const before = this.panes.get(agent.paneId);
       const same = before?.terminalId === agent.terminalId;
-      const state = { terminalId: agent.terminalId, session: agent.session,
+      const state: PaneState = { terminalId: agent.terminalId, session: agent.session,
         emptyLeft: same ? before.emptyLeft : EMPTY_READINGS, again: false };
       this.panes.set(agent.paneId, state);
       try {
@@ -111,7 +126,13 @@ export class GeminiSessionSync {
       }
     }
     if (read.length === 0) return;
-    const held = await this.options.readHeld(read.map((pane) => pane.pid));
+    let held: ReadonlyMap<number, HeldConversation>;
+    try {
+      held = await this.options.readHeld(read.map((pane) => pane.pid));
+    } catch (error: unknown) {
+      for (const pane of read) this.panes.get(pane.paneId)!.again = true;
+      throw error;
+    }
     let reported = false;
     for (const pane of read) {
       const state = this.panes.get(pane.paneId)!;
@@ -138,8 +159,10 @@ export class GeminiSessionSync {
 
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */
   private async move(pane: GeminiForeground & { paneId: string }, conversation: string, state: PaneState): Promise<boolean> {
-    // An unsaved conversation is looked at again when the pane's status changes.
-    if (!this.options.saved(conversation)) return false;
+    if (!this.options.saved(conversation)) {
+      state.unsaved = conversation;
+      return false;
+    }
     if (!this.options.record(pane, conversation)) return false;
     const now = await this.options.foreground(pane.paneId);
     if (now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.startedAtMs !== pane.startedAtMs) {

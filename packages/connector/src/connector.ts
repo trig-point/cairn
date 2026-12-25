@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readHeldConversations } from "./gemini-lock.ts";
-import { geminiFolderStamp, GeminiSessionSync, savedGeminiConversations } from "./gemini-session-sync.ts";
+import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, savedGeminiConversations } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
 import { markedProcess } from "./managed-pane-launch.ts";
 import { readProcessTable } from "./process-table.ts";
@@ -1869,6 +1869,7 @@ export class FleetConnector {
       },
       refresh: () => options.feedSource.refresh?.(),
       folderStamp: () => geminiFolderStamp(geminiHome),
+      summariesStamp: () => geminiSummariesStamp(geminiHome),
       onDiagnostic: this.onDiagnostic,
     });
   }

@@ -15,13 +15,16 @@ const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
 function pane() {
   const state = {
     listed: FIRST as string | undefined, held: { conversation: FIRST } as HeldConversation, saved: true, routed: true,
-    takes: true, startedAtMs: 1, folder: 1, restartOnRecord: false,
+    takes: true, startedAtMs: 1, folder: 1, restartOnRecord: false, summaries: 1, lockReadThrows: false,
   };
   const calls: string[] = [];
   const sync = new GeminiSessionSync({
     foreground: (): Promise<GeminiForeground> => Promise.resolve({ terminalId: "term-1", workspaceId: "w1", session: state.listed,
       pid: 11, startedAtMs: state.startedAtMs, info: {} }),
-    readHeld: () => { calls.push("read"); return Promise.resolve(new Map([[11, state.held]])); },
+    readHeld: () => {
+      calls.push("read");
+      return state.lockReadThrows ? Promise.reject(new Error("presence unreadable")) : Promise.resolve(new Map([[11, state.held]]));
+    },
     saved: () => state.saved,
     record: (_pane, conversation) => {
       calls.push(`record ${conversation}`);
@@ -35,6 +38,7 @@ function pane() {
     },
     refresh: () => { calls.push("refresh"); },
     folderStamp: () => String(state.folder),
+    summariesStamp: () => String(state.summaries),
     onDiagnostic: () => {},
   });
   const list = async () => {
@@ -75,6 +79,30 @@ void test("an unsaved conversation is reported only at a later status change tha
   assert.deepEqual(await list(), ["read"], "the first message's status change can still find no step");
   state.saved = true;
   sync.statusChanged("w1:p1");
+  assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
+});
+
+void test("a row agy saves after the last status change is found when its database changes", async () => {
+  const { state, list, cleared } = pane();
+  await list();
+  state.saved = false;
+  cleared();
+  await list();
+  state.summaries += 1;
+  assert.deepEqual(await list(), [], "a write that saved nothing reads no lock");
+  state.saved = true;
+  assert.deepEqual(await list(), [], "an unchanged database is not asked again");
+  state.summaries += 1;
+  assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
+});
+
+void test("a lock reading that throws is made again on the next list", async () => {
+  const { state, list, cleared } = pane();
+  await list();
+  cleared();
+  state.lockReadThrows = true;
+  assert.deepEqual(await list(), ["read"]);
+  state.lockReadThrows = false;
   assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
 });
 
