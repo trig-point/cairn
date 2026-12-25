@@ -140,7 +140,7 @@ void test("the PR title is stored with the merge fields, and a title that fails 
 
 void test("both reads store GitHub's opening time, and one that is missing or unusable is left out without failing the read", async () => {
   const createdAt = "2026-12-07T20:00:00Z";
-  for (const [value, stored] of [[createdAt, "2026-12-07T20:00:00.000Z"], ["yesterday", undefined], [7, undefined], [undefined, undefined]] as const) {
+  for (const [value, stored] of [["yesterday", undefined], [createdAt, "2026-12-07T20:00:00.000Z"], [7, undefined], [undefined, undefined]] as const) {
     const { read, reader, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => {
       Object.assign(pull(body), { createdAt: value, isDraft: false, headRefOid: "a".repeat(40), commits: { nodes: [] } });
       return body;
