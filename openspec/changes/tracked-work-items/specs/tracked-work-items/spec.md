@@ -530,12 +530,26 @@ Item input updates SHALL compare the caller's item version with the stored versi
 
 ### Requirement: The host keeps each open pull request's last review round
 
-While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged and its time, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+
+A corrected record that names no pull request SHALL take that of the nearest round it replaced in the same repository. One without a seat start of its own SHALL take the first seat start among the rounds it replaced, else the earliest record time. Its result, commit and findings SHALL be its own.
+
+A finding SHALL be open unless it was judged a false positive or a hallucination. The worst open finding SHALL be critical when an open finding is marked critical, else "not recorded" when an open finding does not say whether it is critical, else the highest severity. What the open findings touch SHALL come from a fixed set (security, keys, money, concurrency, data migration), with "not recorded" added when an open finding does not say. "None" and an empty list SHALL be given only for a round with a recorded result, at least one seat that reviewed, the caller's own review not counted, and a stored list of findings; any other round without an open finding SHALL read "not recorded" for both, and so SHALL a row the host stored before this was read. A stored list of findings that cannot be read SHALL fail the read. Both answers describe one round at its commit and SHALL clear nothing by themselves, and a round without a recorded result SHALL never clear an earlier one.
 
 #### Scenario: The newest round has no stored result
 
 - **WHEN** a pull request's newest round was stored without a result
 - **THEN** the answer gives that round's number and commit with "result not recorded", never an earlier round's result
+
+#### Scenario: A round that ships has an open critical finding
+
+- **WHEN** a pull request's last round is SHIP and one of its open findings is marked critical and touches security
+- **THEN** the answer gives SHIP with critical as the worst open finding and security as what it touches, and no text of the finding
+
+#### Scenario: A round without a result has only closed findings
+
+- **WHEN** a pull request's last round has no recorded result and every finding was judged a false positive
+- **THEN** the worst open finding and what the findings touch both read "not recorded", never "none"
 
 #### Scenario: An earlier round is corrected late
 
@@ -554,9 +568,23 @@ While the board has an open pull request, the host SHALL ask the review store ev
 - **THEN** the round reads as judged on another commit, with no extra read of the review store
 - **AND** without a confirmed head commit it reads that the current commit is unknown
 
+### Requirement: The host keeps which agent session worked on which ticket
+
+From the agent lists it already holds, the host SHALL store one row per machine, agent kind, session and ticket reading, with the first and last time it was seen. The reading SHALL be the ticket key, "none" when the agent is proved to have no ticket, or "unknown", and SHALL NOT come from a name. A changed reading SHALL begin a new row, also when it goes back to an earlier ticket. A machine without a current list SHALL change nothing. Rows last seen more than 90 days ago SHALL be deleted. A file that cannot be used SHALL be reported once, SHALL NOT stop the host, and SHALL read "unavailable", never as an empty list.
+
+#### Scenario: A session goes to another ticket and back
+
+- **WHEN** a session works on one ticket, then on a second one, then on the first again
+- **THEN** it has three rows, and each earlier row ends when its reading was last seen
+
+#### Scenario: The host restarts while a session works
+
+- **WHEN** the host restarts and the same session is listed with the same ticket
+- **THEN** its row goes on, and no second row begins
+
 ### Requirement: The review store keeps each approach check with its tickets
 
-`cairn review-panel --mode approach` SHALL print a second-round (R2) check first and store it after that, with every ticket it names, the asked seats with each one's word or a fixed reason for none, whether the run was complete, and the time it ended. The first and third rounds and isolated runs SHALL NOT be stored, and no text of a seat's reasons or requirements SHALL be. A stored second round SHALL name every seat the check asked, those of the run included, and SHALL be refused before any seat starts when it does not. All tickets of a run SHALL be stored in one write. A check SHALL be approved only when the run was complete and every asked seat answered APPROVE or APPROVE WITH REQUIREMENTS, and the run that ended last SHALL count. In the read of the review rounds, the host SHALL also ask for the last check of every open ticket whose class was read as judgment, also when no pull request is open. A ticket whose class was not read SHALL read "not read yet", never "none".
+`cairn review-panel --mode approach` SHALL print a second-round (R2) check first and store it after that, with every ticket it names, the asked seats with each one's word or a fixed reason for none, whether the run was complete, and the time it ended. The first and third rounds and isolated runs SHALL NOT be stored, and no text of a seat's reasons or requirements SHALL be. The second round SHALL ask a seat to number its requirements, and the check SHALL keep, for a seat that approved with requirements, only how many it gave when the lines that begin with `Requirement <n>:`, behind any Markdown marks, run from 1 in order once each and no other line names a requirement by number, and otherwise that it did not number them; the host's read SHALL say when a stored seat has no count. A stored second round SHALL name every seat the check asked, those of the run included, and SHALL be refused before any seat starts when it does not. All tickets of a run SHALL be stored in one write. A check SHALL be approved only when the run was complete and every asked seat answered APPROVE or APPROVE WITH REQUIREMENTS, and the run that ended last SHALL count. In the read of the review rounds, the host SHALL also ask for the last check of every open ticket whose class was read as judgment, also when no pull request is open. A ticket whose class was not read SHALL read "not read yet", never "none".
 
 #### Scenario: The store cannot be reached after a check
 

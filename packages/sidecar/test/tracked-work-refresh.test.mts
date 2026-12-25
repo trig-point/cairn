@@ -724,7 +724,7 @@ function heldReviews() {
   // Every step after an answer is a microtask, so one turn of the event loop ends the read.
   const answer = async (reply: Awaited<ReturnType<HostReviewRead>>) => { waiting.shift()!(reply); await nextTick(); };
   const rounds = (...numbers: number[]) => ({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: (tickets.at(-1) ?? []).map((ticket) => ({ ticket, check: null })), pullRequests: numbers.map((number) => (
-    { repository: "trig-point/cairn", number, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: NOW.toISOString() } })) }) }] } }) as const;
+    { repository: "trig-point/cairn", number, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: NOW.toISOString(), worst: "critical", touches: ["security"] } })) }) }] } }) as const;
   return { asked, tickets, read, answer, rounds };
 }
 
@@ -821,6 +821,30 @@ void test("a failed review read keeps the last good answer with its time, and bo
   const row = stored(openStore(path).readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
   assert.deepEqual([row.latest.outcome, row.latest.failure, row.lastGood?.readAt], ["failed", "data-host-unavailable", new Date(NOW.getTime() + 5 * MINUTE).toISOString()]);
   assert.deepEqual(row.lastGood?.snapshot.pullRequests.map(({ number, round }) => [number, round?.result]), [[1, "SHIP"]]);
+});
+
+void test("a stored review round keeps its worst open finding and what the findings touch, and a row from before they were read says not recorded for both", async () => {
+  const reviews = heldReviews();
+  const path = storePath();
+  const run = mergeSetup({ path, intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  run.link("done", [cairnPr(1)]);
+  await run.refresher.start();
+  run.fireDue(5);
+  await nextTick();
+  await reviews.answer(reviews.rounds(1));
+  await run.refresher.stop();
+  const reopened = () => {
+    const { confirmed, lastGood } = stored(openStore(path).readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
+    return [confirmed?.snapshot, lastGood?.snapshot].map((snapshot) => snapshot?.pullRequests.map(({ round }) => [round?.result, round?.worst, round?.touches]));
+  };
+  assert.deepEqual(reopened(), Array(2).fill([["SHIP", "critical", ["security"]]]));
+  const database = new DatabaseSync(path);
+  openedHolders.push(database);
+  const [worst, touches] = ["$.pullRequests[0].round.worst", "$.pullRequests[0].round.touches"];
+  const changed = database.prepare(`UPDATE observations SET confirmed_snapshot = json_remove(confirmed_snapshot, ?, ?),
+    good_snapshot = json_remove(good_snapshot, ?, ?) WHERE role = 'reviews'`).run(worst, touches, worst, touches);
+  assert.equal(Number(changed.changes), 1);
+  assert.deepEqual(reopened(), Array(2).fill([["SHIP", "not-recorded", ["not-recorded"]]]));
 });
 
 void test("discovery and status due at minute ten both run without an idle turn", async () => {

@@ -73,6 +73,21 @@ void test("the relay marks its first session prompt as a kickoff", async () => {
   assert.partialDeepStrictEqual(kickoff, { kickoff: true });
 });
 
+void test("a relayed caller reads a Gemini gateway refusal without a request number", async () => {
+  const { options } = harness();
+  const { nodeId, ...request } = frame;
+  for (const [message, expected] of [
+    ["Gemini gateway port not ready.", "Gemini gateway port not ready."],
+    ["Agent did not start", "Agent did not start (request=r1)"],
+  ] as const) {
+    const spawn = { handleManagedMessage: () => Promise.resolve({ type: "error", requestId: "r", code: "spawn-failed", message, dispatch: "request=r1" }) };
+    const relay = new SpawnRelay({ ...options, spawn: spawn as never });
+    const reply = await relay.relay("source", { ...request, kind: "gemini", profile: null,
+      placement: { mode: "explicit", version: "1", nodeId, startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } }, new AbortController().signal);
+    assert.partialDeepStrictEqual(reply, { outcome: "refused", message: expected }, message);
+  }
+});
+
 void test("sidecar admits a Gemini gateway offer and requires its current revision", async context => {
   const { options } = harness();
   const { nodeId, ...request } = frame;

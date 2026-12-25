@@ -338,6 +338,16 @@ void test("API approach seats read the repository view through the harness and n
     ], stream: true, stream_options: { include_usage: true }, max_completion_tokens: 131_072 }]);
   });
 
+  await context.test("only the second round asks a gateway seat to number its requirements", async () => {
+    for (const [round, asks] of [["R1", false], ["R2", true], ["R3", false]] as const) {
+      bodies.length = 0;
+      replies = [stream({ content: round === "R3" ? "CHOICE: A\nWHY: Same." : "APPROVE" }, "stop")];
+      await launchApproachSeat({ seat, round, route: gatewayRoute, prompt: brief, signal: context.signal, processGate: gate,
+        preparationGate: gate, unverifiedDrain: neverDrain, launcher: null, cwd: scratch });
+      assert.equal(/starts with `Requirement 1:`, `Requirement 2:`/u.test(bodies[0]!), asks, round);
+    }
+  });
+
   await context.test("a direct seat hands the view root to the harness and ends unavailable when it cannot be read", async () => {
     const direct = approachSeats.find(candidate => candidate.kind === "direct")!;
     const directRoute = { kind: "direct" as const, baseUrl: "https://127.0.0.1/v1beta/openai", credentialHeaderFile: join(scratch, "unused-header") };
@@ -1838,6 +1848,49 @@ else process.exitCode = 3;
     failures.push(...launches.flatMap(({ args }) => missingSettings(route, args)));
   }
   assert.ok(failures.length === 0, failures.join("; "));
+});
+
+void test("only the second round asks a CLI approach seat to number its requirements", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-numbered-")));
+  const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  checkout(repo);
+  const receipt = join(root, "prompt.txt");
+  const { executable, environment } = await loginShellAgent(root, "codex", `
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("codex-cli 0.172.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(JSON.stringify({models:[{slug:"gpt-6.2-sol"}]}));
+else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin).then(prompt => {
+  require("node:fs").writeFileSync(${JSON.stringify(receipt)}, prompt);
+  require("node:fs").writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "APPROVE" }));
+  console.log(JSON.stringify({type:"turn.completed"}));
+});
+else process.exitCode = 3;
+`);
+  symlinkSync("/usr/bin/git", join(dirname(executable), "git"));
+  const authority = join(root, "authority");
+  mkdirSync(authority);
+  writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
+  Object.assign(process.env, { PATH: dirname(executable), CODEX_HOME: authority });
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  const seat = approachSeats.find(candidate => candidate.kind === "codex")!;
+  for (const [round, asks] of [["R1", false], ["R2", true], ["R3", false]] as const) {
+    const result = await launchApproachSeat({ seat, cwd: repo, round, prompt: "Review fixture", signal: context.signal,
+      launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
+      unverifiedDrain: () => assert.fail("fixture did not drain") });
+    // The fixture's bare APPROVE is no third-round verdict.
+    assert.equal(result.exitCode, round === "R3" ? 4 : 0, result.reason);
+    assert.equal(readFileSync(receipt, "utf8").includes("starts with `Requirement 1:`"), asks, round);
+  }
 });
 
 void test("a local Codex seat on the pool runs as on its own login, without touching that login", {

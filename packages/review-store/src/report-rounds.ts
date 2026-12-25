@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { ReviewsInput } from "@cairn/contract/review-history-tools";
-import type { SourceSnapshot } from "@cairn/contract/tracked-work";
+import { storedFindingMarks, type FindingMarks, type ReviewsInput } from "@cairn/contract/review-history-tools";
+import { REVIEW_TOUCHES, type ReviewRound, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
 import { judgeRun, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } from "./query-review.ts";
@@ -32,6 +32,7 @@ export type ReportRound = {
   recordedAt: string;
   started: boolean;
   result: RoundVerdict | null;
+  replaces: string | null;
   detail?: RoundDetail;
 };
 
@@ -68,7 +69,7 @@ function seatTimes(database: DatabaseSync): Times {
   return times;
 }
 
-type Row = { round_key: string; correlation_id: string; repo: string; target_ref: string; recorded_at: string; pr: unknown; result: unknown };
+type Row = { round_key: string; correlation_id: string; repo: string; target_ref: string; recorded_at: string; pr: unknown; result: unknown; supersedes_round_key: string | null };
 
 /** Starts the label of a round that the review-bot sweep wrote. */
 const sweepLabel = "backfill:";
@@ -78,7 +79,7 @@ const panelRoundsOf = `AND round.repo IN (SELECT value FROM json_each(?)) AND in
 /** Every round that counts, or only the panel rounds of the given repository spellings, read without its payload's review texts. */
 function readRounds(database: DatabaseSync, times: Times, spellings?: readonly string[]): ReportRound[] {
   const display = repoDisplaySpellings(storedRepoCounts(database));
-  const rows = database.prepare(`SELECT round_key, correlation_id, repo, target_ref, recorded_at,
+  const rows = database.prepare(`SELECT round_key, correlation_id, repo, target_ref, recorded_at, supersedes_round_key,
       json_extract(payload_json, '$.pr') AS pr, json_extract(payload_json, '$.roundVerdict') AS result
     FROM review_round round WHERE ${activeReviewRoundClause("round")} ${spellings === undefined ? "" : panelRoundsOf}`)
     .all(...spellings === undefined ? [] : [JSON.stringify(spellings)]) as Row[];
@@ -95,6 +96,7 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
       recordedAt: row.recorded_at,
       started: first !== undefined,
       result: row.result as RoundVerdict | null,
+      replaces: row.supersedes_round_key,
     };
   });
 }
@@ -105,6 +107,8 @@ type StoredPayload = {
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
+/** Starts the seat ID of the caller's own review, which is no panel seat. */
+const callerSeat = "caller:";
 const nonVoting = new Set(reviewPanelRoster.filter((seat) => seat.voteWeight === 0).map((seat) => seat.id));
 
 function reportSeat(seatId: string, outcome: Record<string, unknown>): ReportSeat {
@@ -122,7 +126,7 @@ function tokenRuns(payload: StoredPayload, selected: readonly string[], judges: 
   const outcomes = new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), entry.outcome]));
   // A caller's own review is counted only when its tokens were recorded.
   const seats = [...new Set([...selected, ...outcomes.keys()])]
-    .filter((seat) => !seat.startsWith("caller:") || Boolean(outcomes.get(seat)?.usage))
+    .filter((seat) => !seat.startsWith(callerSeat) || Boolean(outcomes.get(seat)?.usage))
     .map((seat) => seatRun(seat, outcomes.get(seat)));
   return [...seats, ...judges.filter((run) => run.status !== "skipped").flatMap((run) => judgeRun(run) ?? [])];
 }
@@ -190,19 +194,70 @@ const inOrder = (left: ReportRound, right: ReportRound) => left.at - right.at ||
 /** A target may be stored as `<ref>@<commit>`. */
 const commitOf = (target: string) => /@([0-9a-f]{40})$/u.exec(target)?.[1] ?? target;
 
+/** Gives a correction what it does not say itself: the pull request of the nearest round it replaced in its repository, and the time of the first. */
+function completeCorrection(database: DatabaseSync, times: Times, display: ReadonlyMap<string, string>): (round: ReportRound) => ReportRound {
+  const replaced = database.prepare(`SELECT round_key, correlation_id, repo, recorded_at, supersedes_round_key,
+    json_extract(payload_json, '$.pr') AS pr FROM review_round WHERE round_key = ?`);
+  return (round) => {
+    if (round.replaces === null || (round.pr !== null && round.started)) return round;
+    let { pr } = round;
+    const starts: number[] = [];
+    const recorded = [instant(round.recordedAt)];
+    for (let key: string | null = round.replaces; key !== null;) {
+      const row = replaced.get(key) as Row | undefined;
+      if (row === undefined) throw new Error("Review round replaces a round that is not stored");
+      if ((display.get(row.repo) ?? row.repo) === round.repo) pr ??= prNumber(row.pr, row.correlation_id);
+      starts.push(...times.has(key) ? [times.get(key)!.first] : []);
+      recorded.push(instant(row.recorded_at));
+      key = row.supersedes_round_key;
+    }
+    return { ...round, pr, at: round.started ? round.at : Math.min(...starts.length > 0 ? starts : recorded) };
+  };
+}
+
+const severities = ["high", "medium", "low"] as const;
+
+/** `checked` is whether the round can say that nothing is open; without it, nothing open reads "not recorded". */
+function openFindings(findings: FindingMarks, checked: boolean): Pick<ReviewRound, "worst" | "touches"> {
+  const open = findings.filter(({ assessment }) => assessment !== "false_positive" && assessment !== "hallucination");
+  const worst = open.some(({ critical }) => critical === true) ? "critical"
+    : open.some(({ critical }) => critical === undefined) ? "not-recorded"
+      : severities.find((severity) => open.some((finding) => finding.severity === severity)) ?? (checked ? "none" : "not-recorded");
+  const named = new Set(open.flatMap(({ touches }) => touches ?? ["not-recorded" as const]));
+  if (named.size === 0 && !checked) named.add("not-recorded");
+  return { worst, touches: ([...REVIEW_TOUCHES, "not-recorded"] as const).filter((touch) => named.has(touch)) };
+}
+
+function readOpenFindings(database: DatabaseSync, rounds: readonly ReportRound[]) {
+  const judged = new Set(rounds.filter(({ result }) => result !== null).map(({ key }) => key));
+  const rows = database.prepare(`SELECT round_key, payload_json -> '$.findings' AS findings, EXISTS (SELECT 1 FROM review_seat seat
+      WHERE seat.round_key = round.round_key AND seat.outcome_status = 'reviewed'
+        AND instr(seat.seat_id, '${callerSeat}') <> 1) AS reviewed
+    FROM review_round round WHERE round_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(rounds.map(({ key }) => key)));
+  return new Map((rows as { round_key: string; findings: string | null; reviewed: number }[]).map((row) => {
+    // Only an absent list reads as not recorded; a list that cannot be read fails, without its text.
+    const findings = storedFindingMarks.safeParse(row.findings === null ? [] : JSON.parse(row.findings));
+    if (!findings.success) throw new Error("Review round contains invalid findings");
+    return [row.round_key, openFindings(findings.data, row.findings !== null && row.reviewed === 1 && judged.has(row.round_key))];
+  }));
+}
+
 /** Each asked pull request's last round. Its number counts the rounds no later record replaced, in the order they started. */
 export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"]): SourceSnapshot<"reviews">["pullRequests"] {
   if (pullRequests.length === 0) return [];
   const spellings = new Map([...new Set(pullRequests.map(({ repository }) => repository))].map((repository) => [repository, selectRepo(database, repository)]));
   const display = repoDisplaySpellings(storedRepoCounts(database));
   const keyOf = (repo: string | undefined, pr: number | null) => JSON.stringify([repo, pr]);
-  const rounds = Map.groupBy(readRounds(database, seatTimes(database), [...new Set([...spellings.values()].flat())])
-    .sort(inOrder), (round) => keyOf(round.repo, round.pr));
-  return pullRequests.map(({ repository, number }) => {
+  const times = seatTimes(database);
+  const rounds = Map.groupBy(readRounds(database, times, [...new Set([...spellings.values()].flat())])
+    .map(completeCorrection(database, times, display)).sort(inOrder), (round) => keyOf(round.repo, round.pr));
+  const asked = pullRequests.map(({ repository, number }) => {
     const [stored] = spellings.get(repository) ?? [];
     const own = stored === undefined ? [] : rounds.get(keyOf(display.get(stored), number)) ?? [];
-    const last = own.at(-1);
-    return { repository, number, round: last === undefined ? null
-      : { number: own.length, result: last.result ?? "not-recorded", commit: commitOf(last.commit), at: new Date(last.at).toISOString() } };
+    return { repository, number, count: own.length, last: own.at(-1) };
   });
+  const open = readOpenFindings(database, asked.flatMap(({ last }) => last ?? []));
+  return asked.map(({ repository, number, count, last }) => ({ repository, number, round: last === undefined ? null
+    : { number: count, result: last.result ?? "not-recorded", commit: commitOf(last.commit), at: new Date(last.at).toISOString(),
+      ...open.get(last.key) as Pick<ReviewRound, "worst" | "touches"> } }));
 }

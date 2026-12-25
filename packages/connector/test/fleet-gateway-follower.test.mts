@@ -60,7 +60,8 @@ void test("a Gemini fleet refuses a gateway start on a member with no Gemini rou
   follower.acknowledged(fleet);
   const { launch, calls } = launcher(follower);
   assert.deepEqual(refusalOf(await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000, undefined, false, true)),
-    { code: "gateway-unreachable", reason: "model gateway unreachable: no gateway route on this machine; rerun its install" });
+    // Test contract corrected because: a Gemini gateway refusal is one short sentence from one table.
+    { code: "gateway-unreachable", reason: "Gateway route missing." });
   assert.deepEqual(await launch("gemini"), accepted);
   calls.length = 0;
   assert.equal(follower.laneQualification("gemini"), "unavailable");
@@ -87,6 +88,26 @@ void test("a Gemini fleet refuses a gateway start on a member with no Gemini rou
   }
   await writeFile(recordPath, "malformed");
   assert.equal(capable.servesGemini(), undefined);
+}));
+
+void test("each fleet reason for refusing a Gemini gateway start has its own cause", () => scratch(async directory => {
+  const route = { ...clientRoute(join(directory, "ca.pem")), gemini: { port: 18317 } };
+  const served = { ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] } as const;
+  const recordPath = fleetModeRecordPath(directory);
+  const cause = async (member: Route | undefined, fleet: Fleet) => {
+    const follower = follow(directory, member);
+    follower.acknowledged(fleet);
+    const outcome = await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000, undefined, false, true);
+    return outcome.accepted ? "accepted" : outcome.startCause;
+  };
+  await writeRecord(recordPath, gatewayFleet("gateway-a"));
+  assert.equal(await cause(undefined, served), "Gateway route missing.");
+  assert.equal(await cause({ ...route, relayUrl: `${RELAY_URL}/other` }, served), "Gateway route does not match fleet mode.");
+  assert.equal(await cause(route, { ...served, balancers: ["claude"] }), "Gemini is not served by the gateway.");
+  await writeRecord(recordPath, { mode: "pending", gatewayNodeId: "gateway-a" });
+  assert.equal(await cause(route, served), "Fleet mode change pending.");
+  await writeFile(recordPath, "malformed");
+  assert.equal(await cause(route, served), "Fleet mode record unreadable.");
 }));
 
 void test("Gemini still uses its own login when the fleet has no Gemini balancer", () => scratch(async directory => {
