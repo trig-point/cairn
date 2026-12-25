@@ -1,4 +1,4 @@
-import { existsSync, linkSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, linkSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -11,6 +11,8 @@ import { argvDigest, type PreparedManagedLauncher } from "./managed-pane-launch.
 import type { WindowsPrivacy } from "./model-gateway/windows-privacy.ts";
 
 const EXIT_POLL_MS = 60_000;
+/** How long a taken arguments file without a claim is read as a starter that is still claiming it. */
+const CLAIM_GRACE_MS = 5_000;
 /** A file is a launch's by the UUID that starts its name, after a dot for a temporary file. */
 const LAUNCH_FILE = /^\.?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/iu;
 
@@ -30,6 +32,15 @@ export function geminiLaunchLine(shell: WindowsPaneShellKind, words: readonly st
   return words.some(word => /[%!"\r\n]/u.test(word)) ? undefined : words.map(word => `"${word}"`).join(" ");
 }
 
+function starterPath(): string {
+  return fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./gemini-starter.ts" : "./gemini-starter.js", import.meta.url));
+}
+
+/** Whether this shell can be given the line of a launch under `stateRoot`; asked before anything is typed. */
+export function geminiLaunchQuotable(shell: WindowsPaneShellKind, stateRoot: string): boolean {
+  return geminiLaunchLine(shell, [process.execPath, starterPath(), join(stateRoot, "gemini-windows", "x")]) !== undefined;
+}
+
 function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
@@ -42,9 +53,41 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /** Takes the arguments file from the starter; false when the starter took it first. */
-async function cancel(argumentsFile: string, cancelled: string): Promise<boolean> {
+async function cancel(argumentsFile: string, cancelled: string, onError?: (error: unknown) => void): Promise<boolean> {
   if (!await takeGeminiArguments(argumentsFile)) return await exists(cancelled);
-  await rename(argumentsFile, cancelled);
+  // The take alone keeps the starter out, so a rename a scanner blocks leaves the launch cancelled all the same.
+  await rename(argumentsFile, cancelled).catch((error: unknown) => { onError?.(error); });
+  return true;
+}
+
+/** Taken and never claimed: its starter is between the two steps of its claim, or the second one failed. */
+function isStuck(names: readonly string[], id: string): boolean {
+  return names.includes(`${id}.args.json`) && names.includes(`${id}.taken`) && claimName(names, id) === undefined;
+}
+
+/**
+ * Ends a stuck launch as never run, and keeps that on disk. A starter creates `.go` before it runs agy, so
+ * whoever links that name first decides; false when the starter did, or moved the file meanwhile.
+ */
+function abandonStuck(root: string, id: string, onError?: (error: unknown) => void): boolean {
+  const argumentsFile = join(root, `${id}.args.json`);
+  try {
+    linkSync(argumentsFile, join(root, `${id}.go`));
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT") return false;
+    // Already there with no claim: an earlier attempt to give up, never a starter.
+    if (code !== "EEXIST") throw error;
+  }
+  writeFileSync(join(root, `${id}.never-ran`), "", { mode: 0o600 });
+  try {
+    // The values leave every name of the file.
+    truncateSync(argumentsFile);
+    const kept = new Set([`${id}.go`, `${id}.never-ran`]);
+    for (const name of readdirSync(root)) {
+      if (LAUNCH_FILE.exec(name)?.[1] === id && !kept.has(name)) rmSync(join(root, name), { force: true });
+    }
+  } catch (error) { onError?.(error); }
   return true;
 }
 
@@ -126,21 +169,36 @@ export function endGeminiLaunch(argumentsFile: string, onError?: (error: unknown
   const root = dirname(argumentsFile);
   const id = basename(argumentsFile, ".args.json");
   if (!existsSync(root)) return "ran";
+  let taken = false;
   try {
     linkSync(argumentsFile, join(root, `${id}.taken`));
+    taken = true;
     renameSync(argumentsFile, join(root, `${id}.cancelled`));
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
-    if (code !== "EEXIST" && code !== "ENOENT") throw error;
+    if (taken) onError?.(error);
+    else if (code !== "EEXIST" && code !== "ENOENT") throw error;
   }
-  const names = readdirSync(root).filter(name => LAUNCH_FILE.exec(name)?.[1] === id);
-  // Taken but still here: its starter is between the two steps of its claim.
-  if (claimName(names, id) === undefined && names.includes(`${id}.args.json`)) return undefined;
-  const state = launchState(root, id, undefined, onError);
-  if (state === "running" || state === "unknown") return undefined;
-  const end = names.includes(`${id}.cancelled`) ? "never-ran" : "ran";
-  for (const name of names) rmSync(join(root, name), { force: true });
-  return end;
+  const list = () => readdirSync(root).filter(name => LAUNCH_FILE.exec(name)?.[1] === id);
+  let names = list();
+  if (isStuck(names, id)) {
+    // Our own take keeps every starter out; another's is believed for a few seconds only.
+    const { mtimeMs, ctimeMs } = statSync(argumentsFile);
+    if (!taken && Date.now() - Math.max(mtimeMs, ctimeMs) < CLAIM_GRACE_MS) return undefined;
+    if (!abandonStuck(root, id, onError)) return undefined;
+    names = list();
+  }
+  const neverRanName = `${id}.never-ran`;
+  const neverRan = names.includes(neverRanName) || names.includes(`${id}.cancelled`);
+  if (!names.includes(neverRanName)) {
+    const state = launchState(root, id, undefined, onError);
+    if (state === "running" || state === "unknown") return undefined;
+  }
+  // Last, so that a removal that fails part way still reads as never run.
+  for (const name of [...names.filter(name => name !== neverRanName), ...names.filter(name => name === neverRanName)]) {
+    rmSync(join(root, name), { force: true });
+  }
+  return neverRan ? "never-ran" : "ran";
 }
 
 /** Removes this launch's own files, and nothing of agy's, once its processes are seen to have ended. */
@@ -170,6 +228,7 @@ export type GeminiWindowsLaunch = Readonly<{
   /** The role variables of this launch, and the names it must not inherit. */
   variables: Readonly<Record<string, string>>;
   unset?: readonly string[];
+  onError?: (error: unknown) => void;
 }>;
 
 /** The Windows form of `prepareManagedLauncher`; undefined when the pane's shell can't quote a path. */
@@ -178,15 +237,14 @@ export function prepareGeminiWindowsLauncher(launch: GeminiWindowsLaunch): Prepa
   const id = randomUUID();
   const argumentsFile = join(root, `${id}.args.json`);
   const cancelled = join(root, `${id}.cancelled`);
-  const starter = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./gemini-starter.ts" : "./gemini-starter.js", import.meta.url));
-  const command = geminiLaunchLine(launch.shell, [process.execPath, starter, argumentsFile]);
+  const command = geminiLaunchLine(launch.shell, [process.execPath, starterPath(), argumentsFile]);
   if (command === undefined) return undefined;
   const request: GeminiStarterArguments = { executable, args, set: { ...launch.variables, CAIRN_START_ATTEMPT: id, ...childEnv.set },
     unset: [...launch.unset ?? [], ...childEnv.unset] };
   const written = writeFileDurably(argumentsFile, JSON.stringify(request), 0o600);
   if (!written.written) throw new Error(written.error);
   let disarming: Promise<boolean> | undefined;
-  const disarm = () => disarming ??= cancel(argumentsFile, cancelled);
+  const disarm = () => disarming ??= cancel(argumentsFile, cancelled, launch.onError);
   const ownerPid = async () => claimPid(id, claimName(await readdir(root), id));
   return {
     kind: "gemini",
@@ -217,6 +275,8 @@ export async function expireGeminiLaunches(root: string, maxAgeMs: number, nowMs
     if (id !== undefined) launches.set(id, [...launches.get(id) ?? [], name]);
   }
   for (const [id, names] of launches) {
+    // Kept for the restart that has to learn this launch never ran.
+    if (names.includes(`${id}.never-ran`)) continue;
     try {
       // A link and a rename change only the ctime, so a launch its starter has just taken is young again.
       const changed = await Promise.all(names.map(name => stat(join(root, name)).then(entry => Math.max(entry.mtimeMs, entry.ctimeMs), error => {
@@ -225,6 +285,7 @@ export async function expireGeminiLaunches(root: string, maxAgeMs: number, nowMs
         throw error;
       })));
       if (nowMs - Math.max(...changed) <= maxAgeMs || launchState(root, id, undefined, onError) === "running") continue;
+      if (isStuck(names, id)) { abandonStuck(root, id, onError); continue; }
       // Taken before it is removed, so a starter running now either wins the file or gets nothing.
       const taken = await takeGeminiArguments(join(root, `${id}.args.json`));
       // Taken by its starter since the listing: the launch is live, and the next sweep decides.

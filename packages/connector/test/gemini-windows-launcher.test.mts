@@ -3,7 +3,7 @@ import { existsSync, linkSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promises as fsPromises } from "node:fs";
+import fsSync, { promises as fsPromises } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
 import { isMarkedGeminiAgent } from "../src/gemini-agent-proof.ts";
@@ -192,7 +192,10 @@ void test("expiry removes all of an old launch's files once neither process runs
   await expireGeminiLaunches(root, 180_000, nowMs, assert.ifError);
   assert.ok((await launchFiles(root, unreadableId)).length > 0);
   await expireGeminiLaunches(root, 60_000, nowMs, assert.ifError);
-  for (const id of [endedId, halfId, unreadableId]) assert.deepEqual(await launchFiles(root, id), []);
+  for (const id of [endedId, unreadableId]) assert.deepEqual(await launchFiles(root, id), []);
+  // The half-claimed one never ran, which a later restart still has to learn.
+  assert.deepEqual((await launchFiles(root, halfId)).sort(), [`${halfId}.go`, `${halfId}.never-ran`]);
+  assert.equal(endGeminiLaunch(halfTaken.marker.script), "never-ran");
   assert.ok((await launchFiles(root, runningId)).length > 0);
   assert.ok((await readdir(root)).includes("notes.txt"));
 });
@@ -238,6 +241,60 @@ void test("expiry goes on past a name it can't remove, and keeps a launch whose 
   code = "ESRCH";
   context.mock.timers.tick(60_000);
   await exited;
+});
+
+/** A launch whose starter linked `.taken` and then could not rename. */
+async function halfClaimed(root: string, script: string) {
+  const id = script.slice(root.length + 1, -".args.json".length);
+  await link(script, join(root, `${id}.taken`));
+  return id;
+}
+
+void test("a half-claimed launch is believed for a few seconds, then ends as never run and no starter runs it", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const { script, record } = prepare().marker;
+  const id = await halfClaimed(root, script);
+  assert.equal(endGeminiLaunch(script), undefined);
+  assert.equal(existsSync(script), true);
+  const later = Date.now() + 10_000;
+  context.mock.method(Date, "now", () => later);
+  assert.equal(endGeminiLaunch(script), "never-ran");
+  assert.deepEqual(await launchFiles(root, id), []);
+  assert.equal(await runGeminiStarter(script, process.env, silent), 1);
+  assert.equal(existsSync(record!), false);
+});
+
+void test("a starter that comes back after its launch was given up does not run agy", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const { script, record } = prepare().marker;
+  // Whoever gives up holds this name, also when the starter's own rename still goes through.
+  await link(script, `${script.slice(0, -".args.json".length)}.go`);
+  assert.equal(await runGeminiStarter(script, process.env, silent), 1);
+  assert.equal(existsSync(record!), false);
+  assert.ok((await readdir(root)).length > 0);
+});
+
+void test("a restart that can't rename the arguments file still ends the launch as never run", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const { script } = prepare().marker;
+  const blocked = context.mock.method(fsSync, "renameSync", () => { throw Object.assign(new Error("held"), { code: "EPERM" }); });
+  syncBuiltinESMExports();
+  context.after(() => { blocked.mock.restore(); syncBuiltinESMExports(); });
+  const errors: unknown[] = [];
+  assert.equal(endGeminiLaunch(script, error => errors.push(error)), "never-ran");
+  assert.equal(errors.length, 1);
+  assert.equal(await runGeminiStarter(script, process.env, silent), 1);
+  assert.deepEqual(await readdir(root), []);
+});
+
+void test("a cancel that can't rename the arguments file still keeps the starter out", bounded, async context => {
+  const { prepare } = await fixture(context);
+  const launcher = prepare();
+  const blocked = context.mock.method(fsPromises, "rename", () => Promise.reject(Object.assign(new Error("held"), { code: "EPERM" })));
+  syncBuiltinESMExports();
+  context.after(() => { blocked.mock.restore(); syncBuiltinESMExports(); });
+  assert.equal(await launcher.disarm(), true);
+  assert.equal(await runGeminiStarter(launcher.marker.script, process.env, silent), 1);
 });
 
 void test("the typed line quotes paths for the pane's shell, and cmd refuses what it can't quote", bounded, async context => {

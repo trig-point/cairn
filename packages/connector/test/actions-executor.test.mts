@@ -4,6 +4,7 @@ import { geminiRefusal } from "../src/gemini-refusal.ts";
 import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn/contract/fleet";
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
+import { renameSync, promises as fsPromises } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { inspect } from "node:util";
 import type { ProcessTableRead } from "../src/process-table.ts";
@@ -6032,8 +6033,10 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
 
 /** A Windows pane whose typed line runs the real starter, with this Node standing in for agy. */
 function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false, instead?: () => void,
-  protect: (path: string) => void = path => { mkdirSync(path, { recursive: true }); }) {
-  const root = mkdtempSync(join(tmpdir(), "cairn-gemini-windows-"));
+  protect: (path: string) => void = path => { mkdirSync(path, { recursive: true }); },
+  also: Readonly<{ prefix?: string; laneCommands?: boolean; running?: string; diagnostics?: string[]; recordLate?: boolean;
+    startsAfterMs?: number; proofMs?: number }> = {}) {
+  const root = mkdtempSync(join(tmpdir(), also.prefix ?? "cairn-gemini-windows-"));
   const previous = process.env.CAIRN_AGY_PATH;
   process.env.CAIRN_AGY_PATH = process.execPath;
   const store = new StartAttempts(root, NODE_ID);
@@ -6049,8 +6052,11 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
   let ran: { argv: string[]; record: { processId: number; clockBeforeStartMs: number } } | undefined;
   let processReads = 0;
   const shell = { pid: 4242, name: shellName };
+  const front = also.running === undefined ? shell : { pid: 4343, name: also.running };
+  let hidden: string | undefined;
+  let writeLimitMs: number | undefined;
   const foreground = () => ran === undefined
-    ? { shell_pid: shell.pid, foreground_process_group_id: shell.pid, foreground_processes: [shell] }
+    ? { shell_pid: shell.pid, foreground_process_group_id: front.pid, foreground_processes: [front] }
     : { shell_pid: shell.pid, foreground_process_group_id: ran.record.processId,
       foreground_processes: [{ pid: ran.record.processId, name: "agy.exe", argv: ran.argv }] };
   const launch = async (line: string) => {
@@ -6059,7 +6065,13 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
     await runGeminiStarter(argumentsFile, process.env, () => {});
     ran = { argv: [request.executable, ...request.args],
       record: JSON.parse(readFileSync(argumentsFile.replace(/args\.json$/u, "record.json"), "utf8")) as { processId: number; clockBeforeStartMs: number } };
+    // agy shows in the pane before its starter has written the record.
+    if (also.recordLate === true) {
+      hidden = argumentsFile.replace(/args\.json$/u, "record.json");
+      renameSync(hidden, `${hidden}.held`);
+    }
   };
+  let shellOnlyReads = 0;
   let launching: Promise<void> | undefined;
   let child: string | undefined;
   const client = new FakeDaemonClient();
@@ -6071,6 +6083,7 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
       assert.equal(options.admission?.admit().kind ?? "ok", "ok");
       typed.push(String(params.text));
       options.onAdmitted?.(DAEMON_GENERATION);
+      writeLimitMs = options.deadline?.remainingMs();
       if (instead === undefined) launching = launch(typed.at(-1)!);
       else instead();
       return {};
@@ -6079,7 +6092,11 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
     if (method === "agent.list") return { agents: [] };
     // One read sees only the shell, as before the starter has run.
     if (ran !== undefined || (launching !== undefined && processReads++ > 0)) await launching;
-    return processInfoResult(foreground());
+    else if (launching !== undefined && shellOnlyReads++ === 0) clock.advance(also.startsAfterMs ?? 0);
+    const result = processInfoResult(foreground());
+    // The record lands after the read that first saw agy.
+    if (ran !== undefined && hidden !== undefined) { const path = hidden; hidden = undefined; queueMicrotask(() => renameSync(`${path}.held`, path)); }
+    return result;
   };
   const world = actionWorld(client, {
     platform: "win32", startAttempts: store, isAdmittedLink: () => true, clock,
@@ -6089,8 +6106,10 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
       void Promise.resolve(launching).then(() => setImmediate(() => { clock.advance(delayMs); callback(); }));
       return () => {};
     },
-    windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true),
+    windowsPrivacy: { fileIsPrivate: () => { clock.advance(also.proofMs ?? 0); return Promise.resolve(true); },
       makePrivateDirectory: path => { protect(path); return Promise.resolve(true); } },
+    ...(also.laneCommands === true ? { githubLaneCommands: join(root, "lane-commands") } : {}),
+    ...(also.diagnostics === undefined ? {} : { diagnostics: also.diagnostics }),
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
     launchClock: { readLaunchProcessClockMs: () => Promise.resolve(1) },
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined),
@@ -6116,7 +6135,8 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
     next.hasGeminiGatewayLane(pane.pane_id);
     next.close();
   };
-  return { restart, world, typed, run, begin, left: () => existsSync(launches) ? readdirSync(launches) : [] };
+  return { restart, world, typed, run, begin, writeLimit: () => writeLimitMs, sampled: () => ran !== undefined,
+    left: () => existsSync(launches) ? readdirSync(launches) : [] };
 }
 
 const windowsStarts = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
@@ -6150,6 +6170,68 @@ void test("a Windows Gemini launch whose line is never sent leaves nothing to ru
   await run();
   assert.deepEqual(typed, []);
   assert.deepEqual(left(), []);
+});
+
+/** Waits for the sample that follows the write, which logs a line only when it proves nothing. */
+async function sampleOutcome(also: NonNullable<Parameters<typeof windowsGeminiStart>[5]>, context: TestContext) {
+  const diagnostics: string[] = [];
+  const launch = windowsGeminiStart(context, "powershell.exe", false, undefined, undefined, { ...also, diagnostics });
+  let sample!: Promise<unknown>;
+  const real = launch.world.executor["sampleMarkedStart"].bind(launch.world.executor);
+  launch.world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => { const found = real(...args); sample = found; return found; };
+  await launch.run();
+  return { ...launch, proven: await sample !== undefined, diagnostics };
+}
+
+void test("a Windows start that takes longer than the POSIX five seconds is still proven", windowsStarts, async context => {
+  const { proven, diagnostics } = await sampleOutcome({ startsAfterMs: 6_000 }, context);
+  assert.equal(proven, true, diagnostics.join("\n"));
+});
+
+void test("a Windows proof that lands after the sampling window does not count", windowsStarts, async context => {
+  const { proven } = await sampleOutcome({ proofMs: 20_000 }, context);
+  assert.equal(proven, false);
+});
+
+void test("a Windows agy seen before its record is written is waited for", windowsStarts, async context => {
+  const { proven, diagnostics } = await sampleOutcome({ recordLate: true }, context);
+  assert.equal(proven, true, diagnostics.join("\n"));
+});
+
+void test("a Windows record that can't be looked at is waited for and said", windowsStarts, async context => {
+  const look = fsPromises.stat;
+  let blocked = 0;
+  const held = context.mock.method(fsPromises, "stat", async (path: string) => {
+    if (path.endsWith(".record.json") && blocked++ === 0) throw Object.assign(new Error("held"), { code: "EPERM" });
+    return await look(path);
+  });
+  syncBuiltinESMExports();
+  context.after(() => { held.mock.restore(); syncBuiltinESMExports(); });
+  const { proven, diagnostics } = await sampleOutcome({}, context);
+  assert.equal(proven, true, diagnostics.join("\n"));
+  assert.ok(diagnostics.some(line => line.includes("Gemini launch record could not be read")), diagnostics.join("\n"));
+});
+
+void test("a Windows refusal for the pane's shell or path comes before the lane setup types", windowsStarts, async context => {
+  for (const [shell, prefix] of [["bash.exe", "cairn-gemini-windows-"], ["cmd.exe", "cairn-gemini-100%-"]] as const) {
+    const { typed, run } = windowsGeminiStart(context, shell, false, undefined, undefined, { laneCommands: true, prefix });
+    const reply = await run();
+    assert.equal(reply.reason?.cause, GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"], shell);
+    assert.deepEqual(typed, [], shell);
+  }
+});
+
+void test("a Windows pane that runs a program is refused as busy, not as an unsupported shell", windowsStarts, async context => {
+  const { typed, run } = windowsGeminiStart(context, "powershell.exe", false, undefined, undefined, { running: "python.exe" });
+  const reply = await run();
+  assert.equal((reply.reason as { code?: string } | undefined)?.code, "busy", JSON.stringify(reply));
+  assert.deepEqual(typed, []);
+});
+
+void test("the write of a Windows Gemini line has the lane setup's time for its process table read", windowsStarts, async context => {
+  const { run, writeLimit } = windowsGeminiStart(context, "powershell.exe");
+  await run();
+  assert.ok((writeLimit() ?? 0) > 2_000, String(writeLimit()));
 });
 
 void test("a Windows gateway terminal is released only when the shell has no child", windowsStarts, async context => {

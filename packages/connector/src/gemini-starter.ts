@@ -49,6 +49,8 @@ export async function runGeminiStarter(argumentsFile: string, environment: NodeJ
   try {
     if (!await takeGeminiArguments(argumentsFile)) return refuse("Cairn: this Gemini launch was already used or cancelled.");
     await rename(argumentsFile, claim);
+    // Whoever gave up on this launch holds this name already.
+    await link(claim, `${stem}.go`);
   } catch (error) { return refuse("Cairn: the Gemini arguments file could not be taken.", error); }
   let request: GeminiStarterArguments;
   try {

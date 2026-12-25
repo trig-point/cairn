@@ -1,3 +1,4 @@
+import type { StarterRecordPrivacy } from "./gemini-agent-proof.ts";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
@@ -250,6 +251,8 @@ type CorpusPublicationRunner = Readonly<{
 }>;
 
 export type FleetConnectorOptions = Readonly<{
+  /** Windows: proves who may read a Gemini launch's files; without it such a start is refused. */
+  windowsPrivacy?: StarterRecordPrivacy;
   githubLaneCommands?: ActionExecutorOptions["githubLaneCommands"];
   githubLaneReady?: ActionExecutorOptions["githubLaneReady"];
   signInPair?: Readonly<{ peerNodeId: string; now?: () => number }>;
@@ -777,6 +780,7 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          windowsPrivacy: options.windowsPrivacy,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           checkedTerminals: this.checkedTerminals,
           nodeId: options.credential.nodeId,
