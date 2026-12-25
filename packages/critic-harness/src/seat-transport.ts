@@ -16,6 +16,8 @@ import { runWindowsReviewJob } from "./review-job-windows.ts";
 
 export { SeatRouteUnavailable };
 export class SeatRequestNotSent extends SeatRouteUnavailable {}
+/** The request's job lost its receipt, so this transport sends nothing more. */
+class SeatReceiptLost extends SeatRouteUnavailable { constructor() { super("Seat route could not be reached"); } }
 /** No process of this account was seen holding the gateway's accepted connection, so the bearer was never written. */
 export class SeatListenerUnconfirmed extends SeatRequestNotSent {}
 export class SeatGatewayRejected extends SeatRouteUnavailable {
@@ -256,6 +258,7 @@ function sendWindowsSeatRequest(endpoint: string, protocol: string, header: { pa
         if (job.code === LISTENER_UNCONFIRMED_EXIT) throw new SeatListenerUnconfirmed("Seat route listener could not be confirmed");
         if (job.code === LISTENER_NOT_SENT_EXIT) throw new SeatRequestNotSent("Seat route could not be reached");
       }
+      if (job.drained && job.lost !== undefined && !answered.signal.aborted && !requestSignal.aborted) throw new SeatReceiptLost();
       // Stopping an answered job fails it, so only an unanswered one is judged by how curl exited.
       const curlFailed = !answered.signal.aborted && (job.failure !== undefined || job.code !== 0);
       if (!job.started || !job.drained || curlFailed || requestSignal.aborted || oversized) {
@@ -456,6 +459,7 @@ export function openSeatTransport(
   const initial = openCredentialHeader(credentialHeaderFile, kind, endpointUrl, undefined, credentialRoot);
   if (initial.kind === "descriptor") closeSync(initial.descriptor);
   const budgetEnds = deadline ?? Date.now() + apiStageBudgetMs;
+  let spent: SeatReceiptLost | undefined;
   return async (url, init) => {
     if (new URL(url).href !== endpointUrl || init.method !== "POST" || typeof init.body !== "string") {
       throw new Error("Request does not match the selected seat route");
@@ -464,13 +468,17 @@ export function openSeatTransport(
       throw new Error("Unsupported seat request headers");
     }
     signal.throwIfAborted();
+    if (spent) throw spent;
     const openHeader = () => openCredentialHeader(credentialHeaderFile, kind, endpointUrl, initial.identity, credentialRoot);
     if (initial.kind === "path") {
       if (!gate || !windows) throw new SeatRouteUnavailable("Windows seat transport requires admission");
       return sendWindowsSeatRequest(endpointUrl, kind === "gateway" ? "http" : "https", initial, () => {
         const checked = openHeader();
         if (checked.kind !== "path" || checked.path !== initial.path) throw new SeatRouteUnavailable("Seat credential changed during the run");
-      }, init.body, signal, ownerCeilingMs, gate, windows, unverifiedDrain, activity, budgetEnds);
+      }, init.body, signal, ownerCeilingMs, gate, windows, unverifiedDrain, activity, budgetEnds).catch((error: unknown) => {
+        if (error instanceof SeatReceiptLost) spent = error;
+        throw error;
+      });
     }
     const openDescriptor = () => {
       const header = openHeader();

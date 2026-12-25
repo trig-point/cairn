@@ -191,6 +191,31 @@ void test("Windows transport stops its job at the stream's [DONE]", { ...windows
   await assert.rejects(send(endpoint.href, { method: "POST", body: "{}" }), /could not be reached/u);
 });
 
+void test("Windows transport sends nothing more after a request's job lost its receipt", { ...windows, timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+  const header = writeOwnerCredential(createCredentialDirectory(ownerFiles(context)), "direct", endpoint, token);
+  context.mock.method(process.stderr, "write", () => true);
+  let jobs = 0;
+  const send = openSeatTransport({ kind: "direct", baseUrl, credentialHeaderFile: header }, endpoint, context.signal,
+    gatewayGate, () => assert.fail("undrained job"), false, undefined, {
+      cwd: windowsCurlDirectory(), deadline: Date.now() + 30_000,
+      start(options) {
+        jobs += 1;
+        const stdout = new PassThrough(), stderr = new PassThrough();
+        const identity = { runId: "fixture", worker: { pid: 42, birth: 1n, cutoff: 600 }, holder: { pid: 43, birth: 2n } };
+        const resumed = Promise.resolve().then(async () => { await options.beforeResume?.(identity, context.signal); return identity; });
+        const exited = resumed.then(() => {
+          stdout.end(); stderr.end();
+          return { workerExit: undefined, cleanup: false, gone: true, failure: new Error("lost"), receipt: undefined };
+        });
+        return { started: resumed, exited, stdout, stderr, stdin: new PassThrough(), channel: undefined, stop() {} };
+      },
+    });
+  for (const attempt of [1, 2]) {
+    await assert.rejects(send(endpoint.href, { method: "POST", body: "{}" }), /could not be reached/u, String(attempt));
+  }
+  assert.equal(jobs, 1);
+});
+
 void test("Windows transport refuses a swapped header before job creation and before resume", windows, async context => {
   const root = ownerFiles(context);
   const cwd = windowsCurlDirectory();

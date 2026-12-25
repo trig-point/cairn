@@ -3,12 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { finished as streamDone } from "node:stream/promises";
+import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { openAtomicSession, type AtomicSession } from "../src/windows-atomic-client.ts";
 import type { Frame } from "../src/windows-atomic-frame.ts";
 import { openAtomicSessionWith, spawnAtomicTransport, type AtomicOpenOptions } from "../src/windows-atomic-transport.ts";
-import { startWindowsJobTool } from "../src/windows-job-tool.ts";
+import { processSignal, startWindowsJobTool, type WindowsJobChecks, type WindowsJobTool } from "../src/windows-job-tool.ts";
 import { FakeGuardian, readyPayload } from "./support/fake-atomic-guardian.mts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS as ceiling } from "./support/hang-ceiling.mts";
 
@@ -97,4 +99,104 @@ void test("a real tool in its job keeps stdout and stderr apart, reads stdin to 
   assert.equal(report.path, `\\\\.\\pipe\\cairn-atomic-${(await tool.started).runId}-ipc`);
   assert.deepEqual([await stdout, await stderr], ["out-marker", "err-marker"]);
   assert.deepEqual([exit.workerExit, exit.cleanup, exit.failure], [0, true, undefined]);
+});
+
+const windows = { skip: process.platform === "win32" ? false : "requires the Windows guardian image", timeout: ceiling };
+
+/** A tool over the fake guardian, resumed and running, with its own process table and clock. */
+async function runningFake(alive: ReadonlySet<number>, prepare: (guardian: FakeGuardian) => void = () => {}) {
+  const offer = Buffer.concat([readyPayload(10_000), Buffer.alloc(12)]);
+  offer.writeUInt32LE(4_003, 20);
+  offer.writeBigUInt64LE(444n, 24);
+  let guardian: FakeGuardian | undefined, clock = 0, looks = 0;
+  const checks: WindowsJobChecks = {
+    signal: (pid) => { looks += 1; return alive.has(pid) ? "present" : "dead"; },
+    now: () => clock,
+    pause: (ms) => { clock += ms; return Promise.resolve(); },
+  };
+  const tool = startWindowsJobTool({ executable: "C:\\tool.exe", args: [], cwd: "C:\\", env: {}, runMs: 60_000, graceMs: 100, signal: new AbortController().signal },
+    ({ runId, budget, target, beforeResume }) => {
+      if (runId === undefined || target === undefined) throw new Error("expected a native target with a run id");
+      const fake = guardian = new FakeGuardian({ runId, ready: offer });
+      prepare(fake);
+      const send = fake.send.bind(fake);
+      fake.send = (frame) => { send(frame); if (frame.kind === "permit") fake.push("resumed", offer); };
+      return openAtomicSession({ runId, budget, target, beforeResume }, fake);
+    }, checks);
+  tool.stdout.resume();
+  tool.stderr.resume();
+  await tool.started;
+  return { tool, guardian: guardian!, waited: () => clock, looks: () => looks };
+}
+
+const proof = async (tool: WindowsJobTool) => {
+  const { cleanup, gone } = await tool.exited;
+  return { cleanup, gone };
+};
+
+void test("a job ended at its hard limit is shown gone once its processes are", { timeout: ceiling }, async () => {
+  const { tool, guardian } = await runningFake(new Set());
+  guardian.advance(120_000);
+  guardian.endStreams();
+  assert.deepEqual(await proof(tool), { cleanup: false, gone: true });
+});
+
+void test("a supervisor that stays is reported as running, and both forwarded streams still end", { timeout: ceiling }, async () => {
+  const run = await runningFake(new Set([4_003]));
+  run.guardian.closeWire();
+  run.guardian.exit(1);
+  assert.deepEqual(await proof(run.tool), { cleanup: false, gone: false });
+  await Promise.all([streamDone(run.tool.stdout), streamDone(run.tool.stderr)]);
+  assert.equal(run.waited(), 100, "looked for the grace time and no longer");
+  assert.ok(run.looks() > 1);
+  assert.deepEqual([run.guardian.stdout.destroyed, run.guardian.stderr.destroyed], [true, true]);
+});
+
+void test("only a real exit event stands in for a guardian that still answers by number", { timeout: ceiling }, async () => {
+  for (const real of [true, false]) {
+    const run = await runningFake(new Set([4_001]), (guardian) => {
+      // A child error settles the exit code and says nothing about the process.
+      if (!real) Object.assign(guardian, { guardianExited: new Promise<void>(() => {}) });
+    });
+    run.guardian.closeWire();
+    run.guardian.exit(1);
+    assert.deepEqual(await proof(run.tool), { cleanup: false, gone: real }, String(real));
+  }
+});
+
+/** Polls until the process is gone; the test's own ceiling ends a wait that never finishes. */
+async function exited(pid: number): Promise<void> {
+  while (processSignal(pid) !== "dead") await turn();
+}
+
+void test("a guardian killed under a real job leaves a grandchild that is gone and a job shown gone", windows, async (context) => {
+  const script = "const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});process.stdout.write(String(child.pid));setInterval(()=>{},1000)";
+  let guardian = 0;
+  const open = (options: AtomicOpenOptions): Promise<AtomicSession> => {
+    const { beforeResume } = options;
+    if (beforeResume === undefined) throw new Error("expected a native target");
+    return openOnImage({ ...options, beforeResume: (identity, launch) => { guardian = launch.guardian.pid; return beforeResume(identity, launch); } });
+  };
+  const tool = startWindowsJobTool({ executable: process.execPath, args: ["-e", script], cwd: tmpdir(), env: process.env, runMs: ceiling, signal: context.signal }, open);
+  tool.stderr.resume();
+  const grandchild = Number(await new Promise<string>((resolve) => tool.stdout.once("data", (chunk: Buffer) => resolve(chunk.toString()))));
+  assert.equal(processSignal(grandchild), "present");
+  process.kill(guardian);
+  assert.deepEqual(await proof(tool), { cleanup: false, gone: true });
+  await exited(grandchild);
+});
+
+void test("a guardian that exits on its own for lack of an acknowledgement leaves a job shown gone", windows, async (context) => {
+  const open = (options: AtomicOpenOptions): Promise<AtomicSession> => openAtomicSessionWith(options, {
+    executable: () => Promise.resolve(IMAGE), now: () => Math.floor(performance.now()),
+    spawn: (spawned) => {
+      const transport = spawnAtomicTransport(spawned);
+      return { ...transport, send: (frame) => { if (frame.kind !== "terminal-ack") transport.send(frame); } };
+    },
+  });
+  const tool = startWindowsJobTool({ executable: process.execPath, args: ["-e", ""], cwd: tmpdir(), env: process.env, runMs: ceiling, signal: context.signal }, open);
+  tool.stdout.resume();
+  tool.stderr.resume();
+  const exit = await tool.exited;
+  assert.deepEqual([exit.workerExit, exit.cleanup, exit.gone], [0, false, true]);
 });

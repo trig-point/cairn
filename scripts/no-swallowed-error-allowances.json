@@ -1548,8 +1548,8 @@
     "reason": "track: silent rejection handler."
   },
   "packages/critic-harness/src/review-admission/platform.ts": {
-    "count": 2,
-    "reason": "processSignal: caught error not rethrown, returned or recorded; posixProcessIdentity: catch without a binding."
+    "count": 1,
+    "reason": "posixProcessIdentity: catch without a binding."
   },
   "packages/critic-harness/src/review-admission/profile.ts": {
     "count": 1,
@@ -1630,6 +1630,10 @@
   "packages/herdr-client/src/socket-source.ts": {
     "count": 1,
     "reason": "constructor: catch without a binding."
+  },
+  "packages/host-service/src/process-signal.ts": {
+    "count": 1,
+    "reason": "processSignal: caught error not rethrown, returned or recorded."
   },
   "packages/host-service/src/access-assertion.ts": {
     "count": 1,

@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
-import { pausedSeatIds, ReviewAdmission, reviewPanelProfile, reviewPanelRoster } from "@cairn/critic-harness";
+import { pausedSeatIds, resolveWindowsReviewGit, ReviewAdmission, reviewPanelProfile, reviewPanelRoster, runReviewPreparation } from "@cairn/critic-harness";
 import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { openSeatLogins, readSeatLogin } from "../src/review-panel/seat-login.ts";
-import { roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
+import { roundStopReason, sharedStep, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
+import { gitIn } from "./support/backup-sandbox.mts";
 
 const windows = { skip: process.platform !== "win32" };
 
@@ -163,4 +165,84 @@ void test("Windows activation creates and reopens temporary review admission", w
   const admission = await ReviewAdmission.open(directory);
   try { assert.equal(admission.node, "review-fixture"); }
   finally { admission.close(); }
+});
+
+// Ending its own parent ends the job's supervisor, so the guardian has no receipt to give.
+const LOSE_RECEIPT = "process.kill(process.ppid)";
+
+void test("Windows shared step that lost its job receipt stops the round and names itself, past an empty catch", windows, async context => {
+  context.mock.method(process.stderr, "write", () => true);
+  const panel = new AbortController();
+  const gate = panelPreparationGate({ launch: (_run, _signal, start) => Promise.resolve(start(() => {})) }, "fixture-round",
+    panel.signal, panel, { deadline: Date.now() + 60_000, unverifiedDrain: () => assert.fail("The job's processes are gone") });
+  await sharedStep("Review base", panel, async () => {
+    try { await runReviewPreparation({ command: process.execPath, args: ["-e", LOSE_RECEIPT], cwd: tmpdir(), limit: 100 }, panel.signal, gate); }
+    catch { /* What the checkout's own catch does. */ }
+  });
+  assert.match(roundStopReason(panel.signal) ?? "", /^Review base lost its job receipt: outcome /u);
+});
+
+void test("Windows round keeps going when one reviewer's job loses its receipt", windows, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-lost-receipt-")));
+  const prior = { codex: process.env.CODEX_HOME, profile: process.env.USERPROFILE, path: process.env.PATH };
+  context.after(() => {
+    for (const [name, value] of [["CODEX_HOME", prior.codex], ["USERPROFILE", prior.profile], ["PATH", prior.path]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const repo = join(root, "repo"), authority = join(root, "authority"), directory = join(root, "state", "admission");
+  mkdirSync(authority);
+  process.env.CODEX_HOME = authority;
+  process.env.USERPROFILE = join(root, "home");
+  mkdirSync(join(process.env.USERPROFILE, ".local", "state", "cairn"), { recursive: true });
+  writeFileSync(join(authority, "auth.json"), "fixture");
+  gitIn(root, ["init", "-q", repo]);
+  gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base", "--allow-empty"]);
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
+  const codex = join(root, "codex.js");
+  writeFileSync(codex, `const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("codex-cli 0.179.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }, { slug: "gpt-6.1-terra" }] }));
+else process.stdin.resume().on("end", () => {
+  if (args[args.indexOf("--model") + 1] === "gpt-6.1-terra") return void ${LOSE_RECEIPT};
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The fixture reviewed the committed change.\\nAPPROVE" }));
+  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
+});
+`);
+  process.env.PATH = [dirname(resolveWindowsReviewGit(repo)!), process.env.PATH].join(delimiter);
+  const prompt = join(root, "prompt.md");
+  writeFileSync(prompt, "Check the committed change.");
+  await activateReviewAdmission([], () => {}, { directory, roots: [join(root, "runs")], node: () => "review-fixture" });
+  const lines: string[] = [], output: string[] = [];
+  let launches: unknown;
+  const openAdmission = async () => {
+    const admission = await ReviewAdmission.open(directory);
+    const finish = admission.finish.bind(admission);
+    admission.finish = (...args) => {
+      const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+      try {
+        launches = database.prepare("SELECT COUNT(*) AS rows FROM launches WHERE seat='codex-gpt-6.1-terra' AND role='seat'").get()?.rows;
+      } finally { database.close(); }
+      return finish(...args);
+    };
+    return admission;
+  };
+  context.mock.method(process.stderr, "write", (line: string) => { lines.push(line); return true; });
+  const round = (id: string, include: string) => runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo,
+    "--base-remote", "fixture", "--include", include, "--codex-command", codex], line => output.push(line),
+  { openAdmission, artifactRoot: join(root, "runs") });
+  const exitCode = await round("lost-receipt", "codex-gpt-6.2-sol,codex-gpt-6.1-terra");
+  const { seats, stopReason } = JSON.parse(output[0] ?? "{}") as { stopReason?: string; seats: { id: string; outcome: { status: string; reason?: string } }[] };
+  assert.deepEqual([exitCode, stopReason, seats.map(seat => [seat.id, seat.outcome.status])],
+    [0, undefined, [["codex-gpt-6.2-sol", "reviewed"], ["codex-gpt-6.1-terra", "harness_error"]]], lines.join("") + output.join(""));
+  assert.match(seats[1]!.outcome.reason ?? "", /^Seat lost its job receipt: outcome /u);
+  assert.match(lines.join(""), /Review job receipt lost: outcome /u);
+  assert.equal(launches, 1, "one launch row for the failed reviewer: it was not tried again");
+  const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  try {
+    assert.deepEqual(database.prepare("SELECT COUNT(*) AS held FROM panels").get()?.held, 0, "the review place is free");
+  } finally { database.close(); }
 });
