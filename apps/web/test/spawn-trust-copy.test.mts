@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentSpawnedMessage } from "@cairn/contract";
-import { spawnTrustNotice, spawnTrustOutcome } from "../src/features/spawn/statusCopy.ts";
+import { spawnRouteNotice, spawnTrustNotice, spawnTrustOutcome } from "../src/features/spawn/statusCopy.ts";
 import type { SpawnRecord } from "../src/features/spawn/state.ts";
 
 function spawnedMessage(
@@ -56,4 +56,13 @@ void test("a folder left untrusted says so rather than staying quiet", () => {
   const failed = spawnTrustNotice(acknowledgedRecord("failed"));
   assert.ok(outsideRoot !== null && /trust/iu.test(outsideRoot));
   assert.ok(failed !== null && /trust/iu.test(failed));
+});
+
+void test("a started Gemini lane names its route, and other starts name none", () => {
+  const record = acknowledgedRecord();
+  const on = (route: "gateway" | "own-login") => spawnRouteNotice({ ...record, spawnedAgent: { ...spawnedMessage(), route } });
+
+  assert.equal(on("gateway"), "Started through the gateway");
+  assert.equal(on("own-login"), "Started on own sign-in");
+  assert.equal(spawnRouteNotice(record), null);
 });

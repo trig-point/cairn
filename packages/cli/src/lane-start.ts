@@ -476,6 +476,7 @@ function printStartedLane(reply: Extract<SpawnRelayReply, { agentId: string }>, 
   else print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply)}`);
   print(`Cairn agent ID ${reply.agentId}`);
   print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
+  if (reply.route !== undefined) print(`route: ${reply.route === "gateway" ? "gateway" : "own sign-in"}`);
   printLaunched(reply, print);
 }
 

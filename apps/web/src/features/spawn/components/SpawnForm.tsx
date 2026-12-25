@@ -44,7 +44,7 @@ import {
   spawnStartUnconfirmedNotice,
   spawnStartedState,
   spawnStartingNotice,
-  spawnTrustNotice,
+  spawnTrustNotice, spawnRouteNotice,
 } from "../statusCopy.js";
 
 const orchestratorMark = "\u25c6";
@@ -511,18 +511,21 @@ function SpawnStatusNotices({
   acknowledgedNotice,
   startingNotice,
   trustNotice,
+  routeNotice,
 }: {
   pendingNotice: string | null;
   displayedError: string | null;
   acknowledgedNotice: string | null;
   startingNotice: string | null;
   trustNotice: string | null;
+  routeNotice: string | null;
 }): React.JSX.Element | null {
   const hasStatusNotice = pendingNotice !== null
     || displayedError !== null
     || acknowledgedNotice !== null
     || startingNotice !== null
-    || trustNotice !== null;
+    || trustNotice !== null
+    || routeNotice !== null;
   if (!hasStatusNotice) {
     return null;
   }
@@ -557,6 +560,11 @@ function SpawnStatusNotices({
           {trustNotice}
         </p>
       )}
+      {routeNotice === null ? null : (
+        <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-ink-2" role="status">
+          {routeNotice}
+        </p>
+      )}
     </div>
   );
 }
@@ -585,6 +593,7 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
       ? spawnAcknowledgedNotice(record.status, startedState) : null,
     startingNotice,
     trustNotice: record === undefined ? null : spawnTrustNotice(record),
+    routeNotice: record === undefined ? null : spawnRouteNotice(record),
   };
 }
 
