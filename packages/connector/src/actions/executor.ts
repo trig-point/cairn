@@ -3982,7 +3982,7 @@ export class ActionExecutor {
   /** The account an agent.start bills. A resume follows the list, and only the person may spend a paid key. */
   private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount {
     if (resumeSessionId === undefined) {
-      if (relayed === true && paidKey !== undefined) throw startRefusal("Start it in Cairn Web");
+      if (relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
       return paidKey ?? null;
     }
     const listed = paidAccount(this.paidConversationsPath, resumeSessionId, this.onDiagnostic);

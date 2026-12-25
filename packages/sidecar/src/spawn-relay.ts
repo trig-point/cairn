@@ -375,7 +375,7 @@ export class SpawnRelay {
       type: "agent.spawn", requestId: frame.requestId, nodeId: frame.nodeId, name: frame.name,
       kind: frame.kind, workingDirectory: folder, parentAgentId: null,
     }, {
-      ownerId: `node:${source}`, requestId: frame.requestId, isCurrent: () => !signal.aborted,
+      ownerId: `node:${source}`, requestId: frame.requestId, isCurrent: () => !signal.aborted, fromLane: true,
       profile: null, profileException: "unmanaged", recheckWorkspace: () => checkCanaryFolder(root, folder, false),
       startOnly: { remainingMs, diagnose: async (paneId, budget) => (await this.startupReason(frame.nodeId, paneId, budget)).reasonCode },
     });
@@ -403,6 +403,7 @@ export class SpawnRelay {
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
       oneShot,
+      ...(host === undefined ? { fromLane: true as const } : {}),
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
       onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },

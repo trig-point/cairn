@@ -552,7 +552,7 @@ export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 export const START_REFUSAL_CAUSES = Object.freeze([
-  "Resume it in Cairn Web", "Start it in Cairn Web",
+  "Resume it in Cairn Web", "Launch it in Cairn Web",
   "This conversation does not run on that paid key.",
   "The paid key could not be recorded.",
   "A paid key runs only on this machine's Claude gateway route.",
