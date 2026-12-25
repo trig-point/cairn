@@ -42,15 +42,27 @@ export function roundStopReason(signal: AbortSignal): string | undefined {
   return reason instanceof DOMException && reason.name === "TimeoutError" ? "Review budget expired" : "Review round was cancelled";
 }
 
+/** The round's first words about an unproven exit. An abort keeps its first reason, so the saved one takes them here. */
+export function roundExitWords() {
+  let first = "";
+  return {
+    note(words: string): void { first ||= words; },
+    reason(signal: AbortSignal): string | undefined {
+      const stop = roundStopReason(signal);
+      return stop === undefined || stop.includes(first) ? stop : `${stop}: ${first}`;
+    },
+  };
+}
+
 /** The first words about one seat's unproven exit, and the reasons built from them. */
-export function seatExit(seat: string, abort: AbortController, unverifiedDrain: () => void) {
+export function seatExit(seat: string, abort: AbortController, unverifiedDrain: (words: string) => void) {
   let said = "";
   const reason = () => said ? `Seat exit unverified: ${said}` : "Seat exit unverified";
   return {
     reason,
     stop: (words = ""): void => {
       said ||= words;
-      unverifiedDrain();
+      unverifiedDrain(words);
       abort.abort(roundStop(reason(), { seat }));
     },
     stopped: (outcome: SeatOutcome, signal: AbortSignal) => stoppedSeatOutcome(outcome, signal, seat, said),

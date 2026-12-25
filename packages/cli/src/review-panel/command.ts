@@ -21,7 +21,7 @@ import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, uses
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
-import { roundStop, roundStopReason, seatExit } from "./round-stop.ts";
+import { roundExitWords, roundStop, roundStopReason, seatExit } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
@@ -589,9 +589,10 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const started = performance.now();
   const signal = AbortSignal.any([budget, abort.signal]);
   const windows = process.platform === "win32";
+  const exitWords = roundExitWords();
   const windowsPreparation = windows ? {
     deadline: Date.now() + options.timeoutMs,
-    unverifiedDrain: (words: string) => { unverifiedDrain(); abort.abort(roundStop(`Review preparation exit unverified: ${words}`)); },
+    unverifiedDrain: (words: string) => { exitWords.note(words); unverifiedDrain(); abort.abort(roundStop(`Review preparation exit unverified: ${words}`)); },
   } : undefined;
   const admitPreparation = (seat?: string) => panelPreparationGate(admission, runId, signal, abort, windowsPreparation, seat);
   const preparationGate = calibration || windows ? admitPreparation() : undefined;
@@ -641,7 +642,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
-      const exit = seatExit(seat.id, abort, unverifiedDrain);
+      const exit = seatExit(seat.id, abort, words => { exitWords.note(words); unverifiedDrain(); });
       const preparation = seatGates(seat, calibration || windows, logins.listens, seatPreparation, admitPreparation);
       const startedAt = new Date().toISOString();
       const seatStart = performance.now();
@@ -683,7 +684,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     });
     completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" && seat.value.seatResult.seat.voteWeight !== 0 ? [seat.value] : []));
     await confirmPinnedCheckout(options, context, sidecarDir);
-    const stopReason = roundStopReason(signal);
+    const stopReason = exitWords.reason(signal);
     const envelope = buildPanelEnvelope(results, {
       stopReason,
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,

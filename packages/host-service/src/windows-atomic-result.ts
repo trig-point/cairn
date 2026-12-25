@@ -20,7 +20,7 @@ export type AtomicObservations = Readonly<{
   pathAbsentBeforeAck: boolean | undefined;
   pathAbsentAfterExit: boolean | undefined;
   /** Both raw output streams reached end of file while the guardian was alive. */
-  streamsDrained: boolean;
+  streamsDrained: boolean | undefined;
   terminalAcknowledged: boolean;
 }>;
 
@@ -63,7 +63,7 @@ const FAILURES: Readonly<Record<Exclude<AtomicOutcome, "success">, string>> = {
 function cleanupConfirmed(terminal: AtomicTerminal | undefined, seen: AtomicObservations): boolean {
   const meaning = terminal === undefined ? undefined : meaningOf(terminal.status);
   if (terminal === undefined || meaning === undefined || meaning === "unconfirmed" || !terminal.filesRemoved) return false;
-  return seen.guardianExitedClean && seen.supervisorSignaled && seen.pathAbsentBeforeAck === true && seen.pathAbsentAfterExit === true && seen.streamsDrained && seen.terminalAcknowledged;
+  return seen.guardianExitedClean && seen.supervisorSignaled && seen.pathAbsentBeforeAck === true && seen.pathAbsentAfterExit === true && seen.streamsDrained === true && seen.terminalAcknowledged;
 }
 
 function facts(terminal: AtomicTerminal | undefined, seen: AtomicObservations, runUntil: string, outcome: AtomicOutcome, confirmed: boolean): AtomicReceiptFacts {
@@ -120,7 +120,7 @@ export class AtomicSessionError extends Error {
   }
 }
 
-const NOTHING_SEEN: AtomicObservations = { guardianExitedClean: false, supervisorSignaled: false, pathAbsentBeforeAck: undefined, pathAbsentAfterExit: undefined, streamsDrained: false, terminalAcknowledged: false };
+const NOTHING_SEEN: AtomicObservations = { guardianExitedClean: false, supervisorSignaled: false, pathAbsentBeforeAck: undefined, pathAbsentAfterExit: undefined, streamsDrained: undefined, terminalAcknowledged: false };
 
 export type AtomicCloser = Readonly<{ close(operationError?: unknown): Promise<AtomicReceiptFacts> }>;
 

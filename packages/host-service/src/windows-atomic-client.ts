@@ -267,7 +267,7 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
     sessionEnded = true;
     abandon("The Windows session ended with a request outstanding");
     let terminal: AtomicTerminal | undefined;
-    let drained = false, before: boolean | undefined, acknowledged = false;
+    let drained: boolean | undefined, before: boolean | undefined, acknowledged = false;
     if (terminalFrame !== undefined) {
       try {
         const parsed = readAtomicTerminal(terminalFrame);
@@ -277,7 +277,12 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
         transport.stderr.resume();
         drained = (await within(Promise.all([stdoutEnded, stderrEnded])))?.every(Boolean) === true;
         before = drained ? await within(absent()) : undefined;
-        if (before === true && !hardBoundHit) { transport.send(terminalAck(terminalFrame, sequence++)); acknowledged = true; }
+        if (before === true && !hardBoundHit) {
+          // A failed send leaves the frame as read; only the acknowledgement is missing.
+          let unsent: unknown;
+          try { transport.send(terminalAck(terminalFrame, sequence++)); } catch (error) { unsent = error; }
+          acknowledged = unsent === undefined;
+        }
       } catch {
         terminal = undefined;
       }

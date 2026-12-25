@@ -18,7 +18,7 @@ import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
+import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
@@ -2088,8 +2088,11 @@ void test("a record failure through the seat gate keeps its words after the refu
   };
   const gate = panelSeatGate(admission, "fixture", panel.signal, panel, "gemini-4-neon", () => {});
   await assert.rejects(gate(record => record(42)), error => error === failure);
-  const exit = seatExit("gemini-4-neon", panel, () => {});
+  const round = roundExitWords();
+  const exit = seatExit("gemini-4-neon", panel, words => round.note(words));
   exit.stop("outcome record failed");
+  exit.stop("outcome no receipt");
+  assert.equal(round.reason(panel.signal), "Launch refused for seat gemini-4-neon: outcome record failed");
   assert.deepEqual(exit.stopped({ status: "harness_error", reason: exit.reason() }, panel.signal),
     { status: "harness_error", reason: "Launch refused for seat gemini-4-neon: outcome record failed" });
 });

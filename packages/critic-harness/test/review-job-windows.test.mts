@@ -191,19 +191,19 @@ void test("an unverified Windows job says what was seen, on stderr too", async c
   const receipt: AtomicReceiptFacts = { cleanup: false, active: 1, signaled: false, failure: "Cleanup was not confirmed",
     supervisorSignaled: false, guardianSignaled: true, filesRemoved: false, workerExit: 0, runUntil: "600" };
   const seen = { guardianExitedClean: true, supervisorSignaled: false, pathAbsentBeforeAck: false as boolean | undefined,
-    pathAbsentAfterExit: undefined as boolean | undefined, streamsDrained: true, terminalAcknowledged: false };
+    pathAbsentAfterExit: undefined as boolean | undefined, streamsDrained: true as boolean | undefined, terminalAcknowledged: false };
   const error = (unproven: Partial<NonNullable<AtomicSessionError["unproven"]>>) => new AtomicSessionError({ outcome: "unconfirmed",
     exitCode: 1, receipt, unproven: { ended: "unconfirmed", guardian: "unconfirmed", folderRemoved: true, seen, ...unproven } },
   new Error("unknown text --token fixture"));
-  const rest = (over: string) => "guardianExitedClean yes, streamsDrained yes, pathAbsentBeforeAck no, " +
+  const rest = (over: string, drained = "yes") => `guardianExitedClean yes, streamsDrained ${drained}, pathAbsentBeforeAck no, ` +
     `pathAbsentAfterExit not checked, terminalAcknowledged no, ownTimeOver ${over}`;
   const rows = [
     ["folder not removed", error({ folderRemoved: false }), 100,
       `outcome unconfirmed; guardian unconfirmed, folderRemoved no, ${rest("no")}`],
     ["a deadline", error({ ended: "deadline", guardian: "deadline" }), 600,
       `outcome deadline; guardian deadline, folderRemoved yes, ${rest("yes")}`],
-    ["no answer", error({ guardian: "no answer", folderRemoved: undefined }), 100,
-      `outcome unconfirmed; guardian no answer, folderRemoved not checked, ${rest("no")}`],
+    ["no answer", error({ guardian: "no answer", folderRemoved: undefined, seen: { ...seen, streamsDrained: undefined } }), 100,
+      `outcome unconfirmed; guardian no answer, folderRemoved not checked, ${rest("no", "not checked")}`],
     ["no receipt", new Error("unknown text --token fixture"), 100, "outcome no receipt; ownTimeOver no"],
   ] as const;
   for (const [name, failure, endedAt, words] of rows) {
