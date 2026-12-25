@@ -1563,8 +1563,15 @@ void test("a restart inside a half claim's few seconds settles the launch later 
   assert.equal(await takeGeminiArguments(launcher.marker.script), true);
   attempts.close();
   context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
-  attempts = new StartAttempts(root, NODE_ID);
+  const reported: string[] = [];
+  attempts = new StartAttempts(root, NODE_ID, undefined, message => { reported.push(message); });
   assert.equal(attempts.launchSettlement("attempt")?.kind, undefined);
+  // The first recheck can't read the records at all.
+  const broken = context.mock.method(process.getBuiltinModule("node:sqlite").DatabaseSync.prototype, "prepare",
+    () => { throw new Error("database is locked"); });
+  context.mock.timers.tick(60_000);
+  broken.mock.restore();
+  assert.deepEqual(reported, ["Unfinished launches could not be read."]);
   context.mock.timers.tick(60_000);
   assert.equal(attempts.launchSettlement("attempt")?.kind, "fenced");
   assert.deepEqual(await readdir(launches), []);

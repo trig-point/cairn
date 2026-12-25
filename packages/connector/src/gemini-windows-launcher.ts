@@ -138,11 +138,14 @@ function launchNames(root: string, id: string): string[] {
 /** Reads one launch for the table. `agentPid` is what the pane showed; synchronous, for the restart cleanup. */
 function launchFacts(root: string, id: string, agentPid: number | undefined, fresh: boolean,
   onError?: (error: unknown) => void): GeminiLaunchFacts {
-  const state = (pid: number | undefined) => pid === undefined ? "unknown" : isRunning(pid, onError) ? "running" : "ended";
-  const claim = claimName(launchNames(root, id), id);
-  const starter = claim === undefined ? undefined : state(claimPid(id, claim));
+  const state = (pid: number | undefined): GeminiLaunchFacts["starter"] => pid === undefined ? "unknown" : isRunning(pid, onError) ? "running" : "ended";
+  const first = claimName(launchNames(root, id), id);
+  let starter = first === undefined ? undefined : state(claimPid(id, first));
   // Read after the starter is seen gone, so what it wrote last is not missed.
   const names = launchNames(root, id);
+  // A starter can claim between the two listings, and then it is asked for here.
+  const claim = first ?? claimName(names, id);
+  if (first === undefined && claim !== undefined) starter = state(claimPid(id, claim));
   const has = (suffix: string) => names.includes(`${id}.${suffix}`);
   const recorded = recordedPid(root, id);
   const seen = agentPid === undefined ? undefined : state(agentPid);
@@ -173,22 +176,29 @@ function giveUp(root: string, id: string, onError?: (error: unknown) => void): b
 }
 
 /**
- * Removes a launch's files. `.go` and `.never-ran` go only once the arguments file and every claim are seen gone,
- * because a starter that still finds one of those could run agy; `keepMarks` leaves them for a later restart.
+ * Removes a launch's files. A starter that still finds the arguments file or a claim could run agy, so `.taken`,
+ * `.go` and `.never-ran` go only once those are seen gone; `keepMarks` leaves the last two for a later restart.
+ * While the arguments file stays, nothing else is touched and the sweep tries again.
  */
 function removeLaunch(root: string, id: string, keepMarks: boolean, onError?: (error: unknown) => void): void {
   const argumentsName = `${id}.args.json`;
   const marks = [`${id}.go`, `${id}.never-ran`];
+  const taken = `${id}.taken`;
   const failed: unknown[] = [];
   const remove = (name: string) => {
     try { rmSync(join(root, name), { force: true }); }
     catch (error) { failed.push(error); }
   };
-  // First, so that no starter finds it once its `.taken` name is gone.
   remove(argumentsName);
-  for (const name of launchNames(root, id)) if (name !== argumentsName && !marks.includes(name)) remove(name);
-  const left = launchNames(root, id);
-  if (!keepMarks && !left.includes(argumentsName) && claimName(left, id) === undefined) marks.forEach(remove);
+  const names = launchNames(root, id);
+  if (!names.includes(argumentsName)) {
+    for (const name of names) if (name !== taken && !marks.includes(name)) remove(name);
+    const left = launchNames(root, id);
+    if (!left.includes(argumentsName) && claimName(left, id) === undefined) {
+      remove(taken);
+      if (!keepMarks) marks.forEach(remove);
+    }
+  }
   if (failed.length > 0) onError?.(failed[0]);
 }
 

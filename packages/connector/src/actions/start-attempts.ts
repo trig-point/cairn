@@ -210,7 +210,18 @@ export class StartAttempts {
   /** Ends what an earlier run left, and looks again at whatever has no outcome yet; only those, never this run's. */
   private endLeftLaunches(database: DatabaseSync, only?: ReadonlySet<string>): void {
     const left = endOwnLaunches(database, this.launcherRoot, this.onDiagnostic, only);
-    if (left.size > 0) this.recheck = setTimeout(() => { this.endLeftLaunches(database, left); }, GEMINI_RECHECK_MS).unref();
+    if (left.size > 0) this.recheckLater(database, left);
+  }
+
+  /** Nothing catches what a timer throws, so a read that fails here is said and tried again. */
+  private recheckLater(database: DatabaseSync, left: ReadonlySet<string>): void {
+    this.recheck = setTimeout(() => {
+      try { this.endLeftLaunches(database, left); }
+      catch (error: unknown) {
+        this.onDiagnostic("Unfinished launches could not be read.", error);
+        this.recheckLater(database, left);
+      }
+    }, GEMINI_RECHECK_MS).unref();
   }
 
   private existingDatabase(): DatabaseSync | undefined {

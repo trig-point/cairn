@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, linkSync } from "node:fs";
+import { existsSync, linkSync, renameSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -382,7 +382,7 @@ void test("a launch given up whose arguments file stays keeps .go and .never-ran
   const errors: unknown[] = [];
   assert.equal(endGeminiLaunch(script, error => errors.push(error)), "never-ran");
   assert.ok(errors.length > 0);
-  assert.deepEqual((await launchFiles(root, id)).sort(), [`${id}.args.json`, `${id}.go`, `${id}.never-ran`]);
+  assert.deepEqual((await launchFiles(root, id)).sort(), [`${id}.args.json`, `${id}.go`, `${id}.never-ran`, `${id}.taken`]);
   // A starter that took the file before all this and wakes only now: its rename works, and `.go` is still held.
   const claim = join(root, `${id}.claim-${process.pid}`);
   await rename(script, claim);
@@ -413,4 +413,60 @@ void test("a launch whose claim failed ends without a restart, as never run", bo
   context.mock.timers.tick(60_000);
   assert.deepEqual(ends, [false]);
   assert.deepEqual(await launchFiles(root, id), []);
+});
+
+/** A launch whose rename and delete of the arguments file are both blocked, as a scanner holding it would. */
+function blockRenames(context: TestContext) {
+  const held = () => Object.assign(new Error("held"), { code: "EPERM" });
+  const renames = [context.mock.method(fsPromises, "rename", () => Promise.reject(held())),
+    context.mock.method(fsSync, "renameSync", () => { throw held(); })];
+  syncBuiltinESMExports();
+  context.after(() => { for (const mock of renames) mock.mock.restore(); syncBuiltinESMExports(); });
+  return () => { for (const mock of renames) mock.mock.restore(); syncBuiltinESMExports(); };
+}
+
+for (const { end, finish } of [
+  { end: "a cancel", finish: async (launcher: ReturnType<Awaited<ReturnType<typeof fixture>>["prepare"]>, _root: string, onError: (error: unknown) => void) => {
+    assert.equal(await launcher.disarm(), true);
+    await launcher.finish(undefined, () => true, onError);
+  } },
+  { end: "the sweep", finish: async (_launcher: unknown, root: string, onError: (error: unknown) => void) => {
+    await expireGeminiLaunches(root, 60_000, laterMs(), onError);
+  } },
+]) {
+  void test(`${end} that can neither rename nor delete the arguments file still keeps a late starter out`, bounded, async context => {
+    const { root, prepare } = await fixture(context);
+    const launcher = prepare();
+    const unblock = blockRenames(context);
+    const release = holdArguments(context);
+    const removeAsync = context.mock.method(fsPromises, "rm", () => Promise.reject(Object.assign(new Error("held"), { code: "EPERM" })));
+    syncBuiltinESMExports();
+    const errors: unknown[] = [];
+    await finish(launcher, root, error => errors.push(error));
+    removeAsync.mock.restore();
+    release();
+    unblock();
+    assert.ok(errors.length > 0);
+    assert.equal(existsSync(launcher.marker.script), true);
+    assert.equal(await runGeminiStarter(launcher.marker.script, process.env, silent), 1);
+    assert.equal(existsSync(launcher.marker.record!), false);
+  });
+}
+
+void test("a starter that claims between the two listings is seen, and its launch is left alone", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const { script } = prepare().marker;
+  const id = await halfClaimed(root, script);
+  const list = fsSync.readdirSync;
+  let listed = 0;
+  const between = context.mock.method(fsSync, "readdirSync", (path: string) => {
+    const names = list(path);
+    // The starter's rename lands right after the first listing.
+    if (listed++ === 0) renameSync(script, join(root, `${id}.claim-${process.pid}`));
+    return names;
+  });
+  syncBuiltinESMExports();
+  context.after(() => { between.mock.restore(); syncBuiltinESMExports(); });
+  assert.equal(endGeminiLaunch(script), undefined);
+  assert.ok((await readdir(root)).includes(`${id}.claim-${process.pid}`));
 });
