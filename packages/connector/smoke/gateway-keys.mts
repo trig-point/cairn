@@ -221,10 +221,18 @@ await atomicConfigUpdate((config) => { ${update} });`);
     }
     throw new Error("the throwaway TeamClaude did not come up within 60 s");
   };
-  const ask = async (path: string): Promise<number> => (await fetch(`http://127.0.0.1:${String(port)}${path}`, {
-    method: "POST", headers: { "content-type": "application/json", "x-api-key": clientKey, "anthropic-version": "2023-06-01" },
-    body: '{"model":"claude-made-up","max_tokens":1,"messages":[{"role":"user","content":"made up"}]}', signal: AbortSignal.timeout(60_000),
-  })).status;
+  // With every subscription full TeamClaude holds a request until one resets, so an unanswered one is given up, not failed.
+  const ask = async (path: string): Promise<number | "held"> => {
+    try {
+      return (await fetch(`http://127.0.0.1:${String(port)}${path}`, {
+        method: "POST", headers: { "content-type": "application/json", "x-api-key": clientKey, "anthropic-version": "2023-06-01" },
+        body: '{"model":"claude-made-up","max_tokens":1,"messages":[{"role":"user","content":"made up"}]}', signal: AbortSignal.timeout(5_000),
+      })).status;
+    } catch (error) {
+      if (error instanceof Error && error.name === "TimeoutError") return "held";
+      throw error;
+    }
+  };
   /** Eight unnamed requests, none of which may reach the paid key, then one that names it. */
   const probe = async (when: string): Promise<void> => {
     const before = paid;

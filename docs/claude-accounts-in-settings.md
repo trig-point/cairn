@@ -64,6 +64,19 @@ Press Add account below the list and then Show link, or press Sign in again on a
 - "Add another account first" means this is the only account the gateway has, and it cannot be removed.
 - "Not confirmed" means the list did not show the change: check it before you try again.
 
+## Paid keys
+
+You can add an Anthropic API key, billed per use, below the accounts. Set the spending limit at Anthropic: Cairn sets none.
+
+- Type a name (a-z, 0-9 and hyphens, up to 32), paste the key and press Add paid key. The page reads "Added" once the gateway shows it.
+- The key is added switched off: only a request that names it reaches it. Cairn never switches it on. A row that reads "May be used automatically" was switched on in TeamClaude.
+- Press Remove, then Confirm remove. A paid key can always be removed.
+- "Name already used" means another account or key has this name or ID. "Already added" means the gateway holds this key.
+- "Not confirmed" means the list did not show the key yet. Check it before you paste again.
+- "Turn off NODE_DEBUG to add keys" means Node's debug output is on, on the host. "Gateway machine can't take a key" means the link to it is not encrypted, or its debug output is on.
+
+A paid key is not a Claude account: the row reads "No accounts" when only paid keys are left, and usage leaves them out.
+
 ## The list
 
 When the live list cannot be read, the row says why and shows what the Usage page shows. "Gateway machine needs an update" means the gateway runs an earlier TeamClaude. Run `cairn model-gateway update` on that machine.
