@@ -724,7 +724,9 @@ void test("a Gemini's mark follows the lock its terminal's agy holds, not Herdr'
       const { attachments } = stampFeedEvent({ event: "agent.list", agents: step.listed ?? [] }, { kind: "ok", records: [stored] }, "default",
         () => undefined, { panes: [paneOf()], run: undefined, counts: { since: new Map() }, nowMs: 0,
           geminiHeld: new Map(step.held === undefined ? [] : [["term-1", step.held]]) });
-      for (const update of attachments) if ("attached" in update) stored = { ...stored, attached: update.attached ?? undefined };
+      for (const update of attachments) {
+        if ("attached" in update) stored = { ...stored, ...(update.attached === null ? {} : { attached: update.attached }) };
+      }
     }
     assert.equal(stored.attached?.otherSession === true, marked, name);
   }
