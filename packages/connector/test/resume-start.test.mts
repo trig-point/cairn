@@ -25,7 +25,7 @@ import { GitHubWorktreeRefusal, probeGitHubWorktree, writeGitRelayConfig } from 
 import { ActionExecutor, type ActionControlLink, type AgentIdentityPort } from "../src/actions/executor.ts";
 import { codexCorpusMcpFlags, type LaunchFlagOutcome } from "../src/actions/launch-flags.ts";
 import { profileDigest } from "../src/agent-profile.ts";
-import type { SessionSettingsReader } from "../src/session-settings.ts";
+import { createSessionSettingsReader, type SessionSettingsReader } from "../src/session-settings.ts";
 import { writeClaudeProfileFile } from "../src/claude-profile-selection.ts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
@@ -2321,4 +2321,107 @@ void test("the restart sweep's resume waits for a slow shell as the command line
   await finished;
 
   assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a start for a pane whose refused start is still being undone waits for it", async (context) => {
+  const cleanupStarted = Promise.withResolvers<void>();
+  const releaseCleanup = Promise.withResolvers<void>();
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true,
+    relaunch: async (path, request) => {
+      if (request.launch.launchId === undefined) { cleanupStarted.resolve(); await releaseCleanup.promise; }
+      return await relaunchAgentIdentity(path, request);
+    },
+    forget: async (path, id, launchId) => {
+      cleanupStarted.resolve();
+      await releaseCleanup.promise;
+      return await deleteAgentIdentity(path, id, launchId);
+    },
+  });
+  harness.daemon.cwd = harness.directory;
+  let setups = 0;
+  harness.daemon.beforeShellSetup = () => {
+    if (++setups === 1) assert.equal(harness.fenceOutstanding.refuseUnissued(2, "stale-fence"), 1);
+    return Promise.resolve();
+  };
+  const payload = resumePayload("codex", { workingDirectory: harness.directory });
+  harness.receive(payload, "resume-1");
+  await cleanupStarted.promise;
+  assert.equal(harness.reply(0).reason?.code, "stale-fence");
+  const written = harness.log.length;
+
+  harness.receive(payload, "out-of-budget");
+  await until(() => harness.clock.parked(4_999), "the wait for the earlier start");
+  harness.clock.advance(4_999);
+  await harness.replied(2);
+  assert.deepEqual([harness.reply(1).requestId, harness.reply(1).reason?.code], ["out-of-budget", "busy"]);
+  assert.deepEqual([harness.log.length, harness.daemon.starts.length], [written, 0], "it wrote and started nothing");
+
+  harness.receive(resumePayload("codex", { paneId: "w9:p1", name: "elsewhere", resumeSessionId: SESSION,
+    workingDirectory: harness.directory }), "another-pane");
+  await harness.replied(3);
+  assert.equal(harness.reply(2).requestId, "another-pane", "another pane does not wait");
+
+  harness.receive(payload, "resume-2");
+  releaseCleanup.resolve();
+  await harness.replied(4);
+  assert.deepEqual([harness.reply(3).requestId, harness.reply(3).outcome], ["resume-2", "ok"], harness.diagnostics.join("\n"));
+  const records = await harness.records();
+  assert.deepEqual(records.map((record) => record.launchPaneId), ["w1:p1"], "the saved record is the second start's");
+});
+
+void test("a start whose settings are final launches them as sent and reads no session", async context => {
+  let reads = 0;
+  const harness = await world(context, { platform: "linux",
+    sessionSettings: () => { reads += 1; return Promise.resolve({ model: "sonnet", effort: "max" }); } });
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+    launchSettings: { model: "opus", effort: "low", permissionMode: "default" } }), []);
+  harness.receive(resumePayload("claude", { workingDirectory: harness.directory, model: "haiku", settingsFinal: true, effortAuto: true }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.deepEqual([harness.reply().result?.model, harness.reply().result?.effort, reads], ["haiku", undefined, 0]);
+  const stored = await readAgentIdentities(harness.path);
+  assert.equal(stored.kind === "ok" && stored.records[0]?.launchSettings?.effortAuto, true);
+});
+
+void test("a settings read answers what a resume would launch, and refuses a session it cannot read", async context => {
+  for (const row of [
+    { sessionSettings: () => Promise.resolve({ effort: "auto" as const }), expected: ["ok", { model: "opus", effortAuto: true }] },
+    { sessionSettings: () => Promise.reject(new Error("unreadable")), expected: ["refused", undefined] },
+  ]) {
+    const harness = await world(context, { platform: "linux", sessionSettings: row.sessionSettings });
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+      launchSettings: { model: "opus", effort: "low", permissionMode: "default" } }), []);
+    harness.receive({ kind: "claude", sessionId: (resumePayload("claude") as { resumeSessionId?: string }).resumeSessionId, model: "haiku" }, "settings-1",
+      "agent.settings.read" as never);
+    await harness.replied();
+    assert.deepEqual([harness.reply().outcome, harness.reply().result], row.expected);
+  }
+});
+
+void test("a settings read refuses a model picked in the picker until a reply names it, and an unreadable saved launch", async context => {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "cairn-picker-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const sessionId = (resumePayload("claude") as { resumeSessionId?: string }).resumeSessionId!;
+  await mkdir(join(directory, "projects", "work"), { recursive: true });
+  const picked = [
+    { type: "user", message: { role: "user", content: "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>" } },
+    { type: "user", message: { role: "user", content: "<local-command-stdout>Set model to `Sonnet 5.6` and saved as your default for new sessions</local-command-stdout>" } },
+  ];
+  const reply = { type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-6", content: [] } };
+  const reader = createSessionSettingsReader({ claudeHome: directory, codexHome: directory, codexServer: undefined });
+  for (const row of [
+    { name: "no reply yet", entries: picked, broken: false, expected: ["refused", undefined] },
+    { name: "a later reply", entries: [...picked, reply], broken: false, expected: ["ok", { model: "claude-sonnet-5-6", effort: "low" }] },
+    { name: "an unreadable saved launch", entries: [...picked, reply], broken: true, expected: ["refused", undefined] },
+  ]) {
+    await writeFile(join(directory, "projects", "work", `${sessionId}.jsonl`), row.entries.map((entry, index) =>
+      `${JSON.stringify({ isSidechain: false, timestamp: "2026-12-20T12:00:00.000Z", uuid: `u${index}`, parentUuid: `u${index - 1}`, ...entry })}\n`).join(""));
+    const harness = await world(context, { platform: "linux", sessionSettings: reader });
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+      launchSettings: { model: "opus", effort: "low", permissionMode: "default" } }), []);
+    if (row.broken) await writeFile(harness.path, "{");
+    harness.receive({ kind: "claude", sessionId }, "settings-1", "agent.settings.read" as never);
+    await harness.replied();
+    assert.deepEqual([harness.reply().outcome, harness.reply().result], row.expected, row.name);
+  }
 });

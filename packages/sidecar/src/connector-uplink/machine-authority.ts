@@ -296,6 +296,9 @@ const ACTION_AUTHORITY = {
   "agent.sessions.list": { mutation: false, scope: "read", evidence: "none" },
   // A dismiss drops one of the connector's own marks and never reaches the daemon or a pane.
   "agent.restarts": { mutation: false, scope: "read", evidence: "none" },
+  // Reads a session's transcript for a permission switch; nothing reaches the daemon or a pane.
+  "agent.settings.read": { mutation: false, scope: "read", evidence: "none" },
+  "agent.command.proof": { mutation: false, scope: "read", evidence: "none" },
   // Gateway keys touch the balancers and a key file, never the daemon or a pane, so no fence applies.
   "gateway.key.issue": { mutation: false, scope: "read", evidence: "none" },
   "gateway.key.store": { mutation: false, scope: "read", evidence: "none" },
@@ -717,7 +720,10 @@ export class MachineAuthorityRegistry {
       ...(options.restartEffect === undefined ? {} : { effectRequestId: options.restartEffect.id }),
       ...(leaseAuthority === undefined ? {} : { leaseAuthority }),
       beforeSend: (budgetRefusal) => {
-        if (state.controlLeg !== capturedLeg || state.remoteGeneration !== remoteGeneration
+        const sameRoute = state.controlLeg === capturedLeg && state.remoteGeneration === remoteGeneration;
+        // A relaunch is repeated after a fence raise, so the raise must not read as a lost right.
+        if (sameRoute && options.restartRelaunch === true && state.fence !== fence) return "stale-fence";
+        if (!sameRoute
           || (mutation && (state.fence !== fence || this.refuseDispatch(
             nodeId, state, caller, action, payload, scope, mutation, options) !== undefined))) {
           return "not-authorized";

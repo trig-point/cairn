@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import { resolveServiceAgentCli, type AgentCliLookup, type AgentCliResolution } from "./agent-cli-lookup.ts";
+import { programPastLaunchShim } from "./agent-launch-shim.ts";
 import { readLaunchdPlist } from "./launchd-plist.ts";
 import { AGY_LAUNCHER_PATH_KEY, AGY_PATH_KEY } from "./antigravity-service.ts";
 import type { AgentWinner, ConnectorAgentKind, ServiceSpec } from "./service.ts";
@@ -62,12 +63,15 @@ export function launchdPathStillServes(recorded: string, today: string, required
   return AGENT_KINDS.every(command => {
     const now = resolveOn(command, current);
     const had = resolveOn(command, kept);
-    if (had.found) return now.found && now.executable === had.executable;
+    // One of agent-config's start scripts in front still ends in the program behind it.
+    const behind = now.found ? programPastLaunchShim(command as "claude" | "codex", now.executable, today) : undefined;
+    const runs = (executable: string) => now.found && (executable === now.executable || behind !== undefined && posix.normalize(executable) === behind);
+    if (had.found) return runs(had.executable);
     if (!now.found) return true;
     if (earlier === undefined) return false;
     if (!earlier.kinds.includes(command)) return true;
     const connector = resolveOn(command, earlier.path.split(posix.delimiter));
-    return connector.found && connector.executable === now.executable;
+    return connector.found && runs(connector.executable);
   });
 }
 

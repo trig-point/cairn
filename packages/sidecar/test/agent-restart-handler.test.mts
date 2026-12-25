@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BulkMoves, BulkMoveStore, managedStartRefusal } from "../src/bulk-moves.ts";
 import { SenderIdentityStore, storedRoleLookup } from "../src/sender-identity.ts";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { LEASE_RENEW_CAPABILITY } from "@cairn/contract";
 import type { AgentRestartMessage, AgentRestartResultMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
@@ -32,6 +32,7 @@ import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/rou
 import { SerialDispatcher } from "../src/router/router.ts";
 import {
   AgentRestartHandler,
+  RELAUNCH_REPEAT_MIN_MS,
   type RestartCaller,
   type RestartHandlerOptions,
   WRAP_UP_PROMPT,
@@ -155,10 +156,12 @@ type PortCall =
   | Readonly<{ write: "prompt" | "type"; text: string }>
   | Readonly<{ write: "keys"; keys: readonly string[] }>
   | Readonly<{ write: "start"; payload: AgentStartActionPayload }>
+  | Readonly<{ write: "settings" }>
   | Readonly<{ write: "read" }>;
 
 class FakePort implements RestartPort {
   readonly calls: PortCall[] = [];
+  readSettings: RestartPort["readSettings"];
   screen: string = EMPTY_BOX;
   held: ConversationHeld = "held";
   startStep: RestartStep = { kind: "done" };
@@ -174,6 +177,22 @@ class FakePort implements RestartPort {
     return Promise.resolve(true);
   }
   readonly callers: AuthorityCaller[] = [];
+
+  /** The answers to successive starts; startStep answers once these run out. */
+  startSteps: RestartStep[] = [];
+  readonly startLimits: unknown[] = [];
+  /** The attempt, counted from one, whose start rejects after it was sent. */
+  throwOnStart: number | undefined;
+  run = 1;
+  emptyPane = true;
+
+  public herdrRun(): number {
+    return this.run;
+  }
+
+  public paneEmpty(): Promise<boolean> {
+    return Promise.resolve(this.emptyPane);
+  }
 
   /** Holds the next read's answer until released; the answer is the screen as it was when read. */
   readGate: Promise<void> | undefined;
@@ -217,13 +236,15 @@ class FakePort implements RestartPort {
   }
 
   public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void, onSent?: () => void): Promise<RestartStep> {
+    beforeDispatch?: () => void, onSent?: () => void, limits?: unknown): Promise<RestartStep> {
+    this.startLimits.push(limits);
     if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
     this.calls.push({ write: "start", payload });
     if (effect?.admit() === false) return Promise.resolve({ kind: "refused", code: "not-authorized" });
     beforeDispatch?.();
     onSent?.();
-    return Promise.resolve(this.startStep);
+    if (this.throwOnStart === this.startLimits.length) return Promise.reject(new Error("reply lost"));
+    return Promise.resolve(this.startSteps.shift() ?? this.startStep);
   }
 
   public writes(): readonly PortCall[] {
@@ -293,6 +314,7 @@ function world(options: Readonly<{
   admitRestart?: RestartHandlerOptions["admitRestart"];
   holdManagedRestart?: RestartHandlerOptions["holdManagedRestart"];
   trackLaunch?: RestartHandlerOptions["trackLaunch"];
+  now?: () => number;
   onDiagnostic?: (error: unknown) => void;
   onStartFailed?: RestartHandlerOptions["onStartFailed"];
   storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
@@ -324,6 +346,7 @@ function world(options: Readonly<{
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     launchRecordFor: options.launchRecordFor ?? (() => feed.records.has(TERMINAL) ? options.launchRecord : undefined),
     ...WAITS,
+    ...(options.now === undefined ? {} : { now: options.now }),
     schedule: timers.schedule,
     mintAgentId: () => MINTED_AGENT_ID,
     ...(options.agentOrder === undefined ? {} : {
@@ -1748,4 +1771,139 @@ void test("a switch that could not start the agent raises one ask with the resum
   await stuck.post({ ...failed, name: "a; rm -rf ~" });
   const unnamed = stored().at(-1) ?? assert.fail("no ask");
   assert.deepEqual([open().length, stored().filter((ask) => ask.command === undefined).length, errors], [2, 1, ["Restart ask not withdrawn: disk full"]], unnamed.title);
+});
+
+const FENCED: RestartStep = { kind: "refused", code: "stale-fence" };
+const BUSY: RestartStep = { kind: "refused", code: "busy" };
+
+/** A switch under a real restart admission, driven to its first relaunch with the given answers queued. */
+async function switchRefused(context: TestContext, steps: readonly RestartStep[],
+  arrange: (target: ReturnType<typeof world>) => void = () => undefined, options: Parameters<typeof world>[0] = {}) {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  const moves = new BulkMoveStore(database);
+  const records: string[] = [];
+  const target = world({ ...options,
+    admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true),
+    trackLaunch: () => {
+      records.push("open");
+      const index = records.length - 1;
+      return () => { records[index] = "finished"; };
+    } });
+  target.port.startSteps = [...steps];
+  arrange(target);
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await leave(target);
+  const starts = () => target.port.calls.flatMap((call) => call.write === "start" ? [call.payload] : []);
+  return { target, pending, records, starts };
+}
+
+void test("a relaunch refused by the fence is sent again and the agent comes back once", async (context) => {
+  const { target, pending, records, starts } = await switchRefused(context, [FENCED, REPLACED],
+    (world) => { world.port.readProcess = () => Promise.resolve({ ...world.port.process, ...(world.port.calls.filter((call) => call.write === "start").length > 1 ? { pid: 141, startedAtMs: 2_000 } : {}) }); });
+  await until(() => starts().length === 2, "the second relaunch");
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass", interactive_ready: true }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+  assert.equal(starts()[0], starts()[1], "the payload is built once");
+  assert.deepEqual(records, ["finished", "finished"]);
+});
+
+void test("a relaunch is repeated only after a fence refusal, three times at most", async (context) => {
+  let now = 0;
+  let exited = true;
+  const rows: readonly Readonly<{ name: string; steps: readonly RestartStep[]; starts: number; startCode?: string;
+    arrange?: (target: ReturnType<typeof world>) => void }>[] = [
+    { name: "refused three times", steps: [FENCED, FENCED, FENCED], starts: 3, startCode: "stale-fence" },
+    { name: "busy after a fence refusal", steps: [FENCED, BUSY, { kind: "refused", code: "session-live" }], starts: 3, startCode: "session-live" },
+    { name: "busy without one", steps: [BUSY], starts: 1, startCode: "busy" },
+    { name: "a fence wait that ran out", steps: [{ kind: "refused", code: "fence-wait-expired" }], starts: 1, startCode: "fence-wait-expired" },
+    { name: "an agent already in the pane", steps: [FENCED], starts: 1, startCode: "stale-fence",
+      arrange: (target) => { target.port.emptyPane = false; } },
+    { name: "another Herdr run", steps: [FENCED], starts: 1, startCode: "stale-fence",
+      arrange: (target) => { target.port.paneEmpty = () => { target.port.run = 2; return Promise.resolve(true); }; } },
+    { name: "too little time left", steps: [FENCED], starts: 1, startCode: "stale-fence",
+      arrange: (target) => { target.port.paneEmpty = () => { now = WAITS.startWaitMs - RELAUNCH_REPEAT_MIN_MS + 1; return Promise.resolve(true); }; } },
+    { name: "an old process that may still run", steps: [FENCED], starts: 1, startCode: "stale-fence",
+      arrange: (target) => {
+        target.port.processExited = () => { const answer = exited; exited = false; return Promise.resolve(answer); };
+      } },
+  ];
+  for (const row of rows) {
+    await context.test(row.name, async (caseContext) => {
+      now = 0;
+      exited = true;
+      const { pending, records, starts } = await switchRefused(caseContext, row.steps, row.arrange, { now: () => now });
+      const result = resultOf(await pending);
+      assert.deepEqual([result.outcome, result.startCode, starts().length], ["start-failed", row.startCode, row.starts]);
+      assert.deepEqual(records, Array.from({ length: row.starts }, () => "finished"));
+    });
+  }
+});
+
+void test("a relaunch with no answer is not repeated", async (context) => {
+  const { target, pending, starts } = await switchRefused(context, [{ kind: "unknown" }]);
+  await until(() => starts().length === 1, "the relaunch");
+  target.timers.fireAll();
+  assert.deepEqual([resultOf(await pending).outcome, starts().length], ["start-unconfirmed", 1]);
+});
+
+void test("a repeated relaunch with no answer or an error ends unconfirmed, with no third attempt", async (context) => {
+  for (const lost of ["no answer", "an error"] as const) {
+    await context.test(lost, async (caseContext) => {
+      const { target, pending, starts } = await switchRefused(caseContext, [FENCED, { kind: "unknown" }],
+        (world) => { if (lost === "an error") world.port.throwOnStart = 2; });
+      await until(() => starts().length === 2, "the second relaunch");
+      target.timers.fireAll();
+      assert.deepEqual([resultOf(await pending).outcome, starts().length], ["start-unconfirmed", 2]);
+    });
+  }
+});
+
+void test("each attempt gets what is left of the start wait, and a repeat a minimum", async (context) => {
+  let now = 0;
+  const { target, pending } = await switchRefused(context, [FENCED, { kind: "refused", code: "session-live" }],
+    (world) => { world.port.paneEmpty = () => { now = 5_000; return Promise.resolve(true); }; }, { now: () => now });
+  await pending;
+  assert.deepEqual(target.port.startLimits,
+    [{ leftMs: WAITS.startWaitMs, minimumMs: 0 }, { leftMs: WAITS.startWaitMs - 5_000, minimumMs: RELAUNCH_REPEAT_MIN_MS }]);
+});
+
+void test("a switch reads the saved settings to the end before it types the exit, and relaunches with them as final, auto included", async () => {
+  const target = world();
+  const read = Promise.withResolvers<{ model: string; effortAuto: true }>();
+  target.port.readSettings = () => { target.port.calls.push({ write: "settings" }); return read.promise; };
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "settings"), "the read is asked");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(target.port.writes(), [{ write: "settings" }], "nothing is typed while the read runs");
+
+  read.resolve({ model: "claude-opus-5-6", effortAuto: true });
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  const start = target.port.calls.find((call) => call.write === "start");
+  const payload = start?.write === "start" ? start.payload : assert.fail("no relaunch payload");
+  assert.deepEqual([payload.model, payload.effort, payload.effortAuto, payload.settingsFinal, payload.settingsAreFallback],
+    ["claude-opus-5-6", undefined, true, true, undefined]);
+
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass", state_change_seq: 14 }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+});
+
+void test("a failed settings read relaunches with the recorded values as a fallback", async () => {
+  const target = world();
+  target.port.readSettings = () => Promise.resolve(undefined);
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  const start = target.port.calls.find((call) => call.write === "start");
+  const payload = start?.write === "start" ? start.payload : assert.fail("no relaunch payload");
+  assert.deepEqual([payload.model, payload.effort, payload.settingsFinal, payload.settingsAreFallback],
+    ["claude-sonnet-5-5", "high", undefined, true]);
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass", state_change_seq: 14 }), "occurrence-2");
+  await pending;
 });

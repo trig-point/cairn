@@ -4,6 +4,8 @@ import {
   MAX_PANE_READ_LINES,
   type AgentStartActionPayload,
   type AgentStartActionResult,
+  type AgentSettingsReadActionPayload,
+  type AgentSettingsReadResult,
   type ConnectorActionRequestFrame,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
@@ -16,7 +18,10 @@ import type {
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import { RemoteKillObservationPort } from "../kill/observation-port.ts";
 import type { RestartEffect, RestartProcess } from "./holds.ts";
-import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStep } from "./index.ts";
+import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStartLimits, type RestartStep } from "./index.ts";
+
+// The whole transcript may be read, which took up to 14 s for 157 MB on a Windows machine.
+const SETTINGS_READ_LIMIT_MS = 30_000;
 
 export type RemoteRestartPortOptions = Readonly<{
   authority: MachineAuthorityRegistry;
@@ -63,6 +68,8 @@ function stepOf<TAction extends UplinkActionName>(settlement: Settled<TAction>):
       return { kind: "refused", code: refusalCode(settlement.reason) };
   }
 }
+
+const FENCE_WAIT_EXPIRED = "fence-wait-expired";
 
 /** The switch's writes and reads, sent over the agent's machine connector like every other action. */
 export class RemoteRestartPort implements RestartPort {
@@ -135,6 +142,15 @@ export class RemoteRestartPort implements RestartPort {
     return listing.complete && listing.olderCount === 0 && listing.unreadable === 0 ? "not-held" : "unknown";
   }
 
+  /** Undefined when the machine has no such read, or it failed or ran out of time. */
+  public async readSettings(nodeId: string, payload: AgentSettingsReadActionPayload): Promise<AgentSettingsReadResult | undefined> {
+    const outcome = this.#options.authority.dispatch(nodeId, readCaller(nodeId), "agent.settings.read", payload,
+      { deadline: Deadline.after(SETTINGS_READ_LIMIT_MS, this.#clock), mutation: false });
+    if (outcome.kind === "refused") return undefined;
+    const { settlement } = await outcome.settled;
+    return settlement.outcome === "ok" ? settlement.result : undefined;
+  }
+
   public async readProcess(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): ReturnType<NonNullable<RestartPort["readProcess"]>> {
     const reading = await this.#processes.captureProcesses({ nodeId, paneId, caller: readCaller(nodeId),
       agentKind: kind, maxProcesses: 128, ...(conversationId === undefined ? {} : { conversationId }) });
@@ -167,9 +183,22 @@ export class RemoteRestartPort implements RestartPort {
   }
 
   public async start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void, onSent?: () => void): Promise<RestartStep> {
-    const budgetMs = Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS);
-    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect, beforeDispatch, onSent);
+    beforeDispatch?: () => void, onSent?: () => void, limits?: RestartStartLimits): Promise<RestartStep> {
+    const leftMs = limits?.leftMs ?? Number.POSITIVE_INFINITY;
+    const budgetMs = Math.max(1, Math.floor(Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS, leftMs)));
+    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect, beforeDispatch, onSent, limits?.minimumMs);
+  }
+
+  public herdrRun(nodeId: string): number | undefined {
+    return this.#options.authority.controlReadiness(nodeId).daemonGeneration;
+  }
+
+  public async paneEmpty(nodeId: string, paneId: string): Promise<boolean> {
+    const outcome = this.#options.authority.dispatch(nodeId, readCaller(nodeId), "pane.occupancy", { paneId },
+      { deadline: Deadline.after(this.#options.callDeadlineMs, this.#clock), mutation: false });
+    if (outcome.kind === "refused") return false;
+    const { settlement } = await outcome.settled;
+    return settlement.outcome === "ok" && settlement.result.status === "empty";
   }
 
   async #write<TAction extends RestartWriteAction>(
@@ -181,15 +210,18 @@ export class RemoteRestartPort implements RestartPort {
     effect: RestartEffect | undefined,
     beforeDispatch?: () => void,
     onSent?: () => void,
+    minimumMs = 0,
   ): Promise<RestartStep> {
     const startedAt = this.#clock();
     const deadline = Deadline.after(budgetMs, this.#clock);
-    const ready = await withCurrentFenceReadiness<AuthorityOutcome<TAction> | typeof RESTART_OPERATOR_REQUIRED | undefined>({
+    const ready = await withCurrentFenceReadiness<AuthorityOutcome<TAction> | typeof RESTART_OPERATOR_REQUIRED | typeof FENCE_WAIT_EXPIRED | undefined>({
       authority: this.#options.authority,
       nodeId,
       deadline,
       timer: this.#timer,
       runReady: () => caller.operatorCurrent?.() === false ? RESTART_OPERATOR_REQUIRED
+        // The fence wait is over here, so this is what the start would really get.
+        : deadline.remainingMs() < minimumMs ? FENCE_WAIT_EXPIRED
         : this.#options.authority.dispatch(nodeId, caller, action, payload as never, { deadline, mutation: true,
           ...(effect === undefined ? {} : { restartEffect: effect }),
           ...(beforeDispatch === undefined ? {} : { beforeDispatch }),
@@ -197,14 +229,14 @@ export class RemoteRestartPort implements RestartPort {
           ...(action === "agent.start" ? { restartRelaunch: true } : {}),
           ...(caller.operatorCurrent === undefined ? {} : { restartOperatorCurrent: caller.operatorCurrent }),
         }),
-      onTimedOut: () => undefined,
+      onTimedOut: () => action === "agent.start" ? FENCE_WAIT_EXPIRED : undefined,
       onWaitRejected: () => undefined,
     });
     if (ready === undefined) {
       if (action === "agent.prompt") this.#options.authority.promptNotDispatched("not-connected", this.#clock() - startedAt, undefined);
       return { kind: "refused", code: "not-connected" };
     }
-    if (ready === RESTART_OPERATOR_REQUIRED) return { kind: "refused", code: ready };
+    if (ready === RESTART_OPERATOR_REQUIRED || ready === FENCE_WAIT_EXPIRED) return { kind: "refused", code: ready };
     if (ready.kind === "refused") {
       return { kind: "refused", code: ready.reason };
     }

@@ -2478,15 +2478,19 @@ export function composeRestartLaunches(reservations: LaneReservations | undefine
       if (bound !== true && target.management) {
         throw new ReservationRefused("Launch changed");
       }
-      return (identity, launched) => {
+      return (identity, launched, refused) => {
         // The connector chooses the values, so the reply replaces what the start was sent.
         if (launched !== undefined) {
           store.describeLaunch(nodeId, paneId, { agentName: name, harness: kind,
             ...(launched.model === undefined ? {} : { model: launched.model }),
             ...(launched.effort === undefined ? {} : { effort: launched.effort }) });
         }
-        store.withLaunchStore(false, launches => identity === undefined
-          ? launches.finish(launch) : launches.live(launch, paneId, terminalId, identity));
+        store.withLaunchStore(false, launches => {
+          // A refused start runs nothing, so it keeps no slot.
+          if (refused === true) launches.end(launch, paneId, true);
+          else if (identity === undefined) launches.finish(launch);
+          else launches.live(launch, paneId, terminalId, identity);
+        });
       };
     },
   };
