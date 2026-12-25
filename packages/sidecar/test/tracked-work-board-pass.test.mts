@@ -4,6 +4,7 @@ import type { WorkflowCategory } from "@cairn/contract/tracked-work";
 import { BoardPasses, type BoardPassReaders } from "../src/tracked-work-board-pass.ts";
 import { TrackerDriverRegistry } from "../src/tracked-work-drivers.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
+import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 import { fleetOf, host, issue, laneOn, MINUTE, OTHER, PROJECT, START } from "./support/tracked-work-board-host.mts";
 
 type Members = Record<string, WorkflowCategory>;
@@ -44,6 +45,7 @@ function board(context: TestContext, members: Members = { "CAI-1": "started" }, 
   return Object.assign(state, { run, raw, list, restart, pass, entries, recorded, second });
 }
 
+type Board = ReturnType<typeof board>;
 const laneIn = (state: "running" | "waiting", minute: number) => fleetOf([laneOn("box", "CAI-1", state, "lane", new Date(START + minute * MINUTE - 1).toISOString())]);
 
 void test("a stop counts after five minutes in a row, a step and a stop of normal work on the second pass, each from when it was first seen", async (context) => {
@@ -91,7 +93,6 @@ void test("a stop is not cleared by one more turn of its lane, is cleared by its
 });
 
 void test("no fact that hides a stop clears it, and the stop goes on or comes back uncleared", async (context) => {
-  type Board = ReturnType<typeof board>;
   const HIDDEN = "CAI-1 started-without-work 1-7";
   const SHOWN = "CAI-1 started-without-work 1-";
   const rows: Readonly<Record<string, readonly [expected: readonly string[], hide: (it: Board) => void]>> = {
@@ -234,6 +235,77 @@ void test("a ticket of two listed projects has one entry that names both in eith
   assert.deepEqual(it.entries(), [...ENTRIES, "board tickets-not-read 13-"], "the first project was not read since the restart, so the second gives no answer for its ticket");
 });
 
+void test("a ticket keeps its entry while any listed project may still have it", async (context) => {
+  const STUCK = "CAI-1 started-without-work 1-";
+  const projectsOf = (it: Board) => it.raw.prepare("SELECT projects FROM board_entries WHERE ticket_key = 'CAI-1'").all().map(({ projects }) => projects);
+  for (const [name, holds, tasks] of [["as its ticket", { "CAI-1": "started" }, ["CAI-1"]], ["in its plan only", { "CAI-3": "completed" }, ["CAI-1"]]] as const) {
+    await context.test(`the setting changes to another project that has it ${name}, and the host restarts before that one is read`, async (inner) => {
+      const it = board(inner);
+      const other = () => it.second(holds, tasks);
+      other();
+      await it.pass(6);
+      it.list(OTHER);
+      it.run.now += MINUTE;
+      it.restart();
+      it.reads = () => {};
+      await it.pass(2);
+      assert.deepEqual(it.entries(), [STUCK], "the other project was not read yet");
+      it.reads = () => { it.run.poll(); other(); it.run.links("CAI-1"); };
+      await it.pass(6);
+      assert.deepEqual([it.entries(), projectsOf(it)], [[STUCK], [JSON.stringify([PROJECT, OTHER])]]);
+    });
+  }
+  await context.test("the plan of the project that answers for it cannot be read", async (inner) => {
+    const it = board(inner, { "CAI-2": "unstarted" }, ["CAI-1", "CAI-2"]);
+    const both = () => { it.run.poll(); it.second({ "CAI-1": "started" }, []); it.run.links("CAI-1"); it.run.links("CAI-2"); };
+    both();
+    it.list(PROJECT, OTHER);
+    it.reads = both;
+    await it.pass(6);
+    assert.deepEqual(it.entries(), ["CAI-2 start-build 1-", STUCK]);
+    it.reads = () => { both(); it.run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE }); };
+    await it.pass(7);
+    assert.deepEqual(it.entries(), ["CAI-2 start-build 1-", STUCK, "board plan-not-read 7-"]);
+  });
+});
+
+void test("a finished ticket with nothing left ends although another ticket of the plan stays unread, and not while a listed project may have it", async (context) => {
+  const members: Members = { "CAI-1": "started", "CAI-2": "started" };
+  const it = board(context, members, ["CAI-9"]);
+  const own = () => { it.run.poll(); for (const key of ["CAI-1", "CAI-2"]) if (members[key] === "completed") it.run.merged(key, Number(key.at(-1)), "merged"); else it.run.links(key); };
+  it.second({ "CAI-2": "started" }, []);
+  it.list(PROJECT, OTHER);
+  it.reads = () => { own(); it.second({ "CAI-2": "started" }, []); };
+  await it.pass(6);
+  const [FIRST, SECOND, UNREAD] = ["CAI-1 started-without-work 1-", "CAI-2 started-without-work 1-", "board tickets-not-read 1-"];
+  assert.deepEqual(it.entries(), [UNREAD, FIRST, SECOND]);
+  Object.assign(members, { "CAI-1": "completed", "CAI-2": "completed" });
+  it.reads = () => { own(); it.run.fail(OTHER, { role: "membership" }); };
+  await it.pass(2);
+  assert.deepEqual(it.entries().slice(0, 3), [UNREAD, `${FIRST}7 cleared`, SECOND]);
+});
+
+void test("an error in the middle of one project keeps its entries, and the other project goes on", async (context) => {
+  const it = board(context, { "CAI-1": "started", "CAI-2": "started" }, ["CAI-1", "CAI-2"]);
+  let other: Members = { "CAI-1": "started", "CAI-3": "unstarted" };
+  it.reads = () => { it.run.poll(); it.second(other, Object.keys(other)); for (const key of ["CAI-1", "CAI-2", "CAI-3", "CAI-4"]) it.run.links(key); };
+  it.reads();
+  it.list(PROJECT, OTHER);
+  await it.pass(6);
+  const KEPT = ["CAI-3 start-build 1-", "CAI-1 started-without-work 1-", "CAI-2 started-without-work 1-"];
+  assert.deepEqual(it.entries(), KEPT);
+  const broken = it.run.store.listItems().find(({ projectRef }) => projectRef.externalId === PROJECT.externalId)!.itemId;
+  const { store } = it.run;
+  it.store = new Proxy(store, { get: (_, name) => name === "readyWaits" ? (itemId: string) => itemId === broken ? assert.fail("broken row") : store.readyWaits(itemId)
+    : typeof Reflect.get(store, name, store) === "function" ? (Reflect.get(store, name, store) as (...given: unknown[]) => unknown).bind(store) : Reflect.get(store, name, store) as unknown });
+  other = { "CAI-1": "unstarted", "CAI-3": "unstarted", "CAI-4": "unstarted" };
+  it.restart();
+  await it.pass(6);
+  assert.deepEqual(it.entries(), [...KEPT, "CAI-4 start-build 7-"]);
+  assert.equal(it.recorded()[0], "board 1-6");
+  assert.match(it.reported.join(), /failed: broken row/u);
+});
+
 void test("a project taken off the setting ends its entries uncleared, an unreadable setting changes nothing, and neither loads evidence", async (context) => {
   const it = board(context);
   await it.pass(6);
@@ -259,10 +331,15 @@ void test("a busy store keeps the entries and the count, and the recorded time d
   it.reads = () => { reads(); it.raw.exec("BEGIN IMMEDIATE"); };
   await it.pass();
   it.raw.exec("ROLLBACK");
-  assert.deepEqual([it.entries(), it.reported.length], [[], 2]);
+  assert.deepEqual([it.entries(), it.reported.length, it.passes.counted()], [[], 2, []]);
   it.reads = reads;
   await it.pass();
   assert.deepEqual([it.entries(), it.recorded()], [["CAI-1 started-without-work 1-"], ["board 1-5", "board 7-7"]]);
+  assert.equal(it.passes.counted().length, 1);
+  it.reads = () => { reads(); it.raw.exec("BEGIN IMMEDIATE"); };
+  await it.pass();
+  it.raw.exec("ROLLBACK");
+  assert.deepEqual(it.passes.counted(), [], "nothing counts that was not written");
 });
 
 void test("a damaged open entry is ended once, and the answer that follows gets its own", async (context) => {

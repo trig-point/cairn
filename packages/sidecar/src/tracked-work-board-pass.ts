@@ -19,9 +19,10 @@ type Open = BoardFinding & Readonly<{ rulesVersion: number }>;
 type Pending = Readonly<{ answer: Answer; firstSeenMs: number; firstPass: number; lastPass: number }>;
 /** `uncleared` gives, for each subject, the causes of its ended stops with the version of the rules that last gave each. */
 type Memory = Readonly<{ open: Map<string, Open>; uncleared: Map<string, Map<string, number>>; clearedCauses: Set<string>; damaged: BoardSubject[] }>;
-type Change = Readonly<{ answers: BoardFinding[]; ended: BoardSubject[]; cleared: string[] }>;
+/** `counted` are the answers that go on, given out only once the change is written. */
+type Change = Readonly<{ answers: BoardFinding[]; ended: BoardSubject[]; cleared: string[]; counted: BoardFinding[] }>;
 type Facts = BoardFacts & Readonly<{ isReviewed: boolean }>;
-/** One pass over all listed projects. `held` are the tickets that a project still has, `judged` those that one has answered or keeps as they are. */
+/** One pass over all listed projects. `held` are the tickets that a project still has, `judged` those that one has answered or may still have, which stay as they are. */
 type Run = { readonly setting: number; readonly settings: Omit<BoardSettings, "clearedCauses">; readonly mayClear: boolean; readonly held: Set<string>; readonly judged: Set<string>;
   readonly nothingLeft: Set<string>; readonly counted: BoardFinding[]; complete: boolean; saved: boolean };
 
@@ -55,7 +56,7 @@ export class BoardPasses {
     this.#startedAt = this.#now();
   }
 
-  /** The answers that count and that the last pass gave again, none once a pass was missed. An answer is no permission to act on it. */
+  /** The answers that count and that the last pass gave again and wrote, none once a pass was missed. An answer is no permission to act on it. */
   counted(): readonly BoardFinding[] {
     return this.#now() - this.#lastMs > BOARD_PASS_MISSED_AFTER_MS ? [] : this.#counted;
   }
@@ -98,17 +99,21 @@ export class BoardPasses {
     run.complete &&= isWhole;
   }
 
-  /** What a project that was not judged is known to hold stays as it is, so a later project gives no second answer. */
-  #keepTickets({ projectRef }: TrackedItem, memory: Memory, { judged }: Run): void {
-    for (const { subject, projects } of memory.open.values()) if (subject.kind === "ticket" && isIn(projects, projectRef)) judged.add(refKey(subject.ref));
-    const members = newestConfirmed(this.#options.store.listObservations("membership", projectRef))?.snapshot?.members ?? [];
-    for (const { issueRef, presence } of members) if (presence === "present") judged.add(refKey(issueRef));
+  /** What a project that was not judged, or not whole, is known to hold stays as it is, so no later project answers for it. Not so a ticket that it read as done with. */
+  #keepTickets({ projectRef }: TrackedItem, memory: Memory, { judged }: Run, finished?: Facts["finished"]): void {
+    const { store } = this.#options;
+    const keep = (issue: string) => { if (finished?.get(issue) !== "nothing-left") judged.add(issue); };
+    const named = new Set((newestConfirmed(store.listObservations("keel", projectRef))?.snapshot?.tasks ?? []).map(({ ticket }) => ticket?.toUpperCase()));
+    for (const { subject, projects, ticketKey } of memory.open.values()) if (ticketKey !== null && (isIn(projects, projectRef) || named.has(ticketKey.toUpperCase()))) keep(refKey(subject.ref));
+    const members = newestConfirmed(store.listObservations("membership", projectRef))?.snapshot?.members ?? [];
+    for (const { issueRef, presence } of members) if (presence === "present") keep(refKey(issueRef));
   }
 
   /** Runs in the slice that loaded the facts and makes one write. False when a ticket may be missing or nothing was written. */
-  #passProject({ projectRef }: TrackedItem, facts: Facts, memory: Memory, run: Run): boolean {
+  #passProject(item: TrackedItem, facts: Facts, memory: Memory, run: Run): boolean {
+    const { projectRef } = item;
     const now = this.#now();
-    const change: Change = { answers: [], ended: [], cleared: [] };
+    const change: Change = { answers: [], ended: [], cleared: [], counted: [] };
     this.#judgeProject(projectRef, facts, now, memory, run, change);
     for (const [issue, left] of facts.finished) {
       if (left === "not-read") run.held.add(issue);
@@ -125,9 +130,10 @@ export class BoardPasses {
       run.judged.add(input.issue);
       const answer = boardStep(input, { ...run.settings, clearedCauses: memory.clearedCauses });
       if (answer.kind === "stop" && isNotJudged(facts, input, answer.type)) continue;
-      this.#judge({ subject, ticketKey: input.key, projects: [projectRef], answer }, now, memory, run, change);
+      this.#judge({ subject, ticketKey: input.key, projects: [projectRef], answer }, now, memory, change);
       this.#clear(subject, (cause) => isStopGone(cause, input, run.settings), memory, run, change);
     }
+    if (facts.incomplete !== null) this.#keepTickets(item, memory, run, facts.finished);
     const name = refKey(projectRef);
     if (!this.#save(change, { project: projectRef, continues: this.#recorded.get(name) === this.#number - 1 }, now, memory, run)) return false;
     this.#recorded.set(name, this.#number);
@@ -139,7 +145,7 @@ export class BoardPasses {
     const subject: BoardSubject = { kind: "project", ref };
     const [doubt] = projectDoubts(facts);
     if (doubt !== undefined) {
-      this.#judge({ subject, ticketKey: null, projects: [ref], answer: projectStop(ref, doubt) }, now, memory, run, change);
+      this.#judge({ subject, ticketKey: null, projects: [ref], answer: projectStop(ref, doubt) }, now, memory, change);
       return;
     }
     this.#pending.delete(keyOf(subject));
@@ -172,7 +178,7 @@ export class BoardPasses {
   }
 
   /** Adds the answer to the change when it counts: a stop after five minutes in a row, a step or a stop of normal work on its second pass. */
-  #judge(found: Omit<BoardFinding, "firstSeenMs">, now: number, memory: Memory, run: Run, { answers }: Change): void {
+  #judge(found: Omit<BoardFinding, "firstSeenMs">, now: number, memory: Memory, { answers, counted }: Change): void {
     const { answer } = found;
     const key = keyOf(found.subject);
     const open = memory.open.get(key);
@@ -180,7 +186,7 @@ export class BoardPasses {
       this.#pending.delete(key);
       memory.open.set(key, { ...open, rulesVersion: BOARD_RULES_VERSION });
       if (!isIn(open.projects, found.projects[0]!)) answers.push({ ...found, firstSeenMs: open.firstSeenMs });
-      run.counted.push({ ...found, firstSeenMs: open.firstSeenMs });
+      counted.push({ ...found, firstSeenMs: open.firstSeenMs });
       return;
     }
     if (open === undefined && answer.kind === "step" && answer.step === "nothing-to-do") {
@@ -210,13 +216,14 @@ export class BoardPasses {
   }
 
   /** Memory follows only a write that landed, so after a busy store the next pass tries the same change again. */
-  #save(change: Change, recorded: BoardPass["recorded"], atMs: number, memory: Memory, run: Run): boolean {
+  #save({ counted, ...change }: Change, recorded: BoardPass["recorded"], atMs: number, memory: Memory, run: Run): boolean {
     const saved = this.#options.store.saveBoardPass({ ...change, recorded, atMs, rulesVersion: BOARD_RULES_VERSION, setting: run.setting });
     if (saved.kind !== "saved") {
       this.#report(`${recorded === null ? "what left the board" : refKey(recorded.project)} was not stored: ${saved.kind === "busy" ? "the store was busy" : saved.message}`);
       return false;
     }
     run.saved = true;
+    run.counted.push(...counted);
     for (const subject of change.ended) endOpen(memory, keyOf(subject));
     for (const finding of change.answers) {
       const key = keyOf(finding.subject);
@@ -238,20 +245,22 @@ export class BoardPasses {
   }
 
   /**
-   * Ends what no listed project has any more: at once when none of its projects is listed, else only when every listed one
-   * was read whole. `listed` is undefined when the list is in doubt. The write also deletes old entries, so it runs when no other did.
+   * Ends what no listed project has or may still have: at once when none of its projects is listed or one read it as
+   * done with, else only when every listed one was read whole. `listed` is undefined when the list is in doubt. The write also deletes old entries, so it runs when no other did.
    */
   #endLeft(memory: Memory, run: Run, listed: readonly ExternalRef[] | undefined): void {
-    const change: Change = { answers: [], ended: [], cleared: [] };
+    const change: Change = { answers: [], ended: [], cleared: [], counted: [] };
+    const mayBeHeld = (issue: string) => run.held.has(issue) || run.judged.has(issue);
     if (listed !== undefined) {
       for (const { subject, projects } of memory.open.values()) {
         const isListed = projects.some((project) => isIn(listed, project));
-        const isLeft = subject.kind === "project" ? !isListed : !run.held.has(refKey(subject.ref)) && (run.complete || !isListed);
+        const issue = refKey(subject.ref);
+        const isLeft = subject.kind === "project" ? !isListed : !mayBeHeld(issue) && (run.complete || !isListed || run.nothingLeft.has(issue));
         if (isLeft) change.ended.push(subject);
       }
     }
     for (const [key, { lastPass }] of this.#pending) if (lastPass < this.#number) this.#pending.delete(key);
-    for (const issue of run.nothingLeft) if (!run.held.has(issue)) this.#clear(ticketOf(issue), endsWithTicket, memory, run, change);
+    for (const issue of run.nothingLeft) if (!mayBeHeld(issue)) this.#clear(ticketOf(issue), endsWithTicket, memory, run, change);
     if (!run.saved || change.ended.length + change.cleared.length > 0) this.#save(change, null, this.#now(), memory, run);
   }
 

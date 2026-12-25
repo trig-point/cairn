@@ -92,13 +92,13 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const sessionsOf = ({ keys }: Ticket) => sessionsByKey && keys.flatMap((key) => sessionsByKey.get(key) ?? []);
   const work = new Map([...planned.values(), ...unplanned].map((ticket) => [ticket.ref, workOf(ticket)]));
   const isFinished = ({ found }: Ticket) => !isOpen(found!.member.category);
+  const ticketless = unlessRefused(() => sources.starts?.openStartsWithoutTicket());
   const isLeft = (ticket: Ticket) => {
     const { delivery } = work.get(ticket.ref)!;
     return ("value" in delivery && delivery.value.open.length > 0) || lanesOn(ticket.issueRef, { fleet, ...names }).length > 0
-      || (sessionsOf(ticket) ?? []).some(({ open }) => open);
+      || (sessionsOf(ticket) ?? []).some(({ open }) => open) || ["held", "sending"].includes(startsOf(ticket));
   };
   const tickets = [...planned.values(), ...unplanned.filter((ticket) => !isFinished(ticket) || isLeft(ticket))];
-  const ticketless = unlessRefused(() => sources.starts?.openStartsWithoutTicket());
   const finished = unplanned.filter((ticket) => isFinished(ticket) && !isLeft(ticket));
   const isInDoubt = (ticket: Ticket) => "doubt" in work.get(ticket.ref)!.delivery;
   const finishedInDoubt = finished.filter(isInDoubt);
@@ -113,10 +113,10 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     finished: new Map(finished.map((ticket) => [ticket.ref, stateOf(ticket)])),
   };
 
-  /** Nothing is left only when the ticket, its pull requests and its lanes were all read. */
+  /** Nothing is left only when the ticket, its pull requests, its lanes and its lane starts were all read. */
   function stateOf(ticket: Ticket): "nothing-left" | "not-read" | "no-longer-read" {
     if (isInDoubt(ticket)) return willBeRead(ticket) ? "not-read" : "no-longer-read";
-    return current.has(item.itemId) && lanesOf(ticket).doubt === null ? "nothing-left" : "not-read";
+    return current.has(item.itemId) && lanesOf(ticket).doubt === null && startsOf(ticket) === "none" ? "nothing-left" : "not-read";
   }
 
   function lanesOf(ticket: Ticket) {
@@ -126,7 +126,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const open = new Set((past ?? []).flatMap((session) => session.open ? [session.nodeId] : []));
     // A session still open on a connected machine that shows no lane of this ticket may be a lane whose ticket got lost.
     const unseen = past === undefined || [...open].some((node) => !off.has(node) && !seen.some(({ nodeId }) => nodeId === node));
-    return { seen, past, open, doubt: laneDoubt(issueRef, waits.get(ref), { fleet, ...names, now, startedAt }) ?? (unseen ? "lane-ticket-not-read" as const : null) };
+    return { seen, open, doubt: laneDoubt(issueRef, waits.get(ref), { fleet, ...names, now, startedAt }) ?? (unseen ? "lane-ticket-not-read" as const : null) };
   }
 
   function ticketNamed(issueRef: ExternalRef, planKey: string): Ticket {
@@ -138,11 +138,11 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
 
   function inputOf(ticket: Ticket): BoardInput {
     const { issueRef, ref, key, keys } = ticket;
-    const { seen, past, open, doubt } = lanesOf(ticket);
+    const { seen, open, doubt } = lanesOf(ticket);
     const { pullRequests, delivery, mergedMs } = work.get(ref)!;
     const machines = (wanted: boolean) => [...off].filter(([node]) => open.has(node) === wanted).map(([, machine]) => machine).sort();
     return {
-      now, issue: ref, key, ticket: ticketOf(ticket, mergedMs), plan: plansOf(ticket), unconfirmed: unconfirmedOf(keys, past && new Set([...past, ...seen].map(({ nodeId }) => nodeId))),
+      now, issue: ref, key, ticket: ticketOf(ticket, mergedMs), plan: plansOf(ticket), unconfirmed: startsOf(ticket),
       lanes: { seen: seen.map(({ nodeId: node, message: { name, state, activeRun } }) => ({ node, name, state, onRun: waitingOnRun(state === "waiting", activeRun) !== undefined })),
         doubt, lastSeenOn: machines(true), silent: machines(false) },
       questions: questions === undefined ? { doubt: "not-read" } : { value: questions.filter((question) => keys.includes(question.ticket.toUpperCase())).map(({ id }) => id), readAt: null },
@@ -215,6 +215,11 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     if (hidden !== undefined) return { doubt: hidden.doubt! };
     const [readAt = plan.readAt] = naming.map((read) => read.readAt).sort();
     return { value: naming.length === 0 && plan.none ? null : naming.map(({ tasks }) => tasks.get(ref)!), readAt };
+  }
+
+  function startsOf(ticket: Ticket): BoardInput["unconfirmed"] {
+    const past = sessionsOf(ticket);
+    return unconfirmedOf(ticket.keys, past && new Set([...past, ...lanesOn(ticket.issueRef, { fleet, ...names })].map(({ nodeId }) => nodeId)));
   }
 
   /** `nodes` are the machines where this ticket had a lane, undefined when nobody can tell. */

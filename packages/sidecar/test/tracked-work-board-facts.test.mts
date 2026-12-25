@@ -225,6 +225,14 @@ void test("a start on its way is work, one that nobody confirmed holds its ticke
     assert.equal(run.facts().unconfirmed, expected);
   });
   const run = host(context);
+  const finished = host(context, { "CAI-4": "completed", "CAI-5": "completed" }, []);
+  finished.merged("CAI-4", 4, "merged");
+  finished.merged("CAI-5", 5, "merged");
+  finished.loseStart("box", "CAI-4");
+  const { inputs, finished: left } = finished.load();
+  assert.deepEqual([inputs.map(({ key, unconfirmed }) => `${key} ${unconfirmed}`), [...left.values()]], [["CAI-4 held"], ["nothing-left"]], "a start is still open");
+  finished.refuseStarts();
+  assert.deepEqual([...finished.load().finished.values()], ["not-read", "not-read"], "nobody knows what starts are open");
   const unnamed = { openStartsForTicket: () => ({ starts: [], ticketNotRecorded: 1 }), openStartsWithoutTicket: () => [] };
   assert.equal(run.facts("CAI-1", { starts: unnamed }).unconfirmed, "not-recorded");
 });
