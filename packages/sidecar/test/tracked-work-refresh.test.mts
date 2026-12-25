@@ -7,9 +7,10 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { format, inspect } from "node:util";
 import type { CairnConfig } from "@cairn/contract/config";
-import type { DerivePolicy, EvidenceRole, ExternalRef, KeelSource, Observation, RefreshResult, WorkflowCategory } from "@cairn/contract/tracked-work";
+import { REVIEWS_SUBJECT, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { CredentialVault } from "../src/credential-vault.ts";
 import type { OwnerAccess } from "../src/github-access.ts";
+import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { deriveAttention } from "../src/tracked-work-attention.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
 import type { OutsideReads, OutsideTicketReader } from "../src/tracked-work-outside-tickets.ts";
@@ -582,7 +583,7 @@ const present = ({ id, completedAt, category }: Linked) => ({ issueRef: { connec
   blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[] } = {}) {
+function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -653,7 +654,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -708,6 +709,63 @@ function statusReply(rollup: string, draft = false, headOid = "a".repeat(40), st
       commits: { nodes: [{ commit: { oid: headOid, statusCheckRollup: { state: rollup } } }] } } },
   } });
 }
+
+/** A review store that answers when the test says so, and records which pull requests each request named. */
+function heldReviews() {
+  const asked: number[][] = [];
+  const waiting: ((reply: Awaited<ReturnType<HostReviewRead>>) => void)[] = [];
+  const read: HostReviewRead = (operation) => {
+    const pullRequests = operation.name === "host.reviews" ? operation.arguments.pullRequests : assert.fail(operation.name);
+    asked.push(pullRequests.map(({ number }) => number));
+    return new Promise((resolve) => waiting.push(resolve));
+  };
+  // Every step after an answer is a microtask, so one turn of the event loop ends the read.
+  const answer = async (reply: Awaited<ReturnType<HostReviewRead>>) => { waiting.shift()!(reply); await nextTick(); };
+  const rounds = (...numbers: number[]) => ({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ pullRequests: numbers.map((number) => (
+    { repository: "trig-point/cairn", number, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: NOW.toISOString() } })) }) }] } }) as const;
+  return { asked, read, answer, rounds };
+}
+
+void test("the review store is asked every five minutes, one request at a time, while the board has an open pull request, also with no active project", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  await run.refresher.start();
+  const fire = async (minutes: number) => { run.fireDue(minutes); await nextTick(); };
+  await fire(5);
+  assert.deepEqual(reviews.asked, [], "no pull request on the board");
+  run.link("done", [cairnPr(1), cairnPr(2)]);
+  run.states.set(cairnPr(2), "merged");
+  await run.poll(6);
+  assert.ok(!run.pending.some(({ delayMs }) => delayMs === 2 * MINUTE), "no active project, so the status timer is off");
+  await fire(9);
+  assert.deepEqual(reviews.asked, []);
+  await fire(10);
+  await fire(15);
+  assert.deepEqual(reviews.asked, [[1]], "the second request waits for the first one's answer");
+  await reviews.answer(reviews.rounds(1));
+  await fire(19);
+  await fire(20);
+  assert.deepEqual(reviews.asked, [[1], [1]]);
+  await run.refresher.stop();
+  await reviews.answer(reviews.rounds(1, 2));
+  assert.ok(!run.pending.some(({ delayMs }) => delayMs === 5 * MINUTE), "nothing is armed after the stop");
+});
+
+void test("a failed review read keeps the last good answer with its time, and both are there after the store is opened again", async () => {
+  const reviews = heldReviews();
+  const path = storePath();
+  const run = mergeSetup({ path, intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  run.link("done", [cairnPr(1)]);
+  await run.refresher.start();
+  run.fireDue(5);
+  await reviews.answer(reviews.rounds(1));
+  run.fireDue(10);
+  await reviews.answer({ outcome: "unavailable", reason: "data-host-unavailable" });
+  await run.refresher.stop();
+  const row = stored(openStore(path).readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
+  assert.deepEqual([row.latest.outcome, row.latest.failure, row.lastGood?.readAt], ["failed", "data-host-unavailable", new Date(NOW.getTime() + 5 * MINUTE).toISOString()]);
+  assert.deepEqual(row.lastGood?.snapshot.pullRequests.map(({ number, round }) => [number, round?.result]), [[1, "SHIP"]]);
+});
 
 void test("discovery and status due at minute ten both run without an idle turn", async () => {
   let rollup = "PENDING";

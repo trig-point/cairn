@@ -1,5 +1,5 @@
 import type { TypedCorpusDocument } from "@cairn/contract";
-import type { CorpusReadResult, ReviewHistoryOperation, ReviewHistoryResult } from "@cairn/contract/fleet";
+import type { CorpusReadResult, ReviewHistoryResult, ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { ReviewHistoryError } from "./history-path.ts";
 import type { ReviewToolReads } from "./history.ts";
 import { buildReviewRecurrenceAlertReport } from "./recurrence-report.ts";
@@ -10,7 +10,7 @@ import type { ReceiptedReviewOperation, ReceiptedReviewResult } from "./receipts
 import { AmbiguousRepoError } from "./repo-key.ts";
 import { roundKey } from "./round/payload.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
-import { backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, queryInput, reviewDateError, recurrenceInput, reportInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
+import { backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, MAX_REVIEWS_PULL_REQUESTS, queryInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
 import { LEGACY_SCORECARD_PATHS, parseLegacyScorecards, type LegacyScorecardSource } from "./legacy-scorecards/parser.ts";
 import { analyzeLegacySupersession, type LegacyPreviewBaseline } from "./legacy-supersession.ts";
 import { planRunningTotals, SCORECARD_LIVE_PATH } from "./scorecard-markdown.ts";
@@ -61,7 +61,7 @@ const judgeRefusals = new Map<string, RefusedOperation>([
 ]);
 
 // The fleet relay drops any tool-result reply to a judge operation, so every judge outcome, errors included, is a judge-result.
-function judgeResult(operation: ReviewHistoryOperation, store: ReviewToolStore, now: string): ReviewHistoryResult {
+function judgeResult(operation: ReviewHistoryServeOperation, store: ReviewToolStore, now: string): ReviewHistoryResult {
   if (operation.name === "judge.claim") return refuseJudgeClaim();
   const refusal = judgeRefusals.get(operation.name);
   if (refusal !== undefined) return { outcome: "judge-result", result: { ...refuseReviewMutation(refusal) } };
@@ -81,7 +81,7 @@ function judgeResult(operation: ReviewHistoryOperation, store: ReviewToolStore, 
 }
 
 export function dispatchReviewHistoryTool(
-  operation: ReviewHistoryOperation, store: ReviewToolStore, now = new Date().toISOString(),
+  operation: ReviewHistoryServeOperation, store: ReviewToolStore, now = new Date().toISOString(),
 ): ReviewHistoryResult {
   const input = operation.arguments;
   try {
@@ -132,6 +132,10 @@ export function dispatchReviewHistoryTool(
         });
       case "review_report":
         return withInput(reportInput, input, ({ date }) => toolResult(store.queryReport(date, now)));
+      case "host.reviews":
+        return withInput(reviewsInput, input, (asked) => asked.pullRequests.length > MAX_REVIEWS_PULL_REQUESTS
+          ? toolError("TOO_MANY_PULL_REQUESTS", `${asked.pullRequests.length} pull requests asked for, at most ${MAX_REVIEWS_PULL_REQUESTS} allowed`)
+          : toolResult(store.queryLastRounds(asked)));
       case "review_backfill":
         return withInput(backfillInput, input, (backfill) => {
           switch (backfillMode(backfill)) {

@@ -519,6 +519,32 @@ Item input updates SHALL compare the caller's item version with the stored versi
 - **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
 - **THEN** the update is rejected and the stored item is unchanged
 
+### Requirement: The host keeps each open pull request's last review round
+
+While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged and its time, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+
+#### Scenario: The newest round has no stored result
+
+- **WHEN** a pull request's newest round was stored without a result
+- **THEN** the answer gives that round's number and commit with "result not recorded", never an earlier round's result
+
+#### Scenario: An earlier round is corrected late
+
+- **WHEN** a corrected record of round 1 is stored after round 2
+- **THEN** round 2 stays the last round
+
+#### Scenario: The review store cannot be read
+
+- **WHEN** a read fails after a good one
+- **THEN** the last good answer stays with its age, and the failure is recorded
+- **AND** a pull request that the last good read did not ask for reads "not read yet"
+
+#### Scenario: A new commit arrives after the round
+
+- **WHEN** the confirmed head commit is not the commit the last round judged
+- **THEN** the round reads as judged on another commit, with no extra read of the review store
+- **AND** without a confirmed head commit it reads that the current commit is unknown
+
 ### Requirement: Agent delivery uses the store-first channel
 
 The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.

@@ -2,8 +2,10 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
-import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { isFinalMergeSnapshot, REVIEWS_SUBJECT, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
+import type { ReviewsInput } from "@cairn/contract/review-history-tools";
+import { readReviews, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
@@ -17,7 +19,7 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
@@ -61,6 +63,8 @@ export type TrackedWorkRefresherOptions = Readonly<{
   /** Called when a project read first brings a Keel link, or brings a different one. */
   onKeelSource?: ((repository: string) => void) | undefined;
   ticketReads?: KeptReads<TicketRead> | undefined;
+  /** Reads the review store; unset where the host has none to read. */
+  readReviewHistory?: HostReviewRead | undefined;
 }>;
 
 /** One PR and the scope each current completed member's link gives it; `completedAt` is the latest of those completions. */
@@ -141,6 +145,8 @@ export class TrackedWorkRefresher {
   /** Merge reads that sent nothing and wrote nothing, not asked again until the item's next tick. */
   readonly #suppressed = new Map<string, Set<string>>();
   readonly #background = new Set<Promise<void>>();
+  readonly #readReviewHistory: HostReviewRead | undefined;
+  #reviewsCancel: (() => void) | undefined;
   #sweepCancel: (() => void) | undefined;
   #wakeCancel: (() => void) | undefined;
   /** The latest tick of the one status grid. The first use sets it, and it advances only by whole intervals. */
@@ -192,12 +198,14 @@ export class TrackedWorkRefresher {
     this.#webhooks = options.webhooks;
     this.#onKeelSource = options.onKeelSource ?? (() => {});
     this.#ticketReads = options.ticketReads;
+    this.#readReviewHistory = options.readReviewHistory;
   }
 
   start(): Promise<void> {
     const connections = this.#registry.connections();
     for (const [connectionId, driver] of connections) this.#arm(connectionId, driver.refreshIntervalMs);
     this.#armSweep();
+    this.#armReviews();
     if (!this.#awaiting) this.#dropOutsideTickets();
     const pass = this.#pass(() => this.#store.listItems(), connections.map(([connectionId]) => connectionId));
     for (const [connectionId] of connections) void this.#enqueue(connectionId, () => pass);
@@ -395,7 +403,7 @@ export class TrackedWorkRefresher {
   /** Aborts reads in flight and waits for them, so nothing is written once this resolves and the store may close. */
   async stop(): Promise<void> {
     this.#shutdown.abort();
-    for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel, this.#tickCancel]) cancel?.();
+    for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel, this.#tickCancel, this.#reviewsCancel]) cancel?.();
     this.#timers.clear();
     await this.idle();
   }
@@ -1120,6 +1128,38 @@ export class TrackedWorkRefresher {
     return new Map(items.flatMap((item) => this.#ticketsToRead(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
   }
 
+  /** The pull requests the board has open, those of finished tickets too. An unfinished ticket's counts until it is read as merged or closed. */
+  #openPullRequests(): ReviewsInput["pullRequests"] {
+    const items = this.#store.listItems();
+    const linked = [...this.#linkedPrs(items).values()].map(({ ref }) => ref).filter((ref) =>
+      (confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state ?? "open") === "open");
+    const finished = items.flatMap((item) => [...this.#mergeGroups(item.projectRef).values()]).filter(({ prRef, scopes }) => scopes.some((scope) => {
+      const row = this.#store.readObservation(prRef, scope);
+      return "latest" in row && row.confirmed?.outcome === "read" && row.confirmed.snapshot.state === "open";
+    })).map(({ prRef }) => prRef);
+    const asked = new Map([...linked, ...finished].map(({ externalId }) => [externalId.toLowerCase(), PULL_REQUEST_REF.exec(externalId)]));
+    return [...asked.values()].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]);
+  }
+
+  /** On its own timer, since the status timer stops with the last active project. The next wait starts when a read ends, so two never overlap. */
+  #armReviews(): void {
+    const read = this.#readReviewHistory;
+    if (read === undefined || this.#shutdown.signal.aborted) return;
+    this.#reviewsCancel = this.#schedule(REVIEWS_INTERVAL_MS, () => void this.#refreshReviews(read).catch(this.#diagnostics).finally(() => this.#armReviews()));
+  }
+
+  /** Not among the reads `stop` waits for: an answer after the stop is dropped before the store is touched. */
+  async #refreshReviews(read: HostReviewRead): Promise<void> {
+    const pullRequests = this.#openPullRequests();
+    if (pullRequests.length === 0) return;
+    const startedAt = this.#now().toISOString();
+    const result = await readReviews(read, { pullRequests }, this.#now);
+    if (this.#shutdown.signal.aborted) return;
+    if (result.outcome === "failed") this.#diagnostics(`Tracked work: review rounds: ${result.failure}.`);
+    const begun = this.#begin(REVIEWS_SUBJECT, { role: "reviews" }, startedAt);
+    if (begun.kind === "begun") this.#commit(begun.ticket, result);
+  }
+
   #latestTick(): number {
     const now = this.#now().getTime();
     return this.#gridTick = this.#gridTick === undefined ? now : statusSlotAt(this.#gridTick, now);
@@ -1309,7 +1349,7 @@ export class TrackedWorkRefresher {
   }
 
   /** A busy store skips the read with nothing written, so each busy begin is the only trace the read leaves. */
-  #begin<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope, startedAt: string, itemId: string): BeginResult<Scope["role"]> {
+  #begin<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope, startedAt: string, itemId?: string): BeginResult<Scope["role"]> {
     const begun = this.#store.beginRefresh(subject, scope, startedAt, itemId);
     if (begun.kind === "busy") this.#diagnostics(`Tracked work: ${subject.connectionId}/${subject.externalId} ${scope.role}: the store was busy at begin, so the read was skipped.`);
     return begun;
@@ -1361,6 +1401,7 @@ export async function startTrackedWork(options: Readonly<{
   /** The fleet, director, questions and pane transport for the notices about tickets; without them none is sent. */
   keelNotices?: KeelNoticeReaders & Readonly<{ onLaneList?: (listener: () => void) => () => void }> | undefined;
   onKeelSource?: ((repository: string) => void) | undefined;
+  readReviewHistory?: HostReviewRead | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void }>> {
   const { quota, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
@@ -1442,7 +1483,7 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory });
   const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
   void refresher?.start();
   discover();

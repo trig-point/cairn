@@ -1,5 +1,5 @@
 /**
- * Asks for one day's review report the way the host's sidecar does, over a throwaway uplink and a copy of a review store.
+ * Asks for one day's review report, and for the last rounds of 1,000 pull requests, the way the host's sidecar does, over a throwaway uplink and a copy of a review store.
  * From the checkout root, after `pnpm install` and `pnpm build`:
  *   node packages/sidecar/smoke/review-report-proof.mts <path to reviews.db>
  * The store is only read. The output holds counts and outcomes, never review text. The temp folder is removed at the end;
@@ -12,6 +12,8 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { createReviewHistoryHost, FleetConnector } from "@cairn/connector";
 import type { CairnConfig } from "@cairn/contract/config";
+import type { HostReviewOperation } from "@cairn/contract/fleet";
+import { MAX_REVIEWS_PULL_REQUESTS } from "@cairn/contract/review-history-tools";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { scriptedFeedSource, uplinkUrlFor } from "../test/connector-uplink-harness.mts";
@@ -29,18 +31,34 @@ async function until(condition: () => boolean, what: string): Promise<void> {
   }
 }
 
-async function ask(server: ConnectorUplinkServer, label: string): Promise<void> {
+/** The pull requests of the store's newest panel rounds, by recorded number or else by the label's, filled up with numbers that have no round. */
+function pullRequestsOf(databasePath: string): { repository: string; number: number }[] {
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const rows = database.prepare(`SELECT repo, correlation_id AS label, json_extract(payload_json, '$.pr') AS pr FROM review_round
+      WHERE correlation_id NOT LIKE 'backfill:%' AND repo LIKE '%/%' ORDER BY recorded_at DESC`).all() as { repo: string; label: string; pr: number | null }[];
+    const known = new Map(rows.map(({ repo, label, pr }) => ({ repository: repo, number: pr ?? Number(/#([1-9][0-9]*)/u.exec(label)?.[1]) }))
+      .filter(({ number }) => Number.isSafeInteger(number)).map((entry) => [JSON.stringify(entry), entry]));
+    const filler = Array.from({ length: MAX_REVIEWS_PULL_REQUESTS }, (_, index) => ({ repository: rows[0]?.repo ?? "proof/none", number: 1_000_000 + index }));
+    return [...known.values(), ...filler].slice(0, MAX_REVIEWS_PULL_REQUESTS);
+  } finally {
+    database.close();
+  }
+}
+
+async function ask(server: ConnectorUplinkServer, label: string, operation: HostReviewOperation): Promise<void> {
   const started = performance.now();
-  const reply = await server.readReviewReport(member.nodeId, DATE);
+  const reply = await server.readReviewHistory(member.nodeId, operation);
   const elapsed = Math.round(performance.now() - started);
   let outcome: string = "reason" in reply ? `${reply.outcome} ${reply.reason}` : reply.outcome;
   let rounds = "-";
   if (reply.outcome === "tool-result") {
     const text = reply.result.content[0]?.text;
-    const body = JSON.parse(typeof text === "string" ? text : "{}") as { code?: unknown; day?: { rounds?: unknown } };
+    const body = JSON.parse(typeof text === "string" ? text : "{}") as { code?: unknown; day?: { rounds?: unknown }; pullRequests?: { round: unknown }[] };
     // Only the error code and the round count leave the reply.
     if (reply.result.isError === true) outcome = `tool-result isError ${String(body.code)}`;
     if (typeof body.day?.rounds === "number") rounds = String(body.day.rounds);
+    if (body.pullRequests !== undefined) rounds = `${body.pullRequests.filter(({ round }) => round !== null).length} of ${body.pullRequests.length} pull requests`;
   }
   console.log(`${label}: outcome=${outcome} rounds=${rounds} replyBytes=${Buffer.byteLength(JSON.stringify(reply))} elapsedMs=${elapsed}`);
 }
@@ -74,10 +92,13 @@ async function main(source: string): Promise<void> {
     stops.push(() => connector.stop());
     connector.start();
     await until(() => server.hasControlLeg(dataHost.nodeId), "the data host connection");
-    await ask(server, "connected");
+    const report: HostReviewOperation = { name: "review_report", arguments: { date: DATE } };
+    await ask(server, "connected", report);
+    const reviews: HostReviewOperation = { name: "host.reviews", arguments: { pullRequests: pullRequestsOf(databasePath) } };
+    for (const label of ["last rounds, first read", "last rounds, second read"]) await ask(server, label, reviews);
     await connector.stop();
     await until(() => !server.hasControlLeg(dataHost.nodeId), "the data host to leave");
-    await ask(server, "connector stopped");
+    await ask(server, "connector stopped", report);
   } finally {
     // The copy goes even when a stop fails.
     try {
