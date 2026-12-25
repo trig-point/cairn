@@ -1666,7 +1666,7 @@ void test("CLI emits rewrite, hash, model, and resume output", async () => {
       fixture.targetProject,
     );
     assert.match(importResult.stdout, /Hash verification: passed/u);
-    assert.match(importResult.stdout, /Resume command: claude --resume session-1391 --model claude-sonnet-4-20250514/u);
+    assert.match(importResult.stdout, /Resume command: claude --resume 13910000-1391-4391-8391-000000001391 --model claude-sonnet-4-20250514/u);
     const statusBeforeCommit = await cli(
       "status",
       fixture.sessionId,
@@ -1681,7 +1681,7 @@ void test("CLI emits rewrite, hash, model, and resume output", async () => {
       "--claude-home",
       fixture.sourceHome,
     );
-    assert.match(commitResult.stdout, /Committed session session-1391/u);
+    assert.match(commitResult.stdout, /Committed session 13910000-1391-4391-8391-000000001391/u);
     assert.match(commitResult.stdout, /Tombstoned: 3 source locations/u);
     assert.match(commitResult.stdout, /Marker: /u);
     const receipt = JSON.parse(
@@ -1708,7 +1708,7 @@ void test("CLI emits rewrite, hash, model, and resume output", async () => {
       assert.match(stdout, said, record);
       assert.doesNotMatch(stdout, /Resume command:/u, record);
     }
-  });
+  }, "13910000-1391-4391-8391-000000001391");
 });
 
 void test("cairn-move refuses a paid conversation, and one whose record cannot be read", async (context) => {
