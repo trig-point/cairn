@@ -33,6 +33,7 @@ import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
 import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
+import { seedCodexTrust } from "../src/trust/codex-trust.ts";
 import { RestartSweep } from "../src/restart-sweep.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { launchArgsWith } from "../src/model-gateway/index.ts";
@@ -2061,6 +2062,8 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     run,
     takeUpgradeLock: () => Promise.resolve({ release: () => undefined }),
     claudeSessions: () => Promise.resolve(new Map()),
+    liveClaudeSessions: () => Promise.resolve(new Set()),
+    commandLines: () => Promise.resolve([]),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
@@ -2313,6 +2316,8 @@ void test("the restart sweep's resume waits for a slow shell as the command line
     run,
     takeUpgradeLock: () => Promise.resolve({ release: () => undefined }),
     claudeSessions: () => Promise.resolve(new Map()),
+    liveClaudeSessions: () => Promise.resolve(new Set()),
+    commandLines: () => Promise.resolve([]),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
@@ -2393,7 +2398,7 @@ const SWITCH_OFF = ["-c", "hooks.state={}"];
 for (const [name, verdict, started] of [
   ["starts a Codex that has nothing to ask, without the trust bypass", { flags: SWITCH_OFF, message: "none", reviewNotNeeded: true as const }, 1],
   ["starts nothing for a Codex that would ask about hooks", { flags: ["--dangerously-bypass-hook-trust"], message: "home hook" }, 0],
-] as const) void test(`the restart sweep ${name}`, { skip: process.platform === "win32" && "the sweep starts no Codex on Windows" }, async context => {
+] as const) void test(`the restart sweep ${name}`, posixLane, async context => {
   const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, codexHookTrust: () => Promise.resolve(verdict) });
   harness.daemon.cwd = harness.directory;
   // The fake pane answers no command lookup, so the lookup's answer is given here.
@@ -2407,6 +2412,26 @@ for (const [name, verdict, started] of [
   const args = (harness.daemon.starts[0]?.args ?? []) as string[];
   assert.deepEqual([args.includes("--dangerously-bypass-hook-trust"), args.includes("hooks.state={}")], [false, started === 1]);
 });
+
+for (const [name, trusted] of [["starts an agent trusted outside the spawn root", true], ["starts nothing for a folder not trusted", false]] as const) {
+  void test(`the restart sweep ${name}`, posixLane, async context => {
+    let home = "";
+    const harness = await world(context, { gatewayMember: "configured",
+      codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }),
+      seedTrust: ({ kind, workingDirectory }) => seedCodexTrust({ kind, workingDirectory, spawnRoot: undefined, homeDirectory: home }) });
+    home = harness.directory;
+    harness.daemon.cwd = home;
+    await mkdir(join(home, ".codex"));
+    await writeFile(join(home, ".codex", "config.toml"), trusted ? `[projects.${JSON.stringify(home)}]\ntrust_level = "trusted"\n` : "");
+    context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+      Promise.resolve({ executable: "/opt/codex", context: { cwd: home, environment: { CODEX_HOME: home } } }));
+    await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+    const resume = harness.resume({ ...restoreTarget(home), unasked: true }, 0);
+    if (trusted) await resume;
+    else await assert.rejects(resume, (error: unknown) => error instanceof LocalResumeRefusal && error.asks && error.unwritten);
+    assert.equal(harness.daemon.starts.length, trusted ? 1 : 0, harness.diagnostics.join("\n"));
+  });
+}
 
 void test("a start whose settings are final launches them as sent and reads no session", async context => {
   let reads = 0;

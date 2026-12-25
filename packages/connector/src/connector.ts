@@ -33,6 +33,7 @@ import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-bench
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
 import { LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import type { ProcessTableRead } from "./process-table.ts";
+import { readPosixCommandLines } from "./process-table.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
@@ -160,6 +161,7 @@ import {
  */
 const DEFAULT_CLOSE_GRACE_MS = 2_000;
 const PANE_SHELL_TABLE_TIMEOUT_MS = 10_000;
+const COMMAND_LINES_MAX_BYTES = 8 * 1024 * 1024;
 
 // Deliberately not unref'd: while the sidecar is down, the reconnect delay is the only thing
 // holding the connector process open, and a process that exits during an outage never reconnects.
@@ -1068,6 +1070,11 @@ export class FleetConnector {
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
+      liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
+        ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
+      // The sweep starts no Codex on Windows, so nothing there asks.
+      commandLines: async () => process.platform === "win32" ? undefined
+        : await readPosixCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES),
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
       },

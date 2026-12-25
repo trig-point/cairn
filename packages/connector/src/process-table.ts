@@ -114,6 +114,13 @@ const runProcessTableCommand: CommandRunner = (command, limits) =>
     else limits.signal?.addEventListener("abort", abort, { once: true });
   });
 
+/** Each process's command line, or undefined where they cannot be read. They can hold keys, so only match them. */
+export async function readPosixCommandLines(timeoutMs: number, maxBufferBytes: number): Promise<readonly string[] | undefined> {
+  const result = await runProcessTableCommand({ executable: "ps", args: ["-A", "-ww", "-o", "args="], env: { LC_ALL: "C" } },
+    { timeoutMs, maxBufferBytes });
+  return result.error === null ? result.stdout.split("\n").filter(line => line !== "") : undefined;
+}
+
 /**
  * A read that hit its timeout or its output limit has failed, and is never parsed as a short
  * table: the rows it would have held are exactly the ones a survivor could be in.

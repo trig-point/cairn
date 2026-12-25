@@ -34,6 +34,10 @@ export type RestartSweepOptions = Readonly<{
   processInfo(paneId: string): Promise<unknown>;
   /** The Claude session of each live process whose session file checks out, by process ID. */
   claudeSessions(): Promise<ReadonlyMap<number, string>>;
+  /** The sessions any live Claude on this machine is on; undefined where that cannot be read. */
+  liveClaudeSessions(): Promise<ReadonlySet<string> | undefined>;
+  /** Every process's command line; undefined where that cannot be read. */
+  commandLines(): Promise<readonly string[] | undefined>;
   /** Read on Windows only; each read starts a process. */
   processTable(): Promise<ProcessTableRead>;
   /** Throws where this conversation may only be resumed by its pinned profile's own launch. */
@@ -65,6 +69,7 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
   ["session-not-found", "no saved conversation"],
   ["session-live", "another session"],
   ["codex-version-mismatch", "another Codex version"],
+  ["codex-signed-out", "no login route"],
 ]);
 
 /** The reasons for which `cairn lane resume` is not refused by the checks behind them. */
@@ -497,7 +502,12 @@ export class RestartSweep {
     const epoch = this.epoch;
     let next: Attempt | undefined;
     try {
-      if (!await this.markTried(cairnAgentId, terminalId)) {
+      // Read once, just before the start: it may run in a pane Herdr lists no session for, or outside Herdr.
+      const elsewhere = await this.runningElsewhere(record);
+      if (epoch !== this.epoch) return;
+      if (elsewhere !== false) {
+        next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId);
+      } else if (!await this.markTried(cairnAgentId, terminalId)) {
         this.options.log(`restart sweep: pane ${paneId}: the attempt could not be recorded`);
         next = this.pause(cairnAgentId, terminalId);
       } else {
@@ -514,6 +524,15 @@ export class RestartSweep {
       next = await this.refused(cairnAgentId, terminalId, error);
     }
     if (epoch === this.epoch && next !== undefined) this.attempts.set(cairnAgentId, next);
+  }
+
+  /** Undefined where it cannot be told. */
+  private async runningElsewhere({ agentKind, tuple }: AgentIdentityRecord): Promise<boolean | undefined> {
+    if (agentKind === "claude") return (await this.options.liveClaudeSessions())?.has(tuple.value);
+    return (await this.options.commandLines())?.some((line) => {
+      const words = line.split(/\s+/u);
+      return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/u.test(word));
+    });
   }
 
   private async refused(cairnAgentId: string, terminalId: string, error: unknown): Promise<Attempt> {
