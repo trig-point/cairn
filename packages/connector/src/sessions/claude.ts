@@ -4,7 +4,7 @@ import { withoutSenderLine } from "@cairn/contract";
 import { matchesAnyAlias, samePath } from "./aliases.ts";
 import {
   SESSION_LIST_LIMIT,
-  SessionListRefusal,
+  SessionListRefusal, SessionSavedTwice,
   sessionTitle,
   type SessionListEntry,
   type SessionListResult,
@@ -53,7 +53,7 @@ export function claudeProjectKey(directory: string): string {
   return directory.replace(/[^A-Za-z0-9-]/gu, "-");
 }
 
-function isMissing(error: unknown): boolean {
+export function isMissing(error: unknown): boolean {
   return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
 }
 
@@ -363,29 +363,40 @@ export async function findClaudeSession(options: FindClaudeSessionOptions): Prom
   return false;
 }
 
+/** The one file that holds a session ID, in whichever project folder it lies. */
+export async function claudeSessionFile(claudeHome: string, sessionId: string,
+  beforeEach: () => void, fileSystem = nodeFileSystem): Promise<string | undefined> {
+  const projects = join(claudeHome, "projects");
+  let found: string | undefined;
+  for (const folder of await fileSystem.readdir(projects)) {
+    beforeEach();
+    const path = join(projects, folder, `${sessionId}.jsonl`);
+    const stats = await fileSystem.lstat(path).catch((error: unknown) => {
+      if (isMissing(error)) return undefined;
+      throw error;
+    });
+    if (stats === undefined) continue;
+    if (found !== undefined) throw new SessionSavedTwice();
+    if (!stats.isFile()) throw new SessionListRefusal("Claude Code conversations could not be read");
+    found = path;
+  }
+  return found;
+}
+
 /**
- * A conversation Claude moved under its worktree's project key. The file name is the session ID, so
- * exactly one may exist under any key, and it must have started in the chosen folder.
+ * Whether Claude Code can resume this conversation. It finds one by session ID from any folder, so
+ * the folder is not compared; exactly one file may hold the ID.
  */
-export async function findMovedClaudeSession(options: FindClaudeSessionOptions): Promise<boolean> {
+export async function findResumableClaudeSession(
+  options: Pick<FindClaudeSessionOptions, "claudeHome" | "sessionId" | "signal" | "fileSystem">,
+): Promise<boolean> {
   const fileSystem = options.fileSystem ?? nodeFileSystem;
-  const projects = join(options.claudeHome, "projects");
   try {
-    let found: string | undefined;
-    for (const folder of await fileSystem.readdir(projects)) {
-      options.signal.throwIfAborted();
-      const path = join(projects, folder, `${options.sessionId}.jsonl`);
-      const stats = await fileSystem.lstat(path).catch((error: unknown) => {
-        if (isMissing(error)) return undefined;
-        throw error;
-      });
-      if (stats === undefined) continue;
-      if (found !== undefined || !stats.isFile()) throw new SessionListRefusal("Claude conversation is saved more than once");
-      found = path;
-    }
+    const found = await claudeSessionFile(options.claudeHome, options.sessionId, () => options.signal.throwIfAborted(), fileSystem);
     if (found === undefined) return false;
-    const directory = recordedDirectory((await readWindows(found, CLAUDE_SESSION_BOUNDS.windowBytes, fileSystem)).head);
-    return directory !== undefined && await chosenDirectoryCheck(options, fileSystem)(directory);
+    // A file that cannot be read still passes a stat.
+    await (await fileSystem.open(found, "r")).close();
+    return true;
   } catch (error: unknown) {
     options.signal.throwIfAborted();
     if (error instanceof SessionListRefusal) throw error;

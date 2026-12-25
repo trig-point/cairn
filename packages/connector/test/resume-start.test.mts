@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { closeSync, openSync, renameSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { paidConversationsPath } from "../src/paid-conversations.ts";
+import { closeSync, openSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
 import fc from "fast-check";
@@ -25,7 +26,7 @@ import { GitHubWorktreeRefusal, probeGitHubWorktree, writeGitRelayConfig } from 
 import { ActionExecutor, type ActionControlLink, type AgentIdentityPort } from "../src/actions/executor.ts";
 import { codexCorpusMcpFlags, type LaunchFlagOutcome } from "../src/actions/launch-flags.ts";
 import { profileDigest } from "../src/agent-profile.ts";
-import type { SessionSettingsReader } from "../src/session-settings.ts";
+import { createSessionSettingsReader, type SessionSettingsReader } from "../src/session-settings.ts";
 import { writeClaudeProfileFile } from "../src/claude-profile-selection.ts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
@@ -33,6 +34,7 @@ import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
 import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
+import { seedCodexTrust } from "../src/trust/codex-trust.ts";
 import { RestartSweep } from "../src/restart-sweep.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { launchArgsWith } from "../src/model-gateway/index.ts";
@@ -74,10 +76,11 @@ class ResumeDaemon {
   workspaceId: string | undefined;
   agyArgv: readonly string[] | undefined;
   shellChildren: readonly string[] = [];
+  shellName = "bash";
   readonly prompts: unknown[] = [];
 
   private processInfo() {
-    const [pid, only] = this.agyArgv === undefined ? [4242, { name: "bash" }] as const : [5151, { argv: this.agyArgv }] as const;
+    const [pid, only] = this.agyArgv === undefined ? [4242, { name: this.shellName }] as const : [5151, { argv: this.agyArgv }] as const;
     return { type: "pane_process_info", process_info: {
       shell_pid: 4242, foreground_process_group_id: pid, foreground_processes: [{ pid, ...only }],
     } };
@@ -201,6 +204,23 @@ function admission(options: Readonly<{ admitted?: true; startAttempts?: true }>,
   return { isAdmittedLink: unanswered, ...(options.startAttempts === true ? { fence } : {}) };
 }
 
+/** The executor's clock and timers, stepped by hand. */
+function steppedClock(timers: Map<() => void, number>, now: () => number, move: (stepMs: number) => void) {
+  return {
+    now,
+    /** True once the executor is parked on a timer that falls due within the step. */
+    parked: (stepMs: number) => [...timers.values()].some(dueMs => dueMs <= now() + stepMs),
+    advance: (stepMs: number) => {
+      move(stepMs);
+      for (const [fire, dueMs] of [...timers]) if (dueMs <= now() && timers.delete(fire)) fire();
+    },
+  };
+}
+
+function hookTrustPort(codexHookTrust: AgentIdentityPort["codexHookTrust"]) {
+  return codexHookTrust === undefined ? {} : { codexHookTrust };
+}
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -213,7 +233,9 @@ async function world(t: test.TestContext, options: Readonly<{
   admitted?: true;
   gatewayFailureDetail?: string;
   githubLane?: true;
+  causes?: true;
   identities?: "absent";
+  codexHookTrust?: AgentIdentityPort["codexHookTrust"];
   relaunch?: typeof relaunchAgentIdentity;
   forget?: typeof deleteAgentIdentity;
   allowBypass?: boolean;
@@ -226,6 +248,7 @@ async function world(t: test.TestContext, options: Readonly<{
   sessionSettings?: SessionSettingsReader;
   budgetMs?: number;
   consumedBeforeStartMs?: number;
+  windowsLane?: typeof windowsLaneOptions;
   recordRoster?: boolean;
   museOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
   geminiOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
@@ -244,10 +267,11 @@ async function world(t: test.TestContext, options: Readonly<{
   const diagnostics: string[] = [];
   const daemon = new ResumeDaemon(log);
   const laneBin = join(directory, "lane-bin");
-  if (options.githubLane === true) await mkdir(laneBin);
+  if (options.githubLane ?? options.windowsLane !== undefined) await mkdir(laneBin);
   const finds: Array<Readonly<{ kind: string; sessionId: string; resolvedDirectory: string; aliases: readonly string[] }>> = [];
   const identities: AgentIdentityPort = {
     herdrSession: "default",
+    ...hookTrustPort(options.codexHookTrust),
     read: async () => await readAgentIdentities(path),
     record: async (record, listed) => {
       log.push("record");
@@ -307,7 +331,7 @@ async function world(t: test.TestContext, options: Readonly<{
   };
   const frames: string[] = [];
   const link: ActionControlLink = { send: (text: string) => frames.push(text) };
-  const timers = new Set<() => void>();
+  const timers = new Map<() => void, number>();
   const relayUrl = "wss://localhost";
   const claudeCaCertPath = join(directory, "gateway-ca.pem");
   const route = options.gatewayMember === "configured" ? {
@@ -322,6 +346,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const gateway = route === undefined ? undefined : new GatewayLaunchRoute({
     ports: { codex: route.codex.port, claude: route.claude.port }, claudeCaCertPath, routeDirectory: directory,
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
+    paidConversationsPath: paidConversationsPath(directory),
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
   const { attempts, unrouted } = startRecords(directory, daemon, options, () => nowMs, diagnostics);
@@ -330,19 +355,22 @@ async function world(t: test.TestContext, options: Readonly<{
   const settings = new ClaudeSettingsFiles({ routeDirectory: directory });
   const executor = new ActionExecutor({
     agentProfileStateRoot: directory,
+    paidConversationsPath: paidConversationsPath(directory),
     ownSignIn: () => follower.usesOwnSignIn(),
+    supportsStartRefusalCause: () => options.causes === true,
     corpusMcpFlags: () => options.corpusMcpFlags ?? { accepted: true, flags: [] },
     ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true,
       processTable: shellProcessTable(daemon) }),
-    launchRoute: follower.launchRoute((kind, paneId, wait, cwd, managed, requireGateway) => gateway === undefined ? { accepted: true, flags: [],
+    launchRoute: follower.launchRoute((account, kind, paneId, wait, cwd, managed, requireGateway) => gateway === undefined ? { accepted: true, flags: [],
         ...(kind === "gemini" ? { managedRoute: { label: "Own login", revision: "fixture", native: "gemini" as const } } : {}) }
-      : launchArgsWith(launchTable, {
+      : launchArgsWith(account, launchTable, {
         route: gateway,
         probe: () => Promise.resolve(options.gatewayFailureDetail === undefined ? { reachable: true }
           : { reachable: false, hop: "relay", detail: options.gatewayFailureDetail }),
       }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway)),
     ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
+    ...options.windowsLane?.(laneBin),
     currentLaunchConnection: () => ({ link, generation: 0 }),
     agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present", gemini: "present" }),
     onDiagnostic: (message, error) => diagnostics.push(error === undefined ? message : `${message}: ${inspect(error)}`),
@@ -359,7 +387,7 @@ async function world(t: test.TestContext, options: Readonly<{
     isCurrentLink: (candidate) => options.staleLeg !== true && candidate === link,
     // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
     ...admission(options, () => frames.length === 0),
-    timer: (callback) => { timers.add(callback); return () => timers.delete(callback); },
+    timer: (callback, delayMs) => { timers.set(callback, nowMs + delayMs); return () => timers.delete(callback); },
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
       setParent: async (entry) => await setDispatchRosterParent({ rosterPath }, entry),
@@ -393,9 +421,12 @@ async function world(t: test.TestContext, options: Readonly<{
     const read = await readAgentIdentities(path);
     return read.kind === "ok" ? read.records : [];
   };
-  const passDeadline = () => { nowMs += 600_000; for (const fire of [...timers]) fire(); };
+  const passDeadline = () => { nowMs += 600_000; for (const fire of [...timers.keys()]) fire(); };
+  const clock = steppedClock(timers, () => nowMs, stepMs => { nowMs += stepMs; });
   const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
-  return { directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
+  const launchedKeys = async (): Promise<unknown[]> => (await readdir(directory)).filter((name) => /^claude-.*\.json$/u.test(name))
+    .map((name) => (JSON.parse(readFileSync(join(directory, name), "utf8")) as { cairnPaidKey?: unknown }).cairnPaidKey);
+  return { clock, directory, launchedKeys, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
     claudeHome, attempts, unrouted, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
 }
 
@@ -873,9 +904,12 @@ void test("a gemini member upgrade resumes with its saved bypass, model and effo
     duringUpgrade: true, priorTerminalId: "previous", priorProcess } as const;
   assert.equal(await harness.resume(target, 0), undefined);
   assert.equal(harness.daemon.starts[0]?.kind, "agy");
-  assert.deepEqual(harness.daemon.starts[0]?.args,
-    ["--model", "gemini-4-neon-high", "--dangerously-skip-permissions", "--settings", join(harness.directory, "agy-settings.json"),
-      "--conversation", SESSION]);
+  const args = harness.daemon.starts[0]?.args as string[];
+  const settings = args[4]!;
+  assert.deepEqual(args, ["--model", "gemini-4-neon-high", "--dangerously-skip-permissions", "--settings", settings, "--conversation", SESSION]);
+  assert.equal(dirname(settings), harness.directory);
+  assert.deepEqual(JSON.parse(await readFile(settings, "utf8")),
+    { showFeedbackSurvey: false, trustedWorkspaces: [...new Set([resolve(harness.directory), realpathSync.native(harness.directory)])] });
 });
 
 void test("a Codex or Claude upgrade resume outside the spawn root starts nothing under the production trust seeder", async (context) => {
@@ -922,7 +956,7 @@ void test("a member upgrade refuses a resume without workspace trust", async (co
   assert.deepEqual(harness.daemon.starts, []);
 });
 
-void test("a local Claude resume launches a conversation moved under its worktree's key from the start folder", async (context) => {
+void test("a switch's start launches a conversation filed under another folder's key", async (context) => {
   const harness = await world(context, { gatewayMember: "configured", claudeLister: true });
   const folder = join(harness.claudeHome, "projects", claudeProjectKey(`${harness.directory}-worktree`));
   await mkdir(folder, { recursive: true });
@@ -930,8 +964,7 @@ void test("a local Claude resume launches a conversation moved under its worktre
   harness.daemon.cwd = harness.directory;
   harness.receive(resumePayload("claude", { workingDirectory: harness.directory }));
   await harness.replied();
-  assert.equal(harness.reply().reason?.code, "session-not-found", "a remote start keeps the direct lookup");
-  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION }, 0);
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply().reason));
   const args = harness.daemon.starts[0]?.args;
   assert.ok(Array.isArray(args));
   assert.deepEqual(args.slice(-2), ["--resume", SESSION]);
@@ -987,13 +1020,13 @@ void test("a Gemini restore of an unrecorded conversation launches on a member w
 });
 
 function recordStart(attempts: StartAttempts | undefined, conversation: string | undefined, gateway = true, paneId = "w1:p1",
-  terminalId = `term-${paneId}`): void {
+  terminalId = `term-${paneId}`, folder?: string): void {
   assert.ok(attempts);
   const id = `start-${paneId}-${String(gateway)}`;
   attempts.consumeCreate(id, 0);
   attempts.bind(id, 0, { workspaceId: "work", paneId, terminalId });
   assert.equal(attempts.consumeStart(id, 0, paneId, terminalId, {
-    result: { sessionId: conversation ?? null }, daemonIdentity: "daemon-a", launch: gateway ? { childEnv: { set: {}, unset: [] } } : {},
+    result: { sessionId: conversation ?? null }, daemonIdentity: "daemon-a", launch: gateway ? { childEnv: { set: {}, unset: [] }, folder } : {},
   } as unknown as Parameters<StartAttempts["consumeStart"]>[4]), true);
 }
 
@@ -1039,6 +1072,36 @@ void test("a Gemini resume is refused over a terminal whose gateway conversation
   const harness = await world(context, { startAttempts: true });
   recordStart(harness.attempts, undefined);
   assert.deepEqual(await refusedResume(harness), refused("Gateway conversation was not recorded."));
+});
+
+void test("an unsaved gateway start refuses an unknown resume from its folder in any pane", async context => {
+  const harness = await world(context, { startAttempts: true });
+  // The other case and separators of the folder the resume names.
+  const folder = harness.directory.toUpperCase().replaceAll("\\", "/") + "/";
+  recordStart(harness.attempts, undefined, true, "w9:p9", "term-w9:p9", folder);
+  assert.deepEqual(await refusedResume(harness, { workingDirectory: harness.directory }), refused("Gateway conversation was not recorded."));
+});
+
+void test("a resume that names no folder is matched by the pane's own", async context => {
+  const harness = await world(context, { startAttempts: true });
+  harness.daemon.cwd = harness.directory;
+  recordStart(harness.attempts, undefined, true, "w9:p9", "term-w9:p9", harness.directory);
+  assert.deepEqual(await refusedResume(harness, { workingDirectory: undefined }), refused("Gateway conversation was not recorded."));
+});
+
+void test("an unsaved gateway start from another folder leaves an unknown resume on the own login", async context => {
+  const harness = await world(context, { startAttempts: true });
+  recordStart(harness.attempts, undefined, true, "w9:p9", "term-w9:p9", join(harness.directory, "elsewhere"));
+  harness.receive(resumePayload("gemini", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+});
+
+void test("a resume asking for the gateway does not move an own-login conversation", async context => {
+  const harness = await world(context, { startAttempts: true, gatewayMember: "configured", geminiGateway: true });
+  recordStart(harness.attempts, SESSION, false);
+  assert.deepEqual(await refusedResume(harness, { expectedRoute: { label: "Gemini gateway", revision: "fixture" } }),
+    refused("Conversation runs on its own sign-in."));
 });
 
 void test("a Gemini resume with no start store runs on the own login", async context => {
@@ -1910,6 +1973,30 @@ void test("a resume in a pane starts in the recorded mode, model and effort and 
   }
 });
 
+void test("a resume given a mode starts in it instead of the recorded one, and bypass still needs the machine's own setting", async (context) => {
+  for (const [allowBypass, chosen, saved, bypasses] of [[true, "default", paneSettings, false], [true, "bypass", { ...paneSettings, permissionMode: "default" }, true]] as const) {
+    const harness = await paneWithRecord(context, { gatewayMember: "configured", allowBypass }, saved);
+    await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: harness.directory,
+      paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION, permissionMode: chosen }, 0);
+    assert.equal(JSON.stringify(harness.daemon.starts[0]?.args ?? []).includes('"--dangerously-skip-permissions"'), bypasses, chosen);
+  }
+  const refused = await paneWithRecord(context, { gatewayMember: "configured", allowBypass: false }, { ...paneSettings, permissionMode: "default" });
+  await assert.rejects(refused.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: refused.directory,
+    paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION, permissionMode: "bypass" }, 0), /bypass/iu);
+  assert.equal(refused.daemon.starts.length, 0);
+});
+
+void test("a resume that names no folder runs in the pane's", posixLane, async (context) => {
+  const trusted: string[] = [];
+  const harness = await paneWithRecord(context, { gatewayMember: "configured", allowBypass: true,
+    seedTrust: ({ workingDirectory }) => { trusted.push(workingDirectory); return Promise.resolve("already-trusted" as const); } }, paneSettings);
+  harness.daemon.cwd = join(harness.directory, "pane");
+  await mkdir(harness.daemon.cwd);
+  await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude",
+    paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION }, 0);
+  assert.deepEqual([harness.daemon.starts.length, trusted], [1, [harness.daemon.cwd]], harness.diagnostics.join("\n"));
+});
+
 /** Changes the stored record after the resume read it for its settings, before the launch writes it. */
 function changeAtFirstPaneRead(harness: Awaited<ReturnType<typeof world>>, change: () => Promise<void>): void {
   const request = harness.daemon.request.bind(harness.daemon);
@@ -1984,6 +2071,16 @@ void test("a local resume Herdr refused without effect counts as unwritten and p
   }
 });
 
+void test("a resume Herdr refused keeps the plain refusal text, not the Herdr cause", async context => {
+  const harness = await world(context, { ownLogins: true, trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
+  harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError("invalid_agent_argument", "refused"));
+
+  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION }, 0),
+    { message: "Session resume refused (daemon-refused)." });
+});
+
 void test("a restart start refused as busy once is made again and succeeds", async (context) => {
   const harness = await world(context, { ownLogins: true, trustWorkspace: true });
     harness.daemon.cwd = harness.directory;
@@ -2000,9 +2097,12 @@ void test("a restart start refused as busy once is made again and succeeds", asy
   const stored = await readAgentIdentities(harness.path);
   assert.ok(stored.kind === "ok");
   const sweep = new RestartSweep({
-    gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
+    gate: { detail: "", generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
     run,
+    takeUpgradeLock: () => Promise.resolve({ release: () => undefined }),
     claudeSessions: () => Promise.resolve(new Map()),
+    liveClaudeSessions: () => Promise.resolve(new Set()),
+    commandLines: () => Promise.resolve([]),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
@@ -2101,4 +2201,480 @@ void test("a resume in a pane takes the session's change over the settings it re
     sessionSettings: () => Promise.resolve({ effort: "max" }) }, paneSettings, { launchedAtMs: 1 });
   assert.equal(await resumeInPane(harness), undefined, harness.diagnostics.join("\n"));
   assert.partialDeepStrictEqual((await harness.records())[0], { launchSettings: { ...paneSettings, effort: "max" } });
+});
+
+void test("a resume in a pane marks only a refusal of the launch's own arguments as final", async (context) => {
+  for (const [code, final] of [["invalid_agent_argument", true], ["unsupported_agent_kind", true], ["invalid_agent_timeout", true], ["agent_name_taken", false]] as const) {
+    const harness = await paneWithRecord(context, { ownLogins: true, allowBypass: true }, paneSettings);
+    harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError(code, "refused"));
+    await assert.rejects(resumeInPane(harness), { final }, code);
+  }
+});
+
+/** An idle PowerShell pane, as the connector sees one on Windows. */
+function windowsLaneOptions(laneBin: string) {
+  return { githubLaneCommands: laneBin, platform: "win32" as const, supportsStartRefusalCause: () => true,
+    processTable: { platform: "windows" as const, identityPlatform: "windows" as const, maxBufferBytes: 4 * 1024 * 1024,
+      read: () => Promise.resolve({ kind: "ok" as const, durationMs: 0, rows: [
+        { kind: "valid" as const, pid: 4242, parentPid: 100, basename: "powershell.exe", startedAtMs: 1, state: undefined },
+      ] }) } };
+}
+
+const SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
+const POLL_STEP_MS = 50;
+
+/** A pane whose shell takes the setup line and writes its marker only when the test does. */
+async function slowShell(context: test.TestContext, lane: "githubLane" | "windowsLane",
+  recorded: (directory: string) => Partial<AgentIdentityRecord> = () => ({})) {
+  const harness = await world(context, { ownLogins: true, trustWorkspace: true, budgetMs: 60_000,
+    ...(lane === "windowsLane" ? { windowsLane: windowsLaneOptions } : { githubLane: true }) });
+  harness.daemon.cwd = harness.directory;
+  if (lane === "windowsLane") harness.daemon.shellName = "powershell.exe";
+  await recordAgentIdentity(harness.path, { ...keptIdentity("claude", previousPane), ...recorded(harness.directory) }, []);
+  harness.daemon.runShellSetup = () => Promise.resolve();
+  const marker = (index = 0) => /'([^']+[\\/]ready)'/u.exec(harness.daemon.shellInputs[index] ?? "")?.[1] ?? assert.fail("No setup was typed");
+  context.after(async () => {
+    for (let index = 0; index < harness.daemon.shellInputs.length; index++) await rm(join(marker(index), ".."), { recursive: true, force: true });
+  });
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  const resume = () => {
+    const state: { done: boolean; error?: unknown } = { done: false };
+    const finished = harness.resume(target, 0).then(() => { state.done = true; }, (error: unknown) => { state.done = true; state.error = error; });
+    return { state, finished };
+  };
+  /** Steps the clock to `untilMs`, one launch poll at a time, or until `done`. */
+  const stepTo = async (untilMs: number, done: () => boolean) => {
+    while (!done() && harness.clock.now() < untilMs) {
+      await until(() => done() || harness.clock.parked(POLL_STEP_MS), "the next poll");
+      if (!done()) harness.clock.advance(POLL_STEP_MS);
+    }
+  };
+  return { harness, marker, resume, stepTo };
+}
+
+type Lane = "githubLane" | "windowsLane";
+
+async function assertResumeWaits(context: test.TestContext, lane: Lane): Promise<void> {
+  const { harness, marker, resume, stepTo } = await slowShell(context, lane);
+  const asked = resume();
+
+  await stepTo(17_000, () => asked.state.done);
+  assert.equal(asked.state.done, false, String(asked.state.error));
+  await writeFile(marker(), "");
+  await stepTo(20_000, () => asked.state.done);
+  await asked.finished;
+
+  assert.equal(asked.state.error, undefined);
+  assert.equal(harness.daemon.starts.length, 1);
+}
+
+async function assertSilentResumeRefused(context: test.TestContext, lane: Lane): Promise<void> {
+  const { harness, resume, stepTo } = await slowShell(context, lane);
+  const asked = resume();
+
+  await stepTo(60_000, () => asked.state.done);
+  await asked.finished;
+
+  assert.equal(asked.state.error instanceof LocalResumeRefusal ? asked.state.error.message : asked.state.error, SHELL_UNCONFIRMED);
+  assert.ok(harness.clock.now() >= 40_000 && harness.clock.now() < 60_000, String(harness.clock.now()));
+  assert.equal(harness.daemon.starts.length, 0);
+}
+
+async function assertSilentStartRefused(context: test.TestContext, lane: Lane): Promise<void> {
+  const { harness, stepTo } = await slowShell(context, lane);
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory }));
+
+  await stepTo(17_000, () => harness.frames.length > 0);
+
+  const reason = harness.reply().reason ?? assert.fail("no refusal");
+  assert.equal("cause" in reason ? reason.cause : reason.code, SHELL_UNCONFIRMED, harness.diagnostics.join("\n"));
+  assert.ok(harness.clock.now() >= 10_000 && harness.clock.now() < 11_000, String(harness.clock.now()));
+}
+
+void test("a macOS and Linux resume waits for a shell that confirms after 17 s", async context => {
+  await assertResumeWaits(context, "githubLane");
+});
+
+void test("a Windows resume waits for a shell that confirms after 17 s", async context => {
+  await assertResumeWaits(context, "windowsLane");
+});
+
+void test("a macOS and Linux resume whose shell never confirms is refused inside its budget and names the shell", async context => {
+  await assertSilentResumeRefused(context, "githubLane");
+});
+
+void test("a Windows resume whose shell never confirms is refused inside its budget and names the shell", async context => {
+  await assertSilentResumeRefused(context, "windowsLane");
+});
+
+void test("a macOS and Linux new start with a silent shell is still refused after 10 s", async context => {
+  await assertSilentStartRefused(context, "githubLane");
+});
+
+void test("a Windows new start with a silent shell is still refused after 10 s", async context => {
+  await assertSilentStartRefused(context, "windowsLane");
+});
+
+void test("a Windows resume whose preparation is slow still leaves 20 s of its budget", async context => {
+  const { harness, resume, stepTo } = await slowShell(context, "windowsLane");
+  // The setup line leaves late: 35 of the 60 s are gone when the wait for its marker starts.
+  harness.daemon.beforeShellSetup = () => { harness.clock.advance(35_000); };
+  const asked = resume();
+
+  await stepTo(60_000, () => asked.state.done);
+  await asked.finished;
+
+  assert.ok(harness.clock.now() >= 40_000 && harness.clock.now() < 41_000, String(harness.clock.now()));
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
+void test("an aborted resume stops waiting for its shell", async context => {
+  const { harness, resume, stepTo } = await slowShell(context, "githubLane");
+  const asked = resume();
+  await stepTo(2_000, () => asked.state.done);
+  const refused = () => harness.diagnostics.some(line => line.startsWith("GitHub lane shell setup refused"));
+
+  harness.executor.stop();
+  await stepTo(60_000, refused);
+  // The resume answers only once its undoing has finished, and the folder cannot be removed before that.
+  await asked.finished;
+
+  assert.ok(harness.clock.now() < 3_000, String(harness.clock.now()));
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
+void test("the restart sweep's resume waits for a slow shell as the command line's does", async context => {
+  const { harness, marker, stepTo } = await slowShell(context, "githubLane", directory => ({ lastBoundTerminalId: "term-gone", lastBoundPaneId: "w1:p1",
+    lastName: "resume-claude", launchSettings: { permissionMode: "default" }, attached: { cwd: directory } }));
+  let writes = Promise.resolve();
+  const run = new HerdrRun();
+  const stored = await readAgentIdentities(harness.path);
+  assert.ok(stored.kind === "ok");
+  const sweep = new RestartSweep({
+    gate: { detail: "", generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
+    run,
+    takeUpgradeLock: () => Promise.resolve({ release: () => undefined }),
+    claudeSessions: () => Promise.resolve(new Map()),
+    liveClaudeSessions: () => Promise.resolve(new Set()),
+    commandLines: () => Promise.resolve([]),
+    herdrSession: "default",
+    read: async () => await readAgentIdentities(harness.path),
+    write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
+    idle: async () => await writes,
+    ready: () => true,
+    resume: async (target) => await harness.resume(target, 0),
+    processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 10, foreground_processes: [{ pid: 10, name: "zsh" }] }),
+    processTable: () => assert.fail("not Windows"),
+    checkProfile: () => Promise.resolve(),
+    folderExists: () => Promise.resolve(true),
+    allowBypass: false,
+    platform: "darwin",
+    now: () => 0,
+    log: (message) => { harness.diagnostics.push(message); },
+  });
+  const lists = { generation: 1, panes: [{ paneId: "w1:p1", terminalId: "term-w1:p1", cwd: harness.directory }], agents: [] };
+  run.observe(lists.generation, lists.panes, stored.records, lists.agents);
+  sweep.listed(lists);
+  let settled = false;
+  const finished = sweep.settled().then(() => { settled = true; });
+
+  await stepTo(17_000, () => settled);
+  assert.equal(settled, false, harness.diagnostics.join("\n"));
+  await writeFile(marker(), "");
+  await stepTo(20_000, () => settled);
+  await finished;
+
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a start for a pane whose refused start is still being undone waits for it", async (context) => {
+  const cleanupStarted = Promise.withResolvers<void>();
+  const releaseCleanup = Promise.withResolvers<void>();
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true,
+    relaunch: async (path, request) => {
+      if (request.launch.launchId === undefined) { cleanupStarted.resolve(); await releaseCleanup.promise; }
+      return await relaunchAgentIdentity(path, request);
+    },
+    forget: async (path, id, launchId) => {
+      cleanupStarted.resolve();
+      await releaseCleanup.promise;
+      return await deleteAgentIdentity(path, id, launchId);
+    },
+  });
+  harness.daemon.cwd = harness.directory;
+  let setups = 0;
+  harness.daemon.beforeShellSetup = () => {
+    if (++setups === 1) assert.equal(harness.fenceOutstanding.refuseUnissued(2, "stale-fence"), 1);
+    return Promise.resolve();
+  };
+  const payload = resumePayload("codex", { workingDirectory: harness.directory });
+  harness.receive(payload, "resume-1");
+  await cleanupStarted.promise;
+  assert.equal(harness.reply(0).reason?.code, "stale-fence");
+  const written = harness.log.length;
+
+  harness.receive(payload, "out-of-budget");
+  await until(() => harness.clock.parked(4_999), "the wait for the earlier start");
+  harness.clock.advance(4_999);
+  await harness.replied(2);
+  assert.deepEqual([harness.reply(1).requestId, harness.reply(1).reason?.code], ["out-of-budget", "busy"]);
+  assert.deepEqual([harness.log.length, harness.daemon.starts.length], [written, 0], "it wrote and started nothing");
+
+  harness.receive(resumePayload("codex", { paneId: "w9:p1", name: "elsewhere", resumeSessionId: SESSION,
+    workingDirectory: harness.directory }), "another-pane");
+  await harness.replied(3);
+  assert.equal(harness.reply(2).requestId, "another-pane", "another pane does not wait");
+
+  harness.receive(payload, "resume-2");
+  releaseCleanup.resolve();
+  await harness.replied(4);
+  assert.deepEqual([harness.reply(3).requestId, harness.reply(3).outcome], ["resume-2", "ok"], harness.diagnostics.join("\n"));
+  const records = await harness.records();
+  assert.deepEqual(records.map((record) => record.launchPaneId), ["w1:p1"], "the saved record is the second start's");
+});
+
+const SWITCH_OFF = ["-c", "hooks.state={}"];
+for (const [name, verdict, started] of [
+  ["starts a Codex that has nothing to ask, without the trust bypass", { flags: SWITCH_OFF, message: "none", reviewNotNeeded: true as const }, 1],
+  ["starts nothing for a Codex that would ask about hooks", { flags: ["--dangerously-bypass-hook-trust"], message: "home hook" }, 0],
+] as const) void test(`the restart sweep ${name}`, posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, codexHookTrust: () => Promise.resolve(verdict) });
+  harness.daemon.cwd = harness.directory;
+  // The fake pane answers no command lookup, so the lookup's answer is given here.
+  context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+    Promise.resolve({ executable: "/opt/codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } }));
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  const resume = harness.resume({ ...restoreTarget(harness.directory), unasked: true }, 0);
+  if (started === 1) await resume;
+  else await assert.rejects(resume, (error: unknown) => error instanceof LocalResumeRefusal && error.asks && error.unwritten);
+  assert.equal(harness.daemon.starts.length, started, harness.diagnostics.join("\n"));
+  const args = (harness.daemon.starts[0]?.args ?? []) as string[];
+  assert.deepEqual([args.includes("--dangerously-bypass-hook-trust"), args.includes("hooks.state={}")], [false, started === 1]);
+});
+
+for (const [name, trusted] of [["starts an agent trusted outside the spawn root", true], ["starts nothing for a folder not trusted", false]] as const) {
+  void test(`outside the spawn root, the restart sweep ${name}`, posixLane, async context => {
+    let home = "";
+    const harness = await world(context, { gatewayMember: "configured",
+      codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }),
+      seedTrust: ({ kind, workingDirectory, readTrusted }) => seedCodexTrust({ kind, workingDirectory, spawnRoot: undefined, homeDirectory: home, readTrusted }) });
+    home = harness.directory;
+    harness.daemon.cwd = home;
+    await mkdir(join(home, ".codex"));
+    await writeFile(join(home, ".codex", "config.toml"), trusted ? `[projects.${JSON.stringify(home)}]\ntrust_level = "trusted"\n` : "");
+    context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+      Promise.resolve({ executable: "/opt/codex", context: { cwd: home, environment: { CODEX_HOME: home } } }));
+    await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+    const resume = harness.resume({ ...restoreTarget(home), unasked: true }, 0);
+    if (trusted) await resume;
+    else await assert.rejects(resume, (error: unknown) => error instanceof LocalResumeRefusal && error.asks && error.unwritten);
+    assert.equal(harness.daemon.starts.length, trusted ? 1 : 0, harness.diagnostics.join("\n"));
+  });
+}
+
+void test("a normal start in a trusted folder outside the root still answers outside-spawn-root", async context => {
+  let home = "";
+  const harness = await world(context, { gatewayMember: "configured", newCodexThread: THREAD,
+    seedTrust: ({ kind, workingDirectory, readTrusted }) => seedCodexTrust({ kind, workingDirectory, spawnRoot: undefined, homeDirectory: home, readTrusted }) });
+  home = harness.directory;
+  await mkdir(join(home, ".codex"));
+  await writeFile(join(home, ".codex", "config.toml"), `[projects.${JSON.stringify(home)}]\ntrust_level = "trusted"\n`);
+  harness.receive(startPayload("codex", { workingDirectory: home }));
+  await harness.replied();
+  assert.deepEqual([harness.reply().outcome, harness.reply().result?.trustSeeded], ["ok", "outside-spawn-root"], harness.diagnostics.join("\n"));
+});
+
+void test("a start whose settings are final launches them as sent and reads no session", async context => {
+  let reads = 0;
+  const harness = await world(context, { platform: "linux",
+    sessionSettings: () => { reads += 1; return Promise.resolve({ model: "sonnet", effort: "max" }); } });
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+    launchSettings: { model: "opus", effort: "low", permissionMode: "default" } }), []);
+  harness.receive(resumePayload("claude", { workingDirectory: harness.directory, model: "haiku", settingsFinal: true, effortAuto: true }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.deepEqual([harness.reply().result?.model, harness.reply().result?.effort, reads], ["haiku", undefined, 0]);
+  const stored = await readAgentIdentities(harness.path);
+  assert.equal(stored.kind === "ok" && stored.records[0]?.launchSettings?.effortAuto, true);
+});
+
+void test("a settings read answers what a resume would launch, and refuses a session it cannot read", async context => {
+  for (const row of [
+    { sessionSettings: () => Promise.resolve({ effort: "auto" as const }), expected: ["ok", { model: "opus", effortAuto: true }] },
+    { sessionSettings: () => Promise.reject(new Error("unreadable")), expected: ["refused", undefined] },
+  ]) {
+    const harness = await world(context, { platform: "linux", sessionSettings: row.sessionSettings });
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+      launchSettings: { model: "opus", effort: "low", permissionMode: "default" } }), []);
+    harness.receive({ kind: "claude", sessionId: (resumePayload("claude") as { resumeSessionId?: string }).resumeSessionId, model: "haiku" }, "settings-1",
+      "agent.settings.read" as never);
+    await harness.replied();
+    assert.deepEqual([harness.reply().outcome, harness.reply().result], row.expected);
+  }
+});
+
+void test("a settings read refuses a model picked in the picker until a reply names it, and an unreadable saved launch", async context => {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "cairn-picker-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const sessionId = (resumePayload("claude") as { resumeSessionId?: string }).resumeSessionId!;
+  await mkdir(join(directory, "projects", "work"), { recursive: true });
+  const picked = [
+    { type: "user", message: { role: "user", content: "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>" } },
+    { type: "user", message: { role: "user", content: "<local-command-stdout>Set model to `Sonnet 5.6` and saved as your default for new sessions</local-command-stdout>" } },
+  ];
+  const reply = { type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-6", content: [] } };
+  const reader = createSessionSettingsReader({ claudeHome: directory, codexHome: directory, codexServer: undefined });
+  for (const row of [
+    { name: "no reply yet", entries: picked, broken: false, expected: ["refused", undefined] },
+    { name: "a later reply", entries: [...picked, reply], broken: false, expected: ["ok", { model: "claude-sonnet-5-6", effort: "low" }] },
+    { name: "an unreadable saved launch", entries: [...picked, reply], broken: true, expected: ["refused", undefined] },
+  ]) {
+    await writeFile(join(directory, "projects", "work", `${sessionId}.jsonl`), row.entries.map((entry, index) =>
+      `${JSON.stringify({ isSidechain: false, timestamp: "2026-12-20T12:00:00.000Z", uuid: `u${index}`, parentUuid: `u${index - 1}`, ...entry })}\n`).join(""));
+    const harness = await world(context, { platform: "linux", sessionSettings: reader });
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+      launchSettings: { model: "opus", effort: "low", permissionMode: "default" } }), []);
+    if (row.broken) await writeFile(harness.path, "{");
+    harness.receive({ kind: "claude", sessionId }, "settings-1", "agent.settings.read" as never);
+    await harness.replied();
+    assert.deepEqual([harness.reply().outcome, harness.reply().result], row.expected, row.name);
+  }
+});
+
+async function geminiUpgrade(context: test.TestContext, seedTrust: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"]>, folder?: string) {
+  const harness = await world(context, { gatewayMember: "configured", seedTrust, platform: "win32" });
+  const cwd = folder ?? await mkdtemp(join(harness.directory, "lane-"));
+  harness.daemon.cwd = cwd;
+  const target = { ...restoreTarget(cwd), kind: "gemini", sessionId: SESSION,
+    duringUpgrade: true } as const;
+  return { harness, target };
+}
+
+void test("a gemini upgrade resume outside the spawn root starts only in a folder agy already trusts", async (context) => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), "cairn-agy-home-"));
+  const listed = join(home, "listed");
+  const unlisted = join(home, "unlisted");
+  const spawnRoot = join(home, "spawn");
+  for (const folder of [listed, unlisted, spawnRoot, join(home, ".gemini", "antigravity-cli")]) await mkdir(folder, { recursive: true });
+  await writeFile(join(home, ".gemini", "antigravity-cli", "settings.json"), JSON.stringify({ trustedWorkspaces: [listed] }));
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  Object.assign(process.env, { HOME: home, USERPROFILE: home });
+  context.after(async () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(home, { recursive: true, force: true });
+  });
+  const seedTrust = createTrustSeeder({ connector: { paths: { spawnRoot }, daemon: { protocolVersion: 20 } } } as unknown as CairnConfig);
+
+  const trusted = await geminiUpgrade(context, seedTrust, listed);
+  await trusted.harness.resume(trusted.target, 0);
+  assert.equal(trusted.harness.daemon.starts.length, 1);
+
+  const untrusted = await geminiUpgrade(context, seedTrust, unlisted);
+  await assert.rejects(untrusted.harness.resume(untrusted.target, 0), /not-authorized/u);
+  assert.equal(untrusted.harness.daemon.starts.length, 0);
+});
+
+void test("a gemini upgrade resume starts nothing when the trusted-folder copy cannot be made", async (context) => {
+  const { harness, target } = await geminiUpgrade(context, async (request) => {
+    await rm(request.workingDirectory, { recursive: true });
+    return "seeded";
+  });
+  await assert.rejects(harness.resume(target, 0), /not-authorized/u);
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
+const NEW_SESSION = "00000000-0000-4000-8000-000000000001";
+const paidWorld = async (context: test.TestContext, listed: Readonly<Record<string, string>> = { [SESSION]: "work" },
+  gatewayMember: "configured" | "missing" = "configured") => {
+  const harness = await world(context, { gatewayMember, trustWorkspace: true, causes: true });
+  context.after(() => rm(`${harness.directory}.ran`, { recursive: true, force: true }));
+  harness.daemon.cwd = harness.directory;
+  for (const [sessionId, key] of Object.entries(listed)) {
+    await mkdir(paidConversationsPath(harness.directory), { recursive: true });
+    await writeFile(join(paidConversationsPath(harness.directory), sessionId), key);
+  }
+  return harness;
+};
+const claudeResumeTarget = (cwd: string, sessionId = SESSION) => ({ ...restoreTarget(cwd), kind: "claude" as const, sessionId });
+
+void test("every path that launches a paid conversation bills its key, and a subscription one stays off it", async (context) => {
+  type Row = readonly [string, Readonly<Record<string, unknown>>, Readonly<Record<string, string>>, readonly unknown[]];
+  const rows: readonly Row[] = [
+    ["new start", startPayload("claude", { paidKey: "work" }), {}, ["work"]],
+    ["page resume", resumePayload("claude"), { [SESSION]: "work" }, ["work"]],
+    ["page resume naming the listed key", resumePayload("claude", { paidKey: "work" }), { [SESSION]: "work" }, ["work"]],
+    ["permission switch", resumePayload("claude", { settingsFinal: true, permissionMode: "default" }), { [SESSION]: "work" }, ["work"]],
+    ["old conversation after /clear", resumePayload("claude"), { [SESSION]: "work", [NEW_SESSION]: "work" }, ["work"]],
+    ["new conversation after /clear", resumePayload("claude", { resumeSessionId: NEW_SESSION }), { [SESSION]: "work", [NEW_SESSION]: "work" }, ["work"]],
+    ["relayed resume on the subscriptions", resumePayload("claude", { relayed: true }), {}, [undefined]],
+    ["subscription resume beside a paid one", resumePayload("claude"), { [NEW_SESSION]: "work" }, [undefined]],
+  ];
+  for (const [name, payload, listed, keys] of rows) {
+    const harness = await paidWorld(context, listed);
+    harness.receive(payload);
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", name);
+    assert.deepEqual(await harness.launchedKeys(), keys, name);
+    const records = await readdir(paidConversationsPath(harness.directory)).catch(() => []);
+    assert.deepEqual(records.sort(), Object.keys(listed).sort(), name);
+    const markers = await readdir(`${harness.directory}.ran`).catch(() => []);
+    assert.equal(markers.length, name === "new start" || keys[0] === undefined ? 0 : 1, name);
+  }
+});
+
+void test("a paid conversation is refused rather than billed anywhere else", async (context) => {
+  type Row = readonly [string, Readonly<Record<string, unknown>>, "configured" | "missing", RegExp];
+  const rows: readonly Row[] = [
+    ["another key", resumePayload("claude", { paidKey: "other" }), "configured", /does not run on that paid key/u],
+    ["a subscription conversation given a key", resumePayload("claude", { resumeSessionId: NEW_SESSION, paidKey: "work" }), "configured", /does not run on that paid key/u],
+    ["a relayed resume", resumePayload("claude", { relayed: true }), "configured", /Resume it in Cairn Web/u],
+    ["a relayed new start", startPayload("claude", { paidKey: "work", relayed: true }), "configured", /Launch it in Cairn Web/u],
+    ["no gateway route", resumePayload("claude"), "missing", /gateway/iu],
+    ["no gateway route, new start", startPayload("claude", { paidKey: "work" }), "missing", /gateway/iu],
+  ];
+  for (const [name, payload, gatewayMember, cause] of rows) {
+    const harness = await paidWorld(context, { [SESSION]: "work" }, gatewayMember);
+    harness.receive(payload);
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply().reason), cause, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+  }
+});
+
+void test("the restart sweep's resume and an upgrade restore keep the paid key or say it is why they stay closed", async (context) => {
+  // The first target is the one the connector sends for an agent it brings back by itself after a restart.
+  for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old" }, {}]) {
+    const target = (cwd: string) => ({ ...claudeResumeTarget(cwd), ...own });
+    const harness = await paidWorld(context);
+    await harness.resume(target(harness.directory), 0);
+    assert.deepEqual(await harness.launchedKeys(), ["work"]);
+
+    const subscription = await paidWorld(context, { [NEW_SESSION]: "work" });
+    await subscription.resume(target(subscription.directory), 0);
+    assert.deepEqual(await subscription.launchedKeys(), [undefined], "a subscription conversation stays off the paid key");
+
+    const unrouted = await paidWorld(context, { [SESSION]: "work" }, "missing");
+    await assert.rejects(unrouted.resume(target(unrouted.directory), 0), (error: Error) => {
+      assert.ok(error instanceof LocalResumeRefusal);
+      assert.equal(error.paid, true);
+      return true;
+    });
+    assert.deepEqual(unrouted.daemon.starts, []);
+  }
+});
+
+void test("a paid record that cannot be read refuses the resume instead of billing the subscriptions", async (context) => {
+  for (const [name, damage] of [["no key name", (folder: string) => writeFile(join(folder, SESSION), "Not A Name")],
+    ["unreadable record", async (folder: string) => { await rm(join(folder, SESSION)); await mkdir(join(folder, SESSION)); }]] as const) {
+    const harness = await paidWorld(context);
+    await damage(paidConversationsPath(harness.directory));
+    harness.receive(resumePayload("claude"));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply().reason), /paid record for this conversation cannot be read/u, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+  }
 });

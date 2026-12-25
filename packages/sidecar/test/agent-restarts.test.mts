@@ -4,7 +4,7 @@ import type { ServerMessage } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { agentRestartsDisposition } from "../src/agent-restarts.ts";
 import type { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
-import type { RouterHandlerContext } from "../src/router/router.ts";
+import { SerialDispatcher, type RouterHandlerContext } from "../src/router/router.ts";
 
 const LISTED = { state: "listed", since: "2026-12-23T12:00:00.000Z", entries: [{ cairnAgentId: "agent-1", kind: "claude", reason: "folder gone", working: true }] };
 
@@ -25,13 +25,16 @@ async function ask(message: { nodeId?: string; dismiss?: string }, answer?: Mach
     isConnectedFor: (nodeId) => nodeId !== "away",
     members: () => ["answers", "silent", "old", "away"],
     callDeadlineMs: 1_000,
+    diagnostics: (error) => { throw error; },
   });
   assert.equal(disposition.kind, "handler");
   const sent: ServerMessage[] = [];
+  const replied = Promise.withResolvers<void>();
   if (disposition.kind === "handler") {
     await disposition.handle({ type: "agent.restarts.request", requestId: "ask-1", ...message },
-      { ...caller, send: (reply: ServerMessage) => sent.push(reply) } as unknown as RouterHandlerContext);
+      { ...caller, send: (reply: ServerMessage) => { sent.push(reply); replied.resolve(); } } as unknown as RouterHandlerContext);
   }
+  await replied.promise;
   return { sent, dispatched };
 }
 
@@ -99,3 +102,22 @@ for (const row of CALLERS) {
     }
   });
 }
+
+void test("a slow machine holds back nothing else on the socket, and a failed reply is kept", async () => {
+  const machine = Promise.withResolvers<object>();
+  const kept = Promise.withResolvers<unknown>();
+  const disposition = agentRestartsDisposition({
+    authority: { dispatch: (() => ({ kind: "dispatched", settled: machine.promise })) as unknown as MachineAuthorityRegistry["dispatch"] },
+    capabilitiesFor: () => ["agent.restarts"], isConnectedFor: () => true, members: () => ["answers"],
+    callDeadlineMs: 1_000, diagnostics: kept.resolve,
+  });
+  assert.equal(disposition.kind, "handler");
+  if (disposition.kind !== "handler") return;
+  const context = { ...operator(), send: () => { throw new Error("socket gone"); } } as unknown as RouterHandlerContext;
+  const socket = new SerialDispatcher();
+  void socket.dispatch(() => disposition.handle({ type: "agent.restarts.request", requestId: "ask-1" }, context));
+  // The next message on the same socket runs while the machine still has not answered.
+  await socket.dispatch(() => undefined);
+  machine.resolve({ settlement: { outcome: "ok", result: LISTED } });
+  assert.match(String(await kept.promise), /socket gone/u);
+});

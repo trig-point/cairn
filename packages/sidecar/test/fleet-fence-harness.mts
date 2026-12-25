@@ -186,7 +186,7 @@ export class HarnessOutstandingSet implements FenceOutstandingSet {
 }
 
 type UnresolvedEntry = Pick<import("../src/connector-uplink/action-dispatcher.ts").UnresolvedUplinkMutation,
-  "requestId" | "fence" | "leaseAuthority">;
+  "requestId" | "action" | "fence" | "leaseAuthority">;
 
 export class HarnessDispatcher implements AuthorityDispatcherPort {
   private readonly send: (frame: ConnectorActionRequestFrame) => boolean;
@@ -231,7 +231,7 @@ export class HarnessDispatcher implements AuthorityDispatcherPort {
     const { promise, resolve } = Promise.withResolvers<DispatchedSettlement<UplinkActionName>>();
     this.settlers.set(requestId, resolve);
     if (options.mutation) this.unresolvedFor(nodeId).set(requestId, {
-      requestId, fence: options.fence,
+      requestId, action, fence: options.fence,
       ...(options.leaseAuthority === undefined ? {} : { leaseAuthority: options.leaseAuthority }),
     });
     const sent = this.send(frame);

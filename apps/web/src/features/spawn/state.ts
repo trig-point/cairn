@@ -264,6 +264,8 @@ export interface SpawnDraft {
   readonly effort: string;
   /** Checked Bypass permissions. Never stored, so a reload always starts unchecked. */
   readonly bypass?: boolean;
+  /** Close the lane after its report. Never stored, so a reload always starts unchecked. */
+  readonly oneShot?: boolean;
   /** The past conversation chosen to resume. Never stored; it belongs to one machine, type and folder. */
   readonly resumeSessionId?: string;
 }
@@ -372,6 +374,7 @@ export function updateSpawnDraft(
       // Bypass does not: each machine allows it or not.
       return {
         ...draftWithoutBypass(currentDraft),
+        ...(currentDraft.oneShot === true ? { oneShot: true } : {}),
         machine: fieldValue ?? "",
         workingDirectory: "",
       };
@@ -458,7 +461,7 @@ export function writeSpawnDraft(
 }
 
 function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
-  return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}) };
+  return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}) };
 }
 
 function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
@@ -491,6 +494,7 @@ export function agentSpawnMessage(
     ...(draft.model === "" ? {} : { model: draft.model }),
     ...(draft.effort === "" ? {} : { effort: draft.effort as AgentSpawnManagedMessage["effort"] }),
     ...(draft.bypass === true ? { permissionMode: "bypass" as const } : {}),
+    ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
   };
   if (draft.kind === "gemini" && draft.machine !== "") {
@@ -581,6 +585,7 @@ export class SpawnStateStore {
     const message = agentSpawnMessage(payload, requestId, continuing?.startId, confirmation);
     return this.begin({ ...draftWithoutBypass(payload),
       ...(payload.bypass === true ? { bypass: true } : {}),
+      ...(payload.oneShot === true ? { oneShot: true } : {}),
       ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: payload.resumeSessionId }),
       requestId,
       ...(message.type === "agent.spawn.managed" ? { startId: message.placement.startId } : {}),

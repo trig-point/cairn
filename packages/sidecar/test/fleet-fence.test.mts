@@ -81,6 +81,7 @@ void test("2: holder B taking over during A's in-flight mutation refuses both un
     harness.daemon.pause();
     harness.outstanding.add("in-flight", harness.authority.inspect(HARNESS_NODE_ID).fence);
     harness.outstanding.markIssued("in-flight");
+    assert.equal(harness.dispatchAs(SESSION_A, "pane.input", { paneId: "pane-1", text: "hi" }).kind, "dispatched");
     harness.emitLease({
       key: SESSION_B.sessionKey,
       kind: "granted",

@@ -3333,12 +3333,13 @@ void test("taking Gemini out removes its container, volume and record entries an
 }));
 
 void test("taking Gemini out names the endpoints it deletes, also with the container stopped", async () => {
-  for (const [names, line] of [[["local", "lab"], "Endpoints and their keys are deleted too: local, lab."],
-    [["not a name"], "Any endpoints and their keys are deleted too."]] as const) {
+  for (const [names, line] of [[["local", "lab"], "Endpoints and their keys are deleted too: local, lab. Paid OpenAI keys are deleted too: work."],
+    [["not a name"], "Any endpoints and their keys are deleted too. Paid OpenAI keys are deleted too: work."]] as const) {
     await withTemporaryDirectory(async (directory) => {
       const { docker, state, output, run } = await geminiGateway(directory);
       const config = JSON.parse(state.config) as { "api-keys": Record<string, unknown> };
       config["api-keys"]["openai-compatibility"] = names.map((name) => ({ name }));
+      config["api-keys"].codex = [{ prefix: "paid-work" }];
       state.config = JSON.stringify(config);
       docker.containers.get("cliproxyapi")!.running = false;
       assert.equal(await run(["claude", "codex"]), undefined);
@@ -5280,3 +5281,22 @@ async function hostInstallAsksNothing(testContext: TestContext): Promise<void> {
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
   assert.deepEqual([output.at(-1), adapter.containers.get("teamclaude")?.running], ["Gateways running. Add accounts with: cairn model-gateway login", true]);
 }
+
+void test("a rerun on a gateway with only a paid key, or only the placeholder, leaves the server running", async () => {
+  for (const name of ["paid-work", "cairn-placeholder"]) {
+    await withTemporaryDirectory(async directory => {
+      const gateway = expectedContainer(MODEL_GATEWAY_CONTAINER_NAMES.claude, TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]);
+      const adapter = Object.assign(new FakeDockerAdapter(),
+        { accountConfig: JSON.stringify({ accounts: [{ name, type: "apikey", apiKey: "fixture-made-up", disabled: true }] }) });
+      adapter.containers.set(gateway.name, gateway);
+      adapter.volumes.add(gateway.volume);
+      const record: InstallRecord = { ...emptyRecord(), modelGateway: { publicCaPath: join(directory, "model-gateway", "teamclaude-ca.pem"),
+        resources: [{ kind: "container", name: gateway.name, image: gateway.image, volume: gateway.volume, ports: [3456], containerId: gateway.containerId, created: true }] } };
+      const refused = await installModelGateway({ adapter, record, balancers: ["claude"], stateDirectory: directory, platform: "darwin",
+        rerunCommand: "unused", persist: () => Promise.resolve(), print: () => undefined });
+      assert.equal(refused, name === "cairn-placeholder" ? "TeamClaude login incomplete." : undefined, name);
+      assert.equal(gateway.running, true, name);
+      assert.equal(adapter.calls.some(call => call.argumentsList[0] === "stop" || call.argumentsList[1] === "stop"), false, name);
+    });
+  }
+});

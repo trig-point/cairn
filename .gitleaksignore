@@ -1,3 +1,9 @@
 # Gitleaks ignore list for trig-point/cairn
 # made-up test value
 06606bec532c637c8281f493764d1cbf99957265:packages/connector/test/subscription-judge.test.mts:generic-api-key:81
+# made-up test value
+3950591755cc4a31094170c9f6220ff1aabc8dc8:apps/web/test/usage-account-state.test.mts:generic-api-key:493
+# made-up test value
+3950591755cc4a31094170c9f6220ff1aabc8dc8:packages/sidecar/test/provider-accounts.test.mts:generic-api-key:198
+# made-up test value
+3950591755cc4a31094170c9f6220ff1aabc8dc8:packages/sidecar/test/provider-accounts.test.mts:generic-api-key:213

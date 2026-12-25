@@ -137,7 +137,7 @@ class ServerAuthorityDispatcher implements AuthorityDispatcherPort {
     );
   }
 
-  public unresolvedMutations(nodeId: string): readonly Readonly<{ requestId: string; fence: number }>[] {
+  public unresolvedMutations(nodeId: string): ReturnType<AuthorityDispatcherPort["unresolvedMutations"]> {
     return this.#server.actionDispatcher.unresolvedMutations(nodeId);
   }
 }

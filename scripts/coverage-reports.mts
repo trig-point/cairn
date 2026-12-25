@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, globSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, globSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { repositoryRoot } from "./ci-nightly-selection.mts";
 import { readPackages } from "./ci-package-selection.mts";
 import { classifyRunner, ghApiJson, percentile, readPages } from "./ci-timing-report.mts";
+import { SHARDED_MARKER } from "./ci-test-shard.mts";
+import { emptyShardPackages } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 
@@ -34,15 +36,20 @@ export function rewriteLcov(text: string, packageDirectory: string, pathsAreRepo
   return { text: rewritten.join("\n"), records, lines };
 }
 
-export function checkPackageCoverage(coverageDirectory: string, packageDirectory: string): number {
+export function checkPackageCoverage(coverageDirectory: string, packageDirectory: string, emptyShard = false): number {
   const files = globSync(`${packageDirectory}/**/*.lcov`, { cwd: coverageDirectory });
-  if (files.length === 0) throw new Error(`${packageDirectory}: its test run wrote no lcov file`);
   const suites = globSync(["vitest.config.ts", "*/vitest.config.ts"], { cwd: resolve(repositoryRoot, packageDirectory) }).length;
+  // A shard that holds none of a package's files has nothing to report for it; another shard does.
+  if (files.length === 0 && emptyShard && suites === 0) return 0;
+  if (files.length === 0) throw new Error(`${packageDirectory}: its test run wrote no lcov file`);
+  const sharded = existsSync(join(coverageDirectory, SHARDED_MARKER));
   const vitestReports = files.filter((file) => basename(file).startsWith("vitest-")).length;
   if (vitestReports < suites) throw new Error(`${packageDirectory}: ${suites} Vitest suites wrote ${vitestReports} lcov files`);
   let total = 0;
   for (const file of files) {
     const { text, records, lines } = rewriteLcov(readFileSync(join(coverageDirectory, file), "utf8"), packageDirectory);
+    // A shard whose files load no source writes an empty report; the coverage job fails a package no shard measured.
+    if (sharded && records === 0 && lines === 0) continue;
     if (records === 0 || lines === 0) throw new Error(`${file}: the lcov file has no line coverage`);
     writeFileSync(join(coverageDirectory, file), text);
     total += records;
@@ -107,11 +114,12 @@ async function main(environment: NodeJS.ProcessEnv): Promise<void> {
   const directories = new Map(readPackages(repositoryRoot).map((entry) => [entry.name, entry.directory]));
   const failures: string[] = [];
   let records = 0;
+  const empty = emptyShardPackages(environment.RUNNER_TEMP);
   for (const name of selection.packages.filter((entry) => entry !== "@cairn/web" && entry !== "@cairn/journeys")) {
     try {
       const directory = directories.get(name);
       if (directory === undefined) throw new Error(`${name}: not a workspace package`);
-      records += checkPackageCoverage(coverageDirectory, directory);
+      records += checkPackageCoverage(coverageDirectory, directory, empty.has(name));
     } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
   }
   const timing = selection.mode !== "full" ? "Coverage added time is measured on full runs only" : await readAddedTime(environment).catch((error: unknown) => `Coverage added time unknown: ${error instanceof Error ? error.message : String(error)}`);
@@ -119,6 +127,11 @@ async function main(environment: NodeJS.ProcessEnv): Promise<void> {
   process.stdout.write(`${summary}\n`);
   if (environment.GITHUB_STEP_SUMMARY) appendFileSync(environment.GITHUB_STEP_SUMMARY, `${summary}\n`);
   if (failures.length > 0) process.exitCode = 1;
+  // A shard with no lcov file still uploads its artifact, so the coverage job can tell it from a shard that never ran.
+  else {
+    mkdirSync(coverageDirectory, { recursive: true });
+    writeFileSync(join(coverageDirectory, "checked.txt"), "checked\n");
+  }
 }
 
 if (isMainModule(process.argv[1], import.meta.url)) {

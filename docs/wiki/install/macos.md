@@ -8,7 +8,14 @@ On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on
 
 ## Get the bootstrap
 
-Download **Installer bundle** and **Installer SHA-256 checksum** from the [Cairn downloads page][downloads] into the same folder. In Terminal, go to that folder, verify and unpack the bundle with the block below, then run the script in the Host or Member section.
+Open the [latest Cairn release][downloads]. Under **Assets**, take these two files and save them in the same folder:
+
+- `cairn-bootstrap-<commit>.tar.gz`
+- `cairn-bootstrap-<commit>.tar.gz.sha256`
+
+`<commit>` is a long string of letters and numbers, the same in both names. You don't need the other files.
+
+In Terminal, go to that folder, verify and unpack the bundle with the block below, then run the script in the Host or Member section.
 If checking or unpacking fails, see [Download and unpack problems](troubleshooting.md#download-and-unpack-problems).
 
 ```bash
@@ -19,7 +26,7 @@ shasum -a 256 -c "${sum:-$bundle.sha256}" &&
   cd "${bundle%.tar.gz}"
 ```
 
-[downloads]: https://cairn-downloads.pages.dev
+[downloads]: https://github.com/trig-point/cairn/releases/latest
 
 ## Host
 

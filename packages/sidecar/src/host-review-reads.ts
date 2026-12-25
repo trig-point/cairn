@@ -1,0 +1,64 @@
+import type { HostReviewOperation, ReviewHistoryResult } from "@cairn/contract/fleet";
+import type { ReviewsInput } from "@cairn/contract/review-history-tools";
+import { storeFailureSchema } from "@cairn/contract/review-report";
+import { sourceSnapshotSchemas, type RefreshResult, type SourceSnapshot } from "@cairn/contract/tracked-work";
+import { REVIEW_TOKENS_BATCH } from "./tracked-work-limits.ts";
+import { pullKey } from "./tracked-work-review-tokens.ts";
+
+/** The host's own reads of the review store, over the data host's connection. */
+export type HostReviewRead = (operation: HostReviewOperation) => Promise<ReviewHistoryResult>;
+
+const REASON_CHARACTERS = 120;
+const oneLine = (text: string): string => Array.from(text.replaceAll(/\s+/gu, " ").trim()).slice(0, REASON_CHARACTERS).join("");
+
+/** The JSON a review store tool answered, or why there is none. A body that is not JSON is undefined. */
+export function reviewStoreAnswer(answer: ReviewHistoryResult): Readonly<{ body: unknown }> | Readonly<{ reason: string }> {
+  if (answer.outcome !== "tool-result") return { reason: "reason" in answer ? answer.reason : answer.outcome };
+  const [content] = answer.result.content;
+  const text = typeof content?.text === "string" ? content.text : "";
+  let body: unknown;
+  // Text that is not JSON is the store's own message, or an unreadable answer; the caller reports both.
+  try { body = JSON.parse(text); } catch (error) { if (!(error instanceof SyntaxError)) return { reason: oneLine(String(error)) }; }
+  if (answer.result.isError !== true) return { body };
+  const failure = storeFailureSchema.safeParse(body);
+  return { reason: oneLine(failure.success ? failure.data.message : text) || "the store reported an error" };
+}
+
+/** Asks for the last review round of each pull request and the last approach check of each ticket, all in one request. */
+export async function readReviews(read: HostReviewRead, asked: ReviewsInput, now: () => Date): Promise<RefreshResult<"reviews">> {
+  const answer = reviewStoreAnswer(await read({ name: "host_reviews", arguments: asked }));
+  const readAt = now().toISOString();
+  if ("reason" in answer) return { outcome: "failed", failure: answer.reason, readAt };
+  const snapshot = sourceSnapshotSchemas.reviews.safeParse(answer.body);
+  return snapshot.success ? { outcome: "read", snapshot: snapshot.data, readAt, sourceChangedAt: null }
+    : { outcome: "failed", failure: "the answer cannot be read", readAt };
+}
+
+type TokensSnapshot = SourceSnapshot<"review-tokens">;
+
+function tokensAnswer(answer: ReviewHistoryResult): TokensSnapshot | string {
+  const stored = reviewStoreAnswer(answer);
+  if ("reason" in stored) return stored.reason;
+  const snapshot = sourceSnapshotSchemas["review-tokens"].safeParse((stored.body as { tokens?: unknown } | null | undefined)?.tokens);
+  return snapshot.success ? snapshot.data : "the answer cannot be read";
+}
+
+/** Asks for the review tokens of merged pull requests, one batch after the other. A failed batch keeps what `previous` says about its pull requests. */
+export async function readReviewTokens(read: HostReviewRead, asked: NonNullable<ReviewsInput["tokens"]>, previous: TokensSnapshot | null, signal: AbortSignal, now: () => Date): Promise<RefreshResult<"review-tokens">> {
+  const good: TokensSnapshot[] = [];
+  let failure: string | undefined;
+  for (let start = 0; start < asked.pullRequests.length && !signal.aborted; start += REVIEW_TOKENS_BATCH) {
+    const tokens = { pullRequests: asked.pullRequests.slice(start, start + REVIEW_TOKENS_BATCH), since: asked.since };
+    const answer = tokensAnswer(await read({ name: "host_reviews", arguments: { pullRequests: [], tickets: [], tokens } }));
+    if (typeof answer === "string") failure ??= answer;
+    else good.push(answer);
+  }
+  const readAt = now().toISOString();
+  if (good.length === 0) return { outcome: "failed", failure: failure ?? "stopped", readAt };
+  const kept = [...failure === undefined || previous === null ? [] : [previous], ...good];
+  const answers = new Map(kept.flatMap(({ pullRequests }) => pullRequests.map((counts) => [pullKey(counts), counts])));
+  // Batches of one repository each count its unnamed rounds, so they are kept by repository and never added up.
+  const unnamed = new Map(kept.flatMap(({ unnamedRounds }) => unnamedRounds.map((entry) => [entry.repository.toLowerCase(), entry])));
+  return { outcome: "read", readAt, sourceChangedAt: null, snapshot: { pullRequests: asked.pullRequests.flatMap((pull) => answers.get(pullKey(pull)) ?? []),
+    unnamedRounds: [...unnamed.values()], ...failure === undefined ? {} : { failure } } };
+}
