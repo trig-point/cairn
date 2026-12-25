@@ -270,6 +270,14 @@ export function expectedPackagesFromSelection(selectionFile: string, excluded: R
   return [...packages].sort();
 }
 
+function recordProblem(progress: TestFileProgress, entry: string): string | undefined {
+  if (!progress.complete) return `${progress.package} progress record stopped before its run ended (${entry})`;
+  // Node can close its reporter cleanly on a signal, so a complete record can still have unstarted files.
+  if ((progress.notStarted ?? []).length > 0) return `${progress.package} ended with planned test files unstarted (${entry})`;
+  if (progress.started === 0 && progress.emptyShard === undefined) return `${progress.package} ran the progress reporter but started no test files (${entry})`;
+  return undefined;
+}
+
 export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: readonly string[], touchedNightly = false): TestFileProgressSummary {
   const directory = progressDirectory(runnerTemp, touchedNightly);
   let progressFiles: string[] = [];
@@ -295,15 +303,9 @@ export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: 
     }
     recordedPackages.add(progress.package);
     unfinishedLines.push(...progress.unfinishedOrFailed.map((file) => `${progress.package}: ${file}`));
-    // Node can close its reporter cleanly on a signal, so a complete record can still have unstarted files.
-    const unstarted = progress.notStarted ?? [];
-    notReached.push(...unstarted.map((file) => `${progress.package}: ${file}`));
-    if (progress.complete && unstarted.length > 0) problems.push(`${progress.package} ended with planned test files unstarted (${entry})`);
-    if (!progress.complete) {
-      problems.push(`${progress.package} progress record stopped before its run ended (${entry})`);
-    } else if (progress.started === 0 && progress.emptyShard === undefined) {
-      problems.push(`${progress.package} ran the progress reporter but started no test files (${entry})`);
-    }
+    notReached.push(...(progress.notStarted ?? []).map((file) => `${progress.package}: ${file}`));
+    const problem = recordProblem(progress, entry);
+    if (problem !== undefined) problems.push(problem);
   }
   // A package whose reporter never wrote a record would otherwise vanish from the summary.
   for (const packageName of expectedPackages) {
@@ -324,33 +326,38 @@ export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: 
   return { exitCode: problems.length > 0 ? 1 : 0, text: sections.join("") };
 }
 
-async function main(): Promise<number> {
-  const runnerTemp = process.env.RUNNER_TEMP;
-  const argumentsList = process.argv.slice(2);
+type ReportArguments = Readonly<{ selectionFile: string; excluded: ReadonlySet<string>; only: ReadonlySet<string> }>;
+
+/** Undefined means the arguments are unusable. */
+function parseReportArguments(argumentsList: readonly string[]): ReportArguments | undefined {
   let selectionFile: string | undefined;
   const excluded = new Set<string>();
   const only = new Set<string>();
-  let validArguments = true;
   for (let index = 0; index < argumentsList.length; index += 2) {
     const flag = argumentsList[index];
     const value = argumentsList[index + 1];
-    if (value === undefined || value.startsWith("--")) {
-      validArguments = false;
-      break;
-    }
+    if (value === undefined || value.startsWith("--")) return undefined;
     if (flag === "--selection" && selectionFile === undefined) selectionFile = value;
     else if (flag === "--exclude") excluded.add(value);
     else if (flag === "--only") only.add(value);
-    else validArguments = false;
+    else return undefined;
   }
+  if (selectionFile === undefined || (only.size > 0 && excluded.size > 0)) return undefined;
+  return { selectionFile, excluded, only };
+}
+
+async function main(): Promise<number> {
+  const runnerTemp = process.env.RUNNER_TEMP;
+  const parsed = parseReportArguments(process.argv.slice(2));
   if (runnerTemp === undefined) {
     process.stderr.write("RUNNER_TEMP is not set; there is no test file progress to report.\n");
     return 1;
   }
-  if (!validArguments || selectionFile === undefined || (only.size > 0 && excluded.size > 0)) {
+  if (parsed === undefined) {
     process.stderr.write("Usage: test-file-progress.mts --selection <turbo --dry=json file> [--exclude <package> | --only <package>]...\n");
     return 64;
   }
+  const { selectionFile, excluded, only } = parsed;
   let expectedPackages: readonly string[] = [];
   let selectionFailed = false;
   try {
