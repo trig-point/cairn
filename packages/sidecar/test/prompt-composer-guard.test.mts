@@ -29,7 +29,7 @@ type Settlement =
   | Readonly<{ outcome: "unknown" }>;
 
 /** A remote port over a fake authority that records each payload and settles as told. */
-function remotePort(settlement: Settlement): Readonly<{ remote: RemoteInputPort; payloads: unknown[] }> {
+function remotePort(settlement: Settlement, capabilities: readonly UplinkActionName[] = REMOTE_CAPABILITIES): Readonly<{ remote: RemoteInputPort; payloads: unknown[] }> {
   const payloads: unknown[] = [];
   const remote = new RemoteInputPort({
     authority: {
@@ -46,7 +46,7 @@ function remotePort(settlement: Settlement): Readonly<{ remote: RemoteInputPort;
         } as never;
       },
     },
-    capabilitiesFor: () => REMOTE_CAPABILITIES,
+    capabilitiesFor: () => capabilities,
     callDeadlineMs: 2_000,
     clock: () => 1_000,
   });
@@ -57,7 +57,7 @@ function remotePort(settlement: Settlement): Readonly<{ remote: RemoteInputPort;
  * Reports simulate an already-working agent whose feed state stays fixed, so only a receipt can settle them.
  */
 function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["state"], screen = "", onRead?: () => void,
-  report?: { leases: LeaseRegistry; questionOpen: boolean }): SessionInputHandler {
+  report?: { leases: LeaseRegistry; questionOpen: boolean }, onFollowUpWritten?: () => void): SessionInputHandler {
   const leases = report?.leases ?? new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
   if (report === undefined) {
     assert.equal(leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, "claim-1").type, "lease.granted");
@@ -65,6 +65,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
   const workingListeners: Array<(working: boolean) => void> = [];
   return new SessionInputHandler({
     leases,
+    ...(onFollowUpWritten === undefined ? {} : { onFollowUpWritten }),
     locator: { locate: () => ({ paneId: PANE_ID }) },
     occurrenceLocator: { locateOccurrence: () => ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID }) },
     port: {
@@ -333,4 +334,17 @@ void test("each guard refusal reaches the client as operator-session-required wi
     assert.equal(reply.type === "error" ? reply.code : undefined, "operator-session-required", code);
     assert.match(reply.type === "error" ? reply.message : "", new RegExp(reason, "u"), code);
   }
+});
+
+void test("a command for another agent is typed under the strict check, with no pane read and no follow-up moved", hang, async () => {
+  const { remote, payloads } = remotePort({ outcome: "ok" }, [...REMOTE_CAPABILITIES, "agent.command.proof"]);
+  let reads = 0;
+  let followUps = 0;
+  const handler = handlerOver(remote, "unknown", "", () => { reads += 1; }, undefined, () => { followUps += 1; });
+  const reply = await handler.handleClientMessage({ ...promptMessage("occurrence-a"), prompt: "/mcp reconnect cairn-corpus" }, OWNER_ID,
+    undefined, undefined, undefined, "automation", undefined, undefined, undefined,
+    { receiptOnly: true, idleEmpty: { claudeSessionId: SESSION_ID, onMark: () => undefined } });
+  assert.equal(reply.type, "prompt.delivered", JSON.stringify(reply));
+  assert.deepEqual(payloads, [{ paneId: PANE_ID, text: "/mcp reconnect cairn-corpus", requireIdleEmpty: { claudeSessionId: SESSION_ID } }]);
+  assert.deepEqual([reads, followUps], [0, 0]);
 });

@@ -24,6 +24,8 @@ import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
+import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
+import { tryTakeRunLock, type RunLock } from "@cairn/host-service";
 
 const FOLDER = "/work/one";
 const FIRST_SEEN = "2026-12-23T12:00:00.000Z";
@@ -79,7 +81,6 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   config = "[session]\nresume_agents_on_restore = false\n",
   check: () => Promise<boolean> = () => Promise.resolve(true)) {
   const root = await mkdtemp(join(tmpdir(), "cairn-sweep-"));
-  context.after(async () => await rm(root, { recursive: true, force: true }));
   const path = join(root, "agent-identities.json");
   const configPath = join(root, "config.toml");
   await writeFile(configPath, config);
@@ -87,7 +88,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   const writer = new IdentityHintWriter<IdentityDecision>(
     async (updates) => await rewriteIdentityHints(path, updates), () => undefined);
   const state = {
-    now: 0, ready: true, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
+    now: 0, ready: true, takes: 0, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
     sessionFiles: {} as Record<string, string>,
@@ -96,8 +97,15 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun(() => new Date(state.wallClock));
   const sessions = new ClaudeSessionStatusReader({ source: fakeSource(state.sessionFiles, new Map([[20, Date.parse(`${PROCESS_STARTED_AGAIN} UTC`)]])) });
+  const locks: RunLock[] = [];
   const sweep = new RestartSweep({
-    gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), check),
+    gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), (path) => Promise.resolve({ path }), check),
+    takeUpgradeLock: async () => {
+      state.takes += 1;
+      const lock = await takeHerdrUpgradeLock(root);
+      if (lock !== undefined) locks.push(lock);
+      return lock;
+    },
     herdrSession: "default",
     read: async () => await readAgentIdentities(path),
     write: (decision) => {
@@ -122,6 +130,17 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     log: (message) => state.lines.push(message),
     ...changes,
   });
+  // Windows cannot remove a lock file that is still held, and a case may end with a start that never answers.
+  context.after(async () => {
+    sweep.stop();
+    await sweep.idle();
+    await writer.idle();
+    for (const lock of locks) lock.release();
+    const free = await takeHerdrUpgradeLock(root);
+    assert.ok(free, "the case ends with the upgrade lock held");
+    free.release();
+    await rm(root, { recursive: true, force: true });
+  });
   // As the connector does: the run is shown the stored records before the list reaches the sweep.
   const send = (panes: readonly ListedPane[], agents: readonly RawAgentSnapshot[] = [], generation = 1) => {
     const store = cache.current();
@@ -138,7 +157,9 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     return store.kind === "ok" ? store.records.find((entry) => entry.cairnAgentId === idOf(index))?.attached?.tried : undefined;
   };
   const reasons = () => sweep.entries().map((entry) => entry.reason);
-  return { root, path, run, sweep, state, send, list, tried, reasons };
+  /** A write that lands ahead of the sweep's next one, as a list's own update does. */
+  const rewrite = (updates: ReturnType<IdentityDecision>) => writer.write([() => updates]);
+  return { root, path, run, sweep, state, send, list, tried, reasons, rewrite };
 }
 
 const refusal = (code: LocalResumeRefusal["code"], unwritten = true, routeMissing = false) =>
@@ -207,7 +228,115 @@ void test("a lost agent is started once in its pane and is back only when its pr
   await made.list([pane(1)], [agent(1)]);
   assert.deepEqual(made.reasons(), []);
   assert.equal(made.state.started.length, 1);
-  assert.deepEqual(made.state.lines, ["restart sweep: pane w1:p1: restarting", "restart sweep: pane w1:p1: started but not seen"]);
+  assert.deepEqual(made.state.lines,
+    ["restart sweep: pane w1:p1: restarting", "restart sweep: pane w1:p1: started but not seen", "restart sweep: pane w1:p1: back"]);
+});
+
+void test("a held upgrade lock starts nothing until it is free", async (context) => {
+  const made = await rig(context, [record(1)]);
+  const install = await takeHerdrUpgradeLock(made.root);
+  await made.list([pane(1)]);
+  assert.deepEqual([made.state.started.length, made.reasons(), await made.tried(1)], [0, ["waiting"], undefined]);
+  install!.release();
+  await made.list([pane(1)]);
+  assert.equal(made.state.started.length, 1);
+});
+
+/** Starts that stay in flight until each is answered, with what an install finds meanwhile. */
+async function startsInFlight(context: TestContext, count: number) {
+  const made = await rig(context, Array.from({ length: count }, (_, index) => record(index + 1)));
+  const answers: PromiseWithResolvers<unknown>[] = [];
+  const reached = Promise.withResolvers<void>();
+  made.state.answer = () => {
+    const answer = Promise.withResolvers<unknown>();
+    if (answers.push(answer) === count) reached.resolve();
+    return answer.promise;
+  };
+  made.send(Array.from({ length: count }, (_, index) => pane(index + 1)), []);
+  await reached.promise;
+  const installGetsIt = async () => {
+    const lock = await takeHerdrUpgradeLock(made.root);
+    lock?.release();
+    return lock !== undefined;
+  };
+  return { made, answers, installGetsIt };
+}
+
+void test("an install gets the upgrade lock only after every start has settled", async (context) => {
+  const { made, answers, installGetsIt } = await startsInFlight(context, 2);
+  assert.deepEqual([made.state.takes, await installGetsIt()], [1, false]);
+  answers[0]!.resolve(undefined);
+  await made.sweep.idle();
+  assert.equal(await installGetsIt(), false);
+  answers[1]!.resolve(undefined);
+  await made.sweep.settled();
+  assert.equal(await installGetsIt(), true);
+});
+
+void test("a start that throws frees the upgrade lock", async (context) => {
+  const { made, answers, installGetsIt } = await startsInFlight(context, 1);
+  assert.equal(await installGetsIt(), false);
+  answers[0]!.reject(new Error("the pane closed"));
+  await made.sweep.settled();
+  assert.equal(await installGetsIt(), true);
+});
+
+void test("after the host link drops this machine still gets the last list", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  made.sweep.linkLost();
+  const local = await made.sweep.lastAnswer();
+  assert.deepEqual([local.state, local.state === "listed" && local.entries.map((entry) => [entry.paneId, entry.reason])],
+    ["listed", [["w1:p1", "waiting"]]]);
+  assert.equal((await made.sweep.answer()).state, "waiting");
+  made.sweep.reset();
+  assert.equal((await made.sweep.lastAnswer()).state, "waiting");
+});
+
+void test("the upgrade lock is held only while its holder has it", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-upgrade-lock-"));
+  context.after(async () => await rm(root, { recursive: true, force: true }));
+  const holder = await tryTakeRunLock(herdrUpgradeLockPath(root));
+  assert.equal(holder.kind, "held");
+  assert.equal(await takeHerdrUpgradeLock(root), undefined);
+  if (holder.kind === "held") holder.lock.release();
+  (await takeHerdrUpgradeLock(root))!.release();
+});
+
+void test("a Herdr refusal of the launch's arguments is named and not tried again", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "daemon-refused", true, false, true));
+  await made.list([pane(1)]);
+  made.state.now += 600_000;
+  await made.list([pane(1)]);
+  assert.deepEqual([made.reasons(), made.state.started.length], [["start refused"], 1]);
+});
+
+void test("a dismissal keeps a mark that changed after it was judged", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  const newer = { cwd: FOLDER, working: false };
+  let judged = false;
+  const answer = await made.sweep.answer(idOf(1), () => {
+    if (judged) return;
+    judged = true;
+    made.rewrite([{ cairnAgentId: idOf(1), attached: newer }]);
+  });
+  assert.equal(answer.refused, "the agent changed");
+  assert.equal(await marked(made, 1), true);
+});
+
+void test("a dismissal whose budget ends while its write waits takes no mark away", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  let calls = 0;
+  await assert.rejects(made.sweep.answer(idOf(1), () => {
+    if (++calls > 1) throw new Error("action budget expired");
+  }), /budget expired/u);
+  assert.equal(await marked(made, 1), true);
 });
 
 void test("more than four lost agents start four at a time and all of them start", async (context) => {
@@ -382,6 +511,7 @@ void test("a list with no missing agent asks the gate, the folder and the proces
   const asked: string[] = [];
   const made = await rig(context, [record(1)], {
     gate: {
+      detail: "",
       generationChanged: () => { asked.push("generation"); },
       verify: () => { asked.push("verify"); return Promise.resolve(undefined); },
     },
@@ -479,7 +609,7 @@ void test("a refusing gate is logged once per reason and asked again after ten s
   let asked = 0;
   let answer: "herdr-config-unverified" | "herdr-native-restore-unverified" = "herdr-config-unverified";
   const made = await rig(context, [record(1)], {
-    gate: { generationChanged: () => undefined, verify: () => { asked += 1; return Promise.resolve(answer); } },
+    gate: { detail: "", generationChanged: () => undefined, verify: () => { asked += 1; return Promise.resolve(answer); } },
   });
   await made.list([pane(1)]);
   made.state.now += 9_999;
@@ -615,7 +745,7 @@ void test("an old session already on the new terminal in a run's first list is l
 void test("once the restore check refuses within one connection, an agent that is back leaves and one that is not stays", async (context) => {
   let refuses = false;
   const made = await rig(context, [record(1), record(2)], {
-    gate: { generationChanged: () => undefined, verify: () => Promise.resolve(refuses ? "herdr-config-unverified" : undefined) },
+    gate: { detail: "", generationChanged: () => undefined, verify: () => Promise.resolve(refuses ? "herdr-config-unverified" : undefined) },
   });
   made.state.ready = false;
   await made.list([pane(1), pane(2)]);

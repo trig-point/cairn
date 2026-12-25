@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { writeInitialCliproxyConfig } from "./cliproxy-config.ts";
-import { createCliproxyGeminiPool, GEMINI_POOL_CHANGED, GeminiWriteUnanswered, validateCliproxyGeminiEntries, type GeminiPoolChange } from "./cliproxy-gemini-pool.ts";
+import { createCliproxyGeminiPool, GEMINI_POOL_CHANGED, GeminiWriteUnanswered, validateCliproxyGeminiEntries, type GeminiPoolChange } from "@cairn/host-service/cliproxy-gemini-pool";
+import { readCliproxyGeminiUsage } from "./cliproxy-usage.ts";
 import { CONFIG_PROBLEM, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
-import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline } from "@cairn/host-service/cliproxy-management";
-import { GeminiNoRetry } from "./gemini-key-errors.ts";
+import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import { GeminiNoRetry } from "@cairn/host-service/gemini-key-errors";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
@@ -50,7 +51,13 @@ export async function ensureCliproxyHelperImage(adapter: ModelGatewayDockerAdapt
 
 export async function openInstalledGeminiPool(adapter: ModelGatewayDockerAdapter, record: ModelGatewayInstallRecord | undefined,
   signal?: AbortSignal, name?: string) {
-  return createCliproxyGeminiPool(await openInstalledCliproxyManagement(adapter, record, signal, name, validateCliproxyGeminiEntries));
+  return createCliGeminiPool(await openInstalledCliproxyManagement(adapter, record, signal, name, validateCliproxyGeminiEntries));
+}
+
+/** The pool with the usage read, which only the CLI shows. */
+export function createCliGeminiPool(manage: CliproxyManagement) {
+  const pool = createCliproxyGeminiPool(manage);
+  return { ...pool, usage: (signal?: AbortSignal) => readCliproxyGeminiUsage(manage, pool.list, signal) };
 }
 
 const SAFE_DIAGNOSTIC = /^(?:Invalid CLIProxyAPI management (?:credential|ETag|body|response)|Invalid Gemini (?:API key|key fingerprint|key pool response)|Gemini API key is already in the pool|Gemini key pool response has no ETag|Duplicate key in Gemini key pool|Gemini key pool entry differs from the managed configuration|CLIProxyAPI install record or container identity is unavailable|CLIProxyAPI container identity could not be verified|CLIProxyAPI management requires Docker stdin|CLIProxyAPI management response exceeded its size limit|CLIProxyAPI initial config could not be written|CLIProxyAPI management helper image is unavailable|CLIProxyAPI did not confirm the Gemini key pool update|CLIProxyAPI refused the Gemini key pool (?:read|update) \(HTTP [2-5][0-9]{2}\))\.$/u;

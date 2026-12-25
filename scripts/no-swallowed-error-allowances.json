@@ -239,7 +239,7 @@
     "count": 1,
     "reason": "writeInitialCliproxyConfig: catch without a binding."
   },
-  "packages/cli/src/cliproxy-gemini-pool.ts": {
+  "packages/host-service/src/cliproxy-gemini-pool.ts": {
     "count": 1,
     "reason": "parseJson: catch without a binding."
   },
@@ -1016,8 +1016,8 @@
     "reason": "forward: catch without a binding."
   },
   "packages/connector/src/model-gateway/herdr-restore-gate.ts": {
-    "count": 5,
-    "reason": "checkHerdrConfig: catch without a binding; backupAbsent: caught error not rethrown, returned or recorded; read: catch without a binding (x2); read: silent rejection handler."
+    "count": 3,
+    "reason": "noOpenBackup: caught error not rethrown, returned or recorded; read: catch without a binding; read: silent rejection handler."
   },
   "packages/connector/src/model-gateway/index.ts": {
     "count": 1,
@@ -1816,8 +1816,8 @@
     "reason": "readWithin: silent rejection handler."
   },
   "packages/review-store/src/judge-round.ts": {
-    "count": 4,
-    "reason": "routingCounts: catch without a binding; retryHistoryOperation: catch without a binding; scoreFreshSubscription: silent rejection handler; recoverSubscriptionJudgeRound: silent rejection handler."
+    "count": 3,
+    "reason": "routingCounts: catch without a binding; retryHistoryOperation: catch without a binding; reservationEnded: silent rejection handler."
   },
   "packages/review-store/src/query-review.ts": {
     "count": 1,

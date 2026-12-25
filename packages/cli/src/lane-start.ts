@@ -29,6 +29,7 @@ import { LANE_PARENT_USAGE } from "./lane-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
 import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "./lane-set-ticket.ts";
 import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
+import { runAgentCommandCommand } from "./agent-command.ts";
 import { LANE_NOT_BACK_USAGE, runLaneNotBackCommand } from "./lane-not-back.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
@@ -43,7 +44,7 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  Muse and Gemini (agy) use this machine when neither --machine nor --managed is given. Muse cannot use --bypass.\n"
   + "  Resume and Claude or Codex starts without --managed require --machine.\n"
   + "  --keep-open keeps the lane open after its report is delivered.\n"
-  + "  cairn lane resume <name> --kind claude|codex|gemini|agy --pane <id> --terminal <id> --cwd <dir> --session <uuid>\n"
+  + "  cairn lane resume <name> --kind claude|codex|gemini|agy --pane <id> --terminal <id> [--cwd <dir>] --session <uuid> [--permission-mode default|bypass]\n"
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
@@ -727,11 +728,13 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
   try {
     const { positionals, values } = parseArgs({ args: [...args], allowPositionals: true, options: {
       kind: { type: "string" }, pane: { type: "string" }, terminal: { type: "string" },
-      cwd: { type: "string" }, session: { type: "string" },
+      cwd: { type: "string" }, session: { type: "string" }, "permission-mode": { type: "string" },
     } });
-    if (positionals.length === 1 && values.cwd !== undefined) target = parseLocalResume({
+    if (positionals.length === 1) target = parseLocalResume({
       type: "session.resume", kind: supportedAgentKindFor(values.kind) ?? values.kind, name: positionals[0], paneId: values.pane, terminalId: values.terminal,
-      cwd: undoGitBashPathConversion(values.cwd, options.environment), sessionId: values.session,
+      sessionId: values.session,
+      ...(values.cwd === undefined ? {} : { cwd: undoGitBashPathConversion(values.cwd, options.environment) }),
+      ...(values["permission-mode"] === undefined ? {} : { permissionMode: values["permission-mode"] }),
     });
   } catch { target = undefined; }
   if (target === undefined) { options.warn(`Invalid lane resume command\n${LANE_START_USAGE}`); return 2; }
@@ -766,6 +769,12 @@ function runLanePlaneCommand(args: readonly string[], options: LaneStartOptions)
   if (args[0] === "stop") return runLaneStopCommand(args.slice(1), { ...options, connect });
   if (args[0] === "not-back") return runLaneNotBackCommand(args.slice(1), { ...options, connect });
   return undefined;
+}
+
+/** `agent command`, which sends through the same lane connection as the lane commands above. */
+export function runAgentCommand(args: readonly string[], options: LaneStartOptions): Promise<number> {
+  return runAgentCommandCommand(args, { ...options,
+    connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
 }
 
 export async function runLaneStartCommand(commandArgs: readonly string[], options: LaneStartOptions): Promise<number> {

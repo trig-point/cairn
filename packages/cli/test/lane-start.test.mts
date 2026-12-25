@@ -129,6 +129,11 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual([result.exit, result.stdout.trim(), requests], [0, "Session resumed.", []], result.stderr);
       assert.deepEqual(resumes.at(-1), { type: "session.resume", kind: "codex", name: "worker", cwd: root,
         paneId: "w1:p1", terminalId: "terminal", sessionId: resumeSessionId });
+      const chosen = ["resume", "worker", "--kind", "codex", "--pane", "w1:p1", "--terminal", "terminal", "--session", resumeSessionId, "--permission-mode"];
+      assert.equal((await callCli([...chosen, "plan"], [])).exit, 2);
+      assert.equal((await runCli([...chosen, "bypass"], [])).exit, 0);
+      const { cwd, permissionMode } = resumes.at(-1) as { cwd: string; permissionMode: string };
+      assert.deepEqual([cwd, permissionMode], [undefined, "bypass"], "with no folder named, the connector takes the pane's");
     });
     await context.test("a resume with no recorded settings says so", async () => {
       hooks.resumeNotice = "launch-settings-unavailable";

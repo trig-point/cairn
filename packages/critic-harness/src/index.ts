@@ -14,7 +14,7 @@ export type { ToolSchema } from "./core/tool-schema.ts";
 export { servedModelIdentity } from "./core/usage.ts";
 export { isSeatProviderError, launchReviewSeat } from "./seat-launcher.ts";
 export type { ReviewSeatLaunch, ReviewSeatResult } from "./seat-launcher.ts";
-export { readGatewayModels, SeatRouteUnavailable, windowsGatewayReason, type SeatProviderRoute } from "./seat-transport.ts";
+export { readGatewayModels, SeatRouteUnavailable, type SeatProviderRoute } from "./seat-transport.ts";
 export { readFleetCredential } from "./fleet-credential-source.ts";
 export { createCredentialDirectory, writeOwnerCredential } from "./credential-owner-files.ts";
 export { credentialEndpoint, currentCredentialBoot, privateCredentialDirectory, verifyCredentialAncestors, verifyPrivateAccess } from "./seat-credential.ts";
@@ -25,7 +25,7 @@ export { findPatchRefusal, launchSignedInReviewSeat, removeEndedSeatScratch, rev
 export type { SignedInReviewSeatInput } from "./seat-signed-in.ts";
 export type { ClaudeGatewayRoute, CodexGatewayRoute } from "./seat-cli-profile.ts";
 export type { PaidReviewPermit, PaidReviewWindow } from "./review-admission/paid-admission.ts";
-export type { SeatProcessGate, SignedInReviewResult } from "./seat-cli-process.ts";
+export type { SeatLaunchRecord, SeatProcessGate, SignedInReviewResult } from "./seat-cli-process.ts";
 export { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, stopReviewGroup } from "./seat-cli-process.ts";
 export { classifyCompletedReview, limitResetTime } from "./seat-cli-output.ts";
 export { checkoutGit, checkoutGitEnvironment } from "./seat-checkout.ts";

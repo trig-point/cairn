@@ -426,7 +426,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The launch settings are saved now. What is missing is a change made inside the session.
 - [x] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it is recorded in (depends on: 12.3, 12.7)
   - Same resume path as 12.3.
-- [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.32, 12.39, 12.52, 12.55)
+- [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.32, 12.39, 12.52, 12.55, 12.66)
   - Its approach gate is done and covers 12.29 to 12.33. Built in the order 12.29, 12.30, 12.31, 12.52, 12.32, 12.6, 12.33. It also waits for CAI-6477 in setup-uninstall-and-deploys, and replaces CAI-5387 there.
   - Holds CAI-5708 too: Herdr's own restore of agy lanes.
 - [x] 12.7 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 12.3)
@@ -471,7 +471,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.29 CAI-6689 An agent resumed in its pane keeps its permission mode, model and effort, and starts on the login its machine uses
 - [x] 12.30 CAI-6690 The connector remembers which agents were attached when Herdr or the machine stopped
 - [x] 12.31 CAI-6691 After Herdr restarts, the connector resumes each Claude agent that was attached and lists every other one with a reason (depends on: 12.29, 12.30, 12.37, 12.38)
-- [ ] 12.32 CAI-6692 After Herdr restarts, attached Codex and Gemini agents come back through the connector too (depends on: 12.52)
+- [ ] 12.32 CAI-6692 After Herdr restarts, attached Codex agents come back through the connector too (depends on: 12.52)
   - Built switched off, before 12.6 turns the restart on, so an upgrade waits for every kind of agent by one rule.
 - [ ] 12.33 CAI-6693 The web app shows which agents did not come back after a restart (depends on: 12.6, 12.39)
 - [ ] 12.34 CAI-6701 Renaming an agent in Cairn Web gives its session back when the rename is done
@@ -504,28 +504,31 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Measured: 2.5 to 2.8 s on the Windows member and 1.4 to 1.6 s on the Windows host, only to start; `cairn director`, which has the short start, takes 0.4 s.
 - [x] 12.51 CAI-6858 The messages that list and dismiss agents that did not come back are in the wire contract
   - Split from 12.39 for size: the contract part, before its command.
-- [ ] 12.52 CAI-6878 After a Herdr restart the connector starts no agent while an upgrade runs or while it can't prove that Herdr's own restore is off, and says which agents are back
+- [x] 12.52 CAI-6878 After a Herdr restart the connector starts no agent while an upgrade runs or while it can't prove that Herdr's own restore is off, and says which agents are back
   - Split from 12.6 for size: the connector's part, still switched off.
 - [x] 12.53 CAI-6894 A Codex start whose first text was taken is not reported as failed when Cairn has no picture of the screen from before
   - Seen once in 12 starts of the setup check on Dec 24, on the build that has 4.38.
-- [ ] 12.54 CAI-6903 The connector's gateway probe test ends on a Mac instead of spinning at exit
+- [x] 12.54 CAI-6903 The connector's gateway probe test ends on a Mac instead of spinning at exit
   - It has to answer whether a running connector can do the same.
 - [x] 12.55 CAI-6905 A resume after a Herdr restart waits for a slow shell as long as its own time allows
   - Seen on Dec 24 on the host Mac: 35 shells started at once, and neither attached agent came back. No update restarts Herdr until the test described on the ticket has passed once.
-- [ ] 12.56 CAI-6908 An agent sends an approved slash command to another session by CLI or MCP tool, under its own name (depends on: 12.58)
+- [x] 12.56 CAI-6908 An agent sends an approved slash command to another session by CLI or MCP tool, under its own name (depends on: 12.58)
   - Asked for by the operator on Dec 24. Approach check first. Its check for an idle session at an empty prompt is the one that CAI-4681 needs too.
 - [x] 12.57 CAI-6911 A message to one agent never refuses the start or restart of another agent on the same machine
   - The fifth case of the "stale-fence" refusal, so it is fixed at its cause. Approach check first.
 - [x] 12.58 CAI-6924 The connector types a marked command only into an idle Claude session with an empty input box, and reads from the transcript whether it worked
 - [ ] 12.59 CAI-6923 The MCP tool for such a command, and the chat and the receiving agent see who sent it (depends on: 12.56)
-- [ ] 12.60 CAI-6930 A permission switch tries again when its restart is refused by the machine's fence (depends on: 12.55, 12.57)
-- [ ] 12.61 CAI-6931 A permission switch reads the saved model and effort before it closes the old session
-- [ ] 12.62 CAI-6932 A permission switch that could not start the agent again posts an operator ask with the command that resumes it
+- [x] 12.60 CAI-6930 A permission switch tries again when its restart is refused by the machine's fence (depends on: 12.55, 12.57)
+- [x] 12.61 CAI-6931 A permission switch reads the saved model and effort before it closes the old session
+- [x] 12.62 CAI-6932 A permission switch that could not start the agent again posts an operator ask with the command that resumes it
 - [ ] 12.63 CAI-6933 A real lease conflict on one agent no longer refuses another agent's start (depends on: 12.57)
   - Waits for its trigger: such a refusal in the host's log on a build that has 12.57.
 - [ ] 12.64 CAI-6935 A slash command to somebody else's session goes only through the command made for it (depends on: 12.56)
-- [ ] 12.65 CAI-6949 A skill empties one machine before a planned restart: finished agents end, working lanes go on from a handoff on another machine
+  - Counted on Dec 24: nothing would be refused today. Waits for its trigger, which is on the ticket.
+- [x] 12.65 CAI-6949 A skill empties one machine before a planned restart: finished agents end, working lanes go on from a handoff on another machine
   - The quick version in agent-config. The full one, which moves the conversation too, is `move-agents-off-machine`.
+- [ ] 12.66 CAI-6957 After Herdr restarts, attached Gemini agents come back through the connector too (depends on: 12.32)
+  - The Gemini half of 12.32. Agents on the machine's own login only.
 
 ## Keel
 
@@ -699,7 +702,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.3", "ticket": "CAI-5289", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.4", "ticket": "CAI-5336", "noPr": null, "dependsOn": ["12.3", "12.5"], "complexity": "judgment", "gate": "none" },
     { "task": "12.5", "ticket": "CAI-5318", "noPr": null, "dependsOn": ["12.3", "12.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31", "12.32", "12.39", "12.52", "12.55"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31", "12.32", "12.39", "12.52", "12.55", "12.66"], "complexity": "judgment", "gate": "none" },
     { "task": "12.7", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["12.3"], "complexity": "standard", "gate": "none" },
     { "task": "12.8", "ticket": "CAI-5310", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.9", "ticket": "CAI-5926", "noPr": null, "dependsOn": ["1.66", "1.69", "1.70"], "waitsFor": "The operator lifts his stop of Dec 12 on lanes that close themselves.", "complexity": "standard", "gate": "none" },
@@ -757,8 +760,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.61", "ticket": "CAI-6931", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.62", "ticket": "CAI-6932", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.63", "ticket": "CAI-6933", "noPr": null, "dependsOn": ["12.57"], "waitsFor": "The host log shows a start refused because of another agent's write, on a build that has 12.57.", "complexity": "judgment", "gate": "none" },
-    { "task": "12.64", "ticket": "CAI-6935", "noPr": null, "dependsOn": ["12.56"], "complexity": "standard", "gate": "none" },
-    { "task": "12.65", "ticket": "CAI-6949", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.64", "ticket": "CAI-6935", "noPr": null, "dependsOn": ["12.56"], "waitsFor": "An agent sends /mcp to another agent through an older way, or a second command gets a replacement.", "complexity": "standard", "gate": "none" },
+    { "task": "12.65", "ticket": "CAI-6949", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.66", "ticket": "CAI-6957", "noPr": null, "dependsOn": ["12.32"], "waitsFor": "Someone signs in to the Antigravity CLI on a machine where the restart can be tried.", "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

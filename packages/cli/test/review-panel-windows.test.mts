@@ -77,7 +77,21 @@ void test("Windows seat transport refusal settles only the seat and admission fa
   assert.deepEqual([reason.message, reason.cause], ["Launch refused for seat gemini-4-neon", failure]);
 });
 
-void test("Windows panel names missing owner handoff and the deferred gateway route", windows, async context => {
+void test("Windows seat gate hands the job holder and the confirmed end to admission", windows, async () => {
+  const panel = new AbortController();
+  const seen: unknown[] = [];
+  const admission: Pick<ReviewAdmission, "launch"> = {
+    launch(_request, _signal, start) {
+      return Promise.resolve(start(Object.assign((pid: number | undefined, holder?: string | null) => { seen.push([pid, holder]); },
+        { ended: () => { seen.push("ended"); } })));
+    },
+  };
+  const gate = panelSeatGate(admission, "fixture", panel.signal, panel, "gemini-4-neon", () => {});
+  await gate(record => { record(42, "win32job:43"); record.ended?.(); });
+  assert.deepEqual(seen, [[42, "win32job:43"], "ended"]);
+});
+
+void test("Windows panel names a missing owner handoff for an API seat", windows, async context => {
   const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fixture-round",
     "--include", "qwen3.8"]);
   assert.ok(options !== "help");
@@ -88,8 +102,7 @@ void test("Windows panel names missing owner handoff and the deferred gateway ro
   const profile = reviewPanelProfile({ seatIds: seats.map(seat => seat.id) });
   for (const seat of seats) {
     const result = await launchSeat(seat, seatContext, options, { direct: undefined, gateway: undefined }, profile);
-    assert.deepEqual(result.outcome, { status: "unavailable", reason: seat.kind === "gateway"
-      ? "Windows gateway review seats require PR 2" : "Seat credential handoff is unavailable" });
+    assert.deepEqual(result.outcome, { status: "unavailable", reason: "Seat credential handoff is unavailable" });
   }
 });
 

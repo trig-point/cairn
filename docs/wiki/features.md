@@ -69,10 +69,13 @@ reply goes back to the agent's pane.
   **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
-  `Director · <label> · <node> · <state>`, where the state is `Live`, `Gone`,
+  `Director · <name> · <node> · <state>`, where the name is the agent's current one (the name it had
+  when chosen, if its row is gone) and the state is `Live`, `Gone`,
   `Machine unavailable`, `Not set` or `Pane unavailable` (the director has no pane to reply to). The fleet rail
-  groups orchestrators under it. The panel also lists orchestrators, each with a **Directed** tick. A
-  listed name that no orchestrator has reads **Not found**; clear its tick to remove it. Until you
+  groups orchestrators under it. The panel also lists the orchestrators open now on any machine, without
+  the director, each with a **Directed** tick. A closed one keeps its tick and shows it again when an
+  orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
+  answer; **No orchestrators open** means the list is complete and empty. Until you
   change a tick, the list is `sidecar.directorCopyCrews`; after that the setting is not read. The
   director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
   for their projects: a day after the crew was told, or at once when no orchestrator can take it.
