@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
+import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -55,13 +55,27 @@ function parentLine(name: string, machine: string): string {
   return `DONE report parent ${JSON.stringify({ name, machine })}`;
 }
 
-function kickoffBytes(firstPrompt: string): NonNullable<SpawnRequester["kickoffBytes"]> {
-  const briefBytes = Buffer.byteLength(firstPrompt);
+/** Undefined for a name that cannot be part of a file name. */
+function laneFilesLine(name: string): string | undefined {
+  if (!isValidAgentName(name)) return undefined;
+  return `Put helper files in %LOCALAPPDATA%\\Temp\\agent-${name} (WSL: /var/tmp/agent-${name}) and label Docker objects cairn-lane=${name}. Remove all of it before your final report.`;
+}
+
+function kickoffBytes(name: string, folder: string, firstPrompt: string): NonNullable<SpawnRequester["kickoffBytes"]> {
+  // A relative folder does not say which system it is on, so the lane line is counted.
+  const laneLine = folder.startsWith("/") ? undefined : laneFilesLine(name);
+  const briefBytes = Buffer.byteLength(firstPrompt) + (laneLine === undefined ? 0 : Buffer.byteLength(laneLine) + 1);
   return parent => {
     const lineBytes = parent.kind === "standalone" ? Buffer.byteLength(NO_PARENT)
       : Math.max(Buffer.byteLength(UNVERIFIED_PARENT), Buffer.byteLength(parentLine(parent.parentName, parent.parentNode)));
     return briefBytes + lineBytes + 2;
   };
+}
+
+/** The lane's own folder says its system: a drive letter means Windows, the only one that gets the lane line. */
+function kickoffPrompt(request: PromptRelayFrame, spawned: AgentSpawnedMessage, folder: string): string {
+  const laneLine = /^[A-Za-z]:[\\/]/u.test(folder) ? laneFilesLine(request.name) : undefined;
+  return [request.firstPrompt, ...(laneLine === undefined ? [] : [laneLine]), kickoffLine(request, spawned)].join("\n");
 }
 
 function kickoffLine(request: PromptRelayFrame, spawned: AgentSpawnedMessage): string {
@@ -262,8 +276,7 @@ export class SpawnRelay {
       ? await this.startManaged(source, request, ownerId, signal, host)
       : await this.startForRelay(source, request, ownerId, signal);
     if (!("type" in spawned)) return spawned;
-    const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: `${request.firstPrompt}\n${kickoffLine(request, spawned)}` };
-    const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
+    const frame = { ...request, nodeId: spawned.nodeId };
     const facts = spawnFacts(spawned);
     let epoch: number | undefined;
     let sessionId: string | undefined;
@@ -295,6 +308,8 @@ export class SpawnRelay {
       stopGateWatch();
       await refuseGate();
       reachedWaiting = true;
+      const briefed = { ...frame, firstPrompt: kickoffPrompt(request, spawned, waiting.cwd ?? request.workingDirectory) };
+      const sender = startedBy === undefined ? undefined : this.briefSender(source, briefed, startedBy, spawned);
       if (signal.aborted) throw new Error("source-revoked");
       sessionId = waiting.sessionId ?? occurrenceLeaseKey(frame.nodeId, spawned.occurrenceId).sessionId;
       const claim = this.#options.leases.claim({ nodeId: frame.nodeId, sessionId }, ownerId, frame.requestId);
@@ -302,7 +317,7 @@ export class SpawnRelay {
       epoch = claim.epoch;
       if (claim.expiresInMilliseconds === undefined) throw new Error("lease-missing-lifetime");
       stopRenewing = this.renewLease(() => ({ nodeId: frame.nodeId, sessionId: sessionId!, epoch: epoch! }), ownerId, claim.expiresInMilliseconds, leaseLost);
-      const answer = await this.deliverFirstPrompt(frame, spawned, sender, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => {
+      const answer = await this.deliverFirstPrompt(briefed, spawned, sender, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => {
         sent = true;
         if (sender !== undefined) this.bindToFirstSession(source, frame, spawned);
       });
@@ -409,7 +424,7 @@ export class SpawnRelay {
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
       onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
       ...host,
-      admissionPayload, kickoffBytes: kickoffBytes(firstPrompt),
+      admissionPayload, kickoffBytes: kickoffBytes(frame.name, frame.workingDirectory, firstPrompt),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
         readApprovedProfile: async () => {
           if (host !== undefined) return await this.#options.readSpawnProfile?.(signal) ?? null;
@@ -457,7 +472,7 @@ export class SpawnRelay {
   private async startForRelay(source: string, frame: Extract<PromptRelayFrame, { nodeId: string }>,
     ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
-    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
+    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.name, frame.workingDirectory, frame.firstPrompt), isCurrent: () => !signal.aborted,
       oneShot: frame.oneShot, ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;

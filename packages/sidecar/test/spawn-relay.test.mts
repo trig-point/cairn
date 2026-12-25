@@ -56,6 +56,29 @@ void test("relay uses leg identity, stamps the source parent and prompts only it
   assert.deepEqual([leases.heldLeases(), listeners.size], [[], 0]);
 });
 
+void test("only a Windows lane is told where its helper files go, and the byte count covers the line", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const laneLine = "Put helper files in %LOCALAPPDATA%\\Temp\\agent-lane (WSL: /var/tmp/agent-lane) and label Docker objects cairn-lane=lane. Remove all of it before your final report.";
+  const rows = [
+    { folder: "C:\\work", told: true },
+    { folder: ".", cwd: "E:\\repo\\lane", told: true },
+    { folder: "C:/work", cwd: "/srv/lane", told: false },
+    { folder: "/work", told: false },
+    { folder: ".", told: false },
+    { folder: "C:\\work", name: "..\\lane", told: false },
+  ];
+  for (const { folder, cwd, name = "lane", told } of rows) {
+    const { options, calls, requesters } = harness();
+    const { subscribe } = options.feed;
+    options.feed.subscribe = listener => subscribe(event => listener(cwd === undefined || event.message.type !== "agent.state" ? event : { ...event, message: { ...event.message, cwd } }));
+    await new SpawnRelay(options).relay("source", { ...frame, name, workingDirectory: folder }, new AbortController().signal);
+    const { prompt } = calls[1]!.message as SessionPromptMessage;
+    assert.equal(prompt, [frame.firstPrompt, ...(told ? [laneLine] : []), "No parent orchestrator"].join("\n"), folder);
+    const counted = requesters[0]!.kickoffBytes!({ kind: "standalone" });
+    assert.ok(counted >= Buffer.byteLength(`${prompt}\r`), folder);
+    if (folder === "/work") assert.equal(counted, Buffer.byteLength(`${prompt}\r`));
+  }
+});
+
 const approvedProfile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
 
 void test("the relay marks its first session prompt as a kickoff", async () => {
