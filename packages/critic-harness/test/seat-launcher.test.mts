@@ -1883,11 +1883,12 @@ else process.exitCode = 3;
   Object.assign(process.env, { PATH: dirname(executable), CODEX_HOME: authority });
   const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
   const seat = approachSeats.find(candidate => candidate.kind === "codex")!;
-  for (const [round, asks] of [["R1", false], ["R2", true]] as const) {
+  for (const [round, asks] of [["R1", false], ["R2", true], ["R3", false]] as const) {
     const result = await launchApproachSeat({ seat, cwd: repo, round, prompt: "Review fixture", signal: context.signal,
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
       unverifiedDrain: () => assert.fail("fixture did not drain") });
-    assert.equal(result.exitCode, 0, result.reason);
+    // The fixture's bare APPROVE is no third-round verdict.
+    assert.equal(result.exitCode, round === "R3" ? 4 : 0, result.reason);
     assert.equal(readFileSync(receipt, "utf8").includes("starts with `Requirement 1:`"), asks, round);
   }
 });

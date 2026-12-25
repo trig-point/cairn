@@ -52,11 +52,15 @@ export function approachVerdict(answer: string, round: ApproachRound): string | 
   return undefined;
 }
 
-/** A number only for one list, 1 to n: a count that is too low would pass a ticket that lacks requirements. */
+/** Never guesses: a count that is too low would pass a ticket that lacks requirements. */
 export function approachRequirements(answer: string): number | "not-numbered" {
-  // Markdown marks before the word are skipped, so a decorated line cannot drop out of the count.
-  const numbers = answer.trim().split(/\r?\n/u).slice(0, -1)
-    .flatMap(line => /^[^\p{L}]*Requirement\s+(\d+)/iu.exec(line)?.slice(1).map(Number) ?? []);
+  const numbers: number[] = [];
+  for (const line of answer.trim().split(/\r?\n/u).slice(0, -1)) {
+    const number = /^(?:[\s>#*_-]|\[[ x]\])*Requirement\s+(\d+):/iu.exec(line)?.[1];
+    if (number !== undefined) numbers.push(Number(number));
+    // Any other numbered mention may be a requirement in a shape this cannot count.
+    else if (/requirement[\s>#*_-]*\d/iu.test(line)) return "not-numbered";
+  }
   return numbers.length > 0 && numbers.every((number, index) => number === index + 1) ? numbers.length : "not-numbered";
 }
 

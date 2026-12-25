@@ -1970,7 +1970,7 @@ void test("an approach record outside round two, with text or with a wrong ticke
   for (const [check, message] of [
     [{ round: "R1" }, /R1 no seat has read the others' findings/u], [{ round: "R3" }, /R3 chooses between options/u],
     [{ tickets: ["CAI 1"] }, /ticket key such as ABC-12/u], [{ tickets: [] }, /ticket key such as ABC-12/u],
-    [{ seats: [{ ...word("codex"), requirements: "text" }] }, /Invalid/u], [{ seats: [word("codex", "REVISE the plan")] }, /Invalid/u],
+    [{ seats: [{ ...word("codex", "APPROVE WITH REQUIREMENTS"), requirements: "text" }] }, /Invalid/u], [{ seats: [word("codex", "REVISE the plan")] }, /Invalid/u],
     [{ seats: [word("codex"), word("codex")] }, /each asked seat once/u],
   ] as const) {
     const refused = record(check);

@@ -133,6 +133,14 @@ void test("approach stores a requirement count only for one list numbered from 1
     ["one decorated line", `${list(1)}\n**Requirement 2:** Name the limit.\n- > ### Requirement 3: Name the test.`, 3],
     ["given only before a follow-up", `${list(1, 2)}\n\nDone.`, 2],
   ];
+  const third: [string, number | "not-numbered"][] = [["Also Requirement 3:", "not-numbered"], ["**Requirement** 3:", "not-numbered"],
+    ["- [x] Requirement 3:", 3], ["Requirement #3:", "not-numbered"]];
+  cases.push(...third.map(([line, expected]): (typeof cases)[number] => [line, `${list(1, 2)}\n${line} Name the test.`, expected]),
+    ["a table row beside the list", `${list(1)}\n| Storage | Requirement 2: a |`, "not-numbered"],
+    ["a table of requirements", "| Requirement 1: a | Requirement 2: b |", "not-numbered"],
+    ["a mention beside an unnumbered list", "Requirement 1 of the ticket is met.\n1. Name the owner.", "not-numbered"],
+    ["a wrapped mention", `${list(1)} See\nRequirement 2 of the release checklist.`, "not-numbered"],
+    ["a mention after the colon", `${list(1)}\nRequirement 2: Keep requirement 1 true.`, 2]);
   for (const [name, body, expected] of cases) assert.equal(approachRequirements(`${body}\nAPPROVE WITH REQUIREMENTS\n`), expected, name);
 });
 
