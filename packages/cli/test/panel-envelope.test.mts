@@ -19,6 +19,12 @@ void test("the full roster adds the new gateway models and keeps Ember opt-in", 
   assert.ok(!defaultReviewPanelSeats.some(seat => seat.id === "ember1-gw"));
 });
 
+void test("every gateway reviewer may use 131,072 tokens for thinking and answer", () => {
+  const limits = reviewPanelRoster.flatMap(seat => seat.kind === "gateway" ? [[seat.id, seat.tokens]] : []);
+  assert.deepEqual(limits, ["glm-gw", "deepseek-v4.1-flash-1214-gw", "kimi-k3.1-pro-gw", "minimax-m3.1-flash-gw", "ember1-gw", "qwen3.8-gw"]
+    .map(id => [id, 131_072]));
+});
+
 void test("matches the v10 envelope and sidecar for an unavailable seat", (context) => {
   const fixtureUrl = new URL("../../readiness/test/fixtures/review-envelope-v10.json", import.meta.url);
   const fixture: unknown = JSON.parse(readFileSync(fixtureUrl, "utf8"));

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createAgentCliResolver, resolveAgentCliInLoginShell } from "@cairn/host-service/agent-cli-lookup";
-import type { SeatOutcome } from "@cairn/contract/review-panel";
+import { gatewayAnswerTokenLimit, type SeatOutcome } from "@cairn/contract/review-panel";
 import { assembleStreamedResponse } from "./core/stream-response.ts";
 import { type ApproachView } from "./approach-view.ts";
 import type { ChatMessage } from "./core/provider-types.ts";
@@ -32,7 +32,7 @@ export const approachSeats: readonly ApproachSeat[] = [
   { id: "claude-fable", kind: "claude", model: "claude-opus-5-6", effort: "xhigh", billing: "Claude subscription" },
   { id: "gemini-neon", kind: "direct", model: "gemini-4-neon", effort: "xhigh", billing: "Google API", tokens: 65_536 },
   { id: "muse-wonder", kind: "muse", model: "muse-wonder-full-1.0", effort: "high", billing: "Muse Code plan" },
-  { id: "qwen3.8", kind: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", billing: "yo gateway", tokens: 32_000 },
+  { id: "qwen3.8", kind: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", billing: "yo gateway", tokens: gatewayAnswerTokenLimit },
 ];
 
 export type ApproachRound = "R1" | "R2" | "R3";

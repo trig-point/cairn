@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
+import { gatewayAnswerTokenLimit, museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
 import { credentialEndpoint } from "../seat-credential.ts";
 import { signedInReviewSeatPins, type SignedInReviewSeatInput } from "../seat-signed-in.ts";
 import { reviewLauncherFingerprint } from "../review-launcher.ts";
@@ -24,9 +24,10 @@ function cli(id: string, displayName: string, kind: CliKind, pool: ReviewPool,
 }
 
 function api(id: string, callerId: string, displayName: string, route: {
-  kind: ApiRoute; provider: string; model: string; effort: string; tokens: number; temperature?: number | "omit"; voteWeight?: 0;
-}): ReviewPanelSeat {
+  provider: string; model: string; effort: string; temperature?: number | "omit"; voteWeight?: 0;
+} & ({ kind: "gateway" } | { kind: "direct"; tokens: number })): ReviewPanelSeat {
   return { id, callerId, displayName, ...route, transport: "agentic-harness", metered: true,
+    tokens: route.kind === "gateway" ? gatewayAnswerTokenLimit : route.tokens,
     pool: route.kind === "gateway" ? "gateway-budget" : "dollars" };
 }
 
@@ -37,19 +38,19 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   api("gemini-4-neon", "gemini-4-neon", "Gemini 4 Neon",
     { kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536 }),
   api("glm-gw", "glm-5.3", "GLM-5.3 (gateway)",
-    { kind: "gateway", provider: "glm", model: "glm-5.3", effort: "high", tokens: 64000 }),
+    { kind: "gateway", provider: "glm", model: "glm-5.3", effort: "high" }),
   cli("sonnet", "Sonnet", "sonnet", "claude-cap"),
   cli(museReviewSeatId, "Muse Wonder 1.0", "muse", "muse-cap"),
   api("deepseek-v4.1-flash-1214-gw", "deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214 (gateway)",
-    { kind: "gateway", provider: "deepseek", model: "deepseek-v4.1-flash-1214", effort: "high", tokens: 64000, temperature: 0 }),
+    { kind: "gateway", provider: "deepseek", model: "deepseek-v4.1-flash-1214", effort: "high", temperature: 0 }),
   api("kimi-k3.1-pro-gw", "kimi-k3.1-pro", "Kimi K3.1 Pro (gateway)",
-    { kind: "gateway", provider: "kimi", model: "kimi-k3.1-pro", effort: "high", tokens: 64000, temperature: 1 }),
+    { kind: "gateway", provider: "kimi", model: "kimi-k3.1-pro", effort: "high", temperature: 1 }),
   api("minimax-m3.1-flash-gw", "minimax-m3.1-flash", "MiniMax M3.1 Flash (gateway)",
-    { kind: "gateway", provider: "minimax", model: "minimax-m3.1-flash", effort: "high", tokens: 64000, temperature: 1 }),
+    { kind: "gateway", provider: "minimax", model: "minimax-m3.1-flash", effort: "high", temperature: 1 }),
   api("ember1-gw", "ember1", "Ember-1 (gateway)",
-    { kind: "gateway", provider: "ember1", model: "ember-1", effort: "high", tokens: 64000, temperature: 1 }),
+    { kind: "gateway", provider: "ember1", model: "ember-1", effort: "high", temperature: 1 }),
   api("qwen3.8-gw", "qwen3.8", "Qwen 3.8 (gateway)",
-    { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default", tokens: 32000 }),
+    { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default" }),
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
   // Its answer is recorded and does not vote; dropping voteWeight gives it a vote.
   { id: "neon-agy", callerId: "neon-agy", displayName: "Gemini 4 Neon (agy)", model: "gemini-4-neon", kind: "neon", transport: "cli",
