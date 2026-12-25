@@ -2113,8 +2113,9 @@ export class FleetConnector {
     };
   }
 
-  private restartsHello(): Readonly<{ agentRestarts?: true }> {
-    return this.options.daemonClient === undefined ? {} : { agentRestarts: true };
+  private restartsHello(): Readonly<{ agentRestarts?: true; agentSettingsRead?: true }> {
+    return this.options.daemonClient === undefined ? {}
+      : { agentRestarts: true, ...(this.options.sessionSettings === undefined ? {} : { agentSettingsRead: true }) };
   }
 
   private commandProofHello(): Readonly<{ agentCommandProof?: true }> {

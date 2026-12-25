@@ -20,6 +20,7 @@ import {
   connectorAgentKinds,
   createLaunchdServiceManager,
   launchdDaemonRestartInvocation,
+  launchdPathStillServes,
   launchdPriorAgents,
   launchdServiceEnvironment,
   readLaunchdPlist,
@@ -2169,4 +2170,60 @@ void test("launchd start bootstraps an unloaded job, kickstarts a stopped one wi
   await writeFile(definitionPath, plutilLayout(expected[0]!.text.replace("<key>KeepAlive</key><true/>", "<key>KeepAlive</key><false/>")), { mode: 0o600 });
   const edited = await manager.start({ kind: "launchd", label: LABEL }, expected);
   assert.equal(edited.outcome === "failed" ? edited.step : edited.outcome, "ownership", "a changed value still differs");
+});
+
+// The two texts agent-config's installer writes, spelled out here so the product's pattern is not its own oracle.
+const quotedPath = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+const installedShim = (kind: "claude" | "codex") =>
+  `#!/bin/sh\nexec ${quotedPath("/opt/o'neil/bin/node")} ${quotedPath(`/opt/o'neil/shim/bin/${kind}-launch-shim.mts`)} "$@"\n`;
+const installedUnmarkedClaudeShim = '#!/bin/sh\nexec node "$(dirname "$0")/claude-launch-shim.mts" "$@"\n';
+
+/** Folders named as on a Mac: the start scripts' folder, then where each CLI itself lives. Each file is named by its content. */
+async function shimFolders(context: TestContext, files: Readonly<Record<string, string>>) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-shim-path-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  for (const [name, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, name)), { recursive: true });
+    await writeFile(join(root, name), content, { mode: 0o755 });
+  }
+  return (...folders: string[]) => folders.map(folder => join(root, folder)).join(":");
+}
+
+const PROGRAM = "#!/bin/sh\nexit 0\n";
+const MACOS_ONLY = { skip: process.platform === "win32" ? "launchd paths are POSIX" : false };
+
+void test("CAI-6951: a start script of agent-config before the same claude or codex changes nothing for Herdr", MACOS_ONLY, async (context) => {
+  for (const [kind, script] of [["claude", installedShim("claude")], ["claude", installedUnmarkedClaudeShim], ["codex", installedShim("codex")]] as const) {
+    const path = await shimFolders(context, { [`.claude-shim/bin/${kind}`]: script, [`.local/bin/${kind}`]: PROGRAM });
+    assert.equal(launchdPathStillServes(path(".local/bin"), path(".claude-shim/bin", ".local/bin"), [], undefined), true, script);
+    // A nested shell lists the script's folder twice.
+    assert.equal(launchdPathStillServes(path(".local/bin"), path(".claude-shim/bin", ".claude-shim/bin", ".local/bin"), [], undefined), true, script);
+  }
+});
+
+void test("CAI-6951: a really different, missing or unknown program in front still needs the restart", MACOS_ONLY, async (context) => {
+  for (const [label, front, real, expected] of [
+    ["the same program behind the script", installedShim("claude"), ".local/bin/claude", true],
+    ["another program behind the script", installedShim("claude"), "other/bin/claude", false],
+    ["nothing behind the script", installedShim("claude"), "removed/claude", false],
+    ["a script that is not agent-config's", `#!/bin/sh\nexec /opt/wrapper "$@"\n`, ".local/bin/claude", false],
+    ["the script for the other CLI", installedShim("codex"), ".local/bin/claude", false],
+  ] as const) {
+    // Herdr's recorded PATH finds .local/bin first; today's PATH finds the front script, then the folder holding `real`.
+    const path = await shimFolders(context, { ".claude-shim/bin/claude": front, ".local/bin/claude": PROGRAM, "other/bin/claude": PROGRAM });
+    const behind = real.slice(0, real.lastIndexOf("/"));
+    const recorded = path(".local/bin", "other/bin", "removed");
+    const today = path(".claude-shim/bin", behind, ...[".local/bin", "other/bin", "removed"].filter(folder => folder !== behind));
+    if (real === "removed/claude") await rm(path(".local/bin/claude"));
+    if (real === "removed/claude") await rm(path("other/bin/claude"));
+    assert.equal(launchdPathStillServes(recorded, today, [], undefined), expected, label);
+  }
+});
+
+void test("CAI-6951: the last connector's claude behind a start script is not an addition", MACOS_ONLY, async (context) => {
+  const path = await shimFolders(context, { ".claude-shim/bin/claude": installedShim("claude"), ".local/bin/claude": PROGRAM, "other/bin/claude": PROGRAM, "system/true": PROGRAM });
+  const today = path(".claude-shim/bin", ".local/bin", "system");
+  for (const [connector, expected] of [[".local/bin", true], ["other/bin", false]] as const) {
+    assert.equal(launchdPathStillServes(path("system"), today, [], { path: path(connector), kinds: ["claude"] }), expected, connector);
+  }
 });
