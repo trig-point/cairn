@@ -2084,7 +2084,7 @@ void test("a record failure through the seat gate keeps its words after the refu
   const panel = new AbortController();
   const failure = new Error("database is locked");
   const admission: Pick<ReviewAdmission, "launch"> = {
-    launch: (_request, _signal, start) => Promise.resolve().then(() => start(() => { throw failure; })),
+    launch: (_request, _signal, start) => Promise.resolve().then(() => Promise.resolve(start(() => { throw failure; }))),
   };
   const gate = panelSeatGate(admission, "fixture", panel.signal, panel, "gemini-4-neon", () => {});
   await assert.rejects(gate(record => record(42)), error => error === failure);
