@@ -501,7 +501,7 @@ void test("a member's Gemini none report stays visible under a fleet gateway", (
       helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS, modelGatewayFor: () => ({ ...gateway, balancers: ["claude", "gemini"] }) });
     const leg = await openRawLeg(server.address().port, CLIENT, { ...baseHello, geminiKind: true,
       launchRoutes: { claude: { route: "none" }, codex: { route: "none" }, gemini: { route: "none" } } }, register);
-    leg.send({ type: "connector.feed.status", status: "feed-available" });
+    leg.socket.send(JSON.stringify({ type: "connector.feed.status", status: "feed-available" }));
     return server;
   }, async server => {
     await waitForUplinkCondition(() => server.hasControlLeg(CLIENT.nodeId), "the member takes control");

@@ -557,8 +557,8 @@ function queryFor(count: number, role: PrRole): string {
   const parameters = ["$owner: String!", ...indexes.flatMap((index) => [`$name${index}: String!`, `$number${index}: Int!`])];
   const status = role === "pr-status";
   const fields = status
-    ? "isDraft headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }"
-    : "title merged mergedAt closedAt mergeCommit { oid }";
+    ? "createdAt mergedAt isDraft headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }"
+    : "title createdAt merged mergedAt closedAt mergeCommit { oid }";
   const aliases = indexes.map((index) => `pr${index}: repository(owner: $owner, name: $name${index}) {
       nameWithOwner
       pullRequest(number: $number${index}) { number state ${fields} }
@@ -629,9 +629,10 @@ function interpretMerge(pull: Fields, repositoryRef: ExternalRef, errors: readon
   if (errors.length > 0) return failed("read-error", readAt);
   const state = pullState(pull, repositoryRef);
   if (typeof state === "string") return failed(state, readAt);
-  // The title is display only: one that fails validation is left out and the merge evidence stands.
-  const titled = sourceSnapshotSchemas.merge.safeParse({ ...state.snapshot as object, ...pull.title === undefined ? {} : { title: pull.title } });
-  const parsed = titled.success ? titled : sourceSnapshotSchemas.merge.safeParse(state.snapshot);
+  // The title and the opening time are not merge evidence: one that fails validation is left out and the evidence stands.
+  const snapshot = { ...state.snapshot as object, ...timeField("openedAt", pull.createdAt) };
+  const titled = sourceSnapshotSchemas.merge.safeParse({ ...snapshot, ...pull.title === undefined ? {} : { title: pull.title } });
+  const parsed = titled.success ? titled : sourceSnapshotSchemas.merge.safeParse(snapshot);
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: state.changedAt } : failed("malformed-response", readAt);
 }
 
@@ -652,7 +653,8 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
     else if (status === "SUCCESS") checks = "passed";
   }
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
-  const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks });
+  const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks,
+    ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : failed("malformed-response", readAt);
 }
 
@@ -695,6 +697,12 @@ const isForbidden = (error: Fields): boolean => error.type === "FORBIDDEN" || /n
 
 function githubTime(value: unknown): string | null {
   return typeof value === "string" && GITHUB_TIME.test(value) && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+}
+
+/** The field with GitHub's time, or nothing when the time is missing or unusable. */
+function timeField(name: "openedAt" | "mergedAt", value: unknown): Fields {
+  const time = githubTime(value);
+  return time === null ? {} : { [name]: time };
 }
 
 export function record(value: unknown): Fields | undefined {
