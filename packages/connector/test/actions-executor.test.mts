@@ -6440,6 +6440,30 @@ void test("a Windows agy outside its own AppData folder is refused by name", win
   assert.deepEqual(left(), []);
 });
 
+void test("a Windows gateway resume types nothing while the old starter still runs under the shell", windowsStarts, async context => {
+  const { typed, run, resume, ended, begin } = windowsGeminiStart(context, "powershell.exe");
+  await run();
+  // agy has left the front of the pane, and its starter is still the shell's child.
+  ended();
+  begin("node.exe");
+  await assert.rejects(resume());
+  assert.equal(typed.length, 1);
+});
+
+void test("a Windows gateway resume with no attempt saves its receipt before the line is typed", windowsStarts, async context => {
+  const { typed, run, resume, ended, store, pane } = windowsGeminiStart(context, "powershell.exe");
+  await run();
+  ended();
+  const lane = store.geminiGatewayLane({ paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id }, "windows:5:1")!;
+  assert.equal(store.recordGeminiGatewayConversation(lane.id, "22222222-2222-4222-8222-222222222222"), true);
+  const typedAtReceipt: number[] = [];
+  const save = store.consumeStart.bind(store);
+  store.consumeStart = (...args: Parameters<typeof save>) => { typedAtReceipt.push(typed.length); return save(...args); };
+  await assert.rejects(resume(), { message: "Session resume is unconfirmed." });
+  assert.deepEqual(typedAtReceipt, [1]);
+  assert.equal(typed.length, 2);
+});
+
 void test("a Windows pane with an ended gateway launch is typed into again for a resume", windowsStarts, async context => {
   const { typed, run, resume, ended, store, pane } = windowsGeminiStart(context, "powershell.exe");
   await run();
