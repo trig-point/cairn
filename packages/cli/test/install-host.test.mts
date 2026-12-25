@@ -534,15 +534,6 @@ void test("the host check reads Herdr restore coverage without changing files or
   assert.equal(herdrStopCount(fixture), stops);
 }));
 
-void test("a host install leaves the switch on and the Gemini gate reads it as good", () => sandbox(async fixture => {
-  await installedGatewayHost(fixture);
-  const restart = configSchema.parse(await rawConfig(fixture)).connector!.restartResume;
-  assert.ok(restart !== undefined);
-  const gate = new HerdrRestoreGate(() => restart, path => Promise.resolve({ path }), () => Promise.resolve(true));
-  gate.generationChanged(1);
-  assert.equal(await gate.verify(), undefined, gate.detail);
-}));
-
 void test("a host replacement that rolls back to a config without the switch gives Herdr its restore back", launchdOnly, () => sandbox(async fixture => {
   const config = join(fixture.paths.herdr, "config.toml");
   const original = "[session]\nresume_agents_on_restore = true\n";
@@ -577,6 +568,12 @@ void test("a configuration-only host run writes the switch and leaves Herdr rest
 
 void test("host readiness starts after a Herdr that answers 30 seconds late", () => sandbox(async fixture => {
   const context = await installedGatewayHost(fixture);
+  // The same install carries the switch the Gemini gate reads.
+  const restart = configSchema.parse(await rawConfig(fixture)).connector!.restartResume;
+  assert.ok(restart !== undefined);
+  const gate = new HerdrRestoreGate(() => restart, path => Promise.resolve({ path }), () => Promise.resolve(true));
+  gate.generationChanged(1);
+  assert.equal(await gate.verify(), undefined, gate.detail);
   const upgrade = await hostHerdrUpgrade(fixture);
   const clock = new SteppedAdmissionClock();
   const agent = hostRestoreAgent(fixture);
