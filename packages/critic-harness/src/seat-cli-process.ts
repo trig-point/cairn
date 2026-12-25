@@ -4,6 +4,7 @@ import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { reviewProcessBaseline } from "./seat-process-ownership.ts";
 import { inspectReviewProcess, retryIncompleteCensus, reviewProcessCensus, signalCalibrationProcess, type ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { runWindowsReviewJob } from "./review-job-windows.ts";
+import type { SeatLaunchRecord } from "./review-admission/job-holder.ts";
 
 const ROW_LIMIT = 1024 * 1024;
 const STREAM_LIMIT = 128 * ROW_LIMIT;
@@ -48,11 +49,7 @@ export interface CliSeatCapture {
   readonly buffers?: { readonly limit: number; stdout: (chunk: Buffer) => void; stderr: (chunk: Buffer) => void };
 }
 
-export type SeatLaunchRecord = ((pid: number | undefined, birth?: string | null) => void) & {
-  readonly paid?: true;
-  /** The launch's job reported that all its processes are gone. */
-  readonly ended?: (() => void) | undefined;
-};
+export type { SeatLaunchRecord };
 
 export type SeatProcessGate = (<TResult>(
   start: (record: SeatLaunchRecord) => TResult,

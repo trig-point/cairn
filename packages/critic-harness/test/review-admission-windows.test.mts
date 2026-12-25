@@ -85,10 +85,13 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
             deadline: Date.now() + 150_000, capture: ({ stdout, stderr }) => { stdout.resume(); stderr.resume(); },
             record: Object.assign((pid, holder) => {
               record(pid, holder);
+              if (pid === undefined) return;
               send("worker", pid);
               send("holder", Number(holder?.split(":")[1]));
             }, { ended: record.ended }),
-          }, signal));
+          }, signal).then(job => {
+            if (!job.started) console.log("refused", JSON.stringify(String(job.failure)));
+          }));
         }
         send("granted");
         await finish;
@@ -103,6 +106,7 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
       pending = lines.pop() ?? "";
       for (const line of lines) {
         const [event, pid] = line.trim().split(" ");
+        if (event === "refused") disconnected.resolve(new Error(`Review job did not start: ${line.trim().slice(event.length + 1)}`));
         messages.get(event!)?.resolve(Number(pid));
       }
     }, disconnected: error => disconnected.resolve(error ?? new Error(`Review fixture ${id} exited`)),
@@ -378,7 +382,7 @@ void test("Windows frees a gone owner's place only when every holder and program
       const name = id.replace("@paid:", "");
       const owner = id.startsWith("@paid:") ? "" : ` (process ${goneOwner})`;
       const message = { free: undefined, unknown: "Review ownership unknown",
-        exit: `Review held by run ${name}${owner}; it comes free when its programs end, restart only if it stays held`,
+        exit: `Review held by run ${name}${owner}; wait, or restart if it stays held`,
         restart: `Review held by run ${name}${owner}; restart this machine to clear it` }[seed.expected];
       assert.equal(refusal, message, seed.name);
       assert.equal(readPhase(directory, id) === undefined, seed.expected === "free", seed.name);
@@ -503,7 +507,7 @@ void test("Windows keeps a broken round's place while its holder lives and frees
     assert.equal(reviewProcessIdentity(grandchild), `win32pid:${grandchild}`);
     admission.admit("second", "fixture", "second");
     await assert.rejects(admission.grant("second", context.signal),
-      /^Error: Review held by run broken \(process \d+\); it comes free when its programs end, restart only if it stays held$/u);
+      /^Error: Review held by run broken \(process \d+\); wait, or restart if it stays held$/u);
     const outlived = Number(await shell.run(`$h=${processById(holder)}; $g=${processById(grandchild)}; $null=$h.Handle; $null=$g.Handle; `
       + "$h.Kill(); $h.WaitForExit(); $clock=[System.Diagnostics.Stopwatch]::StartNew(); $g.WaitForExit(); $clock.Elapsed.TotalMilliseconds"));
     assert.ok(Number.isFinite(outlived));

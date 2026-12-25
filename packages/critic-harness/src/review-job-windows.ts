@@ -1,8 +1,7 @@
 import { basename, extname } from "node:path";
 import { finished } from "node:stream/promises";
 import { startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
-import { jobHolderRecord } from "./review-admission/job-holder.ts";
-import type { SeatLaunchRecord } from "./seat-cli-process.ts";
+import { jobHolderRecord, type SeatLaunchRecord } from "./review-admission/job-holder.ts";
 
 type ReviewJob = {
   command: string;

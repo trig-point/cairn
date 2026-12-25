@@ -104,7 +104,7 @@ const unreceipted = (launch: PaidLaunch) => launch.role === "paid-permit" && lau
 /** A judge's row, which takes no panel slot. */
 const judgeRow = (panel: Panel) => panel.id.startsWith("@paid:");
 const freedByRestart = "restart this machine to clear it";
-const freedByExit = "it comes free when its programs end, restart only if it stays held";
+const freedByExit = "wait, or restart if it stays held";
 // Only an unresolved panel or judge row is offered a restart: any other may still be working, or outlast one.
 // A judge's process is the connector, so it goes unnamed.
 function heldRefusal(holders: Iterable<Panel>, comesFree: (holder: Panel) => boolean, self?: string): string {
@@ -585,6 +585,7 @@ export class ReviewAdmission {
   // The holder ends only after its job does, but a program can outlive a broken holder, so both must be gone.
   private programsGone(id: string): boolean {
     return this.jobLaunches(id).every(({ pid, birth }) => {
+      // No program means safe to free: a worker resumes only after its record is written.
       if (!pid) return true;
       const holder = jobHolderPid(birth);
       return holder !== undefined && this.host.inspect(holder) === "dead" && this.host.inspect(pid) === "dead";
