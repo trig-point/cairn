@@ -155,8 +155,8 @@ async function removeAfterExit(root: string, id: string, agentPid: number | unde
     // Otherwise nothing shows that the launch is over, and its files are left to the expiry.
     // A launch seen running and now without a trace has ended: the expiry removed its files first.
     if (state !== "ended" && !(seenRunning && state === "unseen")) return;
-    onExit?.();
-    await removeLaunchFiles(root, id);
+    // Reported after the cleanup, so that whoever hears it may remove the folder.
+    try { await removeLaunchFiles(root, id); } finally { onExit?.(); }
   } catch (error) { onError?.(error); }
 }
 

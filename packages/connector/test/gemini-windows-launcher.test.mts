@@ -3,6 +3,8 @@ import { existsSync, linkSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promises as fsPromises } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
 import { isMarkedGeminiAgent } from "../src/gemini-agent-proof.ts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
@@ -117,14 +119,16 @@ void test("finish on a claimed launch keeps its files until the recorded agy has
   const running = new Set([AGENT_PID]);
   processes(context, running);
   context.mock.timers.enable({ apis: ["setTimeout"] });
-  let exited = false;
-  await launcher.finish(undefined, () => true, assert.ifError, () => { exited = true; });
-  assert.equal(exited, false);
+  let reported = false;
+  let onExit = () => {};
+  const exited = new Promise<void>(resolve => { onExit = () => { reported = true; resolve(); }; });
+  await launcher.finish(undefined, () => true, assert.ifError, onExit);
+  assert.equal(reported, false);
   assert.ok((await launchFiles(root, id)).includes(`${id}.record.json`));
   running.clear();
   context.mock.timers.tick(60_000);
-  while ((await launchFiles(root, id)).length > 0) await new Promise(setImmediate);
-  assert.equal(exited, true);
+  await exited;
+  assert.deepEqual(await launchFiles(root, id), []);
 });
 
 void test("finish reports the end of a launch whose files the expiry removed first", bounded, async context => {
@@ -134,14 +138,41 @@ void test("finish reports the end of a launch whose files the expiry removed fir
   const running = new Set([AGENT_PID]);
   processes(context, running);
   context.mock.timers.enable({ apis: ["setTimeout"] });
+  let reported = false;
   let onExit = () => {};
-  const exited = new Promise<void>(resolve => { onExit = resolve; });
+  const exited = new Promise<void>(resolve => { onExit = () => { reported = true; resolve(); }; });
   await launcher.finish(undefined, () => true, assert.ifError, onExit);
   running.clear();
   await expireGeminiLaunches(root, 60_000, laterMs(), assert.ifError);
   assert.deepEqual(await launchFiles(root, id), []);
+  // The cleanup's own listing is held, so an end reported ahead of it shows.
+  const list = fsPromises.readdir;
+  let release = () => {}, reached = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const listing = new Promise<void>(resolve => { reached = resolve; });
+  const hold = context.mock.method(fsPromises, "readdir", async (path: string) => { reached(); await held; return await list(path); });
+  syncBuiltinESMExports();
+  context.after(() => { hold.mock.restore(); syncBuiltinESMExports(); });
   context.mock.timers.tick(60_000);
+  await listing;
+  assert.equal(reported, false);
+  release();
   await exited;
+});
+
+void test("finish reports the end of a launch also when its cleanup fails", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const launcher = prepare();
+  const id = await claimedLaunch(root, launcher);
+  processes(context, new Set());
+  // A folder among the launch's files can't be removed like a file.
+  await mkdir(join(root, `${id}.folder`));
+  const errors: unknown[] = [];
+  let onExit = () => {};
+  const exited = new Promise<void>(resolve => { onExit = resolve; });
+  await launcher.finish(undefined, () => true, error => errors.push(error), onExit);
+  await exited;
+  assert.equal(errors.length, 1);
 });
 
 void test("expiry removes all of an old launch's files once neither process runs, and nothing else", bounded, async context => {
