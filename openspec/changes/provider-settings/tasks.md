@@ -68,7 +68,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.3 Gemini agents are proven through the live gateway with the real Antigravity CLI (CAI-5234)
 
-  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and a production upstream API key. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. It proves first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 proved them on the machine's own login. It runs with API saved for Gemini (4.52). The guide's text on Gemini lanes changes here.
+  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and the account that is signed in there. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. It proves first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 proved them on the machine's own login. It runs with API saved for Gemini (4.52). The guide's text on Gemini lanes changes here.
 
 - [x] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
 
@@ -510,6 +510,10 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts when an urgent Operator ask can reach the operator's phone (CAI-5134). One ask for each account until it works again, never for a used-up limit; "could not read" for a longer time is an ask of its own. Needs an account handle that stays the same across restarts, so an approach gate comes first.
 
+- [ ] 7.49 The operator signs a Google account in to the Gemini balancer in Settings, sees it there and removes it (CAI-6977)
+
+  The lasting form of the sign-in of Dec 24, 2026, which ran with the balancer's own command. The Gemini row works like the Claude row of 7.3: a link, one pasted address, the list, signing in again and removing. After a sign-in Cairn makes sure that the four short model names are mapped, and an install does the same for an account that is already there. The row shows an account that Google blocked or that needs a sign-in. With an account in the pool, a Gemini key is refused, and the other way round. Operator only, never an MCP tool. No rename. Tests: added and listed, another account on a targeted sign-in, an expired or refused sign-in, a lost reply, a stopped container, names mapped once, key and account never together, the address in no reply or log line. Operator check: Settings, Providers on the gateway machine.
+
 ## 9. Other OpenAI-compatible endpoints
 
 - [x] 9.1 SPIKE (no PR): CLIProxyAPI serves an endpoint that the operator adds (CAI-6618)
@@ -679,6 +683,7 @@ Their numbers are not used again.
     { "task": "7.46", "ticket": "CAI-6906", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for a machine on its own logins.", "complexity": "judgment", "gate": "none" },
     { "task": "7.47", "ticket": "CAI-6958", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.48", "ticket": "CAI-3183", "noPr": null, "dependsOn": ["7.35"], "waitsFor": "Urgent Operator asks reach the phone (CAI-5134).", "complexity": "judgment", "gate": "none" },
+    { "task": "7.49", "ticket": "CAI-6977", "noPr": null, "dependsOn": ["7.3", "7.34", "4.45"], "complexity": "judgment", "gate": null },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "yo has a model that the operator wants lanes on.", "complexity": "judgment", "gate": "none" },

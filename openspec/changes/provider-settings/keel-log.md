@@ -49,3 +49,4 @@
 - 2026-12-24 | 4.3 | dependency | missed | Its proof includes the title call.
 - 2026-12-24 | 4.52 | added | missed | The saved mode decides new Gemini starts for the fleet, and nothing saved API.
 - 2026-12-24 | 4.3 | dependency | missed | Its proof needs API saved for Gemini.
+- 2026-12-24 | 7.49 | added | operator | "You tell me when you want me to sign in with the account", so no Gemini key goes in.
