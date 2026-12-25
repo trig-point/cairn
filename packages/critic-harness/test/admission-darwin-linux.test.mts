@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { setImmediate as checkpoint } from "node:timers/promises";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { ReviewCapacityUnavailable, superviseJudgeSeat } from "../src/judge-seat-supervisor.ts";
@@ -21,6 +23,7 @@ import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
 import { reviewReservationMarginMs } from "../src/review-time-limits.ts";
 import { DRAIN_MS, preparationGroupGone, runReviewPreparation, runSeatCli, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
+import { reservationLockHeld, takeReservationLock } from "../src/review-admission/reservation-lock.ts";
 import { openSeatTransport } from "../src/seat-transport.ts";
 import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
 void test("regular admission reclaims a stopped calibration after its runner dies during recovery",
@@ -728,6 +731,17 @@ void test("a seat POST gives curl a time limit just past what is left of its bud
   const limit = Number(launched[0]?.[launched[0].indexOf("--max-time") + 1]);
   // The margin is a few seconds; the lower bound allows for the time the request took to start.
   assert.ok(limit > budget / 2_000 && limit <= budget / 1_000 + 5, String(limit));
+});
+
+void test("a held lock stays held when nothing else refers to it", posix, async context => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "cairn-lock-")));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  setFlagsFromString("--expose-gc");
+  const collect = runInNewContext("gc") as () => void;
+  const { name } = takeReservationLock(directory);
+  // A collected handle closes on a later turn.
+  for (let turn = 0; turn < 3; turn += 1) { collect(); await checkpoint(); }
+  assert.equal(reservationLockHeld(directory, name), true);
 });
 
 /** Puts the retry wait on a stepped clock; the sync is what carries the mock into the module's own import. */

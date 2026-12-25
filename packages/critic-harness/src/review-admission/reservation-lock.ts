@@ -7,19 +7,24 @@ export type ReservationLock = Readonly<{ name: string; release(): void }>;
 
 const sqlite = () => createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
+// A handle nothing refers to is collected and closed, which would free the lock under a running review.
+const held = new Set<object>();
+
 /** Held until release or until this process ends, however it ends. */
 export function takeReservationLock(directory: string): ReservationLock {
   const name = `review-${randomUUID()}.lock`;
   const database = new (sqlite().DatabaseSync)(join(directory, name));
   try {
     // Exclusive, because a read cannot see a lock that only refuses other writers.
-    database.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+    database.exec("PRAGMA busy_timeout=0; PRAGMA journal_mode=OFF; BEGIN EXCLUSIVE");
   } catch (error) {
     database.close();
     removeReservationFile(directory, name);
     throw error;
   }
+  held.add(database);
   return { name, release() {
+    held.delete(database);
     try { database.close(); }
     finally { removeReservationFile(directory, name); }
   } };
