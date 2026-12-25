@@ -360,15 +360,21 @@ function attachmentUpdates(
   return { updates, goneSince };
 }
 
+/** The pane's folder, and Claude's own where it differs (a worktree). */
+export function markFolders(agentKind: string, agent: RawAgentSnapshot,
+  attached: AgentIdentityRecord["attached"]): Readonly<{ cwd: string | undefined; agentFolder: string | undefined }> {
+  const cwd = agent.cwd || attached?.cwd;
+  const front = agentKind !== "claude" ? undefined : agent.cwd ? agent.foreground_cwd || undefined : attached?.agentFolder;
+  return { cwd, agentFolder: front === cwd ? undefined : front };
+}
+
 /** The mark of a bound agent, when this list changes it. A bound agent lists the record's own session. */
 function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot): readonly AttachmentUpdate[] {
   const { cairnAgentId, attached } = record;
-  const cwd = agent.cwd || attached?.cwd;
   // Herdr lists unknown before it has read an agent's screen, which says nothing about its turn.
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
-  const front = record.agentKind !== "claude" ? undefined : agent.cwd ? agent.foreground_cwd || undefined : attached?.agentFolder;
-  const agentFolder = front === cwd ? undefined : front;
+  const { cwd, agentFolder } = markFolders(record.agentKind, agent, attached);
   if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && !attached.otherSession)) return [];
   const tried = attached?.tried;
   return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(tried === undefined ? {} : { tried }),

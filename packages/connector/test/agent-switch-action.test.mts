@@ -7,7 +7,7 @@ import test from "node:test";
 import type { AgentSwitchActionPayload, RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import {
-  cancelAgentSwitch, readAgentIdentities, resolveAgentIdentitiesPath, saveAgentSwitch, updateAgentSwitch,
+  cancelAgentSwitch, readAgentIdentities, recordAgentIdentity, resolveAgentIdentitiesPath, saveAgentSwitch, updateAgentSwitch,
 } from "../src/agent-identities.ts";
 import type { AgentIdentityPort } from "../src/actions/executor.ts";
 import { runAgentSwitch, settleAgentSwitches, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
@@ -113,4 +113,15 @@ void test("a hand-started agent in bypass is saved as bypass under either spelli
     assert.ok(read.kind === "ok");
     assert.equal(read.records[0]?.launchSettings?.permissionMode, "bypass");
   }
+});
+
+void test("save keeps an agent's worktree folder, and what the old mark says", async (t) => {
+  const { path, agents, deps } = await scratch(t);
+  agents[0] = { ...agent, foreground_cwd: "/work/tree" };
+  await recordAgentIdentity(path, { cairnAgentId: "0d1c2b3a-4e5f-4061-a728-39404a5b6c7d", herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: "session-1" }, attached: { cwd: "/old", working: true, tried: "term-0" } }, []);
+  await runAgentSwitch(save, deps);
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok");
+  assert.deepEqual(read.records[0]?.attached, { cwd: "/work", agentFolder: "/work/tree", working: true, tried: "term-0" });
 });

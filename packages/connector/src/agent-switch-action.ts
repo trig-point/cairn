@@ -2,6 +2,7 @@ import type { AgentSwitchActionPayload, AgentSwitchActionResult, RawAgentSnapsho
 
 import { shownSwitch, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch } from "./agent-identities.ts";
 import type { AgentIdentityPort } from "./actions/executor.ts";
+import { markFolders } from "./agent-identity-binder.ts";
 import { agentProcessId, claudeArgvPermissionMode, harnessArgv } from "./launch-readback.ts";
 
 /** How long the checked process may stay alive before the switch is given up. */
@@ -75,12 +76,13 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   const session = agent?.agent_session;
   if (agent === undefined || session?.agent !== "claude" || session.value !== sessionId) throw refuse("not-found", "Agent gone");
   if (!agent.name) throw refuse("launch-precondition-failed", "Give it a name first");
-  if (!agent.cwd) throw refuse("launch-precondition-failed", "Folder unread");
   const info = await deps.processInfo(paneId);
   const pid = agentProcessId(info);
   const process = pid === undefined ? undefined : await deps.readBirth(pid);
   if (process === undefined) throw refuse("launch-precondition-failed", "Process unread");
   const known = records.find((record) => record.tuple.value === sessionId && record.agentKind === "claude");
+  const { cwd, agentFolder } = markFolders("claude", agent, known?.attached);
+  if (!cwd) throw refuse("launch-precondition-failed", "Folder unread");
   // A hand-started agent has no record, so its own arguments say the mode it runs in now.
   const mode = known?.launchSettings?.permissionMode ?? claudeArgvPermissionMode(harnessArgv(info) ?? []);
   return {
@@ -93,7 +95,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
     lastBoundPaneId: paneId,
     launchSettings: { permissionMode: mode },
     ...(mode === "bypass" ? { permissionMode: "bypass" as const } : {}),
-    attached: { cwd: agent.cwd },
+    attached: { cwd, ...(agentFolder === undefined ? {} : { agentFolder }) },
     switch: { id: switchId, permissionMode, state: "waiting", sessionId, terminalId, process,
       deadlineAtMs: deps.nowMs() + SWITCH_STOP_DEADLINE_MS,
       ...(expectedRoute === undefined ? {} : { expectedRoute }),

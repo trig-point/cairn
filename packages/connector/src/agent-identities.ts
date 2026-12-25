@@ -469,7 +469,10 @@ export async function saveAgentSwitch(path: string, candidate: AgentIdentityReco
       ...(lastName === undefined ? {} : { lastName }),
       ...(lastBoundTerminalId === undefined ? {} : { lastBoundTerminalId }),
       ...(lastBoundPaneId === undefined ? {} : { lastBoundPaneId }),
-      ...(attached === undefined ? {} : { attached }),
+      // The new folders, over what the old mark says about the turn and an earlier try.
+      ...(attached === undefined ? {} : { attached: { ...attached,
+        ...(owner.attached?.working === undefined ? {} : { working: owner.attached.working }),
+        ...(owner.attached?.tried === undefined ? {} : { tried: owner.attached.tried }) } }),
       ...(owner.launchSettings !== undefined || launchSettings === undefined ? {} : { launchSettings }) });
     return true;
   }, (reason) => {
