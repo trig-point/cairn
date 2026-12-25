@@ -49,6 +49,8 @@ import { CodexSessionElsewhere, createSessionLister, SessionListRefusal, type Se
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
+import { checkCodexHookTrust } from "../src/actions/codex-hook-trust.ts";
+import { CodexAppServerError } from "../src/transcript/codex/app-server.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { isolateProbeGit } from "./support/probe-git-isolation.mts";
 import { waitUntil } from "./support/settle.mts";
@@ -2485,7 +2487,7 @@ for (const [name, row] of [
 });
 
 void test("a hook listing that times out refuses as out of time, and the next resume starts the agent", posixLane, async context => {
-  const verdicts = [{ flags: [], message: "listing timed out", timedOut: true as const },
+  const verdicts = [{ flags: [], message: "listing timed out", unread: true as const },
     { flags: SWITCH_OFF, message: "none", reviewNotNeeded: true as const }];
   const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true,
     codexHookTrust: () => Promise.resolve(verdicts.shift()!) });
@@ -2529,6 +2531,29 @@ for (const [name, shell, code, asks] of [
   }
   await refused;
   assert.equal(harness.daemon.starts.length, 0, harness.diagnostics.join("\n"));
+});
+
+for (const [name, failed] of [
+  ["answers with a server error", () => Promise.reject(new CodexAppServerError("request", "refused"))],
+  ["answers with something that is no listing", () => Promise.resolve({ data: 1 })],
+] as const) void test(`a hook listing that ${name} is no question for a person, and the next resume starts the agent`, posixLane, async context => {
+  let listings = 0;
+  let directory = "";
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true,
+    codexHookTrust: (launch, args, signal, budget, clock) => checkCodexHookTrust(launch, args, signal, budget, () => ({
+      call: () => listings++ === 0 ? failed() : Promise.resolve({ data: [{ cwd: directory, hooks: [], warnings: [], errors: [] }] }),
+      stopAndWaitForExit: () => Promise.resolve(true),
+    }), clock) });
+  directory = harness.directory;
+  harness.daemon.cwd = directory;
+  context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+    Promise.resolve({ executable: "/opt/codex", context: { cwd: directory, environment: { CODEX_HOME: directory } } }));
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  const target = { ...restoreTarget(directory), unasked: true as const };
+  await assert.rejects(harness.resume(target, 0),
+    (error: unknown) => error instanceof LocalResumeRefusal && error.code === "budget-expired" && !error.asks && error.unwritten);
+  await harness.resume(target, 0);
+  assert.equal(harness.daemon.starts.length, 1, harness.diagnostics.join("\n"));
 });
 
 for (const [name, trusted] of [["starts an agent trusted outside the spawn root", true], ["starts nothing for a folder not trusted", false]] as const) {

@@ -4916,20 +4916,20 @@ export class ActionExecutor {
     probe?: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>): Promise<readonly string[]> {
     const check = this.identities?.codexHookTrust;
     await this.checkLocalResumePane(entry, local);
-    let slow = false;
+    let unread = false;
     const target = this.platform === "win32" ? await this.paneReadingTarget(probe)
-      : await this.resolvePaneExecutable(entry, local.paneId, "codex", { onSlow: () => { slow = true; } });
+      : await this.resolvePaneExecutable(entry, local.paneId, "codex", { onSlow: () => { unread = true; } });
     const context = target?.context;
     // Leave the session in its shell when the installed hooks need approval.
     if (check !== undefined && target !== undefined && context !== undefined && await sameCodexHome(context.cwd, local.cwd, this.platform)) {
       const verdict = await check({ ...context, executable: target.executable }, args, entry.abort.signal,
         entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
       this.onDiagnostic(verdict.message);
-      slow = verdict.timedOut === true;
+      unread = verdict.unread === true;
       if (verdict.reviewNotNeeded === true && !this.shimStripsQuotes(probe?.reading.path, verdict.flags, args)) return verdict.flags;
     }
-    // A read that ran out of time is tried again; it is no question for a person.
-    if (slow) throw new ActionRefusalError("budget-expired", "Resume hook trust was not read in time.");
+    // What was not read is tried again; it is no question for a person.
+    if (unread) throw new ActionRefusalError("budget-expired", "Resume hook trust was not read.");
     this.noteAsks(entry.request.requestId);
     throw new ActionRefusalError("launch-precondition-failed", "Resume hook trust could not be confirmed.");
   }

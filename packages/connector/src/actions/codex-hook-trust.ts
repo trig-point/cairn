@@ -25,15 +25,15 @@ export type CodexHookLaunchContext = Readonly<{
   environment: NodeJS.ProcessEnv & { CODEX_HOME: string };
 }>;
 
-type HookDecision = Readonly<{ flags: readonly string[]; message: string; reviewNotNeeded?: true; timedOut?: true }>;
+type HookDecision = Readonly<{ flags: readonly string[]; message: string; reviewNotNeeded?: true; unread?: true }>;
 
 export function noHookTrustBypass(reason: string): HookDecision {
   return { flags: [], message: `Codex hook trust: no flag, ${reason}` };
 }
 
-/** Nothing was read in time, so there is nothing for a person to decide yet. */
-function slowHookTrust(reason: string): HookDecision {
-  return { ...noHookTrustBypass(reason), timedOut: true };
+/** The listing was not read, so there is nothing for a person to decide yet. */
+function unreadHookTrust(reason: string): HookDecision {
+  return { ...noHookTrustBypass(reason), unread: true };
 }
 
 type HookSource = Readonly<{ layer: string; path: string; keySource: string }>;
@@ -112,7 +112,7 @@ async function inspectInventory(result: unknown, launch: CodexHookLaunchContext,
   const row: unknown = Array.isArray(data) && data.length === 1 ? data[0] : undefined;
   if (!isRecord(row) || typeof row.cwd !== "string" || !isAbsolute(row.cwd)
     || !Array.isArray(row.errors) || !Array.isArray(row.warnings) || !Array.isArray(row.hooks)) {
-    return noHookTrustBypass("malformed listing");
+    return unreadHookTrust("malformed listing");
   }
   if (row.errors.length || !row.warnings.every(isBothFilesWarning)) return noHookTrustBypass("listing reported errors or warnings");
   const sources = hooksNeedingReview(row.hooks);
@@ -121,7 +121,7 @@ async function inspectInventory(result: unknown, launch: CodexHookLaunchContext,
   let home: string;
   try {
     const cwd = await realPathIdentity(launch.cwd);
-    if (await realPathIdentity(row.cwd) !== cwd) return noHookTrustBypass("malformed listing");
+    if (await realPathIdentity(row.cwd) !== cwd) return unreadHookTrust("malformed listing");
     home = await realPathIdentity(launch.environment.CODEX_HOME);
     const project = await projectHookPath(cwd, home, signal);
     if (project !== undefined) return noHookTrustBypass(`project hook configuration (${project})`);
@@ -183,11 +183,11 @@ async function listHooks(launch: CodexHookLaunchContext, configArgs: readonly st
   } catch (error) {
     await server.stopAndWaitForExit(deadline.remainingMs());
     const reason = error instanceof CodexAppServerError ? error.reason : "unknown error";
-    return reason === "deadline" || reason === "start-timeout" ? slowHookTrust("listing timed out")
-      : noHookTrustBypass(`listing failed (${reason})`);
+    return reason === "deadline" || reason === "start-timeout" ? unreadHookTrust("listing timed out")
+      : unreadHookTrust(`listing failed (${reason})`);
   }
   const stopped = await server.stopAndWaitForExit(deadline.remainingMs());
-  if (!stopped || signal.aborted || deadline.expired()) return slowHookTrust("listing did not finish within the launch budget");
+  if (!stopped || signal.aborted || deadline.expired()) return unreadHookTrust("listing did not finish within the launch budget");
   return { listing };
 }
 
@@ -220,7 +220,7 @@ export async function checkCodexHookTrust(
   startServer: StartHookServer,
   clock: MonotonicClock = monotonicNowMs,
 ): Promise<HookDecision> {
-  if (budgetMs <= 0 || signal.aborted) return slowHookTrust("listing budget expired");
+  if (budgetMs <= 0 || signal.aborted) return unreadHookTrust("listing budget expired");
   const deadline = Deadline.after(Math.min(CODEX_HOOK_LIST_TIMEOUT_MS, budgetMs), clock);
   const configArgs = configOverrides(argv);
   let listed = await listHooks(launch, configArgs, signal, deadline, startServer);
@@ -238,7 +238,7 @@ export async function checkCodexHookTrust(
       inspectInventory(listed.listing, launch, inspectionSignal),
       delay(Math.ceil(deadline.remainingMs()), undefined, { signal: timer.signal, ref: false }),
     ]);
-    if (decision === undefined || signal.aborted || deadline.expired()) return slowHookTrust("hook inspection timed out");
+    if (decision === undefined || signal.aborted || deadline.expired()) return unreadHookTrust("hook inspection timed out");
     return switchOff.length === 0 ? decision : withSwitchedOff(decision, switchOff);
   } finally {
     timer.abort();
