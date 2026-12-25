@@ -7,6 +7,7 @@ Settings, Providers, has a Gemini keys row. It adds a Google API key to the gate
 Paste the key into Google API key and press Add key. The page reads "Added" once the gateway lists it.
 
 - The list shows each key as a fingerprint, the same one `cairn model-gateway usage gemini` prints. It never shows the key.
+- A Google account does not serve the `gemini-3.1-flash-lite` models.
 - "Already added" means the gateway holds this key.
 - "Not confirmed" means the list did not show the key yet. Check it before you paste again.
 - "Not added, try again" means the gateway was being changed.
