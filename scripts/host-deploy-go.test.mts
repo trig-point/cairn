@@ -295,12 +295,12 @@ void test("an update tags its build once, and refuses a tag on another commit", 
 void test("after a deploy the nightly tags of the rollback and of newer commits stay, and a failure stops nothing", (context) => {
   const printed = context.mock.method(console, "error", () => {});
   const [older, side, newer, unread, stuck] = ["1", "2", "3", "4", "5"].map((digit) => digit.repeat(40)) as [string, string, string, string, string];
-  const statuses: Record<string, string> = { [live]: "behind", [older]: "behind", [stuck]: "behind", [target]: "identical", [side]: "diverged", [newer]: "ahead" };
+  const statuses = new Map([[live, "behind"], [older, "behind"], [stuck, "behind"], [target, "identical"], [side, "diverged"], [newer, "ahead"]]);
   const removed: string[] = [];
   releaseHeldBuilds(target, live, (args) => {
     const endpoint = args.at(-1)!, commit = endpoint.slice(-40);
     if (args.includes("--paginate")) return JSON.stringify([[stuck, live, unread, newer, older, side, target].map((sha) => ({ ref: `refs/tags/nightly-${sha}`, object: { type: "commit", sha } }))]);
-    if (endpoint === `repos/trig-point/cairn/compare/${target}...${commit}` && commit !== unread) return `${statuses[commit]!}\n`;
+    if (endpoint === `repos/trig-point/cairn/compare/${target}...${commit}` && commit !== unread) return `${statuses.get(commit)!}\n`;
     if (args.includes("DELETE") && commit !== stuck) { removed.push(endpoint); return ""; }
     throw new Error("gh api exited 1: HTTP 502");
   });
