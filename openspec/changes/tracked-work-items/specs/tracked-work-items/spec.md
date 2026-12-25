@@ -597,6 +597,28 @@ From the agent lists it already holds, the host SHALL store one row per machine,
 - **WHEN** a run names three asked seats and only one of them ran and approved
 - **THEN** the check reads "not approved", with 1 of 3 seats approving
 
+### Requirement: Each ticket on the board has one next step or one stop
+
+For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used.
+
+A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
+
+#### Scenario: Main was merged into a pull request after it shipped
+
+- **WHEN** the last round is SHIP with only a low finding open, and the head is another commit
+- **THEN** the answer is the stop "head not reviewed", with the round's result and its worst finding
+- **AND** it names as not judged whether the new commits only merge main
+
+#### Scenario: A lane works on a pull request with findings
+
+- **WHEN** the last round is HOLD and the ticket's only lane is working
+- **THEN** the answer is nothing to do
+
+#### Scenario: The lanes could not be read
+
+- **WHEN** a ticket is ready and a machine's list of lanes is missing
+- **THEN** the answer is a stop that says the lanes were not read, never a step that starts a build
+
 ### Requirement: Agent delivery uses the store-first channel
 
 The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.
