@@ -162,7 +162,7 @@ export class UnroutedGemini {
     if (marked === "unread") return { status: UNREAD, terminalId };
     if (marked === "stale") return { status: UNROUTED, terminalId };
     if (marked === "verified") return verifiedConversation(attempts, lane, terminalId, conversation ?? reported);
-    return lane.sessionId !== null && lane.sessionId === conversation
+    return conversation !== undefined && attempts.geminiLaneHolds(lane.id, conversation)
       ? { status: UNROUTED, process: birth, laneId: lane.id, terminalId } : { status: UNROUTED, terminalId };
   }
 
@@ -235,9 +235,8 @@ function geminiSessionOf(value: unknown): string | undefined {
 
 function verifiedConversation(attempts: StartAttempts, lane: GeminiGatewayLane, terminalId: string,
   conversation: string | undefined): Verdict {
-  if (conversation !== undefined) {
-    if (lane.sessionId === null) attempts.bindGeminiGatewaySession(lane.id, conversation);
-    else if (lane.sessionId !== conversation) return { status: UNROUTED, terminalId };
+  if (conversation !== undefined && !attempts.recordGeminiGatewayConversation(lane.id, conversation)) {
+    return { status: UNROUTED, terminalId };
   }
   return { status: "verified", terminalId };
 }
