@@ -277,6 +277,8 @@ const keelSnapshotSchema = zod.object({
     /** The outside event the task waits for; absent when unset. */
     waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
   }).strict()),
+  /** The tasks the plan says go first, in order; absent when it names none. */
+  next: zod.array(keelTaskNumber).optional(),
 }).strict();
 
 /** The project's name and link, plus the OpenSpec change its Keel link names, or that the link does not name one; absent on reads stored before the link was read. */

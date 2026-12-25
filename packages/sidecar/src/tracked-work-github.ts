@@ -685,6 +685,7 @@ function interpretKeel(source: KeelSource, entry: unknown, errors: readonly Fiel
     tasks: read.tasks.map(({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity, waitsFor }) => ({
       task, section, title, text, checked, ticket, noPr, dependsOn, complexity, ...(waitsFor === undefined ? {} : { waitsFor }),
     })),
+    ...(read.next.length === 0 ? {} : { next: read.next }),
   });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : fail("keel-out-of-limits");
 }

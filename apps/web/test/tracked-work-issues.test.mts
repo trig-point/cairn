@@ -156,6 +156,15 @@ void test("the next step reads not read yet until membership is read, and no nex
   assert.equal(next(render({ ...detail, nextStep: null })), "<strong>Next step</strong><span>No next step</span>");
 });
 
+void test("the next step says why, what nothing ready waits for, or that it was not read", () => {
+  const detail = selected(webV1WorstCasePage);
+  const next = (html: string) => /<section aria-label="Next step"[^>]*>(.*?)<\/section>/u.exec(html)?.[1] ?? "";
+  assert.match(next(render({ ...detail, nextStep: { ...detail.nextStep!, why: 3 } })), /3 tasks wait behind it/u);
+  assert.equal(next(render({ ...detail, nextStep: null, noNextStep: { state: "not-read" } })), "<strong>Next step</strong><span>not read</span>");
+  assert.equal(next(render({ ...detail, nextStep: null, noNextStep: { state: "nothing-ready", task: "6.51", after: ["6.50"] } })),
+    "<strong>Next step</strong><span>Nothing ready: 6.51 waits for 6.50</span>");
+});
+
 void test("the side column opens only for a slot that renders something", () => {
   const detail = selected(webV1WorstCasePage);
   const columns = (slots: object) => renderToStaticMarkup(createElement(IssuesView, { detail, fleetAgents: null, onOpenTask: () => undefined, ...slots }));

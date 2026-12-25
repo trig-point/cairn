@@ -1,5 +1,5 @@
 import type { ExternalRef } from "@cairn/contract/tracked-work";
-import type { PageMember, ProjectDetail, RowState } from "@cairn/contract/tracked-work-page";
+import { nextStepText, noNextStepText, type PageMember, type ProjectDetail, type RowState } from "@cairn/contract/tracked-work-page";
 
 import type { AgentRow } from "../../../shared/fleet/model.ts";
 import type { MapTaskWarning, UnreadTickets } from "../../../shared/keel-map/mapStyle.ts";
@@ -240,9 +240,11 @@ export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetA
 }
 
 export type NextStepView =
-  | { readonly kind: "none" }
+  /** `text` says why a plan names no step. */
+  | { readonly kind: "none"; readonly text?: string }
   | {
     readonly kind: "step";
+    readonly why?: string;
     readonly identifier: string;
     readonly member: PageMember | null;
     readonly keel: KeelCell;
@@ -253,14 +255,15 @@ export type NextStepView =
 
 /** The next step, joined to its member, task and lane. */
 export function nextStepView(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null): NextStepView {
-  if (detail.nextStep === null) return { kind: "none" };
-  const { issueRef, identifier } = detail.nextStep;
+  if (detail.nextStep === null) return { kind: "none", ...(detail.noNextStep === undefined ? {} : { text: noNextStepText(detail.noNextStep) }) };
+  const { issueRef, identifier, why } = detail.nextStep;
   const joined = joins(detail, fleetAgents);
   const keel = keelCell(joined, null, issueRef);
   const lane = joined.assignments.find((assignment) => assignment.issueRef !== null && refKey(assignment.issueRef) === refKey(issueRef))?.lane;
   return {
     kind: "step",
     identifier,
+    ...(why === undefined ? {} : { why: nextStepText(why) }),
     member: joined.members?.get(refKey(issueRef)) ?? null,
     keel,
     request: openRequest(keel, issueRef),

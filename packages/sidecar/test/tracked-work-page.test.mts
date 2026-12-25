@@ -955,3 +955,60 @@ void test("a blocker outside the project counts as closed once a newer read says
   ];
   for (const [name, setup, expected] of cases) assert.equal(reasonOf([waiting], setup), expected, name);
 });
+
+type Waits = NonNullable<Parameters<typeof buildTrackedWorkPage>[0]["readyWaits"]> extends ReadonlyMap<string, infer Answer> ? Answer : never;
+const answer = (waits: readonly string[], cannotTell: readonly string[] = [], judged: Waits["judged"] = "yes"): Waits => ({
+  waits: waits.map((id) => ({ issueRef: ref(id), planKey: id, since: iso(0) })),
+  cannotTell: cannotTell.map((id) => ({ issueRef: ref(id), planKey: id, reason: "lanes-not-read" })), switchedOff: [], judged,
+});
+type NextSetup = Readonly<{ ready?: Waits; next?: readonly string[]; plan?: ReturnType<typeof planOf>; tracked?: TrackedItem; policyFor?: () => ConnectionPolicy; claims?: readonly AssignmentClaim[] }>;
+const nextOf = (members: readonly Member[], { ready, next, plan = planOf(["1.1", "CAI-1"]), tracked = keeled, ...input }: NextSetup = {}) => {
+  const keel = next === undefined ? plan : plan.map((read) => {
+    const snapshot = { ...read.confirmed!.snapshot!, next: [...next] };
+    return { ...read, confirmed: { ...read.confirmed!, snapshot } as typeof read.confirmed, lastGood: { ...read.lastGood!, snapshot } };
+  });
+  const full: Parameters<typeof buildTrackedWorkPage>[0] = { request: ALL, evaluatedAt: T0, items: [{ item: tracked, evidence: { ...evidence(members), keel } }], policyFor: () => policy,
+    neglectWindowMs: new Map(), claims: [], ...(ready === undefined ? {} : { readyWaits: new Map([[tracked.itemId, ready]]) }), ...input };
+  const [built, summary] = [buildTrackedWorkPage(full), buildTrackedWorkSummary(full)];
+  assert.equal(encodeTrackedWorkPage(built).ok, true);
+  const { nextStep, noNextStep } = detail(built);
+  if (summary.selection.kind !== "project") return assert.fail("no summary");
+  assert.deepEqual([summary.selection.detail.nextStep, summary.selection.detail.noNextStep], [nextStep, noNextStep]);
+  return noNextStep ?? (nextStep === null ? null : `${nextStep.identifier} ${nextStep.why}`);
+};
+const step = (id: string, priorityRank: number): Member => ({ ...member(id, "todo"), priorityRank });
+
+void test("a ticket that waits for an earlier task is never next, and ready tickets go by the plan's order rule", () => {
+  const members = [step("CAI-1", 4), step("CAI-2", 1), step("CAI-3", 3)];
+  const plan = planOf(["1.1", "CAI-3"], ["1.2", "CAI-1"], ["1.3", "CAI-2", ["1.2"]]);
+  assert.equal(nextOf(members, { plan }), "CAI-1 1", "without a lane answer the page's ready tasks are the candidates");
+  assert.equal(nextOf(members, { plan, ready: answer(["CAI-3", "CAI-1"]) }), "CAI-1 1");
+  assert.equal(nextOf(members, { plan, ready: answer(["CAI-3"]) }), "CAI-3 0", "a ticket somebody is on is not in the waits");
+  assert.equal(nextOf(members, { plan, next: ["1.1"] }), "CAI-3 listed");
+});
+
+void test("a next step that could not be checked names no ticket", () => {
+  const members = [step("CAI-1", 1), step("CAI-2", 2), step("CAI-3", 3)];
+  const plan = planOf(["1.1", "CAI-1"], ["1.2", "CAI-2"], ["1.3", "CAI-3"]);
+  const notRead = { state: "not-read" } as const;
+  assert.deepEqual(nextOf(members, { plan: [], ready: answer(["CAI-1"]) }), notRead, "a plan never read");
+  assert.deepEqual(nextOf(members, { ...oldPlan(plan), plan: oldPlan(plan).plan! }), notRead, "an old read of the plan");
+  assert.deepEqual(nextOf(members, { plan, ready: answer(["CAI-2"], [], "lanes-not-read") }), notRead);
+  assert.deepEqual(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-1"]) }), notRead, "one it cannot judge is ahead");
+  assert.deepEqual(nextOf(members, { plan, ready: answer([], ["CAI-3"]) }), notRead, "not everything is read");
+  assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-3"]) }), "CAI-2 0", "one behind changes nothing");
+});
+
+void test("with nothing ready the next step names what the first open task waits for", () => {
+  const members = [member("CAI-1", "doing"), member("CAI-2", "todo"), member("CAI-3", "todo")];
+  const chain = planOf(["6.50", "CAI-1"], ["6.51", "CAI-2", ["6.50"]]);
+  assert.deepEqual(nextOf(members, { plan: chain, ready: answer([]) }), { state: "nothing-ready", task: "6.51", after: ["6.50"] });
+  const event = planOf(["6.50", "CAI-1"], ["6.51", "CAI-2", [], { waitsFor: "three green nights" }]);
+  assert.deepEqual(nextOf(members, { plan: event, ready: answer([]) }), { state: "nothing-ready", task: "6.51", after: [], event: "three green nights" });
+  assert.equal(nextOf(members, { plan: chain, ready: answer([]), claims: [claim("CAI-2", "working")] }), null, "every open task is being worked on");
+  assert.equal(nextOf([member("CAI-1", "done")], { ready: answer([]) }), null, "no open task");
+});
+
+void test("a project without a plan names its next step by priority, with no reason", () => {
+  assert.equal(nextOf([step("CAI-1", 4), step("CAI-2", 1)], { plan: [], tracked: item("a"), ready: answer(["CAI-1"]) }), "CAI-2 undefined");
+});

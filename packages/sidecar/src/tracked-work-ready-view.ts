@@ -1,3 +1,4 @@
+import { orderReadyTasks } from "@cairn/contract/keel";
 import type { ExternalRef, StoredSnapshot } from "@cairn/contract/tracked-work";
 import type { ProjectDetail, RailEntry, ReadyDoubt, ReadyTicket } from "@cairn/contract/tracked-work-page";
 import type { FleetReading } from "./tracked-work-owners.ts";
@@ -35,4 +36,62 @@ export function readyTicketRows(answer: ReadyWaitsAnswer | undefined, keel: Proj
   };
   return { readyTickets: [...answer.waits.map(({ issueRef, planKey, since }) => ({ ...named(issueRef, planKey), since })),
     ...answer.cannotTell.map(({ issueRef, planKey, reason }) => ({ ...named(issueRef, planKey), reason }))] };
+}
+
+type PageTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
+type Step = NonNullable<ProjectDetail["nextStep"]>;
+type NextInput = Readonly<{
+  /** The plan and the project's tickets both have a current read. */
+  current: boolean;
+  keel: ProjectDetail["keel"];
+  next: readonly string[];
+  /** Undefined when lanes were never set up. */
+  answer: ReadyWaitsAnswer | undefined;
+  readyTickets: ProjectDetail["readyTickets"];
+  /** The member that a plan's ticket key names, in this project or another tracked one. */
+  memberOf: (key: string) => Member | undefined;
+  /** The tickets a lane holds. */
+  held: readonly ExternalRef[];
+}>;
+
+const NOT_READ = { nextStep: null, noNextStep: { state: "not-read" } } as const;
+const KNOWN_STATES: ReadonlySet<PageTask["state"]> = new Set(["done", "in-flight", "ready", "waiting"]);
+
+/** The next step of a project with a plan. It never names a ticket it could not check. */
+export function planNextStep({ current, keel, next, answer, readyTickets, memberOf, held }: NextInput): Pick<ProjectDetail, "nextStep" | "noNextStep"> {
+  if (!current || keel === null || (answer !== undefined && answer.judged !== "yes")) return NOT_READ;
+  const steps = new Map<string, Step>();
+  const unjudged = new Set<string>();
+  if (answer === undefined) {
+    for (const { task, state, ticket } of keel.tasks) {
+      const member = state === "ready" && ticket ? memberOf(ticket.identifier) : undefined;
+      if (member !== undefined) steps.set(task, { issueRef: member.issueRef, identifier: member.identifier });
+    }
+  }
+  for (const row of readyTickets ?? []) {
+    if (row.task === null) continue;
+    if ("since" in row) steps.set(row.task, { issueRef: row.issueRef, identifier: row.identifier });
+    else unjudged.add(row.task);
+  }
+  const tasks = keel.tasks.map(({ task, dependsOn, complexity, state }) => ({ task, dependsOn, complexity, finished: state === "done" }));
+  const [first] = orderReadyTasks(tasks, new Set([...steps.keys(), ...unjudged]), next);
+  if (first !== undefined) return unjudged.has(first.task) ? NOT_READ : { nextStep: { ...steps.get(first.task)!, why: first.why } };
+  if (keel.tasks.some(({ state }) => !KNOWN_STATES.has(state))) return NOT_READ;
+  const taken = new Set(held.map(refKey));
+  const waiting = keel.tasks.find(({ state, ticket }) => {
+    const member = ticket ? memberOf(ticket.identifier) : undefined;
+    return state === "waiting" && (member === undefined || !taken.has(refKey(member.issueRef)));
+  });
+  return waiting === undefined ? { nextStep: null } : { nextStep: null, noNextStep: { state: "nothing-ready", ...waitOf(waiting, keel.tasks) } };
+}
+
+/** Its open earlier tasks, the nearest ones first; only with none, its outside event. */
+function waitOf(waiting: PageTask, tasks: readonly PageTask[]): Readonly<{ task: string; after: string[]; event?: string }> {
+  const byId = new Map(tasks.map((entry) => [entry.task, entry]));
+  const reached = new Set(waiting.dependsOn);
+  const open = () => [...reached].filter((id) => byId.get(id)!.state !== "done");
+  // A finished task can still sit on an open one, so the walk goes further back only while nothing nearer is open.
+  for (const id of reached) if (open().length === 0) for (const earlier of byId.get(id)!.dependsOn) reached.add(earlier);
+  const after = open();
+  return { task: waiting.task, after, ...(after.length === 0 && waiting.waitsFor !== undefined ? { event: waiting.waitsFor } : {}) };
 }

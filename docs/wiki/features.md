@@ -194,7 +194,9 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
 - The keel block can carry an optional `next` list beside `tasks`: the task numbers that go first,
-  such as `"next": ["6.2", "6.1"]`. The board does not use it yet.
+  such as `"next": ["6.2", "6.1"]`. **Next step** names a ready
+  ticket with nobody on it: the listed tasks first, then the one with the most tasks waiting behind
+  it, then the larger class, then plan order. It names none when that could not be checked.
 - In Issues, a ready ticket that nobody works on says since when. See
   [Tracked work states](tracked-work-states.md#ready-tickets-with-nobody-on-them).
 
