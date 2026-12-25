@@ -167,7 +167,7 @@ Tasks 2.1, 2.3, 2.4, 2.6, 2.9, 2.13, 2.15, 2.16 and 2.17 are done, and 2.8 is ca
 
 - [x] 2.1 CAI-5718 A Codex lane started on the M5 takes its brief instead of stopping on hooks review
   - Cell: M5 codex. Needs the member upgrade that 1.1's deploy carries (CAI-5654's fix reaching the M5). Closes as a duplicate if the cause is CAI-5195, 4.7 or 4.8.
-- [ ] 2.2 CAI-5720 cairn lane start --kind gemini starts a lane on M5, M1, WSL and member-b (depends on: 1.1, 1.9, 12.1, 12.69)
+- [ ] 2.2 CAI-5720 cairn lane start --kind gemini starts a lane on M5, M1, WSL and member-b (depends on: 1.1, 1.9, 12.1, 12.69, 12.76, 12.77)
   - The start check has no role for a Gemini lane, so a start by an agent is refused until 12.1 lands. Then one start with a ticket and one without, on the M1 and on member-b, close this.
   - Cells: all four gemini cells. A member upgrade plus an agy check per machine; the upgrade target ships with 1.1's deploy.
 - [x] 2.3 CAI-5658 A lane on a Windows machine with no repository can still use the user's gh login
@@ -542,6 +542,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.74 CAI-6999 Cairn's restart switch and Herdr's own restore setting are set and put back together, by one function (depends on: 12.70)
   - Second part split from 12.6. It changes nothing for a user before 12.6.
 - [ ] 12.75 CAI-6996 The web form starts a one-shot lane, and the fleet list marks it (depends on: 12.9)
+- [ ] 12.76 CAI-7000 A Gemini lane in a new folder starts working at once, instead of waiting at agy's question whether to trust the folder
+- [ ] 12.77 CAI-7001 Every place that starts a Gemini lane shows its route: the command, the web form, the MCP tool and the permission switch (depends on: 12.69)
+  - Split from 12.69, which makes the saved Providers mode decide the route.
 
 ## Keel
 
@@ -617,7 +620,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "1.80", "ticket": "CAI-5958", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.81", "ticket": "CAI-5959", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-5718", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.2", "ticket": "CAI-5720", "noPr": null, "dependsOn": ["1.1", "1.9", "12.1", "12.69"], "waitsFor": "Providers is set to API for Gemini (CAI-6985), and CAI-6975 for the Windows machines.", "complexity": "standard", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-5720", "noPr": null, "dependsOn": ["1.1", "1.9", "12.1", "12.69", "12.76", "12.77"], "waitsFor": "Providers is set to API for Gemini (CAI-6985), and CAI-6975 for the Windows machines.", "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": "CAI-5658", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "2.4", "ticket": "CAI-5609", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "2.5", "ticket": "CAI-5121", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -784,7 +787,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.72", "ticket": "CAI-6984", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.73", "ticket": "CAI-6990", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.74", "ticket": "CAI-6999", "noPr": null, "dependsOn": ["12.70"], "complexity": "standard", "gate": "none" },
-    { "task": "12.75", "ticket": "CAI-6996", "noPr": null, "dependsOn": ["12.9"], "complexity": "standard", "gate": "none" }
+    { "task": "12.75", "ticket": "CAI-6996", "noPr": null, "dependsOn": ["12.9"], "complexity": "standard", "gate": "none" },
+    { "task": "12.76", "ticket": "CAI-7000", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.77", "ticket": "CAI-7001", "noPr": null, "dependsOn": ["12.69"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
