@@ -15,21 +15,25 @@ const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
 function pane() {
   const state = {
     listed: FIRST as string | undefined, held: { conversation: FIRST } as HeldConversation, saved: true, routed: true,
-    takes: true, startedAtMs: 1, folder: 1, restartOnRecord: false, summaries: 1, lockReadThrows: false,
+    takes: true, startedAtMs: 1, folder: 1, restartAfterRead: false, summaries: 1, lockReadThrows: false,
+    busy: false, inFront: true, looks: 0,
   };
   const calls: string[] = [];
   const sync = new GeminiSessionSync({
-    foreground: (): Promise<GeminiForeground> => Promise.resolve({ terminalId: "term-1", workspaceId: "w1", session: state.listed,
-      pid: 11, startedAtMs: state.startedAtMs, info: {} }),
+    foreground: (): Promise<GeminiForeground | undefined> => {
+      state.looks += 1;
+      return Promise.resolve(state.inFront ? { terminalId: "term-1", workspaceId: "w1", session: state.listed,
+        pid: 11, startedAtMs: state.startedAtMs, info: {} } : undefined);
+    },
     readHeld: () => {
       calls.push("read");
+      if (state.restartAfterRead) state.startedAtMs += 1;
       return state.lockReadThrows ? Promise.reject(new Error("presence unreadable")) : Promise.resolve(new Map([[11, state.held]]));
     },
-    saved: () => state.saved,
+    saved: () => state.busy ? undefined : new Set(state.saved ? [FIRST, SECOND] : []),
     record: (_pane, conversation) => {
       calls.push(`record ${conversation}`);
-      if (state.restartOnRecord) state.startedAtMs += 1;
-      return state.routed;
+      return Promise.resolve(state.routed);
     },
     report: (_paneId, conversation) => {
       calls.push(`report ${conversation}`);
@@ -110,7 +114,7 @@ void test("no lock, a failed reading, a changed process and an unrouted agy repo
   for (const [name, arrange] of [
     ["no lock", (state: ReturnType<typeof pane>["state"]) => { state.held = "none"; }],
     ["failed", (state: ReturnType<typeof pane>["state"]) => { state.held = "unknown"; }],
-    ["restarted", (state: ReturnType<typeof pane>["state"]) => { state.restartOnRecord = true; }],
+    ["restarted", (state: ReturnType<typeof pane>["state"]) => { state.restartAfterRead = true; }],
     ["unrouted", (state: ReturnType<typeof pane>["state"]) => { state.routed = false; }],
   ] as const) {
     const { state, list, cleared } = pane();
@@ -119,15 +123,46 @@ void test("no lock, a failed reading, a changed process and an unrouted agy repo
     arrange(state);
     const calls = await list();
     assert.equal(calls.some((call) => call.startsWith("report")), false, name);
+    if (name === "restarted") assert.equal(calls.some((call) => call.startsWith("record")), false, "read again before the route is recorded");
   }
 });
 
-void test("a route that cannot be recorded without the daemon's identity is an error, so it is tried again", () => {
+void test("a route that cannot be recorded without the daemon's identity is an error, so it is tried again", async () => {
   const pane = { paneId: "w1:p1", terminalId: "term-1", workspaceId: "w1", session: FIRST, pid: 11, startedAtMs: 1, info: {} };
-  const attempts = { geminiGatewayLane: () => undefined, recordGeminiGatewayConversation: () => true };
-  assert.throws(() => recordGeminiRoute(attempts, undefined, pane, SECOND), /identity/u);
-  assert.equal(recordGeminiRoute(attempts, "daemon", pane, SECOND), true);
-  assert.equal(recordGeminiRoute(undefined, undefined, pane, SECOND), true);
+  const attempts = { geminiTerminalLane: () => undefined, recordGeminiGatewayConversation: () => true };
+  const mark = (gateway: boolean | undefined) => () => Promise.resolve(gateway);
+  await assert.rejects(recordGeminiRoute(attempts, undefined, pane, SECOND, mark(false)), /identity/u);
+  assert.equal(await recordGeminiRoute(attempts, "daemon", pane, SECOND, mark(false)), true);
+  assert.equal(await recordGeminiRoute(attempts, "daemon", pane, SECOND, mark(true)), false, "a gateway agy with no lane has no route");
+  await assert.rejects(recordGeminiRoute(attempts, "daemon", pane, SECOND, mark(undefined)), /environment/u);
+  assert.equal(await recordGeminiRoute(undefined, undefined, pane, SECOND, mark(false)), true);
+});
+
+void test("a busy database has the pane looked at again", async () => {
+  const { state, list, cleared } = pane();
+  await list();
+  state.busy = true;
+  cleared();
+  assert.deepEqual(await list(), ["read"]);
+  state.busy = false;
+  assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
+});
+
+void test("a new daemon generation drops the lock proofs and pane states", async () => {
+  const { sync, list } = pane();
+  await list();
+  sync.reset();
+  assert.equal(sync.proven("term-1", FIRST), false);
+  assert.deepEqual(await list(), ["read"]);
+});
+
+void test("a pane listed as agy with no agy in front stops being looked at", async () => {
+  const { state, list } = pane();
+  state.inFront = false;
+  for (let lists = 0; lists < 8; lists += 1) await list();
+  const looks = state.looks;
+  await list();
+  assert.equal(state.looks, looks);
 });
 
 void test("a report Herdr ignored is sent again on the next list", async () => {
@@ -145,14 +180,19 @@ void test("a conversation is saved once agy's database holds a step for it, and 
   const diagnoses: string[] = [];
   const saved = savedGeminiConversations(geminiHome, (message) => { diagnoses.push(message); });
   try {
-    assert.equal(saved(FIRST), false);
-    assert.equal(saved(FIRST), false);
+    assert.equal(saved()?.size, 0);
+    assert.equal(saved()?.size, 0);
     assert.equal(diagnoses.length, 1);
     const database = new DatabaseSync(join(geminiHome, "conversation_summaries.db"));
     database.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
     database.prepare("INSERT INTO conversation_summaries VALUES (?, 2), (?, 0)").run(FIRST, SECOND);
     database.close();
-    assert.deepEqual([saved(FIRST), saved(SECOND)], [true, false]);
+    assert.deepEqual([...saved() ?? []], [FIRST]);
+    const writer = new DatabaseSync(join(geminiHome, "conversation_summaries.db"));
+    writer.exec("BEGIN EXCLUSIVE");
+    assert.equal(saved(), undefined, "a busy database is not an unsaved conversation");
+    writer.close();
+    assert.equal(diagnoses.length, 1);
   } finally {
     await rm(geminiHome, { recursive: true, force: true });
   }

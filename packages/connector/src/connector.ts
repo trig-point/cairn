@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readHeldConversations } from "./gemini-lock.ts";
+import { readGeminiGatewayMark } from "./gemini-launch-env.ts";
 import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
 import { readProcessTable } from "./process-table.ts";
@@ -440,6 +441,7 @@ export type FleetConnectorOptions = Readonly<{
     readers?: Readonly<Partial<Record<TranscriptVendor, TranscriptReader>>>;
     inlineClipBytes?: number;
     replyFrameBytes?: number;
+    geminiHome?: string | undefined;
   }>;
 }>;
 
@@ -1827,7 +1829,7 @@ export class FleetConnector {
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
     if (daemon === undefined || (process.platform !== "darwin" && process.platform !== "linux")) return undefined;
     const { options } = this;
-    const geminiHome = join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
+    const geminiHome = options.transcript?.geminiHome ?? join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
     const bounds = () => ({ ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
       deadline: Deadline.after(5_000, options.actionClock ?? monotonicNowMs) });
     const read = (method: string, params: { pane_id: string }, expected: string) =>
@@ -1846,7 +1848,8 @@ export class FleetConnector {
       },
       readHeld: (pids) => readHeldConversations(pids, { geminiHome, onDiagnostic: this.onDiagnostic }),
       saved: savedGeminiConversations(geminiHome, this.onDiagnostic),
-      record: (pane, conversation) => recordGeminiRoute(this.startAttempts, daemon.readSocketIdentity?.(), pane, conversation),
+      record: (pane, conversation) =>
+        recordGeminiRoute(this.startAttempts, daemon.readSocketIdentity?.(), pane, conversation, readGeminiGatewayMark),
       report: async (paneId, conversation) => {
         await daemon.request(options.credential.nodeId, "pane.report_agent_session", {
           pane_id: paneId,
@@ -1906,6 +1909,7 @@ export class FleetConnector {
       this.goneCounts = { since: new Map() };
       this.restartSweep?.reset();
       this.unroutedGemini?.generationChanged();
+      this.geminiSessions?.reset();
     }
     this.options.laneCredentials?.bind(this.receiptAdmittedLink, generation);
     this.fence.daemonGenerationChanged(generation);

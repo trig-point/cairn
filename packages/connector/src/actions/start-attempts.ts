@@ -515,6 +515,24 @@ export class StartAttempts {
       currentDaemon: row.currentDaemon === 1 };
   }
 
+  /** The gateway lane this terminal was started by, wherever the pane has moved to since. */
+  public geminiTerminalLane(terminalId: string, daemonIdentity: string): Pick<GeminiGatewayLane, "id" | "marker"> | undefined {
+    const row = this.existingDatabase()?.prepare(`
+      SELECT attempts.id, CASE WHEN length(CAST(result AS BLOB)) <= 65536 THEN result END AS result
+      FROM start_attempts AS attempts JOIN start_receipts USING (id)
+      LEFT JOIN launch_settlements ON attempt = attempts.id
+      WHERE terminal = ? AND started = 1 AND refusal IS NULL
+        AND (outcome IS NULL OR outcome = 'ready') AND json_type(result, '$.launch.childEnv') = 'object'
+        AND COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) = ?
+        AND json_extract(result, '$.terminalReleased') IS NOT 1
+      ORDER BY attempts.rowid DESC LIMIT 1
+    `).get(terminalId, daemonIdentity);
+    if (row === undefined) return undefined;
+    const receipt = (typeof row.result === "string" ? JSON.parse(row.result) : undefined) as ProvisionalStartReceipt | undefined;
+    if (typeof row.id !== "string" || receipt?.launch?.childEnv === undefined) throw new Error("Unreadable Gemini gateway receipt");
+    return { id: row.id, marker: receipt.launch };
+  }
+
   public hasGeminiGatewayLane(paneId: string): boolean {
     const database = this.existingDatabase();
     return database !== undefined && gatewayPaneIn(database, paneId);
