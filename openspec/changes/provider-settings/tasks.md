@@ -60,15 +60,15 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 3.2 Later: authorize one managed launch on the selected route (CAI-4763, rescoped)
 
-  Waits for 2.2 and 3.1. Read the mode from `provider-modes.json` beside the host install lock. In the contract and sidecar, bind selection, authorization and redemption to the exact mode, bill, credential generation, attempt, placement and member connection. Order redemption with saved policy changes. Reuse the existing placement and credential context records. Send a one-use redemption proof to the gateway owner over the authenticated service channel. Keep it out of the connector and lane.
+  Waits for 2.2 and 3.1. Take the route from what the gateway serves. In the contract and sidecar, bind selection, authorization and redemption to the exact mode, bill, credential generation, attempt, placement and member connection. Order redemption with saved policy changes. Reuse the existing placement and credential context records. Send a one-use redemption proof to the gateway owner over the authenticated service channel. Keep it out of the connector and lane.
 
-  Tests: mode file wins over deployed config, Off before and after redemption, stale mode or bill, wrong member, disconnect, cancelled, expired or replayed attempts and a lost reply. Reject forged or replayed redemption proofs and proofs presented using lane or member credentials. Properties: only one redemption per authorization and none after its policy becomes ineligible.
+  Tests: Off before and after redemption, stale mode or bill, wrong member, disconnect, cancelled, expired or replayed attempts and a lost reply. Reject forged or replayed redemption proofs and proofs presented using lane or member credentials. Properties: only one redemption per authorization and none after its policy becomes ineligible.
 
 ## 4. Inference gateway
 
 - [ ] 4.3 Gemini agents are proven through the live gateway with the real Antigravity CLI (CAI-5234)
 
-  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and the account that is signed in there. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. It proves first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 proved them on the machine's own login. It runs with API saved for Gemini (4.52). The guide's text on Gemini lanes changes here.
+  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and the account that is signed in there. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. It proves first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 proved them on the machine's own login. It runs on a machine whose gateway serves Gemini (4.52). The guide's text on Gemini lanes changes here.
 
 - [x] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
 

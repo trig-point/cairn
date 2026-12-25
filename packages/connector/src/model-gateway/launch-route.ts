@@ -234,7 +234,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   /** On Windows this reports the last ACL verdict for the key file as it is now, and rechecks a changed file. */
   public report(kind: SupportedAgentKind): LaunchRoute {
     const reason = this.unusable(kind) ?? this.cachedWindowsKeyReason()
-      ?? (kind === "gemini" ? this.geminiRouteProblem() ?? this.geminiRestoreProblem() : undefined);
+      ?? (kind === "gemini" ? this.geminiRouteProblem() ?? this.geminiAgyProblem() ?? this.geminiRestoreProblem() : undefined);
     return reason === undefined ? { route: "configured", label: kind === "gemini" ? "Gemini gateway" : GATEWAY_ROUTE_LABEL } : { route: "unusable", reason };
   }
 
@@ -309,6 +309,11 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return this.geminiBaseUrl === undefined ? "route-target-unreadable" : undefined;
   }
 
+  private geminiAgyProblem(): "agy-never-opened" | "agy-unregistered" | undefined {
+    const agy = this.gatewayOptions.agyProblem?.();
+    return agy === undefined ? undefined : agy === "never-opened" ? "agy-never-opened" : "agy-unregistered";
+  }
+
   private geminiRestoreProblem(): LaunchRouteUnusableReason | undefined {
     const gate = this.gatewayOptions.geminiRestoreGate;
     return gate === undefined ? "herdr-config-unverified" : gate.report();
@@ -317,8 +322,8 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   /** What this machine itself can refuse a Gemini start for; only the port check waits for the connector. */
   public async geminiLocalRefusal(waitForPort?: () => Promise<void>): Promise<LaunchRouteOutcome | undefined> {
     if (this.gatewayPlatform !== "darwin" && this.gatewayPlatform !== "linux") return this.refuseGemini("gemini-marked-platform-unsupported");
-    const agy = this.gatewayOptions.agyProblem?.();
-    if (agy !== undefined) return this.refuseGemini(agy === "never-opened" ? "agy-never-opened" : "agy-unregistered");
+    const agy = this.geminiAgyProblem();
+    if (agy !== undefined) return this.refuseGemini(agy);
     const unusable = this.unusable("gemini");
     if (unusable !== undefined) return this.refuseGemini(unusable);
     const gate = this.gatewayOptions.geminiRestoreGate;

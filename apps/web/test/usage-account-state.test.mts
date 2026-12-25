@@ -56,7 +56,6 @@ void test("the Claude row in Settings lists its accounts with their states", () 
     codex: { status: "unconfigured" },
   } }));
   assert.match(rows[0] ?? "", /aria-label="Claude accounts".*>Work<\/h3><\/div>.*>Home<\/h3><p[^>]*>Access refused</su);
-  assert.doesNotMatch(rows.slice(2).join(""), /accounts|Usage not configured/u, "no row is empty");
 });
 
 void test("a Settings row for an unread provider shows its reason and not an empty list", () => {

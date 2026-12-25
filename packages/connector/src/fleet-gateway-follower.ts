@@ -166,9 +166,13 @@ export class FleetGatewayFollower {
     const reading = this.#readRecord();
     const fleet = this.#acknowledgedGateway;
     if (fleet === undefined || reading.kind === "invalid" || fleet.mode === "gateway" && fleet.balancersUnavailable) return undefined;
-    if (reading.kind === "record" && (reading.record.mode === "pending" || !recordAgrees(reading.record, fleet))) return undefined;
+    if (reading.kind === "record" && reading.record.mode === "pending") return undefined;
     const route = this.#options.route;
-    if (fleet.mode !== "gateway" || fleet.balancers?.includes("gemini") !== true) return false;
+    const listed = fleet.mode === "gateway" && fleet.balancers?.includes("gemini") === true;
+    // A list read without Gemini, and no Gemini route here: no gateway could be used, whatever the record still says.
+    if (!listed && route?.gemini === undefined) return false;
+    if (reading.kind === "record" && !recordAgrees(reading.record, fleet)) return undefined;
+    if (!listed) return false;
     return reading.kind === "record" && route?.gemini !== undefined && route.relayUrl === fleet.relayUrl ? true : undefined;
   }
 
@@ -190,13 +194,15 @@ export class FleetGatewayFollower {
       if (problem !== undefined) return problem;
     }
     if ((kind === "claude" || kind === "codex") && this.#gatewayRouteMissing(requireGateway)) return NO_ROUTE;
-    return this.#configuredRouteProblem(kind, this.#options.route);
+    return this.#configuredRouteProblem(kind, this.#options.route, requireGateway);
   }
 
-  #configuredRouteProblem(kind: string, route: ModelGatewayConfig | undefined): string | undefined {
+  #configuredRouteProblem(kind: string, route: ModelGatewayConfig | undefined, requireGateway: boolean): string | undefined {
     const reading = this.#readRecord();
     if (reading.kind === "invalid") return `this machine's fleet mode record is ${reading.problem}; rerun its install`;
     const record = reading.kind === "record" ? reading.record : undefined;
+    // An own-sign-in Gemini start with no Gemini route is not held by what Claude's and Codex's routes need.
+    if (kind === "gemini" && !requireGateway && route?.gemini === undefined) return record?.mode === "pending" ? NO_ROUTE : undefined;
     const routeProblem = record === undefined ? undefined : routeAgainstRecord(route, record);
     if (routeProblem !== undefined) return routeProblem;
     const balancerProblem = this.#balancerProblem(kind, route);

@@ -420,13 +420,30 @@ void test("one answer for a new Gemini start is what starts and what is reported
   check(undefined, { mode: "own-logins" }, "own-sign-in", "win32");
 }));
 
-void test("a start that asks for the gateway on a machine without one is refused by name", () => scratch(async directory => {
-  const route = { ...clientRoute(join(directory, "ca.pem")), gemini: { port: 18317 } };
-  await writeRecord(fleetModeRecordPath(directory), gatewayFleet("gateway-a"));
-  const follower = follow(directory, route);
-  follower.acknowledged({ ...gatewayFleet("gateway-a"), balancers: ["claude"] });
-  const outcome = await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000, undefined, true, true);
-  assert.deepEqual(refusalOf(outcome), { code: "gateway-unreachable", reason: "Gemini is not served by the gateway." });
+void test("a Gemini list read without Gemini leaves a machine with no Gemini route on its own sign-in", () => scratch(async directory => {
+  const recordPath = fleetModeRecordPath(directory);
+  const route = clientRoute(join(directory, "ca.pem"));
+  const unserved = { ...gatewayFleet("gateway-a"), balancers: ["claude", "codex"] } as const;
+  const served = { ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] } as const;
+  for (const [record, member, fleet, expected] of [
+    [{ mode: "own-logins" }, undefined, unserved, "own-sign-in"],
+    [gatewayFleet("gateway-b"), undefined, unserved, "own-sign-in"],
+    [{ mode: "own-logins" }, route, unserved, "own-sign-in"],
+    [gatewayFleet("gateway-a"), route, { mode: "own-logins" }, "own-sign-in"],
+    [{ mode: "own-logins" }, undefined, served, "refused"],
+    [{ mode: "own-logins" }, undefined, { ...unserved, balancersUnavailable: true }, "refused"],
+    [{ mode: "pending", gatewayNodeId: "gateway-a" }, undefined, unserved, "refused"],
+    ["malformed", undefined, unserved, "refused"],
+  ] as const) {
+    if (record === "malformed") await writeFile(recordPath, record);
+    else await writeRecord(recordPath, record);
+    const follower = follow(directory, member);
+    follower.acknowledged(fleet);
+    const row = JSON.stringify([record, member === undefined, fleet]);
+    assert.equal(follower.newGeminiStart("linux").route, expected, row);
+    // What the page says starts has to be let through.
+    if (expected === "own-sign-in") assert.deepEqual(await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000), accepted, row);
+  }
 }));
 
 void test("a paid Codex start needs the Gemini balancer and nothing of Codex's own route", () => scratch(async directory => {

@@ -66,7 +66,7 @@ import {
   decodeUnixSocketPath,
   monotonicNowMs,
 } from "@cairn/herdr-client";
-import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError } from "./connector.ts";
+import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError, type FleetConnectorOptions } from "./connector.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { acquireNodeLock, type NodeLock } from "./actions/node-lock.ts";
@@ -939,7 +939,7 @@ export async function buildConnector(
         onDiagnostic: (message) => writeLine(process.stderr, message),
       }, entry),
     },
-  });
+  } satisfies FleetConnectorOptions & { newGeminiStart: FleetConnectorOptions["newGeminiStart"] });
   connectorHolder.connector = connector;
   if (publication.store !== undefined) operationStores.set(connector, publication.store);
   reportLockFailure?.();

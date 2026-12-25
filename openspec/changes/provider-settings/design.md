@@ -6,7 +6,7 @@ CAI-2673 and CAI-2674 delivered the Muse kind and native session create and resu
 
 ## Decisions
 
-### 1. Settings saves mode and takes keys for owner-managed routes
+### 1. Settings takes keys for owner-managed routes
 
 The Providers section saves no `cli` or `api` choice: what a machine's gateway serves decides the route (decided Dec 25, 2026). Below, CLI mode names the native sign-in or subscription route and API mode names a gateway or paid-key route. Settings shows the selected route, billing, safe credential status and readiness.
 

@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 
-const GEMINI_KIND_NOTE = "Gateway gemini serves small apps and the judge; Antigravity lanes keep their own login.\n"
+const GEMINI_KIND_NOTE = "Gateway gemini serves Gemini (agy) agents, small apps and the judge.\n"
   + "Add gemini to the list to install it; drop it with --overwrite, which deletes its Google keys, endpoints and paid keys.";
 
 export function parseGatewayKinds(value: string): readonly ModelBalancerId[] {
