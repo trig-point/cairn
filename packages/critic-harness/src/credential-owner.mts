@@ -209,9 +209,9 @@ async function ownerLaunch(arguments_: string[], environment: NodeJS.ProcessEnv,
   if (separator < 1 || !command) throw new Error("Expected owner routes and a consumer command");
   const childArgs = arguments_.slice(separator + 2);
   if (windows) {
-    for (const option of ["--judge-handoff", "--openrouter", "--fleet-gateway", "--gateway"]) {
+    for (const option of ["--judge-handoff", "--openrouter"]) {
       if (arguments_.slice(0, separator).some(argument => argument.split("=")[0] === option)) {
-        throw new WindowsOwnerRefusal(option + (option.endsWith("gateway") ? " is unavailable on Windows until PR 2" : " is unavailable on Windows"));
+        throw new WindowsOwnerRefusal(option + " is unavailable on Windows");
       }
     }
     command = windowsConsumerCommand(command, childArgs);

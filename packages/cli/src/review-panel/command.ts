@@ -8,7 +8,7 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
-  readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs, windowsGatewayReason,
+  readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -49,7 +49,7 @@ function readPrompt(file: string): string {
 }
 
 function readRoute(kind: SeatProviderRoute["kind"], baseUrl: string | undefined, credentialHeaderFile: string | undefined): SeatProviderRoute | undefined {
-  const supported = process.platform === "win32" ? kind === "direct" : process.platform === "darwin" || process.platform === "linux";
+  const supported = process.platform === "win32" || process.platform === "darwin" || process.platform === "linux";
   if (!supported || !baseUrl || !credentialHeaderFile) return undefined;
   try {
     credentialEndpoint(kind, baseUrl);
@@ -181,8 +181,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
   }
   const route = routes[seat.kind];
   if (!route) {
-    const reason = process.platform === "win32" && seat.kind === "gateway" ? windowsGatewayReason : "Seat credential handoff is unavailable";
-    return { timedOut: false, outcome: { status: "unavailable", reason } };
+    return { timedOut: false, outcome: { status: "unavailable", reason: "Seat credential handoff is unavailable" } };
   }
   return mapApiResult(await launchReviewSeat({
     ...context, targetBranch: options.targetBranch, input: { focus: context.prompt },
@@ -627,7 +626,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     // Only gateway seats await the list, so a slow gateway delays no other seat.
-    const listing = listedGatewayModels(context !== null && !windows, options.seats, routes.gateway, signal,
+    const listing = listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
       preparationGate ?? admitPreparation(), () => { unverifiedDrain(); abort.abort(roundStop("Gateway model list exit unverified")); });
     progress();
     const logins = openSeatLogins(login, context ? options.seats : [], signal);

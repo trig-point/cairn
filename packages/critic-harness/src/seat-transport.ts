@@ -10,6 +10,7 @@ import {
 } from "./seat-credential.ts";
 import { LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, OWNER_CEILING_MS } from "./seat-listener-owner.ts";
 import { windowsDirectory } from "./windows-directory.ts";
+import { WINDOWS_OWNER_CEILING_MS } from "./seat-listener-owner-windows.ts";
 import { runWindowsReviewJob } from "./review-job-windows.ts";
 
 export { SeatRouteUnavailable };
@@ -67,7 +68,6 @@ const PROVIDER_IDLE_MS = 20 * 60 * 1000;
 const DRAIN_MS = 3_000;
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const curlExecutable = "curl" + ".exe";
-export const windowsGatewayReason = "Windows gateway review seats require PR 2";
 
 export function windowsCurlDirectory(): string {
   const root = process.env.SystemRoot;
@@ -189,14 +189,28 @@ function requestArguments(endpoint: string, protocol: string, headerFile: string
     "--noproxy", "*", "--no-netrc", "--no-netrc-optional", "--proto", "=" + protocol, "--no-location", "--max-redirs", "0",
     "--globoff", "--connect-timeout", "10", "--header", "@" + headerFile,
     // The list read limits its own run, so it ends even when the process that started it is killed.
-    ...(post ? ["--header", "Content-Type: application/json", "--data-binary", "@-"] : ["--max-time", String(OWNER_CEILING_MS / 1000)]),
+    ...(post ? ["--header", "Content-Type: application/json", "--header", "Expect:", "--data-binary", "@-"] : ["--max-time", String(OWNER_CEILING_MS / 1000)]),
     "--url", endpoint,
   ];
 }
 
-function sendWindowsSeatRequest(endpoint: string, header: string, check: () => void, body: string, signal: AbortSignal,
-  gate: SeatProcessGate, windows: WindowsTransport, unverifiedDrain?: (words: string) => void, activity?: () => void): Promise<Response> {
+// Plain HTTP runs curl behind the guard, which is told which receipt the credential must still carry.
+function windowsLaunch(endpoint: string, protocol: string, cwd: string, header: { path: string; identity: string },
+  body: boolean, ownerCeilingMs: number) {
+  const curl = join(cwd, curlExecutable);
+  const args = requestArguments(endpoint, protocol, header.path, body);
+  if (protocol === "https") return { command: curl, args, guarded: false };
+  const url = new URL(endpoint);
+  const receipt = Buffer.from(JSON.stringify([header.path, header.identity])).toString("base64url");
+  return { command: process.execPath, args: [listenerGuard, url.hostname.replace(/^\[|\]$/gu, ""), url.port || "80",
+    receipt, String(ownerCeilingMs), "--", curl, ...args], guarded: true };
+}
+
+function sendWindowsSeatRequest(endpoint: string, protocol: string, header: { path: string; identity: string }, check: () => void,
+  body: string | undefined, signal: AbortSignal, ownerCeilingMs: number, gate: SeatProcessGate, windows: WindowsTransport,
+  unverifiedDrain?: (words: string) => void, activity?: () => void): Promise<Response> {
   return gate(async record => {
+    const target = windowsLaunch(endpoint, protocol, windows.cwd, header, body !== undefined, ownerCeilingMs);
     const idle = new AbortController();
     const idleTimer = setTimeout(() => idle.abort(), PROVIDER_IDLE_MS);
     const requestSignal = AbortSignal.any([signal, idle.signal]);
@@ -208,7 +222,7 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
     let oversized = false;
     try {
       const job = await runWindowsReviewJob({
-        cwd: windows.cwd, command: join(windows.cwd, curlExecutable), args: requestArguments(endpoint, "https", header),
+        cwd: windows.cwd, command: target.command, args: target.args,
         env: { SystemRoot: dirname(windows.cwd) }, input: body, deadline: windows.deadline, record,
         checkLaunch() { check(); checks += 1; },
         ...(activity && { onStarted: activity }),
@@ -231,12 +245,16 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
       if (checks < 2) {
         throw new SeatRequestNotSent(job.failure instanceof SeatRouteUnavailable ? job.failure.message : "Seat launch was refused");
       }
+      if (target.guarded && job.started && job.drained && !requestSignal.aborted) {
+        if (job.code === LISTENER_UNCONFIRMED_EXIT) throw new SeatListenerUnconfirmed("Seat route listener could not be confirmed");
+        if (job.code === LISTENER_NOT_SENT_EXIT) throw new SeatRequestNotSent("Seat route could not be reached");
+      }
       // Stopping an answered job fails it, so only an unanswered one is judged by how curl exited.
       const curlFailed = !answered.signal.aborted && (job.failure !== undefined || job.code !== 0);
       if (!job.started || !job.drained || curlFailed || requestSignal.aborted || oversized) {
         throw new SeatRouteUnavailable(idle.signal.aborted ? "Seat route stopped sending data" : "Seat route could not be reached");
       }
-      try { return parseResponse(Buffer.concat(chunks, size).toString("utf8")); }
+      try { return parseResponse(Buffer.concat(chunks, size).toString("utf8"), protocol === "http"); }
       catch (error) {
         if (error instanceof SeatRouteUnavailable) throw error;
         throw new SeatRouteUnavailable("Seat route returned an invalid HTTP response");
@@ -377,13 +395,27 @@ export async function readGatewayModels(
   const unreadable = "Gateway model list is unreadable";
   try {
     const completions = providerEndpoint(route);
+    const open = (expected?: string) =>
+      openCredentialHeader(route.credentialHeaderFile, "gateway", completions.href, expected, route.credentialRoot);
     const openDescriptor = () => {
-      const header = openCredentialHeader(route.credentialHeaderFile, "gateway", completions.href, undefined, route.credentialRoot);
+      const header = open();
       if (header.kind !== "descriptor") throw new SeatRouteUnavailable("Seat credential descriptor is unavailable");
       return header.descriptor;
     };
-    const response = await sendSeatRequest(new URL("../models", completions).href, "http", openDescriptor, undefined,
-      AbortSignal.any([signal, AbortSignal.timeout(OWNER_CEILING_MS)]), OWNER_CEILING_MS, gate, unverifiedDrain, gate !== undefined);
+    const models = new URL("../models", completions).href;
+    const send = () => {
+      if (process.platform !== "win32") {
+        return sendSeatRequest(models, "http", openDescriptor, undefined,
+          AbortSignal.any([signal, AbortSignal.timeout(OWNER_CEILING_MS)]), OWNER_CEILING_MS, gate, unverifiedDrain, gate !== undefined);
+      }
+      const header = open();
+      if (header.kind !== "path" || !gate) throw new SeatRouteUnavailable("Windows seat transport requires admission");
+      const budget = WINDOWS_OWNER_CEILING_MS + OWNER_CEILING_MS;
+      return sendWindowsSeatRequest(models, "http", header, () => { open(header.identity); }, undefined,
+        AbortSignal.any([signal, AbortSignal.timeout(budget)]), WINDOWS_OWNER_CEILING_MS, gate,
+        { cwd: windowsCurlDirectory(), deadline: Date.now() + budget }, unverifiedDrain);
+    };
+    const response = await send();
     if (!response.ok) return new Error(unreadable);
     const { data } = await response.json() as { data?: unknown };
     if (!Array.isArray(data)) return new Error(unreadable);
@@ -401,12 +433,11 @@ export function openSeatTransport(
   supervised = false,
   activity?: () => void,
   windows?: WindowsTransport,
-  { ownerCeilingMs = OWNER_CEILING_MS }: SeatTransportOptions = {},
+  { ownerCeilingMs = process.platform === "win32" ? WINDOWS_OWNER_CEILING_MS : OWNER_CEILING_MS }: SeatTransportOptions = {},
 ): (url: string, init: RequestInit) => Promise<Response> {
   const { credentialHeaderFile, credentialRoot, kind } = route;
   if (process.platform === "win32") {
-    if (kind === "gateway") throw new SeatRouteUnavailable(windowsGatewayReason);
-    if (kind !== "direct") throw new SeatRouteUnavailable("Windows supports only direct API review seats");
+    if (kind === "openrouter") throw new SeatRouteUnavailable("Windows supports only direct API and gateway review seats");
     if (!gate || !windows || !Number.isSafeInteger(windows.deadline) || windows.deadline <= Date.now() ||
         windows.cwd?.toLowerCase() !== windowsCurlDirectory().toLowerCase()) {
       throw new SeatRouteUnavailable("Windows seat transport requires admission, a deadline and the system curl directory");
@@ -427,10 +458,10 @@ export function openSeatTransport(
     const openHeader = () => openCredentialHeader(credentialHeaderFile, kind, endpointUrl, initial.identity, credentialRoot);
     if (initial.kind === "path") {
       if (!gate || !windows) throw new SeatRouteUnavailable("Windows seat transport requires admission");
-      return sendWindowsSeatRequest(endpointUrl, initial.path, () => {
+      return sendWindowsSeatRequest(endpointUrl, kind === "gateway" ? "http" : "https", initial, () => {
         const checked = openHeader();
         if (checked.kind !== "path" || checked.path !== initial.path) throw new SeatRouteUnavailable("Seat credential changed during the run");
-      }, init.body, signal, gate, windows, unverifiedDrain, activity);
+      }, init.body, signal, ownerCeilingMs, gate, windows, unverifiedDrain, activity);
     }
     const openDescriptor = () => {
       const header = openHeader();

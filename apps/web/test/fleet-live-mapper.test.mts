@@ -128,6 +128,17 @@ void test("recovery clears the previous unavailable state and reason", () => {
   assert.equal(propertyValue(machineFeed, "reason"), undefined);
 });
 
+void test("keeps an unfinished agent list on the machine's feed until a status stops saying so", () => {
+  const unfinished = reduceFleetMessage(
+    emptySnapshot(),
+    { ...feedStatus("machine-a", "feed-available"), rosterComplete: false },
+    firstObservedAt,
+  );
+  assert.equal(unfinished.feeds[0]?.rosterComplete, false);
+  const finished = reduceFleetMessage(unfinished, feedStatus("machine-a", "feed-available"), secondObservedAt);
+  assert.equal(finished.feeds[0]?.rosterComplete, undefined);
+});
+
 void test("maps a qualified parent reference into a synthetic orchestrator group", () => {
   // Test contract corrected because: the group a row joins is now decided by the reference the
   // sidecar stamps, so a dispatch label no longer names the stub that stands in for the parent.
