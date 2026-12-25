@@ -509,7 +509,7 @@ void test("tracked-work show prints the project's recorded stops, says how many 
   const projectRef = { connectionId: "linear-work", externalId: "0123456789ab" };
   const atMs = Date.now() - 60_000;
   const answer = { kind: "stop", type: "draft", group: "decision", action: "mark-ready-or-close", facts: {}, notJudged: [], oldestReadMs: null } as const;
-  const { cairn, itemId } = await hostWithItem(context, (store, id) => {
+  const { cairn, onHost, itemId } = await hostWithItem(context, (store, id) => {
     assert.equal(store.changeBoardSetting({ projects: [id] }, { kind: "host-command" }).kind, "saved");
     assert.equal(store.saveBoardPass({ atMs, recorded: null, rulesVersion: 1, setting: 1, ended: [], cleared: [], answers: Array.from({ length: 1500 }, (_, index) => ({
       subject: { kind: "ticket" as const, ref: { connectionId: "linear-work", externalId: `issue-${index}` } }, ticketKey: `CAI-${index}`, projects: [projectRef],
@@ -524,7 +524,8 @@ void test("tracked-work show prints the project's recorded stops, says how many 
   assert.ok(out.includes("    1500  Pull request is a draft"));
   const json = JSON.parse((await cairn("show", itemId, "--json")).out[0]!) as { board: { projects: { named: boolean }[] } };
   assert.deepEqual(json.board.projects.map(({ named }) => named), [true]);
-  assert.equal((await cairn("board-setting", "--projects", "none")).code, 1, "only the host may change the setting");
+  assert.equal((await onHost("board-setting", "--projects", "none")).code, 0);
+  assert.equal((await cairn("show", itemId)).out.at(-1), "  The board setting does not name this project");
 });
 
 // Purpose: a host that cannot answer the second read leaves the rest of show standing, and says so in one line.
