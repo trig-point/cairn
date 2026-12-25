@@ -41,6 +41,7 @@ import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
+import type { HostReviewRead } from "./host-review-reads.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -1743,7 +1744,8 @@ async function composeStartedSidecar(
   const linearQuota = new LinearQuota(() => new Date());
   const readLanes = fleetReader(consumer, { hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) }, machineNameFor);
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
-  const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
+  const trackedWork = await startTrackedWork({ readReviewHistory, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
         const database = asks.openDatabase();
@@ -2017,7 +2019,7 @@ async function composeStartedSidecar(
     void hostPushChecks.refresh();
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
-  const reviewLine = dailyReviewLineFor(uplink, config, hostNodeId, {
+  const reviewLine = dailyReviewLineFor(readReviewHistory, {
     statePath: `${statePath}.review-line.json`,
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
     reports: reportPrompts, diagnostics,
@@ -2430,11 +2432,16 @@ function composeLaneReservations(options: Readonly<{
   };
 }
 
-/** Without a host connection or a configured data host there is no job. */
-function dailyReviewLineFor(uplink: ConnectorUplinkServer | undefined, config: CairnConfig, hostNodeId: string,
-  options: Omit<Parameters<typeof dailyReviewLine>[0], "read">): ReturnType<typeof dailyReviewLine> | undefined {
+/** Without a host connection or a configured data host the review store cannot be read. */
+function hostReviewReadFor(uplink: ConnectorUplinkServer | undefined, config: CairnConfig, hostNodeId: string): HostReviewRead | undefined {
   if (uplink === undefined || config.reviewHistory?.dataHostNodeId === undefined) return undefined;
-  return dailyReviewLine({ ...options, read: date => uplink.readReviewReport(hostNodeId, date) });
+  return (operation) => uplink.readReviewHistory(hostNodeId, operation);
+}
+
+function dailyReviewLineFor(read: HostReviewRead | undefined,
+  options: Omit<Parameters<typeof dailyReviewLine>[0], "read">): ReturnType<typeof dailyReviewLine> | undefined {
+  return read === undefined ? undefined
+    : dailyReviewLine({ ...options, read: (date) => read({ name: "review_report", arguments: { date } }) });
 }
 
 function composeLaunchRecords(reservations: LaneReservations | undefined, hostNodeId: string, registry: RevocableMachineRegistry,
