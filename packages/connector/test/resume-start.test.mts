@@ -5,8 +5,7 @@ import { mkdir, symlink, mkdtemp, readdir, readFile, realpath, rm, writeFile } f
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { execFile } from "node:child_process";
-import { inspect, promisify } from "node:util";
+import { inspect } from "node:util";
 import fc from "fast-check";
 import { parseConnectorFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
 import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
@@ -554,26 +553,17 @@ async function launchWithoutWorktreeIdentity(context: test.TestContext, unset: r
   return { harness, result: await harness.start() };
 }
 
-for (const alias of [false, true]) {
-  void test(`a restart into another folder defines a one-time claude that goes there: ${alias ? "over an alias" : "plain"}`, posixLane, async context => {
-    const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true });
-    const startFolder = join(harness.directory, "w t'$x");
-    const shell = join(harness.directory, "shell");
-    await mkdir(startFolder);
-    await mkdir(shell);
-    await writeFile(join(shell, "claude"), "#!/bin/sh\npwd > \"$1\"\n", { mode: 0o755 });
-    harness.daemon.cwd = harness.directory;
-    await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, startFolder }, 0);
-    const typed = harness.daemon.shellInputs[0]!.split("; export ")[0]!.split("; PATH=")[0]!;
-    const definition = typed.slice(0, typed.indexOf('eval "alias ')) + 'eval "alias ${_cairn#alias }"';
-    const script = [...(alias ? ["shopt -s expand_aliases", `alias claude='claude "${join(harness.directory, "seen")}"'`] : []), definition,
-      alias ? "claude; pwd; alias claude" : `claude "${join(harness.directory, "seen")}"; pwd`].join("\n");
-    const out = await promisify(execFile)("bash", ["-c", script], { cwd: shell, env: { PATH: `${shell}:/usr/bin:/bin` } });
-    assert.equal((await readFile(join(harness.directory, "seen"), "utf8")).trim(), await realpath(startFolder));
-    assert.equal(out.stdout.split("\n")[0], await realpath(shell), "the shell stays in its folder");
-    if (alias) assert.match(out.stdout, /alias claude=/u);
-  });
-}
+void test("a restart into another folder types a one-time claude for that session alone", posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true });
+  const startFolder = join(harness.directory, "w t'$x");
+  await mkdir(startFolder);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, startFolder }, 0);
+  const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  const define = `claude() { unset -f claude; case " $* " in *' ${SESSION} '*) (cd ${quoted(startFolder)} || echo 'Cairn: cannot enter that folder; starting here'; exec claude "$@");; *) command claude "$@";; esac; }`;
+  const line = `case "$(command -v claude)" in /*) eval ${quoted(define)};; *) echo 'Cairn: claude is an alias or function here; starting in this folder';; esac; `;
+  assert.equal(harness.daemon.shellInputs[0]?.slice(0, line.length), line);
+});
 
 void test("lane launch names both Git commands when worktree identity is unset", posixLane, async context => {
   const { harness, result } = await launchWithoutWorktreeIdentity(context, ["user.email"]);

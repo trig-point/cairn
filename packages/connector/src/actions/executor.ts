@@ -5251,7 +5251,7 @@ export class ActionExecutor {
       directory = await mkdtemp(shell?.kind === "cmd" ? join(commands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
       const ready = join(directory, "ready");
       const check = `: > ${shellArguments([ready])}`;
-      const posixEnvironment = `${this.enterStartFolder(entry.request.requestId)}${environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `}`;
+      const posixEnvironment = `${startFolderLine(this.localResumes.get(entry.request.requestId)?.target)}${environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `}`;
       const text = shell !== undefined ? await prepareWindowsGitHubShell(commands, ready, shell.kind, repo, claude, announce, environment)
         : repo === undefined ? `${posixEnvironment}${skipGitHubLaneSetup(commands)}; ${check}`
           : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; [ "$(command -v gh)" = ${shellArguments([commands])}/gh ] && ${check}`;
@@ -5277,18 +5277,6 @@ export class ActionExecutor {
       else if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
         .catch((error: unknown) => this.onDiagnostic("GitHub lane shell setup cleanup failed", error));
     }
-  }
-
-  /**
-   * A one-time `claude` function for the command Herdr types next: only the agent goes to the folder, so the pane's shell
-   * keeps its own and Herdr can restore the pane after that folder is removed. An alias is set aside while it is defined.
-   */
-  private enterStartFolder(requestId: string): string {
-    const folder = this.localResumes.get(requestId)?.target.startFolder;
-    if (folder === undefined) return "";
-    const enter = `cd ${shellArguments([folder])} || echo 'Cairn: cannot enter that folder; starting here'`;
-    const define = `claude() { unset -f claude; (${enter}; exec claude "$@"); }`;
-    return `_cairn=$(alias claude 2>/dev/null); unalias claude 2>/dev/null; eval ${shellArguments([define])}; [ -z "$_cairn" ] || eval "alias \${_cairn#alias }"; `;
   }
 
   /** A resume has this one end for the whole setup: its budget but for the reserve, and never under the ceiling. */
@@ -7622,6 +7610,19 @@ function startedRouteField(kind: string, route: Extract<LaunchRouteOutcome, { ac
 }
 
 /** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
+/**
+ * A one-time `claude` function for the command Herdr types next: only the agent goes to the folder, so the pane's shell
+ * keeps its own and Herdr can restore the pane after that folder is removed. It acts for this session alone, so one left
+ * by a failed start never moves another agent. A person's own alias or function named claude is left as it is.
+ */
+export function startFolderLine(target: Readonly<{ startFolder?: string; sessionId: string }> | undefined): string {
+  if (target?.startFolder === undefined) return "";
+  const { startFolder: folder, sessionId } = target;
+  const enter = `cd ${shellArguments([folder])} || echo 'Cairn: cannot enter that folder; starting here'`;
+  const define = `claude() { unset -f claude; case " $* " in *${shellArguments([` ${sessionId} `])}*) (${enter}; exec claude "$@");; *) command claude "$@";; esac; }`;
+  return `case "$(command -v claude)" in /*) eval ${shellArguments([define])};; *) echo 'Cairn: claude is an alias or function here; starting in this folder';; esac; `;
+}
+
 function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): void {
   const named = flags.indexOf("--model");
   if (!asksGateway || named === -1) return;

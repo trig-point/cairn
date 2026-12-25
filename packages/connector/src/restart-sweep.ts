@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, WAITING_REASON } from "@cairn/contract";
 import type { AgentNotBack, AgentRestartsResult, RawAgentSnapshot, UplinkRefusalCode } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
@@ -598,6 +600,19 @@ export class RestartSweep {
 function startFolders({ agentKind, attached }: AgentIdentityRecord): readonly string[] {
   const own = agentKind === "claude" ? attached!.agentFolder : undefined;
   return own === undefined ? [attached!.cwd] : [own, attached!.cwd];
+}
+
+/** Whether a start can go into the folder. One that cannot be read is left for the pane to answer. */
+export async function canEnterFolder(path: string, report: (message: string, error: unknown) => void): Promise<boolean> {
+  try {
+    await access(path, constants.X_OK);
+    return (await stat(path)).isDirectory();
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") return false;
+    report("restart sweep: folder unread", error);
+    return true;
+  }
 }
 
 function resumableKind(agentKind: string): "claude" | "codex" | "gemini" | undefined {

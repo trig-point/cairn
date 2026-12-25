@@ -58,8 +58,6 @@ import type { SlashCommandReader } from "./slash-commands.ts";
 import type { LivePermissionModeReader } from "./live-permission-mode.ts";
 import type { SessionSettingsReader } from "./session-settings.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
 import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
 import { refusingSignIn } from "./uplink/google-accounts.ts";
@@ -118,7 +116,7 @@ import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { HerdrRun } from "./herdr-run.ts";
-import { RestartSweep } from "./restart-sweep.ts";
+import { canEnterFolder, RestartSweep } from "./restart-sweep.ts";
 import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -1122,13 +1120,7 @@ export class FleetConnector {
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
       },
-      folderExists: async (path) => await access(path, constants.X_OK).then(async () => (await stat(path)).isDirectory(),
-        (error: NodeJS.ErrnoException) => {
-          // Missing or barred cannot be entered; one that cannot be read is left for the pane to answer.
-          if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "EACCES") return false;
-          this.onDiagnostic("restart sweep: folder unread", error);
-          return true;
-        }),
+      folderExists: async (path) => await canEnterFolder(path, (message, error) => this.onDiagnostic(message, error)),
       allowBypass: this.options.allowBypass === true,
       platform: process.platform,
       now: this.options.actionClock ?? monotonicNowMs,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -26,7 +26,7 @@ import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
-import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
+import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
 import { tryTakeRunLock } from "@cairn/host-service";
 
@@ -272,6 +272,15 @@ for (const row of FOLDERS) {
     assert.equal(made.state.lines.some((line) => line.includes(`${String(row.shut)} cannot be entered; starting in ${FOLDER}`)), row.shut !== undefined);
   });
 }
+
+void test("a folder without the search right cannot be entered", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-enter-"));
+  const barred = join(root, "barred");
+  await mkdir(barred, { mode: 0o600 });
+  context.after(async () => { await chmod(barred, 0o700); await rm(root, { recursive: true, force: true }); });
+  const report = () => assert.fail("a barred folder is not unread");
+  assert.deepEqual([await canEnterFolder(barred, report), await canEnterFolder(root, report)], [false, true]);
+});
 
 void test("a lost agent is started once in its pane and is back only when its process names the session", async (context) => {
   const made = await rig(context, [record(1)]);
