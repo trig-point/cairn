@@ -554,6 +554,20 @@ While the board has an open pull request, the host SHALL ask the review store ev
 - **THEN** the round reads as judged on another commit, with no extra read of the review store
 - **AND** without a confirmed head commit it reads that the current commit is unknown
 
+### Requirement: The host keeps which agent session worked on which ticket
+
+From the agent lists it already holds, the host SHALL store one row per machine, agent kind, session and ticket reading, with the first and last time it was seen. The reading SHALL be the ticket key, "none" when the agent is proved to have no ticket, or "unknown", and SHALL NOT come from a name. A changed reading SHALL begin a new row, also when it goes back to an earlier ticket. A machine without a current list SHALL change nothing. Rows last seen more than 90 days ago SHALL be deleted. A file that cannot be used SHALL be reported once, SHALL NOT stop the host, and SHALL read "unavailable", never as an empty list.
+
+#### Scenario: A session goes to another ticket and back
+
+- **WHEN** a session works on one ticket, then on a second one, then on the first again
+- **THEN** it has three rows, and each earlier row ends when its reading was last seen
+
+#### Scenario: The host restarts while a session works
+
+- **WHEN** the host restarts and the same session is listed with the same ticket
+- **THEN** its row goes on, and no second row begins
+
 ### Requirement: The review store keeps each approach check with its tickets
 
 `cairn review-panel --mode approach` SHALL print a second-round (R2) check first and store it after that, with every ticket it names, the asked seats with each one's word or a fixed reason for none, whether the run was complete, and the time it ended. The first and third rounds and isolated runs SHALL NOT be stored, and no text of a seat's reasons or requirements SHALL be. The second round SHALL ask a seat to number its requirements, and the check SHALL keep, for a seat that approved with requirements, only how many it gave when its whole answer holds exactly one list numbered from 1 in order, and otherwise that it did not number them; the host's read SHALL say when a stored seat has no count. A stored second round SHALL name every seat the check asked, those of the run included, and SHALL be refused before any seat starts when it does not. All tickets of a run SHALL be stored in one write. A check SHALL be approved only when the run was complete and every asked seat answered APPROVE or APPROVE WITH REQUIREMENTS, and the run that ended last SHALL count. In the read of the review rounds, the host SHALL also ask for the last check of every open ticket whose class was read as judgment, also when no pull request is open. A ticket whose class was not read SHALL read "not read yet", never "none".

@@ -5638,3 +5638,31 @@ void test("a Claude account change reaches the Claude port and not codex-lb", as
   await until(() => replies(world.link).length > 0, context.signal);
   assert.deepEqual(asked, ["remove"]);
 });
+
+void test("a Gemini start passes its trusted folder in the launch's own settings file", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-agy-trust-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const settings = join(root, "agy.json");
+  writeFileSync(settings, JSON.stringify({ modelProvider: "gemini" }));
+  const start = async (flags: readonly string[], requestId: string) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    const world = actionWorld(client, { agentCliPresence: () => ({ gemini: "present" }),
+      launchRoute: () => ({ accepted: true, flags }), workspaceTrust: { seedTrust: () => Promise.resolve("seeded") } });
+    world.executor.receive(actionRequest("agent.start",
+      { paneId: "pane-a", name: "lane", kind: "gemini", args: [], workingDirectory: root }, requestId), world.link);
+    await until(() => replies(world.link).length > 0);
+    const reply = replies(world.link)[0] as { result?: { trustSeeded?: string } };
+    return { args: client.calls.find(call => call.method === "agent.start")?.params.args as string[], trust: reply.result?.trustSeeded };
+  };
+
+  const carried = await start(["--settings", settings], "carried");
+  assert.equal(carried.trust, "seeded");
+  assert.equal(carried.args.filter(flag => flag === "--settings").length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(carried.args[1]!, "utf8")), { modelProvider: "gemini", trustedWorkspaces: [root] });
+  assert.equal(readFileSync(settings, "utf8"), JSON.stringify({ modelProvider: "gemini" }));
+
+  assert.deepEqual(await start([], "nowhere"), { args: [], trust: "failed" });
+});

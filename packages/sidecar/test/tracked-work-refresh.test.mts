@@ -639,7 +639,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
       await linkWait.current?.(ids);
       const reads = linkReads(ids.map((id): [string, RefreshResult<"links">] => [id, linkFailure.reason !== undefined ? { outcome: "failed", failure: linkFailure.reason, readAt: clock.toISOString() }
       : { outcome: "read", readAt: clock.toISOString(), sourceChangedAt: null,
-        snapshot: { links: members.find((member) => member.id === id)!.prs.map((externalId) => ({ prRef: { connectionId: "github-work", externalId } })) } }]));
+        snapshot: { links: (members.find((member) => member.id === id)?.prs ?? []).map((externalId) => ({ prRef: { connectionId: "github-work", externalId } })) } }]));
       return options.status === undefined ? reads : Object.assign(reads, { cost: { requests: 1, points: 1 } });
     },
   };
@@ -1870,10 +1870,11 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   assert.equal(run.outside.asked.length, 1);
   run.outside.tickets.set("PER-1", "completed");
   await run.pass(30);
-  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [2, ["done", "ready", "not-read"], []]);
+  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [2, ["done", "ready", "not-read"], [["uuid-PER-1"]]], "the open outside ticket was ready");
+  const asked = run.linksAsked.length;
   run.fireDue(32);
   await run.refresher.idle();
-  assert.deepEqual(run.linksAsked, [["1"]], "the ready ticket is read, never the outside one");
+  assert.deepEqual(run.linksAsked.slice(asked), [["1"]], "the finished outside ticket is not read again");
   await run.pass(60);
   assert.equal(run.outside.asked.length, 3, "a finished one is asked again too");
   planOf(run, OUTSIDE_PLAN.slice(1).map((row) => ({ ...row, dependsOn: [] })));
@@ -3478,4 +3479,21 @@ void test("a class label created after a round is seen by the next one, after a 
     const confirmed = stored(membershipOf(store)).confirmed;
     assert.deepEqual(confirmed?.outcome === "read" && confirmed.snapshot.members.map((member) => member.presence === "present" && member.classLabels), [["judgment"]], `throws: ${throws}`);
   }
+});
+
+void test("a ready outside ticket's links are read on the ready schedule, and the next step goes from not read to that ticket", async () => {
+  const stamping = { roster: [], stamping: new Set(["node"]), notReporting: new Map() };
+  const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE, status: statusGithub().status, fleet: () => stamping });
+  planOf(run, OUTSIDE_PLAN.slice(0, 1));
+  run.outside.tickets.set("PER-1", "unstarted");
+  const waits = new ReadyWaits({ store: run.store, fleet: () => stamping, now: () => NOW.getTime() });
+  const answer = () => {
+    const { waits: waiting, cannotTell } = waits.answer(run.store.item(run.itemId)!, null);
+    return [...waiting.map(({ issueRef }) => issueRef.externalId), ...cannotTell.map(({ reason }) => reason)];
+  };
+  await run.pass(0);
+  assert.deepEqual([run.linksAsked, answer()], [[], ["pull-requests-not-read"]]);
+  await run.pass(15);
+  assert.deepEqual([run.linksAsked, answer()], [[["uuid-PER-1"]], ["uuid-PER-1"]]);
+  await run.refresher.stop();
 });
