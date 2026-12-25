@@ -25,6 +25,11 @@ void test("every gateway reviewer may use 131,072 tokens for thinking and answer
     .map(id => [id, 131_072]));
 });
 
+void test("DeepSeek reviews at temperature 1, where its thinking does not run in circles", () => {
+  const deepseek = reviewPanelRoster.find(seat => seat.id === "deepseek-v4.1-flash-1214-gw");
+  assert.equal(deepseek?.kind === "gateway" && deepseek.temperature, 1);
+});
+
 void test("matches the v10 envelope and sidecar for an unavailable seat", (context) => {
   const fixtureUrl = new URL("../../readiness/test/fixtures/review-envelope-v10.json", import.meta.url);
   const fixture: unknown = JSON.parse(readFileSync(fixtureUrl, "utf8"));

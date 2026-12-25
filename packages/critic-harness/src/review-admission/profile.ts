@@ -41,8 +41,9 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
     { kind: "gateway", provider: "glm", model: "glm-5.3", effort: "high" }),
   cli("sonnet", "Sonnet", "sonnet", "claude-cap"),
   cli(museReviewSeatId, "Muse Wonder 1.0", "muse", "muse-cap"),
+  // At temperature 0 its thinking repeats itself until the token limit, and no review comes.
   api("deepseek-v4.1-flash-1214-gw", "deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214 (gateway)",
-    { kind: "gateway", provider: "deepseek", model: "deepseek-v4.1-flash-1214", effort: "high", temperature: 0 }),
+    { kind: "gateway", provider: "deepseek", model: "deepseek-v4.1-flash-1214", effort: "high", temperature: 1 }),
   api("kimi-k3.1-pro-gw", "kimi-k3.1-pro", "Kimi K3.1 Pro (gateway)",
     { kind: "gateway", provider: "kimi", model: "kimi-k3.1-pro", effort: "high", temperature: 1 }),
   api("minimax-m3.1-flash-gw", "minimax-m3.1-flash", "MiniMax M3.1 Flash (gateway)",
