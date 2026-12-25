@@ -1626,7 +1626,12 @@ void test("a switch of a paid agent asks for its exact row, not for a subscripti
   const asked: string[] = [];
   const target = world({ snapshot: agent({ agent_status: "working", permission_mode: "default", paid_key: "work" }), accountRefusalFor: () => "no account",
     paidKeyRefusalFor: (_nodeId, name) => { asked.push(name); return Promise.resolve("Paid key work is not in Settings."); } });
-  const response = errorOf(await target.handler.handle(restartMessage({ permissionMode: "bypass" }), OPERATOR, "operator", operatorCurrent));
+  let answer: ServerMessage | undefined;
+  void target.handler.handle(restartMessage({ permissionMode: "bypass" }), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+  // A switch that goes on would wait for the agent for ever, so its first write ends the wait too.
+  await until(() => answer !== undefined || target.port.calls.length > 0, "the refusal or a first write");
+  assert.deepEqual(target.port.calls, []);
+  const response = errorOf(answer!);
   assert.deepEqual([response.code, response.message], ["spawn-failed", "Paid key work is not in Settings."]);
   assert.deepEqual([asked, target.port.calls], [["work"], []]);
 });

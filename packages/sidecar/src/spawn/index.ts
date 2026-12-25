@@ -655,6 +655,12 @@ function isGeminiGatewayRoute(route: ManagedRoute | undefined): boolean {
   return route?.label === "Gemini gateway" && route.native === undefined;
 }
 
+/** The kinds that must use a route of their own. */
+function ownRouteRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined, requester: SpawnRequester): string | undefined {
+  if (message.kind === "muse" && route?.route === "configured") return "Muse requires its own login";
+  return message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute) ? "Gemini requires its own key" : undefined;
+}
+
 function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expectedRoute"]): boolean {
   return expected !== undefined && (kind === "muse" || (kind === "gemini" && !isGeminiGatewayRoute(expected.route)));
 }
@@ -1542,15 +1548,11 @@ export class SpawnHandler {
     }
     // The connector refuses it too, but only after workspace.create has opened a pane.
     const route = this.#launchRouteFor?.(message.nodeId, message.kind);
-    if (message.kind === "muse" && route?.route === "configured") {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", "Muse requires its own login") };
-    }
-    if (message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute)) {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
-    }
-    const routeRefusal = await this.accountRefusal(message, route, requester);
-    if (routeRefusal !== undefined) {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", routeRefusal) };
+    // Only a paid start waits here: an await on every start would move the reservation's ordering.
+    const refusal = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
+      ? this.routeRefusal(message, route) : await this.paidRefusal(message, message.paidKey, requester));
+    if (refusal !== undefined) {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", refusal) };
     }
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {
@@ -1591,9 +1593,7 @@ export class SpawnHandler {
       : this.#accountRefusalFor(message.nodeId, message.kind);
   }
 
-  private async accountRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined, requester: SpawnRequester): Promise<string | undefined> {
-    const name = message.paidKey;
-    if (name === undefined) return this.routeRefusal(message, route);
+  private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
     // Lane automation may start agents, but money is the operator's.
     if (requester.fromLane === true) return "Only the operator can start on a paid key.";
     if (message.kind !== "claude") return "A paid key starts Claude only.";
