@@ -547,17 +547,19 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Split from 12.69, which makes the saved Providers mode decide the route.
 - [x] 12.78 CAI-7018 A Gemini permission switch asks the conversation which route it is on, not the machine
   - Split from 12.69, whose patch was too large to review.
-- [ ] 12.79 CAI-7028 Cairn knows which conversation a Gemini agent is in, also after /clear or /resume inside agy (depends on: 12.71)
+- [x] 12.79 CAI-7028 Cairn knows which conversation a Gemini agent is in, also after /clear or /resume inside agy (depends on: 12.71)
   - The first half of 12.66, split for its size. The approach gate of 12.66 covers it.
 - [x] 12.80 CAI-7030 The install says "is back" only for agents Cairn restarted itself, not for ones Herdr restores when its config can't be edited (depends on: 12.6)
-- [ ] 12.81 CAI-7031 After Herdr restarts on Windows, attached Codex agents come back too (depends on: 12.6, 12.32)
+- [x] 12.81 CAI-7031 After Herdr restarts on Windows, attached Codex agents come back too (depends on: 12.6, 12.32)
   - 12.32 left Windows out because Codex's hook trust could not be read there. New starts can read it since 4.9.
 - [x] 12.82 CAI-7032 agent-config: herdr-reap keeps the pane of an agent that has not come back after a restart (depends on: 12.6)
   - Closing that pane would take the agent off the list of 12.33, with its resume command.
-- [ ] 12.83 CAI-7035 A lane start waits until the pane's shell is back at its prompt after Cairn's setup line
+- [x] 12.83 CAI-7035 A lane start waits until the pane's shell is back at its prompt after Cairn's setup line
   - On the host Mac a slow prompt hook makes Herdr refuse the start as busy, and each new try types the line again.
-- [ ] 12.84 CAI-7037 agent-config: the hourly sync installs herdr-reap too (depends on: 12.82)
+- [x] 12.84 CAI-7037 agent-config: the hourly sync installs herdr-reap too (depends on: 12.82)
   - The installer skips every file named herdr-*, so the fix of 12.82 reaches no machine.
+- [ ] 12.85 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 12.83)
+- [ ] 12.86 CAI-7050 An agent comes back after a restart when Herdr gave it the pane ID of an older agent that is gone (depends on: 12.66)
 
 ## Keel
 
@@ -809,7 +811,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.81", "ticket": "CAI-7031", "noPr": null, "dependsOn": ["12.6", "12.32"], "complexity": "judgment", "gate": "none" },
     { "task": "12.82", "ticket": "CAI-7032", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
     { "task": "12.83", "ticket": "CAI-7035", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" }
+    { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" },
+    { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
+    { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

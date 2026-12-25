@@ -68,9 +68,9 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /14 !== 1/u);
+  assert.throws(previousReleaseOpens, /15 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 14 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 15 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();
@@ -529,4 +529,22 @@ void test("backup and restore preserve the operator rulings store id", async con
     assert.equal(database.prepare("SELECT store_id FROM ruling_store").get()?.store_id, "original-store");
   });
   assert.deepEqual(kept.lines.filter(line => line.includes("operator-rulings")), ["Kept current operator-rulings: not in backup."]);
+});
+
+void test("a restore brings the board setting of the backup back, and a guarded one refuses when it was changed since", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  const withStore = <Result,>(work: (store: TrackedWorkStore) => Result): Result => {
+    const opened = TrackedWorkStore.open(storePath);
+    if (opened.kind !== "opened") return assert.fail(opened.kind);
+    try { return work(opened.store); } finally { opened.store.close(); }
+  };
+  const change = (value: object) => withStore((store) => assert.equal(store.changeBoardSetting(value, { kind: "host-command" }).kind, "saved"));
+  change({ projects: ["item-1"] });
+  assert.equal((await run("backup", folder)).code, 0);
+  change({ projects: [] });
+  const before = live();
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), { code: 2, lines: ["Restore blocked by changes in tracked-work.board_settings."] });
+  assert.deepEqual(live(), before);
+  assert.equal((await run("restore", folder)).code, 0);
+  assert.deepEqual(withStore((store) => store.boardSetting((error) => assert.fail(String(error))).projects), ["item-1"]);
 });

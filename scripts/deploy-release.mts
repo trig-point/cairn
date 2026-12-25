@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
-import { TAG_PREFIX, archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
+import { RELEASE_DOWNLOADS, archiveName, bootstrapName, buildPlaces, checksumLine } from "./archive-names.mts";
 
 const repository = "trig-point/cairn";
 const apiRoot = "repos/" + repository;
@@ -89,16 +89,33 @@ function nextReleaseTag(latest: string | undefined, target: string, command: Com
 
 type BuildFiles = ReadonlyMap<string, string>;
 
-/** Runs `use` on the four installer files of `build-<target>` (name to path), each checked against its checksum file. */
+/** Downloads the files from the first pre-release that has all of them and returns its tag. */
+function downloadBuild(target: string, names: readonly string[], folder: string, command: Command): string {
+  const places = buildPlaces(RELEASE_DOWNLOADS, target);
+  for (const place of places) {
+    try {
+      command(["release", "download", place, "--repo", repository, "--dir", folder, ...names.flatMap(name => ["--pattern", name])]);
+      // gh ends with 0 when only some of the names match.
+      if (names.every(name => existsSync(join(folder, name)))) return place;
+    } catch (error) {
+      // gh's answers for a build that is not there. Any other failure says nothing about the build.
+      if (!/release not found|no assets (?:match|to download)/u.test((error as Error).message)) throw error;
+    }
+    for (const name of names) rmSync(join(folder, name), { force: true });
+  }
+  throw new Error(`Build ${target} is in none of these releases: ${places.join(", ")}`);
+}
+
+/** Runs `use` on the build's four installer files (name to path), each checked against its checksum file. */
 function withBuildFiles<T>(target: string, command: Command, use: (files: BuildFiles) => T): T {
   const folder = mkdtempSync(join(tmpdir(), "cairn-release-files-"));
   try {
     const archives = [archiveName(target), bootstrapName(target)];
     const names = archives.flatMap(name => [name, name + ".sha256"]);
-    command(["release", "download", TAG_PREFIX + target, "--repo", repository, "--dir", folder, ...names.flatMap(name => ["--pattern", name])]);
+    const place = downloadBuild(target, names, folder, command);
     for (const name of archives) {
       if (readFileSync(join(folder, name + ".sha256"), "utf8") !== checksumLine(readFileSync(join(folder, name)), name)) {
-        throw new Error(`${name} from ${TAG_PREFIX}${target} does not match its checksum file`);
+        throw new Error(`${name} from ${place} does not match its checksum file`);
       }
     }
     return use(new Map(names.map(name => [name, join(folder, name)])));

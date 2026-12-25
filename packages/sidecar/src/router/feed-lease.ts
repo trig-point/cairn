@@ -393,6 +393,7 @@ export class FeedLeaseRouterController {
       "tracked-work.remove": { kind: "unsupported" },
       "tracked-work.orchestrator.set": { kind: "unsupported" },
       "tracked-work.director.request": { kind: "unsupported" },
+      "tracked-work.board-setting.request": { kind: "unsupported" },
       "fleet.join.answer": { kind: "unsupported" },
       "fleet.machine.name.set": { kind: "unsupported" },
       "agent.feed.subscribe": {

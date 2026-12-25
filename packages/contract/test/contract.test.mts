@@ -22,6 +22,7 @@ import {
   type FieldDefinition,
   type MessageDefinition,
   type RefinementCondition,
+  trackedWorkDirectorRequestSchema,
 } from "../src/index.ts";
 import { claudeSignInUrl, providerAccountsRequestSchema } from "../src/provider-accounts.ts";
 import { otherProvidersKey } from "../src/provider-keys.ts";
@@ -87,6 +88,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.remove",
   "tracked-work.orchestrator.set",
   "tracked-work.director.request",
+  "tracked-work.board-setting.request",
   "glossary.define",
 ]);
 
@@ -1025,10 +1027,17 @@ void test("the director's tracked-work message is strict, leaves a bad address o
     assert.throws(() => parseClientMessage(refused), JSON.stringify(refused));
   }
   const answer = (code: string) => ({ type: "tracked-work.director.result", requestId: "r", result: { kind: "error", code } });
-  for (const code of ["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address", "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable"]) {
+  for (const code of ["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address", "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable", "invalid-setting"]) {
     assert.deepEqual(parseServerMessage(answer(code)), answer(code));
   }
   assert.throws(() => parseServerMessage(answer("host-unreachable")), "the caller's own words are not the host's");
+});
+
+void test("the board setting's actions come last in the director's union, and its change is strict but leaves bad values to the host", () => {
+  assert.deepEqual(trackedWorkDirectorRequestSchema.shape.operation.options.map(({ shape }) => shape.action.value), ["add", "set-orchestrator", "directed-crews", "paid-agents", "board-setting", "set-board-setting"]);
+  const request = { type: "tracked-work.board-setting.request", requestId: "r" };
+  for (const accepted of [request, { ...request, change: { limit: 99 } }, { ...request, change: { projects: ["item-1", "item-1"] } }]) assert.deepEqual(parseClientMessage(accepted), accepted);
+  for (const refused of [{ ...request, by: "operator" }, { ...request, change: { limit: 1, projcts: [] } }, { ...request, change: { limit: 1.5 } }, { ...request, change: { projects: "item-1" } }]) assert.throws(() => parseClientMessage(refused), JSON.stringify(refused));
 });
 
 void test("a Claude sign-in link goes only to Anthropic with its own fields, and a refused code is in no error", () => {

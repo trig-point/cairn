@@ -720,6 +720,19 @@ void test("public download secrets reach only two main-only steps in the environ
   assert.equal(evaluateJob(build.jobs.page, push), true);
   assert.equal(evaluateJob(build.jobs.page, { ...push, needs: { ...push.needs, publish: { result: "failure" } } }), false);
 });
+void test("the release job confirms a published build on a rerun, and the clean-up follows a failed release but no skipped one", async () => {
+  const { workflow: { jobs } } = await readWorkflow("build-archive.yml");
+  const needs = (published: string, release = "success") => ({ github: { event_name: "push", ref: "refs/heads/main" }, inputs: {}, vars: {},
+    needs: { archive: { result: "success", outputs: { "already-published": published } }, publish: { result: "skipped" }, release: { result: release } } });
+  assert.deepEqual(["true", "false"].map(published => evaluateJob(jobs.release, needs(published))), [true, true]);
+  const download = jobs.release!.steps.find(step => step.uses === "actions/download-artifact@v4");
+  assert.deepEqual(["true", "false"].map(published => evaluateCondition(download?.if, needs(published))), [false, true]);
+  assert.deepEqual(["success", "failure", "skipped"].map(result => evaluateJob(jobs.clean, needs("false", result))), [true, true, false]);
+  assert.deepEqual(jobs.clean!.permissions, { contents: "write" });
+  // Neither job installs packages, so each command must run from a bare checkout.
+  const commands = [jobs.archive!.steps.find(step => step.id === "published")!, jobs.release!.steps.at(-1)!, jobs.clean!.steps.at(-1)!].map(step => step.run!.split(" ").slice(0, 3).join(" "));
+  assert.deepEqual(commands, ["find", "publish", "clean"].map(command => `node scripts/release-builds.mts ${command}`));
+});
 void test("release publishers use the archive job's artifact ID from the same run", async () => {
   const { workflow: { jobs } } = await readWorkflow("build-archive.yml");
   const archive = jobs.archive!;
