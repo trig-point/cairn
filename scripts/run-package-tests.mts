@@ -5,7 +5,7 @@ import { availableParallelism } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { readNightlyEntries, repositoryRoot, selectTestFiles } from "./ci-nightly-selection.mts";
 import { emptyShardLine, formatTestShard, readTestShard, selectShardFiles } from "./ci-test-shard.mts";
-import { recordEmptyShard } from "./test-file-progress.mts";
+import { recordEmptyShard, TEST_FILE_PLAN_VARIABLE, writeTestFilePlan } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 
@@ -96,7 +96,10 @@ function runBatch(options: string[], files: string[], coverageName: string): num
   if (files.length === 0) return 0;
   const report = nodeCoverageReport(process.env.CAIRN_COVERAGE_DIR, coverageName);
   const coverage = report === undefined ? [] : ["--experimental-test-coverage", "--test-coverage-include=src/**", "--test-coverage-exclude=**/*.test.*", "--test-reporter=lcov", `--test-reporter-destination=${report}`];
-  const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...files.map((file) => resolve(repositoryRoot, file))], { stdio: "inherit", env: testEnvironment(), windowsHide: true });
+  const paths = files.map((file) => resolve(repositoryRoot, file));
+  const environment = testEnvironment();
+  const plan = writeTestFilePlan(environment.RUNNER_TEMP, paths);
+  const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...paths], { stdio: "inherit", env: plan === undefined ? environment : { ...environment, [TEST_FILE_PLAN_VARIABLE]: plan }, windowsHide: true });
   if (result.error) throw result.error;
   if (result.signal) throw new Error(`Package tests terminated by ${result.signal}`);
   if (result.status === 0 && report !== undefined && !existsSync(report)) throw new Error(`Package tests passed but wrote no lcov file at ${report}`);

@@ -1732,3 +1732,105 @@ void test("an ended start that a resumed agent reopens is no longer listed as en
     assert.equal(listedOf(pool).filter(start => start.settled === true).length, 0);
   } finally { pool.close(); }
 });
+
+const ticket = "CAI-6986";
+
+function ticketStart(pool: LaneReservations, requestId: string, paneId = binding.paneId, wanted: string | null = ticket) {
+  const claimed = pool.claim({ ...request, requestId }, { ...caller, ...(wanted === null ? {} : { ticket: wanted }) });
+  assert.ok(claimed && "reserve" in claimed);
+  const hold = claimed.reserve();
+  hold.beforeCreate();
+  hold.bind({ ...binding, paneId });
+  hold.beforeStart({ cairnAgentId: `identity-${requestId}` });
+  return hold;
+}
+
+async function ticketPool(context: test.TestContext) {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T12:00:00.000Z") });
+  const folder = await mkdtemp(join(tmpdir(), "cairn-ticket-start-"));
+  const path = join(folder, "lane-attempts.sqlite");
+  let pool: LaneReservations | undefined;
+  context.after(async () => { pool?.close(); await rm(folder, { recursive: true, force: true }); });
+  const reopen = (): LaneReservations => {
+    pool?.close();
+    pool = undefined;
+    pool = LaneReservations.open(path, { ...policy, ceilings: { [nodeId]: 9 } }, () => reading(undefined, 0));
+    return pool;
+  };
+  const edit = (statement: string, ...values: string[]) => {
+    const database = new DatabaseSync(path);
+    try { return database.prepare(statement).all(...values); } finally { database.close(); }
+  };
+  return { reopen, edit };
+}
+
+const openStart = { name: request.name, machine: nodeId, since: "2026-12-24T12:00:00.000Z" };
+
+void test("a start that got no answer is found by its ticket after a restart", async (context) => {
+  const { reopen } = await ticketPool(context);
+  let pool = reopen();
+  const hold = ticketStart(pool, "silent");
+  assert.deepEqual(pool.openStartsForTicket(ticket), { starts: [{ ...openStart, state: "sending" }], ticketNotRecorded: 0 });
+  hold.finish();
+  pool = reopen();
+  assert.deepEqual(pool.openStartsForTicket(ticket).starts, [{ ...openStart, state: "unconfirmed", reason: undefined }]);
+  context.mock.timers.tick(SPAWN_RELAY_TIMEOUT_MS);
+  assert.deepEqual(pool.openStartsForTicket(ticket).starts, [{ ...openStart, state: "unconfirmed", reason: UNCONFIRMED_REASON }]);
+  assert.deepEqual(pool.openStartsForTicket("CAI-1"), { starts: [], ticketNotRecorded: 0 });
+});
+
+void test("only proof about the same start ends a ticket's open start", async (context) => {
+  const { reopen } = await ticketPool(context);
+  let pool = reopen();
+  ticketStart(pool, "first").finish();
+  context.mock.timers.tick(1);
+  ticketStart(pool, "second", "pane-second").finish();
+  pool = reopen();
+  const confirm = (requestId: string, paneId: string, sequence: number) => {
+    pool.observe(nodeId, { position: { sessionId: "feed", sequence }, panes: new Set([binding.paneId, "pane-second"]), deferred: undefined,
+      agents: [{ ...agent, paneId, cairnAgentId: `identity-${requestId}`, occurrenceId: requestId } as AgentStateMessage] });
+  };
+  confirm("second", "pane-second", 1);
+  assert.deepEqual(pool.openStartsForTicket(ticket).starts.map(({ since }) => since), [openStart.since]);
+  confirm("first", binding.paneId, 2);
+  assert.deepEqual(pool.openStartsForTicket(ticket).starts, []);
+  const never = ticketStart(pool, "never", "pane-never");
+  never.closed({ isCurrent: () => true,
+    outcome: { kind: "bound", pane: { ...binding, paneId: "pane-never" }, start: "revoked" }, startRevokedAndPaneEmpty: true });
+  never.finish();
+  assert.deepEqual(pool.openStartsForTicket(ticket).starts, []);
+});
+
+void test("an open start saved before tickets were counts as ticket not recorded, and one without a ticket does not", async (context) => {
+  const { reopen, edit } = await ticketPool(context);
+  let pool = reopen();
+  ticketStart(pool, "old").finish();
+  ticketStart(pool, "untracked", "pane-untracked", null).finish();
+  pool = reopen();
+  edit("UPDATE lane_attempts SET state = json_remove(state, '$.ticket') WHERE request_id = 'old'");
+  pool = reopen();
+  assert.deepEqual(pool.openStartsForTicket(ticket), { starts: [], ticketNotRecorded: 1 });
+});
+
+void test("a start is found from its claim on, and its row holds the ticket before anything is sent", async (context) => {
+  const { reopen, edit } = await ticketPool(context);
+  const pool = reopen();
+  const claimed = pool.claim(request, { ...caller, ticket });
+  assert.ok(claimed && "reserve" in claimed);
+  const sending = { starts: [{ ...openStart, state: "sending" }], ticketNotRecorded: 0 };
+  assert.deepEqual(pool.openStartsForTicket(ticket), sending);
+  claimed.reserve();
+  assert.deepEqual(pool.openStartsForTicket(ticket), sending);
+  assert.deepEqual({ ...edit("SELECT state ->> '$.phase' AS phase, state ->> '$.ticket' AS ticket FROM lane_attempts")[0] }, { phase: "held", ticket });
+  claimed.finish();
+  assert.deepEqual(pool.openStartsForTicket(ticket).starts, []);
+});
+
+void test("a damaged saved ticket stops the store from opening", async (context) => {
+  const { reopen, edit } = await ticketPool(context);
+  ticketStart(reopen(), "damaged").finish();
+  for (const damaged of [7, "", "cai-1", {}]) {
+    edit("UPDATE lane_attempts SET state = json_set(state, '$.ticket', json(?))", JSON.stringify(damaged));
+    assert.throws(reopen, /Invalid lane attempt record/u, JSON.stringify(damaged));
+  }
+});
