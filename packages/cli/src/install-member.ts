@@ -511,9 +511,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   const routed = planGatewayRoute(planned, request, gateway);
   const plan = corpusNode === undefined ? routed : withCorpusNode(routed, corpusNode);
   // An external Herdr keeps its recorded program, however a rerun names it.
-  // A take-over retires the recorded program, so its check runs with the one that will serve.
-  const herdrProgram = request.takeOverHerdr === true ? herdr : plan.record.member?.externalHerdr?.programPath ?? herdr;
-  await setRestartResume(plan.config, plan.paths, herdrProgram);
+  await setRestartResume(plan.config, plan.paths, plan.record.member?.externalHerdr?.programPath ?? herdr);
   const config = configSchema.parse(plan.config);
   const retainedAdmission = plan.record.member?.retainedAdmission !== undefined;
   const text = renderMemberConfig(plan.config, plan.priorText, plan.paths.configPath);
