@@ -14,6 +14,7 @@ import { boardOf, laneDoubt, lanesOn, machinesOff, pullRequestsOf, readinessOf, 
 import { isCurrentRead, isOpen, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { closedSinceReader } from "./tracked-work-status.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
+import { requirementsOfTickets, ticketsWithRequirements } from "./tracked-work-ticket-requirements.ts";
 
 /** Leaves room for two late or failed reads of the review store. */
 const REVIEWS_MAX_AGE_MS = 3 * REVIEWS_INTERVAL_MS;
@@ -79,6 +80,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
 
   const planned = new Map(plan.tickets.map(({ issueRef, planKey }) => [refKey(issueRef), ticketNamed(issueRef, planKey)]));
   const unplanned = membersOf(own.evidence).filter(({ issueRef }) => !planned.has(refKey(issueRef))).map(({ issueRef, identifier }) => ticketNamed(issueRef, identifier));
+  const requirements = requirementsOf([...planned.values(), ...unplanned]);
   const work = new Map([...planned.values(), ...unplanned].map((ticket) => [ticket.ref, workOf(ticket)]));
   const sessions = sources.sessions.sessionsOf([...planned.values(), ...unplanned].flatMap(({ keys }) => keys));
   const sessionsByKey = sessions.kind === "read" ? Map.groupBy(sessions.sessions, ({ key }) => key) : undefined;
@@ -120,9 +122,24 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
         doubt, lastSeenOn: machines(true), silent: machines(false) },
       questions: questions === undefined ? { doubt: "not-read" } : { value: questions.filter((question) => keys.includes(question.ticket.toUpperCase())).map(({ id }) => id), readAt: null },
       ...work.get(ref)!,
-      approach: fromReviews(reviews, now, ticketApproach(reviews, key, now), (answer) => answer.state === "check" ? answer.check : null),
-      requirements: "not-recorded",
+      approach: approachOf(key), requirements: requirements.get(issueRef.externalId) ?? "not-recorded",
     };
+  }
+
+  function approachOf(key: string): BoardInput["approach"] {
+    return fromReviews(reviews, now, ticketApproach(reviews, key, now), (answer) => answer.state === "check" ? answer.check : null);
+  }
+
+  /** By Linear's issue id, only for a ticket with a current answer about its last check. */
+  function requirementsOf(asked: readonly Ticket[]): ReadonlyMap<string, BoardInput["requirements"]> {
+    const found = asked.flatMap((ticket) => ticket.found?.member ?? []);
+    const checks = new Map(found.map(({ identifier }) => { const approach = approachOf(identifier); return [identifier, "value" in approach ? approach.value : null]; }));
+    const wanted = ticketsWithRequirements(found, checks).map(({ issueId, updatedAt, check }) => ({ issueId, updatedAt, checkRun: check.runId }));
+    const verdicts = requirementsOfTickets(store.ticketRequirements(connectionId), wanted, now, staleAfterMs);
+    return new Map(wanted.flatMap(({ issueId, checkRun: run }) => {
+      const outcome = verdicts.get(issueId)?.outcome;
+      return outcome === "in-ticket" || outcome === "not-in-ticket" ? [[issueId, { run, inTicket: outcome === "in-ticket" }] as const] : [];
+    }));
   }
 
   function planOf({ item: tracked, evidence }: Entry): PlanRead {

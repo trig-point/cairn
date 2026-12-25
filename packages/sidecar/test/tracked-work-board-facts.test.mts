@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
-import { REVIEWS_SUBJECT, type ExternalRef, type RefreshScope, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { REVIEWS_SUBJECT, type ApproachCheck, type ExternalRef, type RefreshScope, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { NotReportingReason } from "@cairn/contract/tracked-work-page";
 import type { AttributedAgentStateMessage } from "../src/feed/types.ts";
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
@@ -15,6 +15,7 @@ import { boardStep, type BoardInput } from "../src/tracked-work-board-step.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
+import { withRequirementReads, type DescriptionReads } from "../src/tracked-work-ticket-requirements.ts";
 import { agent } from "./tracked-work-fleet-fixture.mts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
@@ -46,7 +47,7 @@ function host(context: TestContext, members: Readonly<Record<string, WorkflowCat
   const openSessions = () => new SessionTicketStore({ path: join(folder, "session-tickets.sqlite") });
   const pool = LaneReservations.open(":memory:", { ceilings: { box: 9, laptop: 9 }, loadAllowsStart: () => true },
     () => ({ nodes: { box: { slotOccupancy: 0, launchCredits: [] }, laptop: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<typeof readFleetOccupancy>);
-  const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false, blocker: undefined as string | undefined };
+  const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false, blocker: undefined as string | undefined, classes: ["standard"], check: undefined as ApproachCheck | undefined, changed: START };
   context.after(() => { run.sessions.close(); if (!run.refuses) pool.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
   const commit = (subject: ExternalRef, scope: RefreshScope, result: object) => {
     const begun = store.beginRefresh(subject, scope, at(run.now));
@@ -58,14 +59,14 @@ function host(context: TestContext, members: Readonly<Record<string, WorkflowCat
     commit(PROJECT, { role: "project" }, { snapshot: { name: "board", url: `${LINEAR}/cai/project/board`, keelSource: KEEL_SOURCE } });
     commit(PROJECT, { role: "membership" }, { snapshot: { members: Object.entries(members).map(([key, category]) => ({
       issueRef: issue(key), presence: "present", identifier: key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category, category,
-      priorityRank: null, transitions: [], blockedBy: run.blocker === undefined ? [] : [{ issueRef: issue(run.blocker), identifier: run.blocker, category: "started", stateName: "started" }], classLabels: ["standard"], sourceChangedAt: at(START), completedAt: category === "completed" ? at(START) : null })) } });
+      priorityRank: null, transitions: [], blockedBy: run.blocker === undefined ? [] : [{ issueRef: issue(run.blocker), identifier: run.blocker, category: "started", stateName: "started" }], classLabels: run.classes, sourceChangedAt: at(run.changed), completedAt: category === "completed" ? at(START) : null })) } });
     commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: planned.map((ticket, index) =>
       ({ task: `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard" })) } });
   };
   poll();
   const links = (key: string, ...numbers: readonly number[]) => commit(issue(key), { role: "open-links" }, { snapshot: { links: numbers.map((number) => ({ prRef: pull(number) })) } });
   const status = (number: number, state = "open") => commit(pull(number), { role: "pr-status" }, { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state, draft: false, checks: "passed", headOid: HEAD } });
-  const reviews = (...numbers: readonly number[]) => commit(REVIEWS_SUBJECT, { role: "reviews" }, { snapshot: { tickets: [],
+  const reviews = (...numbers: readonly number[]) => commit(REVIEWS_SUBJECT, { role: "reviews" }, { snapshot: { tickets: run.check === undefined ? [] : [{ ticket: "CAI-1", check: run.check }],
     pullRequests: numbers.map((number) => ({ repository: "o/r", number, round: { number: 1, result: "SHIP", commit: HEAD, at: at(run.now), worst: "none", touches: [] } })) } });
   const merged = (key: string, number: number, state: "merged" | "open") => {
     const row = store.readObservation(PROJECT, { role: "membership" });
@@ -182,6 +183,32 @@ void test("a read that failed after a good one leaves no clear answer standing",
   assert.deepEqual([nameOf(run.facts()), nameOf(run.facts("CAI-3")), run.facts("CAI-8").ticket], ["waits-for-blocker", "merge-not-read", { doubt: "failed" }]);
 });
 
+void test("whether the ticket holds the requirements of its approach check comes from the stored read", (context) => {
+  const run = host(context);
+  const check: ApproachCheck = { runId: "run-2", result: "approved-with-requirements", approved: 2, asked: 2, at: at(START), requirements: [{ seatId: "codex", count: 1 }] };
+  Object.assign(run, { classes: ["judgment"], check });
+  run.poll();
+  run.links("CAI-1");
+  run.reviews();
+  type Answer = DescriptionReads["reads"] extends ReadonlyMap<string, infer Read> ? Read : never;
+  const answerAfter = (answer: Answer) => {
+    const entries = withRequirementReads(run.store.ticketRequirements("linear"), [{ issueId: "id-CAI-1", updatedAt: at(run.changed), check }], new Map([["id-CAI-1", answer]]), at(run.now));
+    assert.equal(run.store.saveTicketRequirements("linear", entries).kind, "saved");
+    return nameOf(run.facts());
+  };
+  const holding = (description: string) => answerAfter({ kind: "answered", found: true, description });
+  assert.equal(nameOf(run.facts()), "requirements-not-recorded");
+  assert.equal(holding("No list yet"), "copy-requirements");
+  assert.equal(holding("## Approach requirements, run run-1\n- codex 1"), "requirements-not-recorded");
+  assert.equal(holding("## Approach requirements, run run-2\n- codex 1"), "start-build");
+  run.now = run.changed = START + MINUTE;
+  run.poll();
+  assert.equal(answerAfter({ kind: "failed", reason: "unreachable" }), "requirements-not-recorded");
+  assert.equal(holding("## Approach requirements, run run-2\n- codex 1"), "start-build");
+  run.fail(REVIEWS_SUBJECT, { role: "reviews" });
+  assert.deepEqual([nameOf(run.facts()), run.facts().requirements], ["approach-not-read", "not-recorded"]);
+});
+
 void test("a finished ticket outside the plan stays listed when the machine of its open session goes offline", (context) => {
   const run = host(context, { "CAI-1": "unstarted", "CAI-4": "completed" });
   run.merged("CAI-4", 4, "merged");
@@ -230,7 +257,7 @@ void test("the facts of a project read each stored row once", (context) => {
   const [readObservation, listObservations] = [run.store.readObservation.bind(run.store), run.store.listObservations.bind(run.store)];
   run.store.readObservation = (subject, scope) => { counted(`${scope.role} ${subject.externalId}`); return readObservation(subject, scope); };
   run.store.listObservations = (role, subject) => { counted(`${role} ${subject.externalId}`); return listObservations(role, subject); };
-  for (const name of ["readyWaits", "outsideTickets", "listItems"] as const) {
+  for (const name of ["readyWaits", "outsideTickets", "ticketRequirements", "listItems"] as const) {
     const read = run.store[name].bind(run.store) as (argument: string) => never;
     run.store[name] = ((argument: string) => { counted(name); return read(argument); }) as never;
   }
@@ -244,6 +271,6 @@ void test("the facts of a project read each stored row once", (context) => {
   context.diagnostic(`${inputs.length} tickets: load ${(loaded - began).toFixed(0)} ms, judge ${(performance.now() - loaded).toFixed(0)} ms`);
   assert.equal(answers.length, 60);
   assert.deepEqual([...reads].filter(([, count]) => count > 1), []);
-  // 60 link rows, 30 pull requests, and one each of project, membership, keel, reviews, ready waits, outside tickets and items.
-  assert.equal(reads.size, 97);
+  // 60 link rows, 30 pull requests, and one each of project, membership, keel, reviews, ready waits, outside tickets, requirements and items.
+  assert.equal(reads.size, 98);
 });
