@@ -1147,7 +1147,11 @@ void test("a hello's agentSettingsRead flag offers the settings read on that mac
       while (server.offeredCapabilitiesFor(CREDENTIAL.nodeId).length === 0) {
         await new Promise((resolve) => setImmediate(resolve));
       }
-      assert.deepEqual(server.offeredCapabilitiesFor(CREDENTIAL.nodeId), ["pane.readiness", "agent.settings.read"]);
+      const offered: readonly UplinkActionName[] = [
+        "pane.readiness",
+        "agent.settings.read",
+      ];
+      assert.deepEqual(server.offeredCapabilitiesFor(CREDENTIAL.nodeId), offered);
     },
     "settings read flag offered",
   );
