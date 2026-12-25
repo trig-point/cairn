@@ -127,15 +127,16 @@ void test("reopen restores the recorded parent and resumes the saved session wit
   assert.deepEqual(result.starts, [["start", "fix-lane", "--machine", "node-alpha", "--kind", "claude", "--cwd", sandbox.folder,
     "--resume", sessionId, "--brief", "fix.md", "--parent", "lanes-orch-jet-2", "--parent-machine", "node-gamma"]]);
   assert.deepEqual(parseLaneStartArguments(result.starts[0]!), { name: "fix-lane", nodeId: "node-alpha", kind: "claude", workingDirectory: sandbox.folder,
-    resumeSessionId: sessionId, briefPath: "fix.md", parentName: "lanes-orch-jet-2", parentNode: "node-gamma", keepOpen: false });
+    resumeSessionId: sessionId, briefPath: "fix.md", parentName: "lanes-orch-jet-2", parentNode: "node-gamma", oneShot: false });
   const sameParent = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md", "--parent", "lanes-orch-jet-2"]);
   assert.deepEqual(sameParent.starts, result.starts);
   const recent: string[] = [];
   await runLaneRecentCommand(["recent"], { environment: sandbox.environment, print: line => recent.push(line), warn: () => undefined, readLiveAgents: noLiveAgents });
   assert.ok(recent.some(line => line.endsWith("--parent lanes-orch-jet-2 --parent-machine node-gamma")));
-  const overridden = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md", "--parent", "other-orch", "--bypass", "--keep-open"]);
-  assert.deepEqual(overridden.starts[0]!.slice(-4), ["--parent", "other-orch", "--bypass", "--keep-open"]);
+  const overridden = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md", "--parent", "other-orch", "--bypass", "--one-shot"]);
+  assert.deepEqual(overridden.starts[0]!.slice(-4), ["--parent", "other-orch", "--bypass", "--one-shot"]);
   assert.equal(overridden.starts[0]!.includes("lanes-orch-jet-2"), false);
+  assert.deepEqual([result.output, overridden.output], [["One-shot: no"], ["One-shot: yes"]]);
 });
 
 void test("reopen keeps the name-only lookup for legacy saved parents", async context => {
@@ -195,13 +196,13 @@ void test("an ambiguous name prints one command per reopenable session with this
   sandbox.writeRows([closedRow({ folder: sandbox.folder, bypass: true }), closedRow({ folder: sandbox.folder, session: otherSession, parent: "lanes-orch-jet-2" }),
     closedRow({ folder: sandbox.folder, session: managedSession, managed: true }), closedRow({ folder: sandbox.folder, session: museSession, kind: "muse" })]);
   const command = (session: string, tail: string) => `  cairn lane start fix-lane --machine node-alpha --kind claude --cwd ${sandbox.folder} --resume ${session} ${tail}`;
-  const flagged = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md", "--parent", "other-orch", "--bypass", "--keep-open"]);
+  const flagged = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md", "--parent", "other-orch", "--bypass", "--one-shot"]);
   assert.deepEqual([flagged.exitCode, flagged.warnings, flagged.starts], [1, ["cairn: fix-lane matches 4 closed lanes; reopen one with:"], []]);
   assert.deepEqual(flagged.output, [
     `  ${museSession} on node-alpha: muse lanes cannot be reopened`,
     `  ${managedSession} on node-alpha: managed lanes cannot be reopened yet`,
-    command(otherSession, "--brief fix.md --parent other-orch --bypass --keep-open"),
-    command(sessionId, "--brief fix.md --parent other-orch --bypass --keep-open"),
+    command(otherSession, "--brief fix.md --parent other-orch --bypass --one-shot"),
+    command(sessionId, "--brief fix.md --parent other-orch --bypass --one-shot"),
   ]);
   const plain = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
   assert.deepEqual(plain.output.slice(2), [

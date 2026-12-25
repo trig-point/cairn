@@ -221,6 +221,7 @@ export class RestartSweep {
   /** A new connection to Herdr, or none: what it did about starts no longer holds. */
   public reset(): void {
     this.kept = undefined;
+    this.gateRefusal = undefined;
     // Whether a start in flight worked is no longer watched.
     const { missing } = this.options.run;
     for (const [cairnAgentId, entry] of missing ?? []) {

@@ -1046,7 +1046,7 @@ for (const stage of ["readiness", "resume"] as const) {
   });
 }
 
-function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; keepOpen?: true; onboarding?: OnboardingClaim; startId?: string; pool?: LaneReservations }> = {}) {
+function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; oneShot?: true; onboarding?: OnboardingClaim; startId?: string; pool?: LaneReservations }> = {}) {
   const route = { label: "Own login", revision: "a".repeat(64) };
   const profile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
   const time = manualSpawnTime();
@@ -1068,7 +1068,7 @@ function managedProfileSpawn(context: TestContext, approved: boolean, saved: Rea
     placement: { ...placement, confirmation },
   } as const;
   const requester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", profile: { harness: message.kind, identity: profile },
-    ...(saved.keepOpen === undefined ? {} : { keepOpen: saved.keepOpen }),
+    ...(saved.oneShot === undefined ? {} : { oneShot: saved.oneShot }),
     ...(saved.onboarding === undefined ? {} : { onboarding: saved.onboarding }) };
   return { harness, pool, launch: (offer = true) => handler.handleManagedMessage(
     offer ? request : { ...request, placement }, requester, undefined, undefined, true) };
@@ -1092,20 +1092,20 @@ void test("a second managed onboarding start is refused as reusable and starts n
   assert.deepEqual(second.harness.dispatcher.actions, []);
 });
 
-void test("a spawn requester's keepOpen reaches the saved row through the real handler and create, and is absent when unset", async context => {
-  const folder = await mkdtemp(join(tmpdir(), "cairn-keep-open-spawn-"));
+void test("a spawn requester's oneShot reaches the saved row through the real handler and create, and is absent when unset", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-one-shot-spawn-"));
   try {
-    for (const keepOpen of [true, undefined] as const) {
-      const databasePath = join(folder, `${String(keepOpen)}.sqlite`);
-      const { harness, launch } = managedProfileSpawn(context, true, { path: databasePath, ...(keepOpen === undefined ? {} : { keepOpen }) });
+    for (const oneShot of [true, undefined] as const) {
+      const databasePath = join(folder, `${String(oneShot)}.sqlite`);
+      const { harness, launch } = managedProfileSpawn(context, true, { path: databasePath, ...(oneShot === undefined ? {} : { oneShot }) });
       await launch();
       assert.deepEqual(harness.dispatcher.actions, ["workspace.create"]);
       const database = new DatabaseSync(databasePath, { readOnly: true });
       try {
         const states = database.prepare("SELECT state FROM lane_attempts").all().map(row => JSON.parse(String(row.state)) as Record<string, unknown>);
         assert.equal(states.length, 1);
-        assert.equal(states[0]?.keepOpen, keepOpen);
-        assert.equal("keepOpen" in states[0]!, keepOpen !== undefined);
+        assert.equal(states[0]?.oneShot, oneShot);
+        assert.equal("oneShot" in states[0]!, oneShot !== undefined);
       } finally {
         database.close();
       }
@@ -1116,8 +1116,8 @@ void test("a spawn requester's keepOpen reaches the saved row through the real h
   }
 });
 
-void test("an unmanaged unticketed start persists keepOpen without a capacity policy", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
-  const folder = await mkdtemp(join(tmpdir(), "cairn-unmanaged-keep-open-"));
+void test("an unmanaged unticketed start persists oneShot without a capacity policy", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-unmanaged-one-shot-"));
   const databasePath = join(folder, "lanes.sqlite");
   const reservations = LaneReservations.open(databasePath, undefined, () => assert.fail("Capacity policy is disabled"));
   context.after(async () => {
@@ -1142,15 +1142,15 @@ void test("an unmanaged unticketed start persists keepOpen without a capacity po
   const started = await spawn.handleClientMessage(request, {
     ...SPAWN_REQUESTER,
     admissionOwner: "node:operator",
-    keepOpen: true,
+    oneShot: true,
   });
   assert.equal(started.type, "agent.spawned", JSON.stringify(started));
   const database = new DatabaseSync(databasePath, { readOnly: true });
   try {
     const row = database.prepare("SELECT state FROM lane_attempts WHERE request_id = ?").get(request.requestId);
-    assert.ok(row, "a successful keep-open start must have a persisted attempt");
+    assert.ok(row, "a successful one-shot start must have a persisted attempt");
     const savedAttempt: unknown = JSON.parse(String(row.state));
-    assert.partialDeepStrictEqual(savedAttempt, { keepOpen: true });
+    assert.partialDeepStrictEqual(savedAttempt, { oneShot: true });
   } finally {
     database.close();
   }

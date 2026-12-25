@@ -15,7 +15,7 @@ import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, 
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { TEST_HANG_CEILING_MILLISECONDS, waitForTestCondition } from "./helpers.mts";
-const frame = { type: "connector.agent.spawn" as const, requestId: "request", nodeId: "target", name: "lane", kind: "codex" as const, workingDirectory: "/work", keepOpen: false, firstPrompt: "PRIVATE-CANARY" };
+const frame = { type: "connector.agent.spawn" as const, requestId: "request", nodeId: "target", name: "lane", kind: "codex" as const, workingDirectory: "/work", oneShot: false, firstPrompt: "PRIVATE-CANARY" };
 const spawnFacts = { nodeId: "target", name: "lane", agentId: "agent", sessionId: "session", paneId: "pane", occurrenceId: "new", parentAgentId: null };
 const spawned = { type: "agent.spawned" as const, requestId: "request", ...spawnFacts };
 type Options = ConstructorParameters<typeof SpawnRelay>[0];
@@ -1074,29 +1074,29 @@ void test("the automatic relay briefs the selected node once and skips replay in
   }
 });
 
-void test("the relay hands keepOpen to the spawn handler beside the spawn message and puts it in the managed digest", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+void test("the relay hands oneShot to the spawn handler beside the spawn message and puts it in the managed digest", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const signal = new AbortController().signal;
   const admissions: unknown[] = [];
-  for (const keepOpen of [true, false]) {
+  for (const oneShot of [true, false]) {
     const { relay, options } = harness();
-    const seen: Array<{ keepOpen: unknown; messageHasKeepOpen: boolean }> = [];
+    const seen: Array<{ oneShot: unknown; messageHasOneShot: boolean }> = [];
     options.spawn.handleClientMessage = (message, requester) => {
-      seen.push({ keepOpen: requester?.keepOpen, messageHasKeepOpen: "keepOpen" in message });
+      seen.push({ oneShot: requester?.oneShot, messageHasOneShot: "oneShot" in message });
       return Promise.resolve(spawned);
     };
     options.spawn.handleManagedMessage = (message, requester) => {
-      seen.push({ keepOpen: requester.keepOpen, messageHasKeepOpen: "keepOpen" in message });
+      seen.push({ oneShot: requester.oneShot, messageHasOneShot: "oneShot" in message });
       admissions.push(requester.admissionPayload);
       return Promise.resolve({ ...spawned, requestId: message.requestId });
     };
     const { nodeId, ...payload } = frame;
     void nodeId;
     const managed = { ...payload, workingDirectory: ".", placement: { mode: "automatic", version: "1", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } } as const;
-    assert.equal((await relay.relay("source", { ...frame, keepOpen }, signal)).outcome, "started");
-    assert.equal((await relay.relay("source", { ...managed, keepOpen }, signal)).outcome, "started");
-    assert.deepEqual(seen, [{ keepOpen, messageHasKeepOpen: false }, { keepOpen, messageHasKeepOpen: false }]);
+    assert.equal((await relay.relay("source", { ...frame, oneShot }, signal)).outcome, "started");
+    assert.equal((await relay.relay("source", { ...managed, oneShot }, signal)).outcome, "started");
+    assert.deepEqual(seen, [{ oneShot, messageHasOneShot: false }, { oneShot, messageHasOneShot: false }]);
   }
-  // A managed replay compares this digest, so a replay that flips keepOpen must not match.
+  // A managed replay compares this digest, so a replay that flips oneShot must not match.
   const [opened, closed] = admissions as [readonly unknown[], readonly unknown[]];
   assert.deepEqual([opened.length, opened[3], closed[3]], [5, true, false]);
   assert.deepEqual([...opened.slice(0, 3), ...opened.slice(4)], [...closed.slice(0, 3), ...closed.slice(4)]);
@@ -1300,7 +1300,7 @@ void test("start-only success, refusal and blocked startup close their panes wit
   void firstPrompt;
   const root = await mkdtemp(join(await realpath(tmpdir()), "c6280-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const start = { ...request, startOnly: true as const, keepOpen: false as const, name: "cairn-lane-canary", workingDirectory: join(root, ".cairn-lane-canary") };
+  const start = { ...request, startOnly: true as const, oneShot: false as const, name: "cairn-lane-canary", workingDirectory: join(root, ".cairn-lane-canary") };
   for (const policy of [undefined, { ceilings: { target: 0 }, loadAllowsStart: () => assert.fail("Admitted to capacity policy") }]) {
     for (const outcome of ["ready", "ready-gate", "ready-read-rejected", "ready-read-expired", "refused", "blocked", "close-unconfirmed",
       ...CREATE_REFUSALS, ...CONFIRMED_CREATE_REFUSALS]) {
@@ -1360,7 +1360,7 @@ void test("an expired canary deadline refuses before creating a workspace", asyn
     handleStartOnly: () => Promise.resolve({ relay: 1, outcome: "start-only", ok: false, closed: true,
       stage: "workspace.create", code: "fixture reached spawn", dispatch: "not dispatched" }),
   } });
-  const start = { ...request, startOnly: true as const, keepOpen: false as const, name: "cairn-lane-canary",
+  const start = { ...request, startOnly: true as const, oneShot: false as const, name: "cairn-lane-canary",
     workingDirectory: join(root, ".cairn-lane-canary"), deadlineAt: 1 };
   assert.partialDeepStrictEqual(await relay.relay("target", start, context.signal), { code: "canary-timeout", dispatch: "not dispatched" });
 });
@@ -1377,7 +1377,7 @@ void test("the reserved canary directory refuses Git ancestry and directory link
     handleClientMessage: () => assert.fail("Ordinary spawn called"),
     handleStartOnly: () => { starts += 1; return assert.fail("Unsafe canary folder accepted"); },
   } });
-  const start = { ...request, name: "cairn-lane-canary", startOnly: true as const, keepOpen: false as const, workingDirectory: folder };
+  const start = { ...request, name: "cairn-lane-canary", startOnly: true as const, oneShot: false as const, workingDirectory: folder };
   await mkdir(git);
   assert.partialDeepStrictEqual(await relay.relay("target", start, context.signal), { outcome: "start-only", code: "invalid-canary-folder" });
   await rm(git, { recursive: true });

@@ -43,7 +43,7 @@ export const approachBriefLimit = 128 * 1024;
 export function approachVerdict(answer: string, round: ApproachRound): string | undefined {
   const lines = answer.trim().split(/\r?\n/u);
   const last = lines.at(-1)?.trim() ?? "";
-  const terminal = /^(?:APPROVE|(?:REVISE|REJECT) \S.*)$/u;
+  const terminal = /^(?:APPROVE(?: WITH REQUIREMENTS)?|(?:REVISE|REJECT) \S.*)$/u;
   if (round !== "R3") return terminal.test(last) && !lines.slice(0, -1).some(line => terminal.test(line.trim())) ? last : undefined;
   if (lines.slice(0, -2).some(line => /^(?:CHOICE|VERDICT):/u.test(line.trim()))) return undefined;
   const verdict = lines.at(-2)?.trim() ?? "";

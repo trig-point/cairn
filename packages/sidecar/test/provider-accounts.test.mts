@@ -261,3 +261,36 @@ void test("a Gemini key list that reads leaves no log line, and one that fails d
   assert.equal(await list(), 503);
   assert.deepEqual(logged, ["provider keys: gemini list answered: unreachable", "provider keys: gemini list answered: failed"]);
 });
+
+void test("a paid key is refused like a Gemini key: no bearer token, no gateway without Claude, no debug output", async (context) => {
+  const add = { balancer: "claude", op: "add", name: "work", key: ["sk", "ant", "made", "up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-") } as const;
+  const logged: string[] = [];
+  const { reached, replies, call } = await route(context, operator(), () => ({ status: "added", fingerprint: "a".repeat(64) }), logged,
+    createProviderKeysHandler as never, PROVIDER_KEYS_PATH);
+  assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", JSON.stringify(add)), 403);
+  assert.equal(await call({ origin }, "POST", JSON.stringify({ ...add, name: "Not Allowed" })), 400);
+  assert.equal(await call({ origin }, "POST", JSON.stringify({ ...add, balancer: "gemini" })), 400);
+  assert.deepEqual(reached, []);
+  assert.equal(await call({ origin }, "POST", JSON.stringify(add)), 200);
+  assert.deepEqual(reached, [add]);
+  assert.equal(`${replies.join()}${logged.join()}`.includes("Zq9vKx"), false);
+  const dispatch = (balancers: readonly string[], debug: boolean) => createProviderKeysDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers } as never, debugEnabled: () => debug,
+    authority: () => ({ dispatch: () => assert.fail("sent") }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.providerKeys"] as never }),
+  });
+  assert.deepEqual(await dispatch(["gemini"], false)(add, () => true), { status: "unavailable", reason: "not-configured" });
+  assert.deepEqual(await dispatch(["claude"], true)(add, () => true), { status: "unavailable", reason: "debug-on" });
+});
+
+void test("the host sends neither balancer a key of another provider", async () => {
+  const dispatch = createProviderKeysDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers: ["claude", "gemini"] } as never, debugEnabled: () => false,
+    authority: () => ({ dispatch: () => assert.fail("sent") }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.providerKeys"] as never }),
+  });
+  const anthropic = ["sk", "ant", "made", "up", "0123456789"].join("-");
+  assert.deepEqual(await dispatch({ balancer: "gemini", op: "add", key: anthropic }, () => true), { status: "unavailable", reason: "not-google-key" });
+  assert.deepEqual(await dispatch({ balancer: "claude", op: "add", name: "work", key: "made-up-google-value-0123" }, () => true),
+    { status: "unavailable", reason: "not-anthropic-key" });
+});

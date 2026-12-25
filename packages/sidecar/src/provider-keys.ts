@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, providerKeysRequestSchema,
+  otherProvidersKey, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, providerKeysRequestSchema,
   type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -33,6 +33,8 @@ export function createProviderKeysDispatch({ relay, authority, uplink, debugEnab
     if (relay === undefined || !relay.balancers.includes(request.balancer)) return unavailable("not-configured");
     // With transport debug on, Node prints what this host sends and receives.
     if (debugEnabled()) return unavailable("debug-on");
+    const wrong = request.op === "add" ? otherProvidersKey(request.balancer, request.key) : undefined;
+    if (wrong !== undefined) return unavailable(wrong);
     const { gatewayNodeId } = relay;
     const capabilities = uplink()?.actionCapabilitiesFor(gatewayNodeId) ?? [];
     // A machine that is away advertises nothing at all.

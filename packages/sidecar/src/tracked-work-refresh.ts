@@ -22,12 +22,12 @@ import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
-import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
+import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
-import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
+import { deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
 import { LinearWebhookRegistry, readsWebhooks } from "./linear-webhook-registry.ts";
@@ -159,7 +159,7 @@ export class TrackedWorkRefresher {
   readonly #linkSweeps = new Map<string, Promise<readonly string[]>>();
   readonly #linkTicks = new Map<string, number>();
   /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. The age of an outside answer does not matter here: an open one and an expired one both leave dependent tasks waiting. */
-  #ready: Readonly<{ key: string; tickets: ReadonlySet<string> }> | undefined;
+  #ready: Readonly<{ key: string; tickets: Readonly<{ members: ReadonlySet<string>; outside: ReadonlyMap<string, readonly ExternalRef[]> }> }> | undefined;
   readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
@@ -1095,7 +1095,10 @@ export class TrackedWorkRefresher {
 
   /** The one rule for whose pull requests are read: the project's started tickets, then its ready ones. */
   #ticketsToRead(projectRef: ExternalRef): ExternalRef[] {
-    return membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), this.#readyTickets());
+    const { members, outside } = this.#readyTickets();
+    const own = membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), members);
+    // A moved ticket can be both a member under its new key and outside under the plan's old one.
+    return [...new Map([...own, ...outside.get(refKey(projectRef)) ?? []].map((issue) => [refKey(issue), issue])).values()];
   }
 
   #keelItems(items: readonly TrackedItem[]) {
@@ -1106,13 +1109,22 @@ export class TrackedWorkRefresher {
     } }));
   }
 
-  #readyTickets(): ReadonlySet<string> {
+  readyTickets(): ReadonlySet<string> {
+    return this.#readyTickets().members;
+  }
+
+  #readyTickets() {
     const items = this.#store.listItems();
     const key = JSON.stringify([this.#store.membershipStamp(), this.#store.outsideStamp(), items]);
     if (this.#ready?.key !== key) {
       const answers = new Map([...new Set(items.map((item) => item.projectRef.connectionId))].map((connectionId) =>
         [connectionId, outsideCategories(this.#store.outsideTickets(connectionId), this.#now().getTime(), (this.#policies.get(connectionId) ?? unconfigured).staleAfterMs)]));
-      this.#ready = { key, tickets: readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!) };
+      const outside = new Map<string, ExternalRef[]>();
+      const members = readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!, ({ projectRef }, planKey) => {
+        const found = outsideMemberOf(this.#store.outsideTickets(projectRef.connectionId), projectRef.connectionId, planKey);
+        if (found !== undefined) outside.set(refKey(projectRef), [...outside.get(refKey(projectRef)) ?? [], found.issueRef]);
+      });
+      this.#ready = { key, tickets: { members, outside } };
     }
     return this.#ready.tickets;
   }
@@ -1129,15 +1141,21 @@ export class TrackedWorkRefresher {
   }
 
   /**
-   * The pull requests the board has open, read one project per turn of the event loop; none once the refresher stops. An
+   * What the review store is asked for, read one project per turn of the event loop; nothing once the refresher stops.
+   * Tickets are the open ones whose class was read as judgment. Pull requests are those the board has open: an
    * unfinished ticket's counts until it is read as merged or closed, a finished one's only when it was read as open.
    */
-  async #openPullRequests(): Promise<ReviewsInput["pullRequests"]> {
+  async #reviewsToRead(): Promise<ReviewsInput> {
     const statusOf = (ref: ExternalRef) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
     const open: ExternalRef[] = [];
+    const tickets = new Set<string>();
     for (const item of this.#store.listItems()) {
       await yieldToEventLoop();
-      if (this.#shutdown.signal.aborted) return [];
+      if (this.#shutdown.signal.aborted) return { pullRequests: [], tickets: [] };
+      const membership = this.#store.readObservation(item.projectRef, { role: "membership" });
+      for (const member of "latest" in membership && membership.confirmed?.outcome === "read" ? membership.confirmed.snapshot.members : []) {
+        if (member.presence === "present" && isOpen(member.category) && member.classLabels?.includes("judgment")) tickets.add(member.identifier);
+      }
       open.push(...[...this.#linkedPrs([item]).values()].map(({ ref }) => ref).filter((ref) => (statusOf(ref) ?? "open") === "open"));
       for (const { prRef, scopes } of this.#mergeGroups(item.projectRef).values()) {
         const states = scopes.flatMap((scope) => {
@@ -1149,7 +1167,8 @@ export class TrackedWorkRefresher {
       }
     }
     const asked = new Map(open.map(({ externalId }) => [externalId.toLowerCase(), PULL_REQUEST_REF.exec(externalId)]));
-    return [...asked.values()].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]);
+    return { tickets: [...tickets],
+      pullRequests: [...asked.values()].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]) };
   }
 
   /** On its own timer, since the status timer stops with the last active project. The next wait starts when a read ends, so two never overlap. */
@@ -1161,12 +1180,12 @@ export class TrackedWorkRefresher {
 
   /** Not among the reads `stop` waits for: an answer after the stop is dropped before the store is touched. */
   async #refreshReviews(read: HostReviewRead): Promise<void> {
-    const pullRequests = await this.#openPullRequests();
-    if (pullRequests.length === 0) return;
+    const asked = await this.#reviewsToRead();
+    if (asked.pullRequests.length === 0 && asked.tickets.length === 0) return;
     const startedAt = this.#now().toISOString();
-    const result = await readReviews(read, { pullRequests }, this.#now);
+    const result = await readReviews(read, asked, this.#now);
     if (this.#shutdown.signal.aborted) return;
-    if (result.outcome === "failed") this.#diagnostics(`Tracked work: review rounds: ${result.failure}.`);
+    if (result.outcome === "failed") this.#diagnostics(`Tracked work: review rounds and approach checks: ${result.failure}.`);
     const begun = this.#begin(REVIEWS_SUBJECT, { role: "reviews" }, startedAt);
     if (begun.kind === "begun") this.#commit(begun.ticket, result);
   }
@@ -1564,7 +1583,7 @@ export async function startTrackedWork(options: Readonly<{
       readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
         : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
       readyWaits: waits,
-      ...refresher === undefined ? {} : { mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
+      ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
         shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }) },
     },
     stop: async () => {
