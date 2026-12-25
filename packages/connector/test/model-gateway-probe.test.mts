@@ -643,10 +643,11 @@ void test("Gemini spawn reports that the gateway needs reinstall when the pool h
   try {
     pool.start();
     await until(() => harness.relay.counts().idlePool === 2);
-    // Test contract corrected because: the gateway route is built only for a start that asks for it.
+    // Test contract corrected because: the local port is checked before the probe, and an unserved model has its own cause.
+    await member.route.startGeminiIngress();
     assert.deepEqual(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true),
       { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", geminiGateway: true,
-        reason: "Gateway lacks gemini; rerun the gateway install with gemini." });
+        reason: "Gemini is not served by the gateway.", startCause: "Gemini is not served by the gateway." });
   } finally {
     await pool.stop();
     await harness.close();

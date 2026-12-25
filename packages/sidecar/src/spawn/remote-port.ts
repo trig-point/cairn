@@ -514,10 +514,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       // A legacy resume can settle from the feed. A pinned resume needs the connector's verification.
       if (result.outcome !== "ok" && !(result.outcome === "unknown" && !needsSessionProof && options.resumeSessionId !== undefined
         && entry.claudeProfilePinned !== true)) {
-        if (result.outcome === "unknown" && requester.expectedRoute?.route.label === "Gemini gateway") {
-          throw await this.lostGeminiStart(entry, requester, handlerDeadline, result.dispatch);
-        }
-        throw this.startRefusal(result, entry, requester, options.name, forbiddenOccurrences, options.kind === "gemini");
+        throw await this.failedStart(result, entry, requester, options, forbiddenOccurrences, handlerDeadline);
       }
       const acknowledged = result.outcome === "ok" ? result.result : undefined;
       requirePinnedClaudeAcknowledgement(entry, options, acknowledged, result.dispatch);
@@ -600,6 +597,14 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     ): void {
       deliverCandidate = resolve;
     }
+  }
+
+  private async failedStart(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
+    options: StartAgentOptions, forbidden: ReadonlySet<string>, deadline: Deadline): Promise<SpawnAdapterFailure> {
+    if (result.outcome === "unknown" && requester.expectedRoute?.route.label === "Gemini gateway") {
+      return await this.lostGeminiStart(entry, requester, deadline, result.dispatch);
+    }
+    return this.startRefusal(result, entry, requester, options.name, forbidden, options.kind === "gemini");
   }
 
   /** A lost answer is read back and never resent: revoking first means a late delivery types nothing. */
