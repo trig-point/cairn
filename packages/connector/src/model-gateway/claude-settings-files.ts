@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { monotonicNowMs } from "@cairn/herdr-client";
 import type { DaemonFeedSource, RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import type { LaunchRouteOutcome } from "../actions/launch-flags.ts";
@@ -23,8 +23,8 @@ export type ClaudeSettingsFilesOptions = Readonly<{
 }>;
 
 type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void;
-  /** The paid key this file's port bills, until the Claude seen on it has gone. */
-  paidKey?: string; gone?: number };
+  /** The paid key this file's port bills. */
+  paidKey?: string };
 
 /** Where the connector writes the settings files it passes to Claude outside the gateway route. */
 export function claudeSettingsDirectory(stateRoot: string): string {
@@ -160,29 +160,22 @@ export class ClaudeSettingsFiles {
       for (const [name, file] of this.settingsFiles) if (file.settledAtMs !== undefined && file.paneId === paneId) this.removeFile(name);
     } else if (event.event === "agent.list") {
       this.listed(event.agents);
-      this.recordPaidSessions(event.agents);
+      this.agentsListed?.(event.agents);
     }
   }
 
-  /** A pane's newest file is the port its Claude runs on, so only that file's key is the pane's. */
-  private recordPaidSessions(agents: readonly RawAgentSnapshot[]): void {
-    const current = new Map<string, SettingsFile>();
-    for (const file of this.settingsFiles.values()) current.set(file.paneId, file);
-    const claudePanes = new Set(agents.filter((agent) => agent.agent === "claude").map((agent) => agent.pane_id));
-    for (const file of current.values()) {
-      if (file.paidKey === undefined || !file.seen) continue;
-      // Two lists without it: a claude typed there later uses its own route, not this port.
-      file.gone = claudePanes.has(file.paneId) ? 0 : (file.gone ?? 0) + 1;
-      if (file.gone >= 2) delete file.paidKey;
-    }
-    for (const agent of agents) {
-      const file = current.get(agent.pane_id);
-      if (agent.agent !== "claude" || file?.settledAtMs === undefined || file.paidKey === undefined) continue;
-      if (agent.agent_session?.kind === "id") this.paidSessionSeen?.(agent.agent_session.value, file.paidKey);
-    }
+  /** Subclass policy for each agent listing. */
+  protected agentsListed?(agents: readonly RawAgentSnapshot[]): void;
+
+  protected hasPaidFile(): boolean {
+    return [...this.settingsFiles.values()].some((file) => file.paidKey !== undefined);
   }
 
-  protected paidSessionSeen?(sessionId: string, paidKey: string): void;
+  /** The paid key of one of this route's own files; undefined for any other path or a subscription's file. */
+  protected paidKeyOfSettings(path: string): string | undefined {
+    const name = basename(path);
+    return join(this.options.routeDirectory, name) === path ? this.settingsFiles.get(name)?.paidKey : undefined;
+  }
 
   /**
    * Before Claude is seen, only a `claude` row counts as the launch: a shell integration's agent,

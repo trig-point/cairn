@@ -91,7 +91,7 @@ export async function prepareMemberClaudeResume(
       if (readClaudeProfileSession(connector.paths.stateRoot, credential.nodeId, sessionId) !== undefined) {
         throw new Error("Claude session pin changed.");
       }
-      if (paidAccount(paidConversationsPath(connector.paths.stateRoot), sessionId) !== null) throw new Error(PAID_ROUTE_REFUSAL);
+      if (paidAccount(paidConversationsPath(connector.paths.stateRoot), sessionId, tellStderr) !== null) throw new Error(PAID_ROUTE_REFUSAL);
       signal.throwIfAborted();
       onStarting?.();
       return startInteractive(executable, ["--resume", sessionId,
@@ -176,9 +176,13 @@ export async function prepareMemberClaudeProfile(
     ownedGateway: gateway !== undefined,
     route: (paneId, settings) => follower.launchRoute((account, kind, pane, wait, cwd) =>
       launchArgsWith(account, table, gateway, kind, pane, wait, files, claudeHome, cwd, undefined, settings)
-    )(target.resume === undefined ? null : paidAccount(paidConversationsPath(stateRoot), target.resume.sessionId),
+    )(target.resume === undefined ? null : paidAccount(paidConversationsPath(stateRoot), target.resume.sessionId, tellStderr),
       "claude", paneId, ROUTE_CHECK_MS, target.cwd),
   });
+}
+
+function tellStderr(message: string): void {
+  process.stderr.write(`${message}\n`);
 }
 
 function memberGatewayFollower(connector: NonNullable<CairnConfig["connector"]>, nodeId: string): FleetGatewayFollower {

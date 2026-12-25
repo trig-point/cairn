@@ -2627,6 +2627,7 @@ void test("a paid conversation is refused rather than billed anywhere else", asy
     ["another key", resumePayload("claude", { paidKey: "other" }), "configured", /does not run on that paid key/u],
     ["a subscription conversation given a key", resumePayload("claude", { resumeSessionId: NEW_SESSION, paidKey: "work" }), "configured", /does not run on that paid key/u],
     ["a relayed resume", resumePayload("claude", { relayed: true }), "configured", /Resume it in Cairn Web/u],
+    ["a relayed new start", startPayload("claude", { paidKey: "work", relayed: true }), "configured", /Start it in Cairn Web/u],
     ["no gateway route", resumePayload("claude"), "missing", /gateway/iu],
     ["no gateway route, new start", startPayload("claude", { paidKey: "work" }), "missing", /gateway/iu],
   ];

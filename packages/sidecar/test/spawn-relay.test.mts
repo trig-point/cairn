@@ -266,7 +266,7 @@ void test("profile-less Muse, Gemini and resume relay starts keep their own prof
   for (const [launch, exception] of [[{ ...frame, kind: "muse", profile: null }, "muse"], [{ ...frame, kind: "gemini", profile: null }, "gemini"],
     [{ ...frame, kind: "claude", resumeSessionId }, "relay-resume"], [{ ...frame, resumeSessionId }, "resume"]] as const) {
     assert.equal((await relay.relay("source", launch, new AbortController().signal)).outcome, "started", exception);
-    assert.deepEqual([requesters.at(-1)?.profile, requesters.at(-1)?.profileException], [null, exception]);
+    assert.deepEqual([requesters.at(-1)?.profile, requesters.at(-1)?.profileException, requesters.at(-1)?.fromLane], [null, exception, true]);
   }
 });
 

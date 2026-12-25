@@ -527,9 +527,11 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
   The page over 7.50. The Gemini row works like the Claude row of 7.3: a link, one pasted address, the list, signing in again and removing. It shows an account that Google blocked or that needs a sign-in. The key form is hidden while an account is there. No rename and no usage windows. Removing the last account says that Gemini stops on every machine. Operator check: Settings, Providers on the gateway machine.
 
 - [ ] 7.50 The gateway signs a Google account in to the Gemini balancer for the operator, lists it and removes it (CAI-6994)
-- [ ] 7.51 The page, the session list and cairn-move know when a Claude conversation runs on a paid key (CAI-7008)
 
   The lasting form of the sign-in of Dec 24, 2026, which ran with the balancer's own command. The gateway install maps the four short model names, with or without an account. With an account in the pool, a Gemini key is refused, and the other way round. Operator only, never an MCP tool. Tests: added and listed, another account on a targeted sign-in, an expired or refused sign-in, a lost reply, a stopped container, names mapped once, key and account never together, the address in no reply or log line.
+
+- [ ] 7.51 The page, the session list and cairn-move know when a Claude conversation runs on a paid key (CAI-7008)
+      A `/resume` of a paid conversation typed in a running subscription pane runs on the subscriptions; Cairn cannot stop a typed command, so the page shows what the pane's port pays.
 
 ## 9. Other OpenAI-compatible endpoints
 

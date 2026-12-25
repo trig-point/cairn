@@ -877,6 +877,10 @@ function withRecordWarning(answer: string, local: LocalResumeAttempt): string {
   return `${/[.!?]$/u.test(answer) ? answer : `${answer}.`} Its saved record could not be restored.`;
 }
 
+function startRefusal(cause: StartRefusalCause): ActionRefusalError {
+  return new ActionRefusalError("launch-precondition-failed", cause, cause);
+}
+
 export class ActionExecutor {
   private readonly startAttempts: StartAttempts | undefined;
   private readonly localResumes = new Map<string, LocalResumeAttempt>();
@@ -3939,11 +3943,14 @@ export class ActionExecutor {
    * a relayed resume of a paid conversation, which only the person may spend on.
    */
   private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount {
-    if (resumeSessionId === undefined) return paidKey ?? null;
+    if (resumeSessionId === undefined) {
+      if (relayed === true && paidKey !== undefined) throw startRefusal("Start it in Cairn Web");
+      return paidKey ?? null;
+    }
     const listed = paidAccount(this.paidConversationsPath, resumeSessionId, this.onDiagnostic);
     const refusal = paidKey !== undefined && (kind !== "claude" || paidKey !== listed) ? "This conversation does not run on that paid key."
       : relayed === true && listed !== null ? "Resume it in Cairn Web" : undefined;
-    if (refusal !== undefined) throw new ActionRefusalError("launch-precondition-failed", refusal, refusal);
+    if (refusal !== undefined) throw startRefusal(refusal);
     return kind === "claude" ? listed : null;
   }
 

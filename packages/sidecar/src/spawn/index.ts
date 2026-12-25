@@ -156,6 +156,8 @@ export type SpawnRequester = Readonly<{
   profile?: Readonly<{ harness: string; identity: AgentProfileIdentity }> | null;
   /** "unmanaged" covers a fresh direct Codex start or a fresh profile-less Claude or Codex relay start. */
   profileException?: "setup" | "resume" | "relay-resume" | "muse" | "gemini" | "unmanaged";
+  /** The request came from a lane's connection, so the machine will not spend a paid key on it. */
+  fromLane?: true;
   claudeResume?: ClaudeResumeSelection;
   codexResumeSessionId?: string;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
@@ -1622,7 +1624,7 @@ export class SpawnHandler {
       workingDirectory: resolvedWorkingDirectory,
       ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
       ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
-      ...(requester.profileException === "relay-resume" ? { relayed: true as const } : {}),
+      ...(requester.fromLane === true ? { relayed: true as const } : {}),
       ...(delivery === undefined ? {} : { onDelivered: delivery.markDelivered }),
       onSent: (requestId) => { dispatch = `request=${requestId}`; },
     }, requester);

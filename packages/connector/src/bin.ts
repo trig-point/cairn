@@ -568,6 +568,7 @@ export async function buildConnector(
     );
     return result.process_info;
   };
+  modelGateway?.route.readsProcessesWith(readPaneProcessInfo);
   const processTablePlatform = processTablePlatformFor(process.platform);
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -650,7 +651,7 @@ export async function buildConnector(
           route: (pane, settings) => fleetGateway.launchRoute((account, kind, boundPane, waitMs, directory) => launchArgsWith(
             account, launchRouteTable, modelGateway, kind, boundPane, waitMs, claudeSettingsFiles,
             resolveClaudeHome(connectorConfig.transcript.claudeHome, environment, homedir()).path, directory, undefined, settings,
-          ))(paidAccount(paidConversationsPath(connectorConfig.paths.stateRoot), sessionId), "claude", pane, 3_000, cwd),
+          ))(paidAccount(paidConversationsPath(connectorConfig.paths.stateRoot), sessionId, writeDiagnostic), "claude", pane, 3_000, cwd),
           readApproval: (current, lifetime) => {
             if (!sameAgentProfileIdentity(current, identity)) throw new Error("Claude session pin changed.");
             return readResumeApproval(current, lifetime);

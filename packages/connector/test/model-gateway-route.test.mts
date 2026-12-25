@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
 import { launchArgsWith, SubscriptionRoute as GatewayLaunchRoute } from "./support/subscription-launch.mts";
@@ -1438,6 +1438,21 @@ void test("only a plain port number in a regular file is taken back", posixOnly,
   }
 });
 
+function paneProcesses(initial: Readonly<Record<string, readonly string[]>>) {
+  const commands = new Map(Object.entries(initial));
+  return {
+    set: (paneId: string, argv: readonly string[]) => commands.set(paneId, argv),
+    /** A pane with no command line here is one the daemon could not read. */
+    read: (paneId: string) => Promise.resolve({ pane_id: paneId,
+      foreground_processes: commands.has(paneId) ? [{ pid: 1, argv: commands.get(paneId) }] : [] }),
+  };
+}
+
+function listing(...panes: readonly (readonly [string, string])[]): RawFeedEvent {
+  return { event: "agent.list", agents: panes.map(([paneId, sessionId]) =>
+    ({ ...agentIn(paneId), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId } })) };
+}
+
 /** Windows hands the key out only once its ACL has been judged private. */
 const privatePaths = (): WindowsPrivacy => fakePrivacy({ file: true, directory: true }, { files: [], directories: [] });
 
@@ -1470,21 +1485,60 @@ void test("a paid lane's port names its key, keeps naming it after a restart, an
   await second.prepare();
   assert.equal(await sent(paid.flags), basic, "the reopened port still names the key");
 
-  const agent = (paneId: string, sessionId: string): RawAgentSnapshot =>
-    ({ ...agentIn(paneId), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId } });
-  const seen = (...agents: readonly RawAgentSnapshot[]) => second.observe({ event: "agent.list", agents });
+  // A typed claude in the same pane, straight after: no listing without one has passed.
+  const typed = "0a7e4c19-6b2d-4f83-9c5a-7e1d3b9a2f44";
+  const unread = "5b1d3e88-7a21-4c5f-8a0e-2c9d4b6f1a33";
+  const processes = paneProcesses({ "w1:p1": ["claude", ...paid.flags], "w1:p2": ["claude", ...plain.flags] });
+  second.readsProcessesWith(processes.read);
   const cleared = "9f0c1a52-3f55-4b0e-9a1a-1f6f2d0e7c11";
-  seen(agent("w1:p1", cleared), agent("w1:p2", "5b1d3e88-7a21-4c5f-8a0e-2c9d4b6f1a33"));
+  second.observe(listing(["w1:p1", cleared], ["w1:p2", unread], ["w1:p3", unread]));
   await until(() => paidAccount(list, cleared) === "work");
-  seen(agentIn("w1:p1", null));
-  seen(agentIn("w1:p1", null));
-  const typedLater = "0a7e4c19-6b2d-4f83-9c5a-7e1d3b9a2f44";
-  seen(agent("w1:p1", typedLater));
-  // The list's writes queue on one lock, so this one lands after any the pane caused.
-  assert.equal(await recordPaidConversation(list, "marker", "work", assert.fail), true);
+  processes.set("w1:p1", ["claude"]);
+  second.observe(listing(["w1:p1", typed]));
+  // The paid Claude exited while the connector was down, and another was typed where it ran.
+  second.stop();
+  const third = new GatewayLaunchRoute(options);
+  context.after(() => third.stop());
+  third.recover();
+  await third.prepare();
+  third.readsProcessesWith(processes.read);
+  third.observe(listing(["w1:p1", unread]));
+  // A pane moved to another workspace has a new ID; its process still names the paid port's file.
+  const moved = "7c2e9d10-4a8b-4c6d-9e3f-1b5a7d9c0e22";
+  processes.set("w2:p9", ["claude", `--settings=${paid.flags[1] ?? ""}`]);
+  third.observe(listing(["w2:p9", moved]));
+  await until(() => paidAccount(list, moved) === "work");
   const recorded = readPaidConversations(list);
-  assert.deepEqual(recorded.kind === "ok" ? [...recorded.keys.keys()].sort() : recorded, [cleared, "marker"].sort(),
-    "a claude typed there later is not on this port");
+  assert.deepEqual(recorded.kind === "ok" ? [...recorded.keys.keys()].sort() : recorded, [cleared, moved].sort(),
+    "only a Claude started with the paid port's file is paid");
+});
+
+void test("a paid session that cannot be written is kept and written later, its cause told once", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const paths = scratch(context);
+  const list = paidConversationsPath(paths.root);
+  const diagnostics: string[] = [];
+  const route = new GatewayLaunchRoute({ ports: { claude: 18456 }, clientKeyPath: paths.keyPath, claudeCaCertPath: paths.caPath,
+    claudeHome: paths.root, routeDirectory: paths.routeDirectory, paidConversationsPath: list, windowsPrivacy: privatePaths(),
+    onDiagnostic: (message) => diagnostics.push(message) });
+  context.after(() => route.stop());
+  const paid = await route.launchArgs("work", "claude", "w1:p1");
+  assert.ok(paid.accepted);
+  const processes = paneProcesses({ "w1:p1": ["claude", ...paid.flags] });
+  route.readsProcessesWith(processes.read);
+  writeFileSync(list, "{");
+  const cleared = "9f0c1a52-3f55-4b0e-9a1a-1f6f2d0e7c11";
+  route.observe(listing(["w1:p1", cleared]));
+  await until(() => diagnostics.length > 0, context.signal);
+  const told = diagnostics.length;
+  // The pane is gone and the list still cannot be written.
+  route.observe(listing());
+  route.observe(listing());
+  rmSync(list);
+  await until(() => {
+    route.observe(listing());
+    return paidAccount(list, cleared) === "work";
+  }, context.signal);
+  assert.equal(diagnostics.length, told, diagnostics.join("\n"));
 });
 
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {

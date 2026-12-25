@@ -481,6 +481,7 @@ export class SpawnRelay {
         ...requester, admissionClaim: claim,
         profile: identity === null ? null : { harness: frame.kind, identity },
         ...relayProfileException(frame),
+        fromLane: true,
         ...(unmanaged ? { profile: null, profileException: "unmanaged" as const } : {}),
         onPaneCreated: pane => { createdPaneId = pane.paneId; },
         onPaneClosed: () => { createdPaneId = undefined; },
