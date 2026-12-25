@@ -68,3 +68,5 @@
 - 2026-12-25 | 6.9 | dependency | split | It comes after 6.12.
 - 2026-12-25 | 4.56 | added | bug | Gemini on the gateway is refused where agy has no sign-in.
 - 2026-12-25 | 4.3, 4.52 | dependency | bug | Both need 4.56.
+- 2026-12-25 | 7.54 | added | split | The first half of 7.40, which was too big for one pull request.
+- 2026-12-25 | 7.40 | dependency | split | It comes after 7.54.

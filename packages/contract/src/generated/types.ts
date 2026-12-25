@@ -2364,6 +2364,7 @@ export type AgentSessionsListedMessage = {
     title: string;
     lastActiveAt: string;
     profileStatus?: "pinned" | "unpinned" | "unavailable" | undefined;
+    paidKey?: string | undefined;
   }>;
   olderCount: number;
   complete: boolean;

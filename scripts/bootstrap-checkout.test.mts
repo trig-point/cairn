@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import test, { type TestContext } from "node:test";
-import { fetchDownload, parseBootstrapArguments, prepareCheckout as runPrepareCheckout, selectCheckout } from "./bootstrap-checkout.mts";
-import { archiveName, checksumLine } from "./archive-names.mts";
+import { fetchDownload, parseBootstrapArguments, prepareCheckout as runPrepareCheckout, selectCheckout as runSelectCheckout, type BootstrapOptions } from "./bootstrap-checkout.mts";
+import { RELEASE_DOWNLOADS, archiveName, checksumLine } from "./archive-names.mts";
 import { bootstrapOutput, nativeRun } from "./bootstrap-tools.mts";
 
 // Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
@@ -68,6 +68,24 @@ async function serve(context: TestContext, directory: string): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
+const FIXTURE_DOWNLOADS = "https://127.0.0.1:8443";
+type TestOptions = BootstrapOptions | Omit<BootstrapOptions, "launcherOnly" | "downloads">;
+const withDownloads = (options: TestOptions): BootstrapOptions => "launcherOnly" in options || "downloads" in options ? options : { ...options, downloads: FIXTURE_DOWNLOADS };
+
+/** Packs the checkout as whichever commit the fixture's own download base is asked for; other bases go to the network. */
+function fixtureFetch(checkout: string, served: string, calls: string[][]) {
+  return async (url: URL, options: RequestInit): Promise<Response> => {
+    if (url.origin !== FIXTURE_DOWNLOADS) return fetch(url, options);
+    calls.push(["download", url.pathname]);
+    const path = join(served, url.pathname), release = /cairn-([0-9a-f]{40})/u.exec(url.pathname)![1]!;
+    // The checksum is asked for first, and a second packing has other bytes.
+    if (path.endsWith(".sha256")) await packArchive(checkout, release, dirname(path));
+    return new Response(readFileSync(path));
+  };
+}
+
+function selectCheckout(runtime: Parameters<typeof runSelectCheckout>[0], options: TestOptions) { return runSelectCheckout(runtime, withDownloads(options)); }
+
 function fixture(binaryText = "console.log(JSON.stringify(process.argv.slice(2)));", onBuild: (checkout: string) => void = () => {}, options: { legacy?: boolean; finalize?: string } = {}) {
   const paths = repository();
   const calls: string[][] = [], commandPaths = new Map<string, string>();
@@ -88,6 +106,7 @@ function fixture(binaryText = "console.log(JSON.stringify(process.argv.slice(2))
   onBuild(paths.checkout);
   const runtime = { ...paths, source: paths.checkout, platform: process.platform, node: process.execPath, say: (): void => {},
     environment: { HOME: paths.home, LOCALAPPDATA: paths.home },
+    fetch: fixtureFetch(paths.checkout, join(paths.home, "fixture downloads"), calls),
     run: async (command: string, argumentsList: string[], interactive = false, timeout?: number, cwd?: string, environment?: NodeJS.ProcessEnv) => {
       calls.push([command, ...argumentsList]);
       if (interactive) assert.ok(argumentsList.includes("setup"));
@@ -95,27 +114,20 @@ function fixture(binaryText = "console.log(JSON.stringify(process.argv.slice(2))
         assert.equal(command, SYSTEM_POWERSHELL, "the bootstrap starts the System32 Windows PowerShell");
         return { code: 0, output: [...argumentsList.at(-1)!.matchAll(/Get-Command ([\w.-]+)/gu)].map(([, name]) => commandPaths.get(name!) ?? join(dirname(paths.tools), "bin", name!)).join("\r\n") };
       }
-      const release = argumentsList[2]?.replace(/^build-/u, "") ?? head;
-      const name = `cairn-${release}.tar.gz`;
-      if (argumentsList[0] === "release" && argumentsList[1] === "view") return { code: 0, output: JSON.stringify({ assets: [{ name }, { name: `${name}.sha256` }] }) };
-      if (argumentsList[0] === "release" && argumentsList[1] === "download") {
-        await packArchive(paths.checkout, release, argumentsList.at(-1)!);
-        return { code: 0, output: "" };
-      }
       return real(command, argumentsList, false, timeout, cwd, environment);
     } };
   return { runtime, calls, controller, commandPaths };
 }
 
-async function prepareCheckout(...argumentsList: Parameters<typeof runPrepareCheckout>) {
-  const [{ home, platform }] = argumentsList;
+async function prepareCheckout(runtime: Parameters<typeof runPrepareCheckout>[0], options: TestOptions) {
+  const { home, platform } = runtime;
   assert.ok(roots.includes(home), "prepareCheckout requires a fixture home");
   if (platform !== "win32") {
     assert.equal(process.env.HOME, home, "prepareCheckout must isolate HOME before profile writes");
     const dotdir = relative(home, resolve(home, process.env.ZDOTDIR ?? "."));
     assert.ok(dotdir !== ".." && !dotdir.startsWith(`..${sep}`) && !isAbsolute(dotdir), "prepareCheckout must isolate ZDOTDIR");
   }
-  return runPrepareCheckout(...argumentsList);
+  return runPrepareCheckout(runtime, withDownloads(options));
 }
 
 function artifactFixture(context: TestContext, onBuild: (checkout: string) => void, binaryText?: string, options?: Parameters<typeof fixture>[2]) {
@@ -226,7 +238,7 @@ void test("bootstrap forwards Herdr restart consent and the admit-line request t
   const { runtime, calls } = artifactFixture(context, () => {});
   const ref = "8".repeat(40);
   for (const flag of ["--restart-herdr", "--print-admit-line"]) {
-    const options = parseBootstrapArguments(["--ref", ref, flag]);
+    const options = parseBootstrapArguments(["--ref", ref, flag], FIXTURE_DOWNLOADS);
     assert.equal(await prepareCheckout(runtime, options), 0);
     assert.ok(calls.some(call => call.at(-1) === flag && call.at(-2) === "setup" && call[2]?.includes(ref)));
   }
@@ -365,23 +377,23 @@ void test("Windows bootstrap retries a verified release that setup already made 
   assert.ok(existsSync(join(runtime.tools, "checkout.json")));
 });
 
-void test("archive stages announce their start in order and log each duration", async context => {
-  for (const platform of ["darwin", "win32"]) for (const publicDownload of [false, true]) {
+void test("archive stages announce their start in order and log each duration", async () => {
+  for (const platform of ["darwin", "win32"]) {
     const readings = [0, 11, 11, 33, 33, 66, 66, 110];
     const { runtime } = fixture(), lines: string[] = [];
-    const head = git(runtime.checkout, "rev-parse", "HEAD"), served = join(runtime.home, "served");
-    mkdirSync(join(served, `build-${head}`), { recursive: true });
-    await packArchive(runtime.checkout, head, join(served, `build-${head}`));
-    const downloads = publicDownload ? await serve(context, served) : undefined;
+    const head = git(runtime.checkout, "rev-parse", "HEAD");
     await selectCheckout({ ...runtime, platform, now: () => readings.shift()!, say: line => lines.push(line), log: (line: string) => lines.push(line),
+      fetch: (url, options) => {
+        assert.equal(lines.at(-1), `Downloading Cairn ${head.slice(0, 8)}.`);
+        return runtime.fetch(url, options);
+      },
       run: async (...argumentsList: Parameters<typeof runtime.run>) => {
         const [program, commandArguments] = argumentsList;
-        if (commandArguments[0] === "release") assert.equal(lines.at(-1), `Downloading Cairn ${head.slice(0, 8)}.`);
         if (program === "tar") assert.equal(lines.at(-1), "Unpacking.");
         if (commandArguments.includes("--help")) assert.equal(lines.at(-1), "Checking the build.");
         return runtime.run(...argumentsList);
       } },
-      { setupArguments: [], ...downloads === undefined ? {} : { downloads } });
+      { setupArguments: [] });
     assert.deepEqual(lines.filter(line => !line.startsWith("[timing]")), [
       `Downloading Cairn ${head.slice(0, 8)}.`, "Checking the download.", "Unpacking.", "Checking the build.", `Cairn commit: ${head}`,
     ]);
@@ -456,7 +468,7 @@ void test("normal bootstrap preserves release-deploy launcher ownership", async 
   writeFileSync(join(runtime.tools, "checkout.json"), record);
   await assert.rejects(prepareCheckout(runtime, { setupArguments: [] }), /Launcher belongs to a release deploy/u);
   assert.equal(readFileSync(join(runtime.tools, "checkout.json"), "utf8"), record);
-  assert.equal(calls.some(call => call.includes("release")), false);
+  assert.equal(calls.some(call => call.includes("download")), false);
 });
 
 void test("archive install replaces a leftover tree without a record and refuses a symlink", async (context) => {
@@ -477,7 +489,7 @@ void test("matching installed archive skips download while a mismatch downloads 
   assert.equal(await prepareCheckout(runtime, { setupArguments: [] }), 0);
   calls.length = 0;
   const installed = await selectCheckout(runtime, { setupArguments: [] });
-  assert.equal(calls.some(call => call.includes("release") || call.includes("tar")), false);
+  assert.equal(calls.some(call => call.includes("download") || call.includes("tar")), false);
   const binary = join(installed.checkout, "packages/cli/dist/bin.js"), expected = readFileSync(binary, "utf8");
   writeFileSync(binary, "changed install");
   calls.length = 0;
@@ -532,7 +544,7 @@ void test("launcher-only accepts a changed checkout and hashes its linked build 
     assert.equal(await prepareCheckout(runtime, options), 0);
     assert.ok(existsSync(launcher));
   }
-  assert.equal(calls.some(call => call.includes("release") || call.includes("setup")), false);
+  assert.equal(calls.some(call => call.includes("download") || call.includes("setup")), false);
 });
 
 void test("Windows launcher refresh republishes and verifies the credential owner", { skip: process.platform !== "win32" }, async context => {
@@ -552,23 +564,12 @@ void test("Windows launcher refresh republishes and verifies the credential owne
   assert.equal((await runtime.run(runtime.node, [launcher])).output.trim(), "refreshed owner");
 });
 
-void test("missing archive, tampered bytes and missing CLI stop before publishing an installed tree", async () => {
-  for (const scenario of ["missing", "warning", "tampered", "missing-cli", "missing-connector"]) {
-    const { runtime, calls } = fixture();
-    if (scenario.startsWith("missing-")) rmSync(join(runtime.checkout, `packages/${scenario === "missing-cli" ? "cli" : "connector"}/dist/bin.js`));
-    const run: typeof runtime.run = async (...parameters) => {
-      if (scenario === "missing" && parameters[1][1] === "view") return { code: 1, output: "release not found" };
-      if (scenario === "warning" && parameters[1][1] === "view") return { code: 0, output: "warning: update available\n{}" };
-      const result = await runtime.run(...parameters);
-      if (scenario === "tampered" && parameters[1][1] === "download") {
-        const path = join(parameters[1].at(-1)!, `cairn-${git(runtime.checkout, "rev-parse", "HEAD")}.tar.gz`), bytes = readFileSync(path);
-        bytes[0] = bytes[0]! ^ 1; writeFileSync(path, bytes);
-      }
-      return result;
-    };
-    await assert.rejects(selectCheckout({ ...runtime, run }, { setupArguments: [] }), scenario === "missing" ? /No archive for this commit.*Download the current copy/u : scenario === "warning" ? /Cannot check the Cairn archive/u : scenario === "tampered" ? /checksum mismatch/u : /not verified/u);
+void test("an archive without the CLI or the connector stops before publishing an installed tree", async () => {
+  for (const missing of ["cli", "connector"]) {
+    const { runtime } = fixture();
+    rmSync(join(runtime.checkout, `packages/${missing}/dist/bin.js`));
+    await assert.rejects(selectCheckout(runtime, { setupArguments: [] }), /not verified/u);
     assert.equal(existsSync(join(runtime.tools, "releases")), false);
-    if (!scenario.startsWith("missing-")) assert.equal(calls.some(call => call[0] === "tar"), false);
   }
 });
 
@@ -612,7 +613,7 @@ void test("CAI-3925: a public download reaches setup without the GitHub CLI, and
   const first = git(runtime.checkout, "rev-parse", "HEAD"); mkdirSync(join(served, `build-${first}`), { recursive: true });
   await packArchive(runtime.checkout, first, join(served, `build-${first}`));
   assert.equal(await prepareCheckout(runtime, { setupArguments: [], downloads }), 0);
-  assert.equal(calls.some(call => call.includes("release") || call.includes("auth") || /(^|[\\/])gh(\.exe)?$/u.test(call[0]!)), false);
+  assert.equal(calls.some(call => /(^|[\\/])gh(\.exe)?$/u.test(call[0]!)), false);
   const selected = readFileSync(join(runtime.tools, "checkout.json"), "utf8");
   git(runtime.checkout, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "next");
   const next = git(runtime.checkout, "rev-parse", "HEAD"), stage = join(served, `build-${next}`), archive = join(stage, `cairn-${next}.tar.gz`);
@@ -689,7 +690,8 @@ void test("bootstrap options reject missing, malformed, duplicated and unknown v
   for (const downloads of ["", "invalid", "https://user@127.0.0.1", "https://127.0.0.1?query=private"]) assert.throws(() => parseBootstrapArguments([], downloads));
   const ref = "a".repeat(40);
   assert.deepEqual(parseBootstrapArguments(["--ref", ref, "--join", "member payload", "--answers", "answers.json"]),
-    { ref, setupArguments: ["--join", "member payload", "--answers", join(process.cwd(), "answers.json")] });
+    { ref, setupArguments: ["--join", "member payload", "--answers", join(process.cwd(), "answers.json")], downloads: RELEASE_DOWNLOADS });
+  assert.equal(parseBootstrapArguments(["--ref", ref], "https://127.0.0.1:8443").downloads, "https://127.0.0.1:8443");
   assert.deepEqual(parseBootstrapArguments(["--downloads", "https://127.0.0.1:8443/"]), { setupArguments: [], downloads: "https://127.0.0.1:8443" });
   assert.deepEqual(parseBootstrapArguments(["--ref", ref, "--downloads", "https://127.0.0.1:8443"]), { ref, setupArguments: [], downloads: "https://127.0.0.1:8443" });
   for (const values of [["--downloads", "http://downloads"], ["--downloads", "https://user@127.0.0.1"], ["--ref"], ["--ref", "main"], ["--join", ""], ["--answers", "--join"], ["--join", "one", "--join", "two"], ["--other", "value"],

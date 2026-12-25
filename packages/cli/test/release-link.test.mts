@@ -520,19 +520,20 @@ void test("the bootstrap refuses to replace a release the host install names, be
   const folder = unpack(releases, "a");
   const record = join(root, "state", "cairn", "install-record.json");
   mkdirSync(join(root, "state", "cairn"), { recursive: true });
-  const runs: string[][] = [];
+  const downloads = "https://127.0.0.1:8443", runs: string[][] = [], fetched: string[] = [];
   const runtime = {
     source: root, home: root, tools: join(localAppData, "Cairn", "tools"), node: process.execPath, platform: "win32", say: () => {},
     environment: { HOME: root, LOCALAPPDATA: localAppData, XDG_STATE_HOME: join(root, "state") },
-    run: (command: string, argumentsList: string[]) => { runs.push([command, ...argumentsList]); return Promise.resolve({ code: 1, output: "release not found" }); },
+    run: (command: string, argumentsList: string[]) => { runs.push([command, ...argumentsList]); return Promise.resolve({ code: 1, output: "" }); },
+    fetch: (url: URL) => { fetched.push(url.href); return Promise.resolve(new Response(null, { status: 404 })); },
   };
   writeFileSync(record, JSON.stringify({ version: 1, releaseRoot: folder }));
-  await assert.rejects(selectCheckout(runtime, { ref: sha("a"), setupArguments: [] }), { message: `Cannot replace a release the host install uses: ${folder}` });
-  assert.deepEqual(runs, []);
+  await assert.rejects(selectCheckout(runtime, { ref: sha("a"), setupArguments: [], downloads }), { message: `Cannot replace a release the host install uses: ${folder}` });
+  assert.deepEqual([runs, fetched], [[], []]);
   assert.equal(existsSync(join(folder, "main.mjs")), true);
   writeFileSync(record, JSON.stringify({ version: 1, releaseRoot: unpack(releases, "b") }));
-  await assert.rejects(selectCheckout(runtime, { ref: sha("a"), setupArguments: [] }), /No archive for this commit/u);
-  assert.equal(runs.length, 1);
+  await assert.rejects(selectCheckout(runtime, { ref: sha("a"), setupArguments: [], downloads }), /No Cairn archive for this commit/u);
+  assert.equal(fetched.length, 1);
 });
 
 const LAUNCHER_WRITTEN = Date.parse("2026-01-02T00:00:00Z");
