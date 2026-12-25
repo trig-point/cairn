@@ -1,3 +1,4 @@
+import { keptHerdrLine, recordedHerdr } from "./recorded-herdr.ts";
 import { realpath, stat } from "node:fs/promises";
 import { access, constants } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -258,7 +259,16 @@ export async function preflightMemberPrograms(request: MemberInstallRequest, con
   let herdr: string | undefined;
   let agentPresent = false;
   const resolver = context.resolveCli ?? resolveAgentCliInLoginShell;
-  const commands = ["herdr", "codex", "claude"];
+  // With consent to restart, or during a take-over, Herdr is looked up as before.
+  const recorded = request.herdr === undefined && request.restartHerdr !== true && request.takeOverHerdr !== true
+    ? await recordedHerdr(context, () => context.manager) : undefined;
+  if (recorded?.state === "broken") problems.push(recorded.reason);
+  if (recorded?.state === "kept") {
+    herdr = recorded.program;
+    const line = keptHerdrLine(recorded.version);
+    if (line !== undefined && context.guidedSetup !== true) context.print?.(line);
+  }
+  const commands = [...recorded === undefined ? ["herdr"] : [], "codex", "claude"];
   for (const command of commands) {
     if (command === "herdr" && request.herdr !== undefined) {
       if (!isAbsolute(request.herdr) || !(await executable(request.herdr))) problems.push("member-herdr-program-invalid"); else herdr = request.herdr;

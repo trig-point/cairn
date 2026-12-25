@@ -66,6 +66,7 @@ import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrC
 
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { installStep, installWait, timeInstallOperation, type ProgressContext } from "./install-progress.ts";
+import { keptHerdrLine, recordedHerdr } from "./recorded-herdr.ts";
 import { refreshWindowsHostLauncher, windowsHostLauncherCurrent } from "./windows-host-launcher.ts";
 import { launcherKey, withLauncherLock } from "./launcher-source.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
@@ -402,7 +403,8 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   const programs = new Map<string, string>();
   const commands = ["herdr", "cloudflared", "codex", "claude"];
   for (const command of commands) {
-    const path = await resolveHostProgram(command, request, context, command === "codex" || command === "claude" ? [] : problems);
+    const path = command === "herdr" ? await hostHerdr(request, context, problems)
+      : await resolveHostProgram(command, request, context, command === "codex" || command === "claude" ? [] : problems);
     if (path !== undefined) programs.set(command, path);
   }
   const herdr = programs.get("herdr");
@@ -410,6 +412,16 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   if (!programs.has("codex") && !programs.has("claude")) problems.push(NO_AGENT_CLI);
   if (problems.length > 0 || herdr === undefined || cloudflared === undefined) return { reason: `${problems.join("; ")}; nothing was written` };
   return { herdr, cloudflared };
+}
+
+async function hostHerdr(request: HostInstallRequest, context: HostInstallContext, problems: string[]): Promise<string | undefined> {
+  const recorded = request.herdr === undefined && request.restartHerdr !== true && context.manager !== undefined
+    ? await recordedHerdr(context, () => context.manager!) : undefined;
+  if (recorded === undefined) return resolveHostProgram("herdr", request, context, problems);
+  if (recorded.state === "broken") { problems.push(recorded.reason); return undefined; }
+  const line = keptHerdrLine(recorded.version);
+  if (line !== undefined && context.guidedSetup !== true) context.print?.(line);
+  return recorded.program;
 }
 
 async function resolveHostProgram(command: string, request: HostInstallRequest, context: HostInstallContext, problems: string[]): Promise<string | undefined> {
