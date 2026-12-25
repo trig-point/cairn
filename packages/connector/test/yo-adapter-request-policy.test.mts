@@ -305,7 +305,7 @@ void test("a header block or body that is still incomplete when its deadline pas
   assert.deepEqual(upstream.calls, { models: 0, complete: 0 });
 });
 
-void test("the last idle connection is admitted, a sent request frees its slot once, and an exchange over the limit waits", { timeout: HANG_CEILING_MS }, async () => {
+void test("the last idle connection is admitted, a sent request frees its slot once, and the exchange limit is the most in flight", { timeout: HANG_CEILING_MS }, async () => {
   const { port, clock, upstream } = await start();
   const { unauthenticated, active } = REQUEST_LIMITS;
   const idle = Array.from({ length: unauthenticated }, () => open(port));
@@ -332,13 +332,13 @@ void test("the last idle connection is admitted, a sent request frees its slot o
   const held = Array.from({ length: active }, () => exchange(port, post([JSON_TYPE])));
   await upstream.reached(active);
   clock.step(5_001);
-  const waits = exchange(port, post([JSON_TYPE]));
-  // Neither the admitted connections nor the waiting one hold a pre-auth slot, so a full set of idle ones is admitted.
+  assert.equal(statusOf(await exchange(port, post([JSON_TYPE]))), 503);
+  assert.equal(upstream.calls.complete, active);
+  // The admitted connections hold no pre-auth slot, so a full set of idle ones is admitted.
   const more = Array.from({ length: unauthenticated }, () => open(port));
   await clock.registered(clock.armed + unauthenticated);
-  assert.equal(upstream.calls.complete, active);
   release();
-  assert.deepEqual((await Promise.all([...held, waits])).map(statusOf), Array(active + 1).fill(200));
+  assert.deepEqual((await Promise.all(held)).map(statusOf), Array(active).fill(200));
   const lastReply = readUntilClosed(more[0] as Socket);
   (more[0] as Socket).write(post([JSON_TYPE]));
   assert.equal(statusOf(await lastReply), 200);

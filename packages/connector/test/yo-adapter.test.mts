@@ -6,7 +6,6 @@ import { connect, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { text } from "node:stream/consumers";
 
 import { ABORT_FLUSH_MILLISECONDS, createReviewAdapter, RESPONSE_DEADLINES, STOP_MILLISECONDS, STOP_TIMEOUT } from "../src/yo-adapter/adapter.ts";
 import { commandFor, COMPLETION_BODY, REVIEW_TOKEN, tokenSha256, YO_SECRET } from "./fixtures/yo-adapter/adapter-peer.mts";
@@ -22,7 +21,7 @@ const options = { timeout: HANG_CEILING_MS, skip };
 const listing = JSON.stringify({ data: ["glm-5.3", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash", "ember-1", "qwen3.8-2.4t-a95b"].map((id) => ({ id })) });
 const completionHeaders = { Authorization: `Bearer ${REVIEW_TOKEN}`, "Content-Type": "application/json" };
 
-void test("the service reads only owner-private config with the fixed yo origin and explicit limits", { skip }, (context) => {
+void test("the service reads only owner-private config", { skip }, (context) => {
   const dir = mkdtempSync(join(tmpdir(), "review-fixture-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "adapter.json");
@@ -193,8 +192,8 @@ void test("a yo redirect fails the exchange, with no follow-up request or creden
 void test("a yo close without response headers releases admission before the deadline", options, async (context) => {
   const sample = await fixture(context);
   await sample.adapter.start();
-  const pending = Array.from({ length: 8 }, () => sample.stream());
-  await sample.reached("upstream", 8);
+  const pending = Array.from({ length: PLACES }, () => sample.stream());
+  await sample.reached("upstream", PLACES);
   await Promise.all(sample.upstream.map((response) => {
     const socket = response.socket!;
     const closed = once(socket, "close");
@@ -207,8 +206,8 @@ void test("a yo close without response headers releases admission before the dea
     assert.deepEqual(await response.json(), { error: { code: "yo-refused" } });
   }));
   const next = sample.models();
-  await sample.reached("upstream", 9);
-  sample.upstream[8]!.writeHead(200, { "Content-Type": "application/json" }).end(listing);
+  await sample.reached("upstream", PLACES + 1);
+  sample.upstream[PLACES]!.writeHead(200, { "Content-Type": "application/json" }).end(listing);
   assert.equal((await next).status, 200);
   assert.equal(sample.clock.now(), 0);
 });
@@ -386,12 +385,11 @@ void test("disconnect releases a full slot and stop drains downstream sockets, u
   await sample.reached("upstream", 1);
   const remaining = Array.from({ length: PLACES - 1 }, () => sample.models().catch(() => undefined));
   await sample.reached("upstream", PLACES);
-  const queued = once(sample.adapter.server, "request");
-  const reused = sample.models();
-  await queued;
+  assert.equal((await sample.models()).status, 503);
   const closed = once(sample.upstream[0]!, "close");
   client.resetAndDestroy();
   await closed;
+  const reused = sample.models();
   await sample.reached("upstream", PLACES + 1);
   sample.holdCredential();
   sample.upstream[PLACES]!.writeHead(401).end();
@@ -482,13 +480,11 @@ for (const deadline of ["flush", "absolute"] as const) {
     await sample.reached("upstream", PLACES);
     res.end("event: error\ndata: invalid\n\n");
     await queued;
-    const waiting = once(sample.adapter.server, "request");
-    const reused = sample.models();
-    await waiting;
-    assert.equal(sample.upstream.length, PLACES);
+    assert.equal((await sample.models()).status, 503);
     sample.clock.step(deadline === "absolute" ? 1 : ABORT_FLUSH_MILLISECONDS);
     assert.equal(downstream.destroyed, true, `writer still open at the ${deadline} deadline`);
     await requireAborted(reader);
+    const reused = sample.models();
     await sample.reached("upstream", PLACES + 1);
     sample.upstream[PLACES]!.writeHead(200, { "Content-Type": "application/json" }).end(listing);
     assert.equal((await reused).status, 200);
@@ -522,45 +518,6 @@ function answerYo(response: ServerResponse) {
   response.writeHead(200, { "Content-Type": "application/json" }).end('{"choices":[{"message":{"role":"assistant","content":"synthetic"},"finish_reason":"stop"}]}');
 }
 
-async function askedOfYo(response: ServerResponse) {
-  return (JSON.parse(await text(response.req)) as { messages: { content: string }[] }).messages[0]!.content;
-}
-
-/** A caller on its own connection, returned once the adapter has its request. */
-async function call(sample: Awaited<ReturnType<typeof fixture>>, label: string) {
-  const arrived = once(sample.adapter.server, "request");
-  const socket = connect(sample.port, "127.0.0.1");
-  socket.on("error", () => undefined);
-  let reply = "";
-  socket.on("data", (chunk: Buffer) => { reply += chunk.toString(); });
-  const closed = new Promise<string>((resolve) => socket.once("close", () => resolve(reply)));
-  socket.write(completionRequest(label));
-  const [, response] = await arrived as [IncomingMessage, ServerResponse];
-  return { socket, response, closed };
-}
-
-async function fullAdapter(context: TestContext) {
-  const sample = await fixture(context);
-  await sample.adapter.start();
-  const held: Awaited<ReturnType<typeof call>>[] = [];
-  for (let index = 0; index < PLACES; index += 1) held.push(await call(sample, `held ${index}`));
-  await sample.reached("upstream", PLACES);
-  return { sample, held };
-}
-
-void test("requests over the limit are answered later, in the order they came", options, async (context) => {
-  const { sample, held } = await fullAdapter(context);
-  const extra = [await call(sample, "first"), await call(sample, "second"), await call(sample, "third")];
-  assert.equal(sample.upstream.length, PLACES);
-  for (const [index, label] of ["first", "second", "third"].entries()) {
-    answerYo(sample.upstream[index]!);
-    await sample.reached("upstream", PLACES + index + 1);
-    assert.equal(await askedOfYo(sample.upstream[PLACES + index]!), label);
-  }
-  for (const response of sample.upstream.slice(3)) answerYo(response);
-  for (const caller of [...held, ...extra]) assert.match(await caller.closed, /^HTTP\/1\.1 200 /);
-});
-
 void test("five reviewers on each of five machines connect together and none is refused", options, async (context) => {
   const sample = await fixture(context);
   await sample.adapter.start();
@@ -578,39 +535,4 @@ void test("five reviewers on each of five machines connect together and none is 
   await sample.reached("upstream", sockets.length);
   for (const response of sample.upstream) answerYo(response);
   for (const reply of await Promise.all(replies)) assert.match(reply, /^HTTP\/1\.1 200 /);
-});
-
-void test("a waiting caller that hangs up leaves the line to the next one", options, async (context) => {
-  const { sample } = await fullAdapter(context);
-  const gone = await call(sample, "gone");
-  await call(sample, "next");
-  const left = once(gone.response, "close");
-  gone.socket.resetAndDestroy();
-  await left;
-  answerYo(sample.upstream[0]!);
-  await sample.reached("upstream", PLACES + 1);
-  assert.equal(await askedOfYo(sample.upstream[PLACES]!), "next");
-});
-
-void test("stop ends the waiting requests without sending them to yo", options, async (context) => {
-  const { sample } = await fullAdapter(context);
-  const waiting = [await call(sample, "first"), await call(sample, "second")];
-  await sample.adapter.stop();
-  for (const caller of waiting) assert.equal(await caller.closed, "");
-  assert.equal(sample.upstream.length, PLACES);
-});
-
-void test("a wait as long as a whole exchange ends with a refusal that says the adapter was full", options, async (context) => {
-  const { sample } = await fullAdapter(context);
-  sample.clock.step(1);
-  const waiting = await call(sample, "late");
-  answerYo(sample.upstream[0]!);
-  await sample.reached("upstream", PLACES + 1);
-  const refused = await call(sample, "refused");
-  sample.clock.step(RESPONSE_DEADLINES.absoluteMilliseconds);
-  const reply = await refused.closed;
-  assert.match(reply, /^HTTP\/1\.1 503 /);
-  assert.deepEqual(JSON.parse(reply.split("\r\n\r\n")[1]!), { error: "overloaded", message: "Cairn's yo adapter was full" });
-  assert.equal(sample.upstream.length, PLACES + 1);
-  waiting.socket.destroy();
 });
