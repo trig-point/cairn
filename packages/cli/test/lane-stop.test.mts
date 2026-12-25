@@ -67,11 +67,13 @@ void test("a lane Herdr lists without its name is still stopped by the name Cair
   assert.deepEqual([result.code, result.warned, kills(result.fake).map(kill => kill.paneId)], [0, [], ["build-1-pane"]]);
 });
 
-void test("an orchestrator found by its restored name is refused and nothing is closed", async () => {
-  const roster = [...ROSTER.filter(row => row.name !== "crew-orch"),
-    agent("crew-orch", HERE, undefined, { name: "unnamed agent (crew-orch-pane)", restoredName: "crew-orch" })];
-  const result = await run(["crew-orch"], { roster });
-  assert.deepEqual([result.code, result.warned, kills(result.fake)], [1, ["cairn: stop refused: crew-orch is an orchestrator, not a lane"], []]);
+void test("an orchestrator or director found by its restored name is refused and nothing is closed", async () => {
+  for (const [name, role] of [["crew-orch", "an orchestrator"], ["cairn-director", "a director"]] as const) {
+    const roster = [...ROSTER.filter(row => row.name !== name),
+      agent(name, HERE, undefined, { name: `unnamed agent (${name}-pane)`, restoredName: name })];
+    const result = await run([name], { roster });
+    assert.deepEqual([result.code, result.warned, kills(result.fake)], [1, [`cairn: stop refused: ${name} is ${role}, not a lane`], []]);
+  }
 });
 
 void test("--machine picks the lane when its name is on two machines, and an unknown or ambiguous name is refused", async () => {
