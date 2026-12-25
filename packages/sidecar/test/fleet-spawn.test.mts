@@ -1,3 +1,4 @@
+import { GEMINI_GATEWAY_REFUSALS, type StartRefusalCause } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -589,6 +590,7 @@ void test("pre-start refusals close the empty pane and return their own error", 
     ["agent-presence-unavailable", "Agent CLI presence is unavailable", undefined],
     ["codex-signed-out", `Codex is not signed in on ${SPAWN_NODE_ID}; run codex login`, undefined],
     ["claude-never-opened", `Claude Code was never opened on ${SPAWN_NODE_ID}; run claude once`, undefined],
+    ["gemini-never-opened", `agy was never opened on ${SPAWN_NODE_ID}; run agy once`, undefined],
     ["claude-signed-out", `Claude Code is not signed in on ${SPAWN_NODE_ID}; run claude auth login`, undefined],
     ["gemini-signed-out", `Gemini is not signed in on ${SPAWN_NODE_ID}; run agy and sign in`, undefined],
     ["claude-home-folder", "Claude lanes can't start in the home folder. Use a project folder.", undefined],
@@ -1353,6 +1355,55 @@ void test("a bound Node version refusal reaches the spawn caller without an orph
   assert.deepEqual(harness.diagnostics, []);
   assert.equal(harness.port.trackedCount(), 0);
   assert.deepEqual(harness.authority.inspect(SPAWN_NODE_ID).provenPaneIds, []);
+});
+
+void test("every Gemini gateway refusal reaches the spawn caller as its sentence alone", async () => {
+  for (const [reason, sentence] of Object.entries(GEMINI_GATEWAY_REFUSALS)) {
+    const harness = spawnHarness();
+    const neverOpened = reason === "agy-never-opened";
+    harness.dispatcher.queue("agent.start", { outcome: "refused",
+      reason: { code: neverOpened ? "gemini-never-opened" : "gateway-unreachable", cause: sentence as StartRefusalCause } });
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+      directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+    const response = await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null },
+      { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
+    assert.equal(response.type === "error" ? response.message : response.type,
+      neverOpened ? `agy was never opened on ${SPAWN_NODE_ID}; run agy once (request=spawn-request-3)` : sentence, reason);
+    assert.equal(harness.dispatcher.actions.at(-1), "pane.close", reason);
+  }
+});
+
+void test("a gateway Gemini start with a lost answer is read back and never resent", async () => {
+  const pane = { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" };
+  for (const [name, settlement, start, line] of [
+    ["revoked before typing", undefined, "revoked", "Gemini start was not sent\\."],
+    ["no write", { kind: "no-write", attemptId: "attempt-agy" }, "consumed", "Gemini start was not sent\\."],
+    ["typed", undefined, "consumed", "Gemini start is unconfirmed"],
+    ["no attempt to read", undefined, "unread", "Gemini start is unconfirmed"],
+  ] as const) {
+    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+      managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }) });
+    for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+    const reservation: LaneReservation = {
+      id: "attempt-agy", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,
+      bind: () => undefined, beforeStart: () => undefined, delivered: () => undefined,
+      canClose: () => false, closed: () => undefined, finish: () => undefined, failure: () => undefined,
+    };
+    const route = { label: "Gemini gateway", revision: "fixture" } as const;
+    const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
+      ...(start === "unread" ? {} : { reservation }), expectedRoute: { kind: "gemini", route } };
+    const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+    harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "reply" } as never);
+    harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: {
+      kind: "bound", pane, start, ...(settlement === undefined ? {} : { settlement, refusal: "daemon-refused" }),
+    } });
+    harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
+    await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [] },
+      requester), { message: new RegExp(`^${line} `, "u") }, name);
+    assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1, name);
+    const readAt = harness.dispatcher.actions.indexOf("agent.start.attempt");
+    assert.deepEqual(harness.dispatcher.payloads[readAt], start === "unread" ? undefined : { attemptId: "attempt-agy", revoke: true }, name);
+  }
 });
 
 void test("empty pane recovery distinguishes revoked and consumed starts", async () => {

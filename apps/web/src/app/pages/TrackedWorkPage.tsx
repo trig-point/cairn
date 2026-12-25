@@ -11,7 +11,7 @@ import {
 } from "../../features/tracked-work/index.ts";
 import { BlockedBy, CompletedIssues, OtherOpenIssues, PullRequests } from "../../features/tracked-work/IssuesBottom.tsx";
 import type { FleetAgent } from "../../features/tracked-work/issues/issuesModel.ts";
-import { LinearPausedLines, NotReportingLines } from "../../features/tracked-work/NotReportingLines.tsx";
+import { LinearPausedLines, NotReportingLines, NumberLines } from "../../features/tracked-work/NotReportingLines.tsx";
 import { mapInputOf, mapUnavailable } from "../../features/tracked-work/map/mapInput.ts";
 import { MapView } from "../../features/tracked-work/map/MapView.tsx";
 import { answersSelection, TRACKED_WORK_LIST_KEY, useProjectLists, type Paging } from "../../features/tracked-work/pagedLists.ts";
@@ -123,7 +123,7 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
         </span>
       )}
       rail={rail}
-      center={<>{statusLine}<NotReportingLines machines={page.notReporting} /><LinearPausedLines connections={page.linearUpdatesPaused} />{phone ? rail : null}{view}</>}
+      center={<>{statusLine}<NumberLines numbers={page.numbers} /><NotReportingLines machines={page.notReporting} /><LinearPausedLines connections={page.linearUpdatesPaused} />{phone ? rail : null}{view}</>}
       bottomStrip={<SourceIndicators sources={page.sources} />}
     />
   );

@@ -724,7 +724,7 @@ function heldReviews() {
   // Every step after an answer is a microtask, so one turn of the event loop ends the read.
   const answer = async (reply: Awaited<ReturnType<HostReviewRead>>) => { waiting.shift()!(reply); await nextTick(); };
   const rounds = (...numbers: number[]) => ({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: (tickets.at(-1) ?? []).map((ticket) => ({ ticket, check: null })), pullRequests: numbers.map((number) => (
-    { repository: "trig-point/cairn", number, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: NOW.toISOString() } })) }) }] } }) as const;
+    { repository: "trig-point/cairn", number, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: NOW.toISOString(), worst: "critical", touches: ["security"] } })) }) }] } }) as const;
   return { asked, tickets, read, answer, rounds };
 }
 
@@ -823,6 +823,30 @@ void test("a failed review read keeps the last good answer with its time, and bo
   assert.deepEqual(row.lastGood?.snapshot.pullRequests.map(({ number, round }) => [number, round?.result]), [[1, "SHIP"]]);
 });
 
+void test("a stored review round keeps its worst open finding and what the findings touch, and a row from before they were read says not recorded for both", async () => {
+  const reviews = heldReviews();
+  const path = storePath();
+  const run = mergeSetup({ path, intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  run.link("done", [cairnPr(1)]);
+  await run.refresher.start();
+  run.fireDue(5);
+  await nextTick();
+  await reviews.answer(reviews.rounds(1));
+  await run.refresher.stop();
+  const reopened = () => {
+    const { confirmed, lastGood } = stored(openStore(path).readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
+    return [confirmed?.snapshot, lastGood?.snapshot].map((snapshot) => snapshot?.pullRequests.map(({ round }) => [round?.result, round?.worst, round?.touches]));
+  };
+  assert.deepEqual(reopened(), Array(2).fill([["SHIP", "critical", ["security"]]]));
+  const database = new DatabaseSync(path);
+  openedHolders.push(database);
+  const [worst, touches] = ["$.pullRequests[0].round.worst", "$.pullRequests[0].round.touches"];
+  const changed = database.prepare(`UPDATE observations SET confirmed_snapshot = json_remove(confirmed_snapshot, ?, ?),
+    good_snapshot = json_remove(good_snapshot, ?, ?) WHERE role = 'reviews'`).run(worst, touches, worst, touches);
+  assert.equal(Number(changed.changes), 1);
+  assert.deepEqual(reopened(), Array(2).fill([["SHIP", "not-recorded", ["not-recorded"]]]));
+});
+
 void test("discovery and status due at minute ten both run without an idle turn", async () => {
   let rollup = "PENDING";
   const run = mergeSetup({ caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply(rollup)) });
@@ -906,6 +930,41 @@ void test("closed PR failures back off across one-minute membership passes", asy
   assert.equal(sends, 2, "the three intervening membership passes must wait out retry backoff");
   await run.poll(7);
   assert.equal(sends, 3);
+  await run.refresher.stop();
+});
+
+void test("a pass reads an open pull request again once its ticket left the started and ready ones, until it is merged", async () => {
+  let state = "OPEN";
+  let sends = 0;
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => { sends++; return Promise.resolve(statusReply("SUCCESS", false, undefined, state)); } });
+  const seen = () => stored(run.store.readObservation({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" })).confirmed?.snapshot?.state;
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.fireDue(2);
+  await run.refresher.idle();
+  run.members[0]!.category = "canceled";
+  await run.poll(3);
+  assert.deepEqual([sends, seen()], [1, "open"], "a fresh read is not repeated");
+  state = "MERGED";
+  await run.poll(13);
+  assert.deepEqual([sends, seen()], [2, "merged"]);
+  await run.poll(30);
+  assert.equal(sends, 2, "a merged one is final");
+  await run.refresher.stop();
+});
+
+void test("a pass reads a pull request that was never read when its ticket left the started and ready ones, once", async () => {
+  let sends = 0;
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => { sends++; return Promise.resolve(statusReply("SUCCESS", false, undefined, "MERGED")); } });
+  const row = () => run.store.readObservation({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  assert.deepEqual([sends, row()], [0, { outcome: "unread" }], "the links are known and no tick has come");
+  run.members[0]!.category = "canceled";
+  await run.poll(1);
+  assert.deepEqual([sends, stored(row()).confirmed?.snapshot?.state], [1, "merged"]);
+  await run.poll(30);
+  assert.equal(sends, 1);
   await run.refresher.stop();
 });
 

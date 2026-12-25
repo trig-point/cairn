@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { StartRefusalCause } from "@cairn/contract/fleet";
 import type { ProcessReadBounds } from "./agent-process-reader.ts";
 
@@ -67,6 +69,22 @@ export async function readGeminiChildEnvironment(pid: number, expected: GeminiCh
       return matched.length === 1 && matched[0] === `${name}=${value}`;
     }) && expected.unset.every(name => !entries.some(entry => entry.startsWith(`${name}=`)));
   } catch {
+    return undefined;
+  }
+}
+
+export type AgyProblem = "unregistered" | "never-opened";
+
+/** Read only: agy asks for Google's terms on its first run, and only a person answers them. */
+export function agyProblem(registered: string | undefined, home: string, onDiagnostic: (message: string) => void): AgyProblem | undefined {
+  if (registered === undefined) return "unregistered";
+  try {
+    const path = join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json");
+    return (JSON.parse(readFileSync(path, "utf8")) as { onboardingComplete?: unknown } | null)?.onboardingComplete === true
+      ? undefined : "never-opened";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "never-opened";
+    onDiagnostic(`agy's first-run file could not be read: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
 }

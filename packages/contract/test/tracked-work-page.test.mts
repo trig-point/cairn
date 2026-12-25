@@ -4,6 +4,7 @@ import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, t
 import { trackedWorkOrchestratorSetSchema } from "../src/generated/validators.ts";
 import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
 import {
+  boardNumberLines,
   KEEL_NOT_READ_WORDS,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   READY_DOUBT_TEXT,
@@ -18,6 +19,7 @@ import {
   TRACKED_WORK_SUMMARY_MAX_BYTES,
   decodeTrackedWorkPage,
   decodeTrackedWorkPageTolerant,
+  type BoardNumbers,
   decodeTrackedWorkSlice,
   decodeTrackedWorkSliceRequest,
   decodeTrackedWorkSummary,
@@ -640,4 +642,29 @@ void test("the reasons why a wait cannot be told hold exactly these words", () =
     "pull-requests-failed": "pull request read failed",
     "pull-requests-too-old": "pull requests not up to date",
   });
+});
+
+const NUMBER = { state: "measured", medianMs: 48 * 60_000, slowestTenthMs: 180 * 60_000, measured: 41, total: 46, noOpeningTime: 2, timesNotKnown: 0, noAccess: 1, notRead: 2, incomplete: false, oldestReadAt: "2026-12-25T18:06:00.000Z" } as const;
+
+void test("a number above the projects reads in one line, with its reasons and oldest read apart", () => {
+  const none = { measured: 0, total: 0, noOpeningTime: 0, timesNotKnown: 0, noAccess: 0, notRead: 0, incomplete: false, oldestReadAt: null };
+  const base = "Last 7 days, pull requests linked to a ticket";
+  const cases: readonly [BoardNumbers["openToMerge"], string, string][] = [
+    [NUMBER, "48 min median, 3 h slowest tenth (41 of 46)", `${base}. Left out: 2 with no opening time, 1 in a repository without access, 2 not read. Oldest read 2026-12-25T18:06:00.000Z`],
+    [{ ...NUMBER, medianMs: 90 * 60_000, slowestTenthMs: 60 * 3_600_000, incomplete: true }, "1.5 h median, 2.5 d slowest tenth (41 of 46, incomplete)",
+      `${base}. Left out: 2 with no opening time, 1 in a repository without access, 2 not read. Some reads are missing or old. Oldest read 2026-12-25T18:06:00.000Z`],
+    [{ ...none, state: "too-few", measured: 4, total: 5, timesNotKnown: 1 }, "too few to tell (4 of 5)", `${base}. Left out: 1 with times not known`],
+    [{ ...none, state: "none-merged" }, "none merged", base],
+    [{ ...none, state: "not-read", incomplete: true }, "not read", `${base}. Some reads are missing or old`],
+  ];
+  for (const [openToMerge, value, rest] of cases) assert.deepEqual(boardNumberLines({ openToMerge }, (time) => time), [{ line: `Opening to merge: ${value}`, detail: rest }]);
+  assert.deepEqual([boardNumberLines({}, String), boardNumberLines(undefined, String)], [[], []]);
+});
+
+void test("a reader skips a number it does not know and keeps the ones it does", () => {
+  const newer = JSON.stringify({ ...sample, numbers: { openToMerge: NUMBER, stopsByType: { state: "measured" } } });
+  const decoded = decodeTrackedWorkPageTolerant(newer);
+  assert.ok(decoded.ok, decoded.ok ? "" : decoded.detail);
+  assert.deepEqual(decoded.value.numbers, { openToMerge: NUMBER });
+  assert.equal(decodeTrackedWorkPage(newer).ok, false);
 });

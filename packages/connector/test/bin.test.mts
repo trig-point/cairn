@@ -2415,6 +2415,24 @@ void test("Gemini gateway refuses to construct an inherited-environment ACP clie
   }), { message: "Gemini gateway ACP unavailable" });
 });
 
+void test("a gateway Gemini ACP child gets the route's flags ahead of the subcommand", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-flags-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const seen = join(root, "argv");
+  // Node stands in for agy: it runs the leading flags and records whatever follows them.
+  const record = `require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(1)))`;
+  const client = await createGeminiAcpClient(root, () => {}, { CAIRN_AGY_PATH: process.execPath }, {
+    accepted: true, flags: ["-e", record, "--"], managedRoute: { label: "Gemini gateway", revision: "fixture" },
+    childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined),
+  });
+  await assert.rejects(client.call({ method: "initialize", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+    signal: context.signal }));
+  await client.stopAndWaitForExit();
+  assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), ["acp"]);
+});
+
 void test("Gemini ACP preserves the route change refusal before creating a child", {
   skip: process.platform !== "darwin" && process.platform !== "linux",
 }, async () => {
