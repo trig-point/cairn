@@ -3,8 +3,6 @@ import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { forcePrefixes, guarded, paidKeyNames, prefixesForcedAt, read, setAutoGuard } from "./cliproxy-endpoints.ts";
 import { CLIPROXY_CODEX_KEYS_PATH, type CliproxyManagement } from "./cliproxy-management.ts";
 
-export { CliproxyEndpointRefusal } from "./cliproxy-endpoints.ts";
-
 type Entry = Record<string, unknown>;
 
 /** No model list: the balancer uses its own list of Codex models. */

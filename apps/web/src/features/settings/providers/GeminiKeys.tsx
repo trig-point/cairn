@@ -72,6 +72,19 @@ function PaidNames({ names, onRemove }: {
   );
 }
 
+/** What stands above the form: Gemini's fingerprints, or a paid key's spending limit and Codex's names. */
+function HeldKeys({ balancer, list, onRemove }: {
+  readonly balancer: Balancer; readonly list: ProviderKeysResult; readonly onRemove: (name: string) => Promise<void>;
+}): React.JSX.Element | null {
+  if (balancer === "gemini") return list.status === "available" ? <Fingerprints fingerprints={list.fingerprints} /> : null;
+  return (
+    <>
+      <p className="m-0 text-step--1 text-ink-2">Set the spending limit at {balancer === "claude" ? "Anthropic" : "OpenAI"}</p>
+      {list.status === "paid" ? <PaidNames names={list.names} onRemove={onRemove} /> : null}
+    </>
+  );
+}
+
 /**
  * A field that sends a key to one balancer, shown only once the host has said a key may be sent. The key lives only in
  * that field until then. Gemini's keys are listed here by fingerprint and Codex's paid
@@ -142,11 +155,7 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
       {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{reason}</p>}
       {available === undefined ? null : (
         <>
-          {balancer === "gemini" ? null
-            : <p className="m-0 text-step--1 text-ink-2">Set the spending limit at {balancer === "claude" ? "Anthropic" : "OpenAI"}</p>}
-          {balancer === "gemini" && available.status === "available" ? <Fingerprints fingerprints={available.fingerprints} /> : null}
-          {available.status === "paid"
-            ? <PaidNames names={available.names} onRemove={(name) => send({ balancer: "codex", op: "remove", name })} /> : null}
+          <HeldKeys balancer={balancer} list={available} onRemove={(name) => send({ balancer: "codex", op: "remove", name })} />
           <form className="flex flex-wrap gap-2" onSubmit={submit}>
             {balancer !== "gemini" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
             <Input type="password" name="key" aria-label={view.field} autoComplete="new-password" required />

@@ -25,7 +25,7 @@ const unavailable = (reason: ProviderKeysUnavailable): ProviderKeysResult => ({ 
 const balancerCode = async () => ({
   ...await import("@cairn/host-service/cliproxy-gemini-pool"),
   ...await import("@cairn/host-service/cliproxy-management"),
-  ...await import("@cairn/host-service/cliproxy-paid-keys"),
+  ...await import("@cairn/host-service/cliproxy-endpoints"),
 });
 
 /**
@@ -146,7 +146,7 @@ export function createGatewayPaidKeys({ open, onDiagnostic }: Readonly<{ open: O
       if (transportDebugEnabled()) return result = unavailable("debug-on");
       const manage = await open(signal, () => signal.aborted ? 0 : 25_000);
       if (manage === undefined) return result = unavailable("not-configured");
-      const { createCliproxyPaidKeys } = await balancerCode();
+      const { createCliproxyPaidKeys } = await import("@cairn/host-service/cliproxy-paid-keys");
       result = await work(createCliproxyPaidKeys(manage), () => { written = true; });
     } catch (error) {
       const { cliproxyReadFailure, CliproxyEndpointRefusal } = await balancerCode();
