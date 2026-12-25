@@ -3297,7 +3297,7 @@ export class ActionExecutor {
         if (entry.fallbackBusy === undefined) this.recordStartRefusal(entry, attempts, attemptId, create, error);
         throw error;
       });
-      if ("sessionId" in result) attempts.settleStart(attemptId, result);
+      settleFinalStart(attempts, attemptId, result);
       return result;
     } finally {
       releaseLaunch?.();
@@ -3310,10 +3310,12 @@ export class ActionExecutor {
   /** Settles the refusal and the claims of an attempt a gateway start made for itself. */
   private async executeWithoutHostAttempt<Result>(entry: PendingAction, run: () => Promise<Result>): Promise<Result> {
     try {
-      return await run();
-    } catch (error: unknown) {
-      this.recordMadeStartRefusal(entry, error);
-      throw error;
+      const result = await run().catch(error => {
+        this.recordMadeStartRefusal(entry, error);
+        throw error;
+      });
+      if (entry.madeStart?.bound === true) settleFinalStart(this.requireStartAttempts(entry), entry.madeStart.id, result);
+      return result;
     } finally {
       entry.madeStart?.release();
     }
@@ -7086,6 +7088,11 @@ function resumedModelAndEffort(kind: ResumeTarget["kind"],
 }
 
 /** A gemini name can carry its effort: it is split off only where the effort starts apart from the name. */
+/** The receipt is saved again with what was learned after the launch, so a replay says what the reply said. */
+function settleFinalStart(attempts: StartAttempts, attemptId: string, result: unknown): void {
+  if (typeof result === "object" && result !== null && "sessionId" in result) attempts.settleStart(attemptId, result as AgentStartActionResult);
+}
+
 /** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
 function requireGatewayModel(flags: readonly string[]): void {
   const named = flags.indexOf("--model");

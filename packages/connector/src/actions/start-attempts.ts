@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, statSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { dirname, join, posix, sep } from "node:path";
 import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
+import { writeFileDurablyExclusive } from "../durable-write.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 import type { MarkedAgentKind, AgentProfileIdentity, BulkMoveHoldResult, ManagedStartSettlement, RawAgentSnapshot, StartAttemptActionResult, StartResultReceipt, UplinkRefusalCode, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
@@ -148,6 +149,7 @@ export class StartAttempts {
       const instancePrefix = `${this.instance}:`;
       database.prepare("DELETE FROM unresolved_launches WHERE substr(generation, 1, length(?)) IS NOT ?")
         .run(instancePrefix, instancePrefix);
+      endOwnLaunches(database, this.launcherRoot);
     } catch (error: unknown) {
       database.close();
       throw error;
@@ -793,6 +795,39 @@ export function readLaneTickets(database: DatabaseSync, cairnAgentIds: readonly 
 }
 
 /** The one rule for which launch counts: each agent's newest, by journal order, and the ticket it reads now. */
+/** Whether the script in this launcher folder can no longer run or be running; fences one that never ran. */
+function launcherEnded(folder: string): boolean {
+  if (!existsSync(folder)) return true;
+  const owner = join(folder, "pid");
+  if (writeFileDurablyExclusive(owner, "fenced:restart\n", 0o600).written) return true;
+  const claim = readFileSync(owner, "utf8");
+  if (claim.startsWith("fenced:")) return true;
+  const pid = Number(claim);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  return false;
+}
+
+/**
+ * No host reads back a launch the connector made its own attempt for (its attempt is its request),
+ * so one an earlier run left unfinished is ended here, or it would count for its lane for good.
+ */
+function endOwnLaunches(database: DatabaseSync, launcherRoot: string): void {
+  const left = database.prepare(`
+    SELECT settlement.request AS request, json_extract(receipt.result, '$.launch.link') AS link
+    FROM launch_settlements AS settlement JOIN start_receipts AS receipt ON receipt.id = settlement.attempt
+    WHERE settlement.attempt = settlement.request AND settlement.outcome IS NULL
+  `).all();
+  for (const { request, link } of left) {
+    if (typeof link !== "string" || !link.startsWith(join(launcherRoot, sep))) continue;
+    const folder = dirname(link);
+    if (!launcherEnded(folder)) continue;
+    database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 function readLaneReadings(database: DatabaseSync, cairnAgentIds: readonly string[]) {
   const readings = new Map<string, Readonly<{ launch: number; ticket: string | undefined }>>();
   const names = new Set(database.prepare(`

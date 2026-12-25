@@ -22,7 +22,7 @@ import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalListActionResult } from "@cairn/contract/fleet";
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
-import { PROFILE_BINDING_LIMIT, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
+import { PROFILE_BINDING_LIMIT, readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
 import { LaneTicketReader } from "../src/lane-tickets.ts";
 import { DatabaseSync } from "node:sqlite";
 import { writeGitRelayConfig } from "../src/github-lane-environment.ts";
@@ -5061,13 +5061,13 @@ async function endedGatewayLane(context: TestContext) {
       `).get();
     } finally { database.close(); }
   };
-  return { target, pane, store, world, lane, launchesAs, reopen, newest };
+  return { cwd, target, pane, store, world, lane, launchesAs, reopen, newest };
 }
 
 void test("a gateway start without a host attempt records a full one and reuses its ended terminal", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async context => {
-  const { target, pane, world, lane, launchesAs, reopen, newest } = await endedGatewayLane(context);
+  const { cwd, target, pane, world, lane, launchesAs, reopen, newest } = await endedGatewayLane(context);
   lane("earlier", "CAI-7", true);
   for (const phase of ["local resume", "reopen"] as const) {
     launchesAs();
@@ -5075,7 +5075,15 @@ void test("a gateway start without a host attempt records a full one and reuses 
     else assert.equal((await reopen("reopen"))?.outcome, "ok", JSON.stringify(replies(world.link)));
     const row = await newest();
     assert.ok(row !== undefined && row.id !== "earlier", phase);
-    if (phase === "reopen") assert.equal(row.id, "reopen");
+    if (phase === "reopen") {
+      assert.equal(row.id, "reopen");
+      // A replay answers from this receipt, so it holds what the reply said.
+      const reply = replies(world.link).at(-1) as { result?: unknown };
+      const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
+      const saved = database.prepare("SELECT json_extract(result, '$.result') AS saved FROM start_receipts WHERE id = 'reopen'").get();
+      database.close();
+      assert.deepEqual(JSON.parse(String(saved?.saved)), JSON.parse(JSON.stringify(reply.result)));
+    }
     assert.deepEqual({ ...row, id: "" }, { id: "", workspace: pane.workspace_id, pane: pane.pane_id, terminal: pane.terminal_id,
       started: 1, ticket: "CAI-7", session: target.sessionId, gateway: 1 }, phase);
   }
@@ -5889,5 +5897,44 @@ void test("the saved Gemini mode picks a new start's route and leaves a conversa
     await until(() => replies(world.link).length > 0);
     assert.deepEqual(gatewayAsked.slice(before), row.asked === undefined ? [] : [row.asked], String(index));
     if ("cause" in row) assert.equal((refusalReason(world.link) as { cause?: string } | undefined)?.cause, row.cause);
+  }
+});
+
+void test("a restart ends the launches only this connector settles, unless their process still runs", context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-own-launch-"));
+  const first = new StartAttempts(root, NODE_ID);
+  const rows = [
+    { name: "never ran", owner: undefined, own: true, ticket: "CAI-7" },
+    { name: "fenced", owner: "fenced:claim\n", own: true, ticket: "CAI-7" },
+    { name: "exited", owner: "999999999\n", own: true, ticket: "CAI-7" },
+    { name: "running", owner: `${process.pid}\n`, own: true, ticket: undefined },
+    { name: "host attempt", owner: "999999999\n", own: false, ticket: undefined },
+  ].map(row => ({ ...row, agent: randomUUID(), folder: join(first.launcherRoot, `cairn-agent-${randomUUID()}`) }));
+  const launch = (row: typeof rows[number], id: string, pane: string, ready: boolean) => {
+    const request = row.own ? id : `request-${id}`;
+    first.consumeCreate(id, DAEMON_GENERATION);
+    first.bind(id, DAEMON_GENERATION, { paneId: pane, workspaceId: "work-a", terminalId: "term-a" });
+    first.journalLaunch(request, DAEMON_GENERATION, pane, "lane", () => first.consumeStart(id, DAEMON_GENERATION, pane, "term-a",
+      { result: { paneId: pane, agentId: "term-a", sessionId: null }, cairnAgentId: row.agent,
+        launch: { link: join(row.folder, "agy") } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]), id);
+    if (ready) first.settleLaunch(request, "ready");
+  };
+  for (const [index, row] of rows.entries()) {
+    launch(row, `earlier-${index}`, `pane-${index}a`, true);
+    first.recordTicket(`earlier-${index}`, "CAI-7");
+    mkdirSync(row.folder, { recursive: true });
+    if (row.owner !== undefined) writeFileSync(join(row.folder, "pid"), row.owner);
+    launch(row, `later-${index}`, `pane-${index}b`, false);
+  }
+  first.close();
+  const restarted = new StartAttempts(root, NODE_ID);
+  context.after(() => { restarted.close(); rmSync(root, { recursive: true, force: true }); });
+  restarted.sourceHold();
+  const database = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
+  const tickets = readLaneTickets(database, rows.map(row => row.agent));
+  database.close();
+  for (const row of rows) {
+    assert.equal(tickets.get(row.agent), row.ticket, row.name);
+    assert.equal(existsSync(row.folder), row.ticket === undefined, row.name);
   }
 });
