@@ -119,7 +119,6 @@ import { fleetReader } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
-import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
 import { createRemoteAnswerPort } from "./answer/remote-port.ts";
@@ -749,10 +748,6 @@ function reportNoDirectedCrews(config: CairnConfig["sidecar"], hosted: boolean, 
   diagnostics: (message: string) => void): void {
   const crews = hosted ? asks.readDirectedCrews() : config.directorCopyCrews;
   if (!crews?.length) diagnostics("Director copies disabled. No directed crews.");
-}
-
-function trackedOrchestrators(store: Pick<TrackedWorkStore, "listItems"> | undefined): string[] {
-  return [...new Set(store?.listItems().flatMap(item => item.abandonment === null ? item.orchestratorName ?? [] : []))];
 }
 
 function reportLegacyFleetUplink(
@@ -1696,14 +1691,13 @@ async function composeStartedSidecar(
     return member === undefined ? null : { owner: askOwner(member)!, generation: member.credentialGeneration };
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
-  let readTrackedOrchestrators = (): string[] => [];
   const asks = operatorAskDisposition(asksPath, askOrigin, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, () => asks.readDirectedCrews()),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
-    { configured: config.sidecar.directorCopyCrews, tracked: () => readTrackedOrchestrators() });
+    { configured: config.sidecar.directorCopyCrews });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const askRuns = createAskRuns({ database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
@@ -1744,7 +1738,6 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   seedRepositories(repositories, trackedWork.access?.store());
-  readTrackedOrchestrators = () => trackedOrchestrators(trackedWork.access?.store());
   const lookupsStopping = new AbortController();
   const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };
   const githubLookups = { reader: github, allows: (repository: string) => allowsRepository(repository, repositorySources),
