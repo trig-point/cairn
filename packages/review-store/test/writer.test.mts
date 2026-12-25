@@ -1264,7 +1264,7 @@ void test("a round recorded with critical and touches stores them in one order a
   const recorded = dispatchReviewHistoryTool({ name: "review_record", operationId: "marks", arguments: round as unknown as ReviewHistoryOperation["arguments"] }, store, timestamp);
   assert.ok(recorded.outcome === "tool-result" && recorded.result.isError === undefined, JSON.stringify(recorded));
   const { payload_json: payload } = read().readRows("review_round").find((row) => row.correlation_id === "marks")!;
-  assert.deepEqual((JSON.parse(payload as string) as { findings: object[] }).findings.map((stored) => JSON.stringify(stored).split('"assessment":')[1]),
+  assert.deepEqual((JSON.parse(payload) as { findings: object[] }).findings.map((stored) => JSON.stringify(stored).split('"assessment":')[1]),
     ['"unadjudicated","critical":true,"touches":["security","data-migration"]}', '"unadjudicated","critical":false,"touches":[]}', '"false_positive"}']);
   const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { pullRequests: [{ repository: round.repo, number: 7 }], tickets: [] } }, store, timestamp);
   assert.ok(reply.outcome === "tool-result");
