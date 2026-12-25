@@ -201,7 +201,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.48 A host deploy's verification checks the review route from a member, so a broken review gateway is caught at deploy time (CAI-4987, Done with no PR, reported by the jetragon deploy of Dec 3)
 - [ ] 10.49 The gateway and direct review seats run natively on Windows (CAI-6184)
   - Container. The direct seat is done (CAI-6219); 10.50 is the rest.
-- [ ] 10.50 The gateway review seat runs natively on Windows (CAI-6184 PR 2) (CAI-6220)
+- [x] 10.50 The gateway review seat runs natively on Windows (CAI-6184 PR 2) (CAI-6220, #777 merged, b6289086)
 - [ ] 10.51 Fleet review traffic goes through the review gateway to the Mac's yo (CAI-2718)
   - Container. 10.42 is what is left.
 - [x] 10.52 agent-config: review and approach seats read the canonical corpus on every machine, instead of a stale or missing local copy (CAI-6010, agent-config #717 merged, 63f944954)
@@ -415,13 +415,13 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.40", "ticket": "CAI-6621", "noPr": null, "dependsOn": [], "waitsFor": "An agent reviews a pull request that the operator did not tell it to review.", "complexity": "standard", "gate": "none"},
     {"task": "10.41", "ticket": "CAI-3073", "noPr": null, "dependsOn": ["10.56", "10.59", "10.61"], "complexity": "judgment", "gate": "none"},
     {"task": "10.42", "ticket": "CAI-3074", "noPr": "OPS", "dependsOn": ["10.41", "10.50", "10.43"], "complexity": "standard", "gate": "none"},
-    {"task": "10.43", "ticket": "CAI-4366", "noPr": "OPS", "dependsOn": ["10.2", "10.38", "10.41", "10.50"], "complexity": "standard", "gate": "none"},
+    {"task": "10.43", "ticket": "CAI-4366", "noPr": "OPS", "dependsOn": ["10.2", "10.38", "10.41", "10.50"], "waitsFor": "The Windows host runs a Cairn build that contains #777; the next fleet update installs it.", "complexity": "standard", "gate": "none"},
     {"task": "10.44", "ticket": "CAI-4385", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.45", "ticket": "CAI-4386", "noPr": null, "dependsOn": ["10.44", "10.43", "10.77"], "complexity": "judgment", "gate": "none"},
     {"task": "10.46", "ticket": "CAI-4777", "noPr": null, "dependsOn": ["10.77"], "complexity": "standard", "gate": "none"},
     {"task": "10.47", "ticket": "CAI-4854", "noPr": null, "dependsOn": ["10.41"], "waitsFor": "A Cairn review seat with a finished answer ends only at its 20-minute silence limit.", "complexity": "standard", "gate": "none"},
     {"task": "10.48", "ticket": "CAI-4987", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.49", "ticket": "CAI-6184", "noPr": null, "dependsOn": ["10.50"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.49", "ticket": "CAI-6184", "noPr": null, "dependsOn": ["10.50"], "waitsFor": "The Windows host runs a Cairn build that contains #777; the next fleet update installs it.", "complexity": "judgment", "gate": "none"},
     {"task": "10.50", "ticket": "CAI-6220", "noPr": null, "dependsOn": ["10.41", "10.78"], "complexity": "judgment", "gate": "none"},
     {"task": "10.51", "ticket": "CAI-2718", "noPr": null, "dependsOn": ["10.41", "10.42"], "complexity": "judgment", "gate": "none"},
     {"task": "10.52", "ticket": "CAI-6010", "noPr": null, "dependsOn": ["10.41"], "complexity": "standard", "gate": "none"},

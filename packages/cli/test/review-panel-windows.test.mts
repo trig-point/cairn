@@ -91,7 +91,7 @@ void test("Windows seat gate hands the job holder and the confirmed end to admis
   assert.deepEqual(seen, [[42, "win32job:43"], "ended"]);
 });
 
-void test("Windows panel names missing owner handoff and the deferred gateway route", windows, async context => {
+void test("Windows panel names a missing owner handoff for an API seat", windows, async context => {
   const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fixture-round",
     "--include", "qwen3.8"]);
   assert.ok(options !== "help");
@@ -102,8 +102,7 @@ void test("Windows panel names missing owner handoff and the deferred gateway ro
   const profile = reviewPanelProfile({ seatIds: seats.map(seat => seat.id) });
   for (const seat of seats) {
     const result = await launchSeat(seat, seatContext, options, { direct: undefined, gateway: undefined }, profile);
-    assert.deepEqual(result.outcome, { status: "unavailable", reason: seat.kind === "gateway"
-      ? "Windows gateway review seats require PR 2" : "Seat credential handoff is unavailable" });
+    assert.deepEqual(result.outcome, { status: "unavailable", reason: "Seat credential handoff is unavailable" });
   }
 });
 

@@ -42,8 +42,8 @@ const storedAnswerSchema = answerSchema.extend({ owner: answerSchema.shape.machi
 type StoredAnswer = ReturnType<typeof storedAnswerSchema.parse>;
 type AnswerOperation = Extract<AskOperation, { action: "post-answer" | "get-answer" | "open-answer" | "list-answers" }>;
 type DirectorOperation = Extract<AskOperation, { action: "get-director" | "set-director" | "set-directed" }>;
-/** `configured` is the list until the operator changes it; `tracked` names the orchestrators of the tracked projects. */
-export type DirectedPorts = Readonly<{ configured?: readonly string[] | undefined; tracked?: () => readonly string[] }>;
+/** `configured` is the list until the operator changes it. */
+export type DirectedPorts = Readonly<{ configured?: readonly string[] | undefined }>;
 const directedSchema = operatorAskResultSchema.shape.result.options[4].shape.directed;
 const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 export type DirectorDesignation = NonNullable<DirectorSnapshot["designation"]>;
@@ -449,12 +449,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     }
     let directed = readDirected(database, crews.configured);
     if (operation.action === "set-directed") directed = writeDirected(database, directed, operation.crew, operation.directed);
-    const tracked = [...(crews.tracked?.() ?? [])];
 
     const state = delivery.directorState(designation);
     let candidates: DirectorSnapshot["candidates"] | undefined;
     const snapshot = (allowed: boolean, version: number): DirectorSnapshot => ({
-      kind: "director", designation, directed, tracked,
+      kind: "director", designation, directed,
       state: state === "Pane unavailable" && version < DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN ? "Live" : state,
       canSet: allowed, candidates: allowed ? candidates ??= delivery.directorCandidates() : [],
     });

@@ -459,7 +459,7 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
   writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
   const restoreGate = new HerdrRestoreGate(generation => generation === 1 ? {
     configPath, executable: process.execPath, installConfigDirectory: paths.root,
-  } : undefined, () => Promise.resolve(true));
+  } : undefined, (path) => Promise.resolve({ path }), () => Promise.resolve(true));
   const member = new ModelGateway({ config: { ...common, mode: "client", gemini: { port: await freePort() } },
     secret: FLEET_SECRET, nodeId: "probe-node", stateRoot: join(paths.root, "member-state"), clock: harness.clock,
     geminiRestoreGate: restoreGate, onDiagnostic: () => undefined });

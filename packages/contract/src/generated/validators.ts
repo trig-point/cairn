@@ -328,6 +328,15 @@ export const operatorRulingRequestSchema = zod.object({
         "session": zod.string().min(1),
         "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
       }).strip().optional(),
+      "earlierScopes": zod.array(zod.object({
+        "scope": zod.array(zod.string().min(1)).min(1).optional(),
+        "confirmed": zod.object({
+          "words": zod.string().min(1),
+          "at": zod.string().min(1),
+          "session": zod.string().min(1),
+          "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+        }).strip(),
+      }).strip()).optional(),
       "retired": zod.object({
         "words": zod.string().min(1),
         "at": zod.string().min(1),
@@ -353,6 +362,12 @@ export const operatorRulingRequestSchema = zod.object({
     "action": zod.literal("scope"),
     "id": zod.string().min(1),
     "scope": zod.array(zod.string().min(1)).min(1),
+    "confirmed": zod.object({
+      "words": zod.string().min(1),
+      "at": zod.string().min(1),
+      "session": zod.string().min(1),
+      "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+    }).strip().optional(),
   }).strict(), zod.object({
     "action": zod.literal("import"),
     "entries": zod.array(zod.object({
@@ -378,6 +393,15 @@ export const operatorRulingRequestSchema = zod.object({
         "session": zod.string().min(1),
         "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
       }).strip().optional(),
+      "earlierScopes": zod.array(zod.object({
+        "scope": zod.array(zod.string().min(1)).min(1).optional(),
+        "confirmed": zod.object({
+          "words": zod.string().min(1),
+          "at": zod.string().min(1),
+          "session": zod.string().min(1),
+          "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+        }).strip(),
+      }).strip()).optional(),
       "retired": zod.object({
         "words": zod.string().min(1),
         "at": zod.string().min(1),
@@ -418,6 +442,15 @@ export const operatorRulingResultSchema = zod.object({
           "session": zod.string().min(1),
           "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
         }).strip().optional(),
+        "earlierScopes": zod.array(zod.object({
+          "scope": zod.array(zod.string().min(1)).min(1).optional(),
+          "confirmed": zod.object({
+            "words": zod.string().min(1),
+            "at": zod.string().min(1),
+            "session": zod.string().min(1),
+            "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+          }).strip(),
+        }).strip()).optional(),
         "retired": zod.object({
           "words": zod.string().min(1),
           "at": zod.string().min(1),
@@ -456,6 +489,15 @@ export const operatorRulingResultSchema = zod.object({
         "session": zod.string().min(1),
         "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
       }).strip().optional(),
+      "earlierScopes": zod.array(zod.object({
+        "scope": zod.array(zod.string().min(1)).min(1).optional(),
+        "confirmed": zod.object({
+          "words": zod.string().min(1),
+          "at": zod.string().min(1),
+          "session": zod.string().min(1),
+          "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
+        }).strip(),
+      }).strip()).optional(),
       "retired": zod.object({
         "words": zod.string().min(1),
         "at": zod.string().min(1),
@@ -686,7 +728,6 @@ export const operatorAskResultSchema = zod.object({
       "updatedAt": zod.string().min(1),
     }).strip().nullable(),
     "directed": zod.array(zod.string().regex(new RegExp("^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$", "u"))),
-    "tracked": zod.array(zod.string().min(1)),
     "state": zod.enum(["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"]),
     "canSet": zod.boolean(),
     "candidates": zod.array(zod.object({
@@ -1741,7 +1782,7 @@ export const agentFeedStatusSchema = zod.object({
       "build": zod.string().min(1),
     }).strip(),
   }).strip().optional(),
-  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.restarts", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints"])).optional(),
+  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.restarts", "agent.settings.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints"])).optional(),
   "terminals": zod.boolean().optional(),
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),

@@ -29,12 +29,15 @@ export class LocalResumeRefusal extends Error {
   /** Nothing reached the pane, so the same start may be tried again. */
   public readonly unwritten: boolean;
   public readonly routeMissing: boolean;
+  /** Herdr refused the launch's own arguments, so retrying will not help. */
+  public readonly final: boolean;
 
-  public constructor(message: string, code: UplinkRefusalCode, unwritten: boolean, routeMissing = false) {
+  public constructor(message: string, code: UplinkRefusalCode, unwritten: boolean, routeMissing = false, final = false) {
     super(message);
     this.code = code;
     this.unwritten = unwritten;
     this.routeMissing = routeMissing;
+    this.final = final;
   }
 }
 
