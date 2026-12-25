@@ -319,6 +319,7 @@ type Question = (input: BoardInput, named: Named, settings: Omit<BoardSettings, 
 const tasksOf = ({ plan }: BoardInput): readonly PlanTask[] | undefined => "value" in plan ? plan.value ?? [] : undefined;
 const labelsOf = ({ ticket }: BoardInput): readonly TicketClass[] | null => "value" in ticket ? ticket.value.classLabels : null;
 const isStarted = ({ ticket }: BoardInput): boolean => "doubt" in ticket || ticket.value.category === "started";
+const isNotBegun = ({ ticket }: BoardInput): boolean => "value" in ticket && isOpen(ticket.value.category) && ticket.value.category !== "started";
 /** What was read of a finished ticket's pull requests. */
 const deliveryOf = ({ ticket, delivery }: BoardInput) => "value" in ticket && !isOpen(ticket.value.category) && "value" in delivery ? delivery.value : undefined;
 const areLanesRead = ({ lanes }: BoardInput): boolean => lanes.doubt === null && lanes.lastSeenOn.length === 0;
@@ -351,8 +352,8 @@ const newerRound = ofPullRequest((_, round, named) => round !== null && round.nu
 const lanesAreNot = (...states: readonly AgentStateMessage["state"][]): Question => (input) =>
   areLanesRead(input) && input.lanes.seen.length > 0 && input.lanes.seen.every(({ state }) => state !== "unknown" && !states.includes(state));
 
-/** One hold hides the others of its task, so only a plan that holds the ticket by nothing says that any of them is over. */
-const isNotHeld: Question = (input) => tasksOf(input)?.every(({ hold }) => hold === null) === true;
+/** One hold hides the others of its task, so none may be left. A started or finished ticket shows none although nobody read the earlier tickets. */
+const isNotHeld: Question = (input) => isNotBegun(input) && tasksOf(input)?.every(({ hold }) => hold === null) === true;
 /** A blocker can get a new key, so none may be left. Without labels the ticket is in no tracked project, and nobody read its blockers. */
 const isNotBlocked: Question = (input) => labelsOf(input) !== null && "value" in input.ticket && input.ticket.value.blockedBy.length === 0;
 
@@ -381,8 +382,8 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "plan-not-read": { isGone: ({ plan }) => "value" in plan, outlivesTicket: true },
   "earlier-task-not-read": { isGone: isNotHeld },
   "questions-not-read": { isGone: ({ questions }) => "value" in questions, outlivesTicket: true },
-  "lanes-not-read": { isGone: ({ lanes }) => lanes.doubt === null, outlivesTicket: true },
-  "lane-state-unknown": { isGone: lanesAreNot(), outlivesTicket: true },
+  "lanes-not-read": { isGone: areLanesRead, outlivesTicket: true },
+  "lane-state-unknown": { isGone: lanesAreNot() },
   "lane-not-visible": { isGone: areLanesRead, outlivesTicket: true },
   "pull-requests-not-read": { isGone: (input) => openOnes(input) !== undefined },
   "checks-not-read": { isGone: checksAre("passed", "failed", "pending", "none") },
@@ -403,14 +404,14 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "two-lanes": { isGone: (input) => areLanesRead(input) && input.lanes.seen.length <= 1, outlivesTicket: true },
   "two-pull-requests": { isGone: atMostOneOpen },
   "operator-question": { isGone: ({ questions }, { questions: asked = [] }) => "value" in questions && questions.value.every((id) => !asked.includes(id)), outlivesTicket: true },
-  "lane-asks": { isGone: lanesAreNot("question", "blocked"), outlivesTicket: true },
-  "lane-blocked": { isGone: lanesAreNot("question", "blocked"), outlivesTicket: true },
+  "lane-asks": { isGone: lanesAreNot("question", "blocked") },
+  "lane-blocked": { isGone: lanesAreNot("question", "blocked") },
   // A lane without a pull request gives this stop also on a ticket that is not started.
   "lane-without-pull-request": { isGone: either(hasPullRequest, (input) => !isStarted(input) && hasNoLane(input)), outlivesTicket: true },
   "started-without-work": { isGone: either(hasPullRequest, (input) => !isStarted(input)) },
   // So does a closed pull request, so the ticket's state says nothing here.
   "pull-request-closed": { isGone: hasPullRequest },
-  "findings-without-lane": { isGone: ofPullRequest(({ head }, round, named) => round !== null && (round.number > named.round! || round.commit !== head)) },
+  "findings-without-lane": { isGone: newerRound },
   "failed-checks-without-lane": { isGone: checksAre("passed") },
   "no-checks": { isGone: checksAre("passed", "failed", "pending") },
   "hold-without-findings": { isGone: newerRound },
@@ -428,7 +429,7 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "not-covered": { isGone: staysUntilTicketEnds },
 };
 /** A later version may no longer have the type of a stored cause, and then it has no line. */
-const lineOf = (type: string): Line | undefined => (STOP_IS_GONE as Readonly<Record<string, Line>>)[type];
+const lineOf = (type: string): Line | undefined => Object.hasOwn(STOP_IS_GONE, type) ? (STOP_IS_GONE as Readonly<Record<string, Line>>)[type] : undefined;
 
 /** Whether the fact that an earlier stop is about was read and says that the stop is over, or its ticket ended with nothing left on it. */
 export function isStopGone(cause: string, input: BoardInput, settings: Omit<BoardSettings, "clearedCauses">): boolean {
