@@ -89,5 +89,8 @@ export function windowsReceiptCurrent(header: string, identity: string, now = Da
     closeSync(descriptor);
     return JSON.stringify(receipt) === identity && now >= receipt.issuedAt && now < receipt.expiresAt &&
       fileStamp(info) === receipt.header && fileStamp(lstatSync(header, { bigint: true })) === receipt.header;
-  } catch { return false; }
+  } catch (error) {
+    process.emitWarning(String(error));
+    return false;
+  }
 }

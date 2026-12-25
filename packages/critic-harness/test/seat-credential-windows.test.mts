@@ -8,7 +8,7 @@ import os from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { runWindowsServiceTool } from "@cairn/host-service";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { createCredentialDirectory, credentialOwnerRoot, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
@@ -269,19 +269,10 @@ void test("Windows fleet owner hands a gateway seat its key and the seat parses 
   writeFileSync(join(admission, "fleet-review-token"), gatewayToken + "\r\n");
   const shim = "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; const account = os.userInfo(); " +
     "os.userInfo = () => ({ ...account, homedir: " + JSON.stringify(home) + " }); syncBuiltinESMExports();";
-  const transport = pathToFileURL(fileURLToPath(new URL("../src/seat-transport.ts", import.meta.url))).href;
-  const consumer = join(home, "consumer.mjs");
-  writeFileSync(consumer, shim + `
-const { openSeatTransport, providerEndpoint, windowsCurlDirectory } = await import(${JSON.stringify(transport)});
-const route = { kind: "gateway", baseUrl: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, credentialHeaderFile: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
-const endpoint = providerEndpoint(route);
-const send = openSeatTransport(route, endpoint, AbortSignal.timeout(60000), async action => await action(() => {}), undefined, false, undefined,
-  { cwd: windowsCurlDirectory(), deadline: Date.now() + 60000 });
-const response = await send(endpoint.href, { method: "POST", body: "{}" });
-console.log(JSON.stringify({ status: response.status, ...await response.json() }));
-`);
+  const consumer = fileURLToPath(new URL("./fixtures/windows-gateway-consumer.mjs", import.meta.url));
   const result = await runWindowsServiceTool(process.execPath, ["--disable-warning=ExperimentalWarning",
-    "--import", "data:text/javascript," + encodeURIComponent(shim), owner, "--fleet-gateway", baseUrl, "--", process.execPath, consumer],
+    "--import", "data:text/javascript," + encodeURIComponent(shim), owner, "--fleet-gateway", baseUrl, "--", process.execPath, consumer, home,
+    String(readTestTimeout(undefined, "hangCeilingMs"))],
   { ...process.env });
   assert.equal(result.exitCode, 0, result.stderr);
   const printed = JSON.parse(result.stdout) as { status: number; authorized: boolean; bytes: number };
