@@ -2413,7 +2413,10 @@ export class FleetConnector {
       return;
     }
     // A key is taken only from the link whose hello offered to take it.
-    if (frame.action === "balancer.providerKeys" && link !== this.offeredProviderKeysLink) return;
+    if (frame.action === "balancer.providerKeys" && link !== this.offeredProviderKeysLink) {
+      this.onDiagnostic("connector ignored a key request on a link that did not offer the action");
+      return;
+    }
     actionExecutor.receive(frame, link);
   }
 

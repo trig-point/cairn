@@ -65,5 +65,7 @@ export function createProviderKeysHandler(
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   return createOperatorPostHandler(config, {
     path: PROVIDER_KEYS_PATH, schema: providerKeysRequestSchema, label: "Provider keys", dispatch,
+    // The page reads the list every minute, so only a read that failed is logged.
+    poll: { op: "list", ended: (result) => result.status === "unavailable" },
   }, verifier, onDiagnostic);
 }

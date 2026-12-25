@@ -90,13 +90,14 @@ export function createOperatorPostHandler<
       const result = await dispatch(parsed.data, live);
       if (result === undefined || !live()) {
         outcome = "operator session ended";
-        return replySettings(response, 403, { error: "Operator sign-in required" });
+        // 400 and 403 say nothing was sent. After a result it may have been, so the answer is 401.
+        return replySettings(response, result === undefined ? 403 : 401, { error: "Operator sign-in required" });
       }
       ended = polled && poll.ended(result);
       outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason ?? result.status : result.status;
       replySettings(response, 200, result);
     } finally {
-      if (!polled || ended) onDiagnostic(`${diagnosticName}: ${balancer} ${op} answered: ${outcome}`);
+      if (!polled || ended || outcome === "failed") onDiagnostic(`${diagnosticName}: ${balancer} ${op} answered: ${outcome}`);
     }
   }
 

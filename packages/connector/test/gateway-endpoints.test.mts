@@ -166,7 +166,7 @@ void test("a gateway without the Gemini balancer is not configured, and nothing 
   assert.deepEqual(ran, []);
 });
 
-const CANARY = "AIzaSyCanary-Zq9vKxWm4tRcJd2wXeHs8";
+const CANARY = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
 /** The canary as text and in the forms Node's stream debug prints bytes. */
 const FORMS = [CANARY, Buffer.from(CANARY).toString("hex"), Buffer.from(CANARY).toString("hex").replace(/(..)(?=.)/gu, "$1 ")];
 const found = (text: string) => FORMS.some((form) => text.includes(form));

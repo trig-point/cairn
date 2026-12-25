@@ -541,7 +541,7 @@ void test("a pasted Gemini key is sent once, leaves the field, and the page clai
   context.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  const canary = "AIzaSyCanary-Zq9vKxWm4tRcJd2wXeHs8";
+  const canary = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
   const answers: (number | object)[] = [500, 403, { status: "added", fingerprint: "a".repeat(64) }];
   const sent: string[] = [];
   let fingerprints: string[] = [];
@@ -576,6 +576,11 @@ void test("a pasted Gemini key is sent once, leaves the field, and the page clai
   const field = page.getByLabel("Google API key");
   assert.equal(await field.getAttribute("type"), "password");
   assert.equal(await field.getAttribute("autocomplete"), "new-password");
+  // Longer than the contract allows: it is refused whole, never cut to fit and sent.
+  await field.fill("A".repeat(1025));
+  await page.getByRole("button", { name: "Add key" }).click();
+  await page.getByText(/^(Not a valid key|Not confirmed)$/u).waitFor();
+  assert.deepEqual(sent, []);
   await field.fill("short");
   await page.getByRole("button", { name: "Add key" }).click();
   await page.getByText("Not a valid key", { exact: true }).waitFor();

@@ -621,7 +621,8 @@ void test("after a reconnect that no longer offers the key action, a key request
   const second = fakeSocket();
   const sockets = [first, second];
   let redial = (): void => assert.fail("no redial was scheduled");
-  const connector = connectorOn(first, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined,
+  const diagnostics: string[] = [];
+  const connector = connectorOn(first, diagnostics, undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined,
     () => sockets.shift()!, undefined, undefined, undefined, { providerKeys, reconnectDelayTimer: {
       setTimeout: (callback: () => void) => { redial = callback; return 0; }, clearTimeout: () => undefined,
     } });
@@ -650,5 +651,6 @@ void test("after a reconnect that no longer offers the key action, a key request
     assert.ok(await waitUntil(() => replied(second, "later-request"), CONNECTOR_TEST_HANG_CEILING_MS), "the later request was not answered");
     assert.equal(listed, 1);
     assert.equal(replied(second, "unoffered-request"), false);
+    assert.equal(diagnostics.filter((line) => line === "connector ignored a key request on a link that did not offer the action").length, 1);
   } finally { await connector.stop(); }
 });

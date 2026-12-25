@@ -32,18 +32,21 @@ export function GeminiKeys({ operator }: { readonly operator: boolean }): React.
     sending.current = true;
     setPending(true);
     setTold(null);
-    let result: ProviderKeysResult | undefined;
     try {
-      result = await requestProviderKeys({ balancer: "gemini", op: "add", key });
-    } catch (error) {
-      // A lost or unreadable reply leaves the result unset.
-      if (!(error instanceof Error)) throw error;
+      let result: ProviderKeysResult | undefined;
+      try {
+        result = await requestProviderKeys({ balancer: "gemini", op: "add", key });
+      } catch (error) {
+        // A lost or unreadable reply leaves the result unset.
+        if (!(error instanceof Error)) throw error;
+      }
+      setTold(notice(result));
+      // Drops the list from before the send, and any read of it still under way.
+      void client.resetQueries({ queryKey });
+    } finally {
+      setPending(false);
+      sending.current = false;
     }
-    setTold(notice(result));
-    // Drops the list from before the send, and any read of it still under way.
-    void client.resetQueries({ queryKey });
-    setPending(false);
-    sending.current = false;
   };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -72,7 +75,7 @@ export function GeminiKeys({ operator }: { readonly operator: boolean }): React.
             </ul>
           )}
           <form className="flex flex-wrap gap-2" onSubmit={submit}>
-            <Input type="password" name="key" aria-label="Google API key" autoComplete="new-password" maxLength={1024} required />
+            <Input type="password" name="key" aria-label="Google API key" autoComplete="new-password" required />
             <Button type="submit" variant="outline">Add key</Button>
           </form>
         </>
