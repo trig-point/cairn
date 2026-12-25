@@ -143,9 +143,9 @@ export class UnroutedGemini {
 
   private async inspectForeground(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, recorded: GeminiGatewayLane | undefined,
     reported: string | undefined, request: { expectedGeneration: number; deadline: Deadline }, signal?: AbortSignal, foreground?: unknown): Promise<Verdict> {
-    const { read, readBirth, attempts } = this.options;
+    const { read, attempts } = this.options;
     const { terminalId } = target;
-    const { expectedGeneration, deadline } = request;
+    const { deadline } = request;
     const info = foreground ?? (await read("pane.process_info", { pane_id: target.paneId }, "pane_process_info", request)).process_info;
     const argv = foregroundArgv(info);
     if (argv === undefined || deadline.expired()) return { status: UNREAD, terminalId };
@@ -155,6 +155,21 @@ export class UnroutedGemini {
     const lane = recorded ?? this.lane(target, conversation);
     if (lane === null) return { status: UNREAD, terminalId };
     if (lane === undefined) return { status: "clear" };
+    const verdict = await this.judgeAgy(target, lane, conversation, reported, pid, info, request, signal);
+    const seen = conversation ?? reported;
+    // Whatever begins here while the lane cannot be verified has no route that can be trusted later.
+    if (verdict.status !== "verified" && lane.terminalId === terminalId && seen !== undefined) {
+      attempts.recordUnclearGeminiConversation(seen);
+    }
+    return verdict;
+  }
+
+  private async judgeAgy(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, lane: GeminiGatewayLane,
+    conversation: string | undefined, reported: string | undefined, pid: number, info: unknown, request: { expectedGeneration: number; deadline: Deadline },
+    signal?: AbortSignal): Promise<Verdict> {
+    const { readBirth, attempts } = this.options;
+    const { terminalId } = target;
+    const { expectedGeneration, deadline } = request;
     if (this.options.coverage().served !== true) return { status: UNREAD, terminalId };
     const birth = await readBirth(pid, { timeoutMs: deadline.remainingMs(), signal });
     if (birth === undefined || deadline.expired() || this.options.generation() !== expectedGeneration) return { status: UNREAD, terminalId };
