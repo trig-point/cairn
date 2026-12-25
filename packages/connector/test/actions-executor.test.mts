@@ -4703,6 +4703,46 @@ void test("a Gemini conversation refused for want of a sign-in is named so, and 
   }
 });
 
+void test("a marked gateway launch saves the pane's folder", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const { options, queue, cwd } = geminiResumeFixture(context);
+  const store = new StartAttempts(cwd, NODE_ID);
+  context.after(() => store.close());
+  const attempt = { id: "create-marked", terminalId: "term-a" };
+  const paneFolder = join(cwd, "pane-folder");
+  const pane = { pane_id: "pane-a", workspace_id: "work-a", terminal_id: attempt.terminalId, cwd: paneFolder };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
+  const client = new FakeDaemonClient();
+  for (let count = 0; count < 4; count++) client.enqueue("pane.get", { result: { pane } });
+  queue(client, 0);
+  client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  let saved: unknown;
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+    const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
+    try { saved = database.prepare("SELECT json_extract(result, '$.launch.folder') AS folder FROM start_receipts").get()?.folder; }
+    finally { database.close(); }
+  } });
+  const unexpected = () => assert.fail("unexpected identity operation");
+  const world = actionWorld(client, { ...options, startAttempts: store,
+    githubLane: { supportsStartRefusalCause: () => true },
+    launchRoute: () => ({ accepted: true, flags: ["--settings", join(cwd, "agy.json")],
+      managedRoute: { label: "Gemini gateway", revision: "fixture" },
+      childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) }),
+    identities: {
+      herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
+      record: () => Promise.resolve({ kind: "recorded" as const }), relaunch: unexpected, forget: () => Promise.resolve(true),
+      newClaudeSessionId: unexpected, openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected,
+      openGeminiSession: () => Promise.resolve({ sessionId: "33333333-3333-4333-8333-333333333333", reap: () => Promise.resolve() }),
+    },
+  });
+  world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: pane.pane_id, args: [], attempt,
+    workingDirectory: cwd, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-marked"), world.link);
+  await until(() => saved !== undefined || replies(world.link).length > 0);
+  assert.equal(saved, paneFolder, JSON.stringify(replies(world.link)));
+});
+
 function geminiResumeFixture(context: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-gemini-resume-"));
   const previous = process.env.CAIRN_AGY_PATH;

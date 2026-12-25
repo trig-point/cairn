@@ -361,6 +361,29 @@ void test("a failed pane read in the capture is bounded and named", async contex
   assert.deepEqual(diagnostics, ["Gemini capture could not read the pane's folder"]);
 });
 
+void test("a recorded gateway conversation is captured without reading the pane", async context => {
+  const conversationId = "22222222-2222-4222-8222-222222222222";
+  const root = await mkdtemp(join(tmpdir(), "cairn-conversation-known-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  for (const [id, paneId, sessionId] of [["known", "w8:p8", conversationId], ["unsaved", "w9:p9", null]] as const) {
+    attempts.consumeCreate(id, 7);
+    attempts.bind(id, 7, { workspaceId: "w1", paneId, terminalId: `term-${id}` });
+    attempts.consumeStart(id, 7, paneId, `term-${id}`, { result: { sessionId },
+      launch: { childEnv: { set: {}, unset: [] } } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  }
+  const { executor, link, replies, tableReads, client } = world({ windows: true, startAttempts: attempts });
+  executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16, conversationId }, 1_000), link);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+  tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
+  await turns(20);
+  client.calls[1]?.reject(new Error("pane unavailable"));
+  await turns(20);
+  const reply = replies[0];
+  assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+  assert.equal(reply.result.geminiConversation, "gateway");
+});
+
 void test("a second conversation is recorded as a gateway one only inside a verified gateway lane", async context => {
   const [first, second, unverified, ownLogin] = [1, 2, 3, 4].map(n => `${n}1111111-1111-4111-8111-111111111111`) as [string, string, string, string];
   const root = await mkdtemp(join(tmpdir(), "cairn-agy-second-"));

@@ -3915,12 +3915,12 @@ export class ActionExecutor {
     return conversation === "gateway";
   }
 
-  /** Read only when an unsaved gateway start could match it, on half of what the action has left. */
-  private async geminiPaneFolder(entry: PendingAction, paneId: string): Promise<string | undefined> {
-    let unsaved = false;
-    try { unsaved = this.startAttempts?.hasUnsavedGeminiGatewayStart() === true; }
+  /** Read only for an unknown conversation an unsaved gateway start could match, on half the time left. */
+  private async geminiPaneFolder(entry: PendingAction, paneId: string, sessionId: string): Promise<string | undefined> {
+    let decides = false;
+    try { decides = this.startAttempts?.geminiFolderDecides(sessionId) === true; }
     catch (error: unknown) { this.onDiagnostic("Gemini conversation records could not be read.", error); }
-    if (!unsaved) return undefined;
+    if (!decides) return undefined;
     const deadline = Deadline.after(Math.floor(entry.deadline.remainingMs() / 2), this.clock);
     const reply = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", deadline, { readOnly: true });
     const cwd = asOptionalRecord(reply.pane)?.cwd;
@@ -3930,12 +3930,12 @@ export class ActionExecutor {
   private async geminiResumeFolder(entry: PendingAction,
     { kind, paneId, resumeSessionId, workingDirectory }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]) {
     if (kind !== "gemini" || resumeSessionId === undefined || workingDirectory !== undefined) return workingDirectory;
-    return await this.geminiPaneFolder(entry, paneId);
+    return await this.geminiPaneFolder(entry, paneId, resumeSessionId);
   }
 
   private async capturedGeminiConversation(entry: PendingAction, paneId: string, sessionId: string) {
     let folder: string | undefined;
-    try { folder = await this.geminiPaneFolder(entry, paneId); }
+    try { folder = await this.geminiPaneFolder(entry, paneId, sessionId); }
     catch (error: unknown) {
       this.onDiagnostic("Gemini capture could not read the pane's folder", error);
       return "unreadable";
@@ -5266,7 +5266,8 @@ export class ActionExecutor {
       }
       runtime = { workspaceId: bound.pane.workspaceId, shell: current.shell, kind };
     }
-    const folder = request.payload.workingDirectory ?? current.folder;
+    // The launcher runs in the pane's folder, so that is where agy runs.
+    const folder = current.folder ?? request.payload.workingDirectory;
     const notBeforeMs = await this.readLaunchProcessClockMs();
     if (notBeforeMs === undefined) throw new ActionRefusalError("launch-precondition-failed", "Managed launch process clock unavailable", "Managed launch process clock unavailable");
     const leg = this.managedLaunchLegs.get(entry.link) ?? randomUUID();

@@ -502,7 +502,11 @@ export class StartAttempts {
       ? "unrecorded" : "own-login";
   }
 
-  public hasUnsavedGeminiGatewayStart(): boolean { return this.unsavedGatewayStarts().length > 0; }
+  /** False for a recorded conversation, which gets its answer whatever folder is asked from. */
+  public geminiFolderDecides(sessionId: string): boolean {
+    return !this.geminiGatewayConversation(sessionId) && !this.startedConversation(sessionId)
+      && this.unsavedGatewayStarts().length > 0;
+  }
 
   private unsavedGatewayStarts() {
     return this.existingDatabase()?.prepare(`
