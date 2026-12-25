@@ -3298,7 +3298,7 @@ export class ActionExecutor {
       entry.abort.signal.addEventListener("abort", end, { once: true });
       void Promise.allSettled(earlier).then(end);
     });
-    if (!waited) throw new ActionRefusalError("busy", "An earlier start for this pane or session has not ended");
+    if (!waited) throw new ActionRefusalError("busy", "An earlier launch for this pane or session has not ended");
     this.assertRunnable(entry);
   }
 
