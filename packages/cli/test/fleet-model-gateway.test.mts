@@ -365,7 +365,9 @@ void test("setup applies a gemini port flag to the gateway it restores", async (
   assert.deepEqual((await json<CairnConfigInput>(host.configPath)).connector?.modelGateway?.gemini, { port: 18318 });
 })));
 
-void test("CAI-6888 Enter on a rerun keeps the installed gateways and says so when the saved answers differ", async () => withSharedPowerShell(() => withHost(async (host) => {
+const SETUP_RUNS_ELSEWHERE = process.platform === "win32" && "Each setup run starts PowerShell on Windows; the non-Windows jobs run this case";
+
+void test("CAI-6888 Enter on a rerun keeps the installed gateways and says so when the saved answers differ", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(() => withHost(async (host) => {
   assert.equal((await runInstall(flagInstall(ALL_KINDS), host.context)).status, "written");
   const installed = await readFile(host.configPath, "utf8");
   await saveAnswers(host, [], undefined, ownLoginsAnswers());
@@ -374,7 +376,7 @@ void test("CAI-6888 Enter on a rerun keeps the installed gateways and says so wh
   assert.equal(await readFile(host.configPath, "utf8"), installed);
 })));
 
-void test("CAI-6888 an answers file from before the question leaves an installed gemini in the fleet and says so", async () => withSharedPowerShell(() => withHost(async (host) => {
+void test("CAI-6888 an answers file from before the question leaves an installed gemini in the fleet and says so", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(() => withHost(async (host) => {
   assert.equal((await runInstall(flagInstall(ALL_KINDS), host.context)).status, "written");
   const installed = await readFile(host.configPath, "utf8");
   const file = join(dirname(host.configPath), "answers-file.json");
@@ -384,7 +386,7 @@ void test("CAI-6888 an answers file from before the question leaves an installed
   assert.equal(await readFile(host.configPath, "utf8"), installed);
 })));
 
-void test("CAI-6888 a person's answer takes a gateway out, says what stops, and needs no --overwrite", async () => withSharedPowerShell(async () => {
+void test("CAI-6888 a person's answer takes a gateway out, says what stops, and needs no --overwrite", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(async () => {
   const rows = [
     { answer: "claude, codex", expected: TWO_KINDS, says: "Gemini leaves the gateway. Small apps and the review judge lose it. Its keys stay." },
     { answer: "claude gemini", expected: ["claude", "gemini"], says: "Codex leaves the gateway. Codex agents stop on every machine. Its accounts stay." },
