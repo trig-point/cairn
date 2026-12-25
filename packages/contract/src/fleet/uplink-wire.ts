@@ -527,6 +527,7 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "herdr-native-restore-unverified": "Herdr still restores agents itself.",
   "herdr-config-unverified": "Herdr's restore setting could not be checked.",
   "gemini-marked-platform-unsupported": "Gemini gateway does not support Windows yet.",
+  "pane-shell-unsupported": "This pane's shell can't run the Gemini launcher.",
   "missing-route-key": "Gateway route missing.",
   "unknown-route-key": GEMINI_UNEXPLAINED_REFUSAL,
   "bad-label": GEMINI_UNEXPLAINED_REFUSAL,
@@ -1535,6 +1536,7 @@ type SessionListEntry = Readonly<{
   profileStatus?: ClaudeResumeProfileStatus;
   /** The paid key a resume of this conversation bills. */
   paidKey?: string;
+  paidRecord?: "unreadable";
 }>;
 
 /**
@@ -3605,7 +3607,8 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
     if (profileStatus === undefined && entry.profileStatus !== undefined) throw new UplinkWireError("Unknown Claude profile status");
     return { sessionId: requiredString(entry, "sessionId"), title: requiredString(entry, "title"), lastActiveAt,
       ...(profileStatus === undefined ? {} : { profileStatus }),
-      ...(entry.paidKey === undefined ? {} : { paidKey: requiredString(entry, "paidKey") }) };
+      ...(entry.paidKey === undefined ? {} : { paidKey: requiredString(entry, "paidKey") }),
+      ...(entry.paidRecord === "unreadable" ? { paidRecord: "unreadable" as const } : {}) };
   });
   return {
     entries,

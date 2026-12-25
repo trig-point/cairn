@@ -8,7 +8,7 @@ Public `trig-point/cairn` SHALL run all pull-request workflows strictly on GitHu
 - **THEN** every job runs on GitHub-hosted runners (`ubuntu-latest`, `windows-latest`, or `macos-latest`) with no `self-hosted`, `pull_request_target`, or `issue_comment` triggers
 
 #### Scenario: Hosted install check verifies public release install and uninstall
-- **WHEN** `.github/workflows/install-hosted.yml` runs on a published `build-<sha>` GitHub Release
+- **WHEN** `.github/workflows/install-hosted.yml` runs on a build published in the `builds` GitHub pre-release
 - **THEN** the workflow downloads the release archive, executes install, setup, health, and uninstall checks on `macos-latest`, and validates download and elevated-session refusal on `windows-latest`
 
 #### Scenario: Private replica install workflows run outside the public repository

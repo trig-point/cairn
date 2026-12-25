@@ -498,7 +498,7 @@ void test("the director's tracked-work writes are refused to everyone else, with
   const added = tracked.register({ projectRef: { connectionId: "linear", externalId: "0123456789ab" }, words: "Board", tier: "now", doneCheck: { kind: "merged-prs" } });
   assert.equal(added.kind, "registered");
   const before = tracked.listItems();
-  const writes = [{ action: "add", url: address("8a3f2c1b9d0e") }, { action: "set-orchestrator", itemId: added.itemId, name: "build-orch" }] as const;
+  const writes = [{ action: "add", url: address("8a3f2c1b9d0e") }, { action: "set-orchestrator", itemId: added.itemId, name: "build-orch" }, { action: "board-setting" }, { action: "set-board-setting", projects: [added.itemId] }] as const;
   const refused = async (who: string, code: string, node: string, pane: string) => {
     for (const operation of writes) assert.deepEqual(await write(operation, node, pane), { kind: "error", code }, `${who}: ${operation.action}`);
   };
@@ -525,6 +525,7 @@ void test("the director's tracked-work writes are refused to everyone else, with
   asks.openDatabase()!.exec("DELETE FROM director_designation");
   await refused("no named director", "no-director-named", member, "director");
   assert.deepEqual(tracked.listItems(), before);
+  assert.equal(tracked.boardSetting((error) => assert.fail(String(error))).sequence, 0);
 });
 
 void test("the named director adds a project and sets its orchestrator but cannot remove it, and a new director counts from the next message", { timeout }, async context => {

@@ -4,12 +4,13 @@ import { type CairnConfig } from "@cairn/contract/config";
 import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type GeminiGatewayRefusalReason, type ManagedRoute } from "@cairn/contract/fleet";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { PAID_KEY_PREFIX, paidKeyName, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
+import { dirname, join } from "node:path";
+import { PAID_KEY_PREFIX, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
-import { PAID_HOOK_WAIT_MILLISECONDS, paidAccount, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
+import { PAID_KEY_SETTING, PAID_MARKER_SETTING, PaidPaneReader, settingsPaid, type PaidPort } from "./paid-panes.ts";
+import { PAID_HOOK_WAIT_MILLISECONDS, paidConversationsPath, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
 import { hookCommand } from "../claude-profile-probe.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
@@ -21,17 +22,19 @@ import { codexPaidProviderSettings, codexProviderSettings } from "./codex-defaul
 import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
 import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
-/** Names a paid key in a lane's settings file, outside `env`, so a restarted connector reopens the port as it was. */
-const PAID_KEY_SETTING = "cairnPaidKey";
 /** Just above the hook's own deadline: Claude stops the prompt of a hook it had to end. */
 const PAID_HOOK_TIMEOUT_SECONDS = PAID_HOOK_WAIT_MILLISECONDS / 1000 + 1;
-const PAID_MARKER_SETTING = "cairnPaidMarker";
 
 /** Loopback stays direct, as the Mac's claude shim leaves it. */
 const LOCAL_PROXY_BYPASS = "localhost,127.0.0.1,::1";
 const PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] as const;
 /** The state-root folder where standalone Claude profile launches keep their files. */
 export const PROFILE_LAUNCH_FOLDER = "claude-profile-launch";
+
+/** The paid mark for a process that holds no ports: the host, for the panes on its own machine. */
+export function paidPaneReader(stateRoot: string, onDiagnostic: (message: string) => void): PaidPaneReader {
+  return new PaidPaneReader(gatewayRouteDirectories(stateRoot).connector, paidConversationsPath(stateRoot), onDiagnostic);
+}
 
 /** One Claude review round's way through the pool: the seats' environment, or why there is none. */
 export type ReviewClaudeRoute =
@@ -133,8 +136,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   private windowsKeyVerdict: Readonly<{ identity: string; private: boolean }> | undefined;
   private windowsKeyCheck: Promise<void> | undefined;
   private readonly reopening: Promise<void>[] = [];
-  /** The paid ports this process holds open, by settings file name. */
-  private readonly openPaid = new Map<string, PaidPort>();
+  private readonly paidPanes: PaidPaneReader | undefined;
   private codexIngress: Promise<LaneIngress> | undefined;
   private geminiIngress: Promise<LaneIngress> | undefined;
   private claudeIngress: Promise<LaneIngress> | undefined;
@@ -145,6 +147,8 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   public constructor(options: GatewayLaunchRouteOptions) {
     super(options);
     this.gatewayOptions = options;
+    this.paidPanes = options.paidConversationsPath === undefined ? undefined
+      : new PaidPaneReader(options.routeDirectory, options.paidConversationsPath, (message) => options.onDiagnostic?.(message));
     this.gatewayPlatform = options.platform ?? process.platform;
     this.readKey = options.readKey ?? ((path) => readClientKey(path, this.gatewayPlatform));
   }
@@ -173,27 +177,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     await Promise.all(this.reopening.splice(0));
   }
 
-  /** A listed Claude is marked as paid while its pane's port is open and its session is on record for that key. */
+  /** A listed Claude is marked as paid as its files say: which key its conversation is on, whether or not the port works. */
   protected override marked(event: RawFeedEvent): RawFeedEvent {
-    if (event.event !== "agent.list") return event;
-    return { ...event, agents: event.agents.map((agent) => {
-      const paidKey = agent.agent === "claude" && agent.agent_session?.kind === "id"
-        ? this.paidKeyOf(agent.pane_id, agent.agent_session.value) : undefined;
-      return paidKey === undefined ? agent : { ...agent, paid_key: paidKey };
-    }) };
-  }
-
-  private paidKeyOf(paneId: string, sessionId: string): string | undefined {
-    try {
-      for (const [name, pane] of this.filePanes()) {
-        const paid = pane === paneId ? this.openPaid.get(name) : undefined;
-        if (paid !== undefined && existsSync(paid.marker)
-          && paidAccount(this.gatewayOptions.paidConversationsPath, sessionId) === paid.key) return paid.key;
-      }
-    } catch (error: unknown) {
-      this.gatewayOptions.onDiagnostic?.(`model gateway: a paid lane's mark could not be read (${error instanceof Error ? error.message : String(error)})`);
-    }
-    return undefined;
+    return this.paidPanes?.apply(event) ?? event;
   }
 
   public override recover(): void {
@@ -237,11 +223,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     this.reopening.push(this.openIngress(upstreamPort, port, undefined, paid).then((opened) => {
       if (removed) return opened.close();
       ingress = opened;
-      if (paid !== undefined) this.openPaid.set(basename(path), paid);
     }, () => this.gatewayOptions.onDiagnostic?.("model gateway: a running Claude lane's proxy port could not be reopened")));
     return (gone) => {
       removed = true;
-      this.openPaid.delete(basename(path));
       ingress?.close();
       if (gone === true) removeMarker(paid);
     };
@@ -298,7 +282,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     let name: string | undefined;
     try {
       name = this.writeSettingsFile(paneId, settings, (gone) => {
-        this.openPaid.delete(file);
         ingress.close();
         if (gone === true) removeMarker(paid);
       }, file);
@@ -306,7 +289,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       if (name === undefined) ingress.close();
     }
     if (name === undefined) return refuse("route-target-invalid");
-    if (paid !== undefined) this.openPaid.set(name, paid);
     const outcome = await this.settingsOutcome(name, profileSettings === undefined ? undefined : settings);
     if (outcome === undefined) return refuse("route-target-unreadable");
     return { ...outcome, ...(paid === undefined ? {} : { resumesRecorded: () => leaveMarker(paid.marker) }) };
@@ -673,7 +655,6 @@ function settingsEnv(path: string): Readonly<Record<string, unknown>> | undefine
   }
 }
 
-type PaidPort = Readonly<{ key: string; marker: string }>;
 
 /**
  * The hooks that keep a paid port's marker true and stop a prompt whose session is not on record. Claude
@@ -694,14 +675,6 @@ function removeMarker(paid: PaidPort | undefined): void {
 function leaveMarker(marker: string): void {
   mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
   writeFileSync(marker, "");
-}
-
-function settingsPaid(path: string): PaidPort | undefined {
-  const settings = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  const [name, marker] = [settings[PAID_KEY_SETTING], settings[PAID_MARKER_SETTING]];
-  if (name === undefined) return undefined;
-  if (typeof marker !== "string") throw new Error(`${path} names a paid key and no marker`);
-  return { key: paidKeyName.parse(name), marker };
 }
 
 /** Trusted as the launch shim reads it: a regular file this user owns, holding one port number. */

@@ -363,16 +363,17 @@ The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commi
 
 ## Releases and versions
 
-Every merge to `main` publishes a `build-<sha>` prerelease on GitHub
-(`.github/workflows/build-archive.yml`). A host deploy installs one of those builds. When the deploy
+Every merge to `main` adds a build to the **Builds** prerelease on GitHub
+(`.github/workflows/build-archive.yml`). The newest 180 builds and the builds of the newest 30
+versioned releases stay there. A host deploy installs one of those builds. When the deploy
 finishes and verifies, it makes the commit's release the latest GitHub release; if the commit has
 no release yet, it first tags the commit with the next patch version and publishes that release.
 Then it republishes the Pages site.
 
 Run `cairn --version` on a machine to see its build commit. The **Settings** footer reads
 `Cairn v<version> (<short SHA>)` when the host's version can be read. Hover over the label for the
-full SHA. Use that SHA to find the matching build or versioned release in the Cairn
-repository's **Releases** on GitHub.
+full SHA. Use that SHA to find the matching versioned release, or the file `cairn-<SHA>.tar.gz` in
+**Builds**, in the Cairn repository's **Releases** on GitHub.
 
 ## Usage and Fleet Health
 

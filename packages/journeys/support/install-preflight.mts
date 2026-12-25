@@ -69,73 +69,21 @@ export function missingWorkflowInputs(environment: NodeJS.ProcessEnv, sharedOnly
     .filter(name => !sharedOnly || shared.includes(name)).map(name => "harness blocked: missing " + name);
 }
 
-const HOME_RUNNER_LABELS = ["replica", "cairn-windows-install-guest", "cairn-windows-member-guest"];
-// Labels every self-hosted Windows runner can carry; a selector made only of these could match a home runner.
-const SHARED_RUNNER_LABELS = ["self-hosted", "windows", "linux", "macos", "x64", "arm64", "cairn"];
-
-/** The runner labels a cloud variable names, or the "harness blocked: " line that stops the run. */
-function cloudLabels(variable: string, raw: string | undefined): { names: string[] } | { blocked: string } {
-  let labels: unknown;
-  try { labels = JSON.parse(raw ?? ""); } catch { labels = undefined; }
-  if (!Array.isArray(labels) || !labels.every(label => typeof label === "string" && label.trim()) || !labels.includes("self-hosted")) {
-    return { blocked: `harness blocked: ${variable} must be a JSON list of runner labels that includes self-hosted` };
-  }
-  const names = labels as string[], lower = names.map(label => label.toLowerCase());
-  const home = names.filter((_label, index) => HOME_RUNNER_LABELS.includes(lower[index]!));
-  if (home.length) return { blocked: `harness blocked: ${variable} names a home runner label: ${home.join(", ")}` };
-  if (!lower.includes("windows")) return { blocked: `harness blocked: ${variable} must include the Windows label` };
-  if (lower.every(label => SHARED_RUNNER_LABELS.includes(label))) return { blocked: `harness blocked: ${variable} needs a cloud-only label so it cannot match a home runner` };
-  return { names };
-}
-
-/** Summary lines for the home or cloud choice; a line starting "harness blocked: " stops the run. */
-export function machinesChoice(environment: Readonly<Record<string, string | undefined>>, scheduled = environment.GITHUB_EVENT_NAME === "schedule"): string[] {
+/** The summary line for the machines choice; a line starting "harness blocked: " stops the run. */
+export function machinesChoice(environment: Readonly<Record<string, string | undefined>>): string[] {
   const machines = environment.MACHINES ?? "";
-  if (environment.GITHUB_EVENT_NAME === "schedule") return machines === "home"
-    ? ["Machines: home"] : ["harness blocked: scheduled installs require home machines"];
-  if (machines === "home") return ["Machines: home"];
-  if (machines !== "cloud") return [`harness blocked: machines must be home or cloud, not ${machines || "empty"}`];
-  const lines = ["Machines: cloud"];
-  if (!scheduled && environment.PLATFORM === "macos") return [...lines, "Mac legs selected for this run use the M1"];
-  const host = cloudLabels("CAIRN_CLOUD_WINDOWS_HOST_LABELS", environment.CLOUD_LABELS);
-  lines.push("blocked" in host ? host.blocked : `Windows host runner: ${host.names.join(", ")}`);
-  if (scheduled && "names" in host) {
-    const labels = host.names.map(label => label.toLowerCase());
-    if (!labels.includes("cairn-cloud-windows-host") || labels.includes("cairn-cloud-windows-member"))
-      lines.push("harness blocked: Install slot selectors must use only their own role label (cairn-cloud-windows-host)");
-  }
-  if (!scheduled && environment.REPLICA_TARGET === "all") lines.push("Mac legs selected for this run use the M1, and a Mac member, when the install mode runs one, joins the cloud Windows host");
-  if (!scheduled && environment.REPLICA_TARGET === "all" && environment.INSTALL_MODE !== "previous-release") {
-    const member = cloudLabels("CAIRN_CLOUD_WINDOWS_MEMBER_LABELS", environment.MEMBER_LABELS);
-    lines.push("blocked" in member ? member.blocked : `The Windows member that joins the Mac host runs on ${member.names.join(", ")}`);
-  }
-  lines.push("Skipped on cloud: Hyper-V driver input check, guest reset, sign-in carry and guest release");
-  return lines;
+  return machines === "home" ? ["Machines: home"] : [`harness blocked: machines must be home, not ${machines || "empty"}`];
 }
 
-export async function routeMachines(scheduled = process.env.GITHUB_EVENT_NAME === "schedule" || Boolean(process.env.INSTALL_SLOT)): Promise<number> {
-  const { MACHINES, REPLICA_TARGET, INSTALL_MODE, CLOUD_LABELS, MEMBER_LABELS } = process.env;
-  if (scheduled) {
-    const lines = machinesChoice(process.env, scheduled);
-    const ready = !lines.some(line => line.startsWith("harness blocked:"));
-    await summary(ready ? lines : [machineNotTested("Windows host", "WINDOWS_ROUTE_UNAVAILABLE")]);
-    await appendFile(required("GITHUB_OUTPUT"), `host=${ready}\n`);
-    return 0;
-  }
-  if (MACHINES !== "home" && MACHINES !== "cloud") {
-    await summary(machinesChoice(process.env));
-    return 1;
-  }
-  await summary([`Machines: ${MACHINES}`]);
-  for (const [role, selected, variable, raw] of [
-    ["host", REPLICA_TARGET !== "macos", "CAIRN_CLOUD_WINDOWS_HOST_LABELS", CLOUD_LABELS],
-    ["member", REPLICA_TARGET === "all" && INSTALL_MODE !== "previous-release", "CAIRN_CLOUD_WINDOWS_MEMBER_LABELS", MEMBER_LABELS],
+export async function routeMachines(): Promise<number> {
+  const { MACHINES, REPLICA_TARGET, INSTALL_MODE } = process.env;
+  await summary(machinesChoice(process.env));
+  if (MACHINES !== "home") return 1;
+  for (const [role, selected] of [
+    ["host", REPLICA_TARGET !== "macos"],
+    ["member", REPLICA_TARGET === "all" && INSTALL_MODE !== "previous-release"],
   ] as const) {
-    if (!selected) continue;
-    const labels = MACHINES === "cloud" ? cloudLabels(variable, raw) : undefined;
-    const ready = labels === undefined || "names" in labels;
-    if (!ready) await summary([machineNotTested(`Windows ${role}`, "WINDOWS_ROUTE_UNAVAILABLE")]);
-    await appendFile(required("GITHUB_OUTPUT"), `${role}=${ready}\n`);
+    if (selected) await appendFile(required("GITHUB_OUTPUT"), `${role}=true\n`);
   }
   return 0;
 }

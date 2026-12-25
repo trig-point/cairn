@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { appendFile, chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
@@ -14,13 +13,12 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
 import type { BrowserContext, Page } from "playwright";
-import { checkWindowsInstalledCairn, herdrCaptureProblem, installedHerdrConfigHome, windowsWindowReport, type WindowObservation, parseWindowsReplicaInputs, refreshWindowsSavedSignIns, requireWindowsClaudeSignIn, restoreWindowsSavedSignIns, verifyWindowsSession, runWindowsInstalledJourney, requireCleanWindowsInventory, requireWindowsUninstallConfirmation, windowsRunCompleted, releaseCloudRun, collectUninstallEvidence, captureRevokeEvidence, installedCairnResult, stoppedAtCeiling, waitForWindowsRemoval, WINDOWS_INSTALL_CEILING_MS, WINDOWS_UNINSTALL_CEILING_MS, windowsSignInPaths, verifyWindowsSavedBytes, disposeWindowsRun, saveWindowsBalancerSignIns, windowsBrowserEvidence, prepareWindowsRunAccess, launchWindowsBootstrap, launchWindowsFilesInstall } from "../support/install-windows.mts";
+import { checkWindowsInstalledCairn, herdrCaptureProblem, installedHerdrConfigHome, windowsWindowReport, type WindowObservation, parseWindowsReplicaInputs, refreshWindowsSavedSignIns, requireWindowsClaudeSignIn, restoreWindowsSavedSignIns, verifyWindowsSession, runWindowsInstalledJourney, requireCleanWindowsInventory, requireWindowsUninstallConfirmation, windowsRunCompleted, collectUninstallEvidence, captureRevokeEvidence, installedCairnResult, stoppedAtCeiling, waitForWindowsRemoval, WINDOWS_INSTALL_CEILING_MS, WINDOWS_UNINSTALL_CEILING_MS, windowsSignInPaths, verifyWindowsSavedBytes, disposeWindowsRun, saveWindowsBalancerSignIns, windowsBrowserEvidence, prepareWindowsRunAccess, launchWindowsBootstrap } from "../support/install-windows.mts";
 import { collectFailures } from "../support/install-inventory.mts";
 import { publish } from "../support/install-macos-host-guest.mts";
 import { PAIR_JOBS, PAIR_STEPS, waitForPairStep } from "../support/install-pair.mts";
 import { spawnPageSnapshot } from "../pages/spawn.mts";
 import { helperFailureLine } from "../support/install-helper-diagnostic.mts";
-import { archiveWindowsCorpusState, windowsAttemptDirectory, windowsHarnessDirectory, windowsProductState } from "../support/install-windows-attempt.mts";
 import { excerpt } from "../support/install-revoke-evidence.mts";
 import { pairRevokeConfirmed } from "../../../ci/installed-product.mts";
 import { recordWindowsBootstrap, recordWindowsHealth, verifyWindowsHealth, windowsFailureDetail } from "../support/install-windows.mts";
@@ -515,10 +513,10 @@ void test("Windows bootstrap refuses a lost Mac hold or expired release before s
   const installer = 'const fs = require("node:fs"); fs.writeFileSync(process.argv[1], "started"); fs.readFileSync(process.argv[2]);';
   let now = 100;
   context.mock.method(Date, "now", () => now);
-  for (const mode of ["lost hold", "expired during write", "expired during hold read", "unpaired missing executable", "files install missing executable", "held"]) {
+  for (const mode of ["lost hold", "expired during write", "expired during hold read", "unpaired missing executable", "held"]) {
     now = 100;
-    const files = mode === "files install missing executable", unpaired = mode === "unpaired missing executable";
-    const program = files || unpaired ? join(directory, "absent-shell") : process.execPath, args = ["-e", installer, launched, started];
+    const unpaired = mode === "unpaired missing executable";
+    const program = unpaired ? join(directory, "absent-shell") : process.execPath, args = ["-e", installer, launched, started];
     const readHold: typeof import("../support/install-pair.mts").readPairStep = (job, step) => {
       assert.deepEqual([job, step], [PAIR_JOBS.member, PAIR_STEPS.memberHeld]);
       if (mode === "expired during hold read") now = 110;
@@ -529,10 +527,9 @@ void test("Windows bootstrap refuses a lost Mac hold or expired release before s
       write: async () => { await writeFile(started, mode); if (mode === "expired during write") now = 110; },
       clear: async () => { assert.equal(await readFile(started, "utf8"), mode); await rm(started); cleared = true; },
     };
-    const install = files ? launchWindowsFilesInstall(program, args, join(directory, "files-install.log"), marker)
-      : launchWindowsBootstrap(unpaired ? undefined : { deadline: 110, readHold }, program, args, directory, directory, summary, { marker });
+    const install = launchWindowsBootstrap(unpaired ? undefined : { deadline: 110, readHold }, program, args, directory, directory, summary, { marker });
     if (mode === "held") await install;
-    else await assert.rejects(install, mode === "lost hold" ? /lost the paired hold/u : files || unpaired
+    else await assert.rejects(install, mode === "lost hold" ? /lost the paired hold/u : unpaired
       ? (error: Error) => error.message === "Installer did not start" && (error.cause as NodeJS.ErrnoException)?.code === "ENOENT"
       : /release deadline passed/u, mode);
     assert.deepEqual([existsSync(started), existsSync(launched), cleared], [mode === "held", mode === "held", mode !== "held"], mode);
@@ -1027,100 +1024,6 @@ void test("Windows install prepares Access beside the current run even when an e
   await assert.rejects(prepareWindowsRunAccess({ run: currentRun, inputs }, accountHome, privateDirectory), { message: "ACCESS_CREDENTIAL_LOCATION" });
   assert.equal((await lstat(join(currentDirectory, "access"))).isDirectory(), true);
   assert.equal(await readFile(previousIntent, "utf8"), prior);
-});
-
-void test("Windows cloud teardown archives only the current attempt's retained corpus state", async context => {
-  const accountHome = await realpath(await mkdtemp(join(tmpdir(), "windows-corpus-state-")));
-  context.after(() => rm(accountHome, { recursive: true, force: true }));
-  const previousRun = "41-1", run = "42-1", node = "windows-host";
-  const statePath = windowsProductState(accountHome);
-  const previousEvidence = windowsHarnessDirectory(accountHome, previousRun);
-  const evidence = windowsHarnessDirectory(accountHome, run);
-  const authoring = join(windowsAttemptDirectory(accountHome, run), "authoring");
-  await mkdir(previousEvidence, { recursive: true });
-  await mkdir(evidence, { recursive: true });
-  await mkdir(authoring);
-  await writeFile(join(previousEvidence, "signin-0"), "earlier fixture");
-  await writeFile(join(evidence, "signin-0"), "current fixture");
-  assert.equal(await archiveWindowsCorpusState(accountHome, run, node, true), false);
-
-  await mkdir(statePath, { recursive: true });
-  const identity = await lstat(authoring, { bigint: true });
-  const recordPath = join(statePath, "corpus-bootstrap.json");
-  const record = { version: 3, phase: "complete", completed: true, writeLockInitialized: true,
-    root: authoring, temporary: join(windowsAttemptDirectory(accountHome, run), ".cairn-corpus-fixture"),
-    nodeId: node, device: String(identity.dev), inode: String(identity.ino), template: createBootstrapTemplate() };
-  const lockPath = join(statePath, "corpus-write-lock.db");
-  await writeFile(lockPath, "database fixture");
-  await assert.rejects(archiveWindowsCorpusState(accountHome, run, node, true), /has no ownership record/u);
-  await writeFile(recordPath, "malformed fixture");
-  await assert.rejects(archiveWindowsCorpusState(accountHome, run, node, true), /corpus record is unreadable/u);
-  await writeFile(recordPath, JSON.stringify({ ...record, template: { ...record.template, digest: "a".repeat(64) } }));
-  await assert.rejects(archiveWindowsCorpusState(accountHome, run, node, true), /record does not identify this attempt/u);
-  await writeFile(recordPath, JSON.stringify({ ...record, root: join(windowsAttemptDirectory(accountHome, previousRun), "authoring") }));
-  await assert.rejects(archiveWindowsCorpusState(accountHome, run, node, true), /record does not identify this attempt/u);
-  await writeFile(recordPath, JSON.stringify(record));
-  await assert.rejects(archiveWindowsCorpusState(accountHome, run, node, false), /state ownership is unconfirmed/u);
-  const extraDirectory = join(statePath, "extra");
-  await mkdir(extraDirectory);
-  const alias = join(extraDirectory, "aliased.json");
-  await link(join(evidence, "signin-0"), alias);
-  await assert.rejects(archiveWindowsCorpusState(accountHome, run, node, true), /Windows product state/u);
-  await rm(alias);
-  await writeFile(join(statePath, "corpus-write-lock.db-wal"), "journal fixture");
-
-  const interrupted = { ...record, phase: "preparation", completed: false, writeLockInitialized: false };
-  await writeFile(recordPath, JSON.stringify(interrupted));
-  await assert.rejects(archiveWindowsCorpusState(accountHome, run, node, true, { protect: () => Promise.reject(new Error("Fixture ACL refusal")) }), /Fixture ACL refusal/u);
-  assert.equal(await readFile(recordPath, "utf8"), JSON.stringify(interrupted));
-  await writeFile(join(statePath, "unrecognized.json"), "preserve");
-  const protectedPaths: string[] = [];
-  assert.deepEqual(await archiveWindowsCorpusState(accountHome, run, node, true, { protect: path => {
-    protectedPaths.push(path);
-    return Promise.resolve();
-  } }), { unrecordedEntries: 2 });
-  assert.deepEqual(new Set(protectedPaths), new Set([statePath, recordPath, lockPath, join(statePath, "corpus-write-lock.db-wal")]));
-  await assert.rejects(lstat(statePath), { code: "ENOENT" });
-  const archive = join(evidence, "retained-product-state");
-  assert.equal(await readFile(join(archive, "unrecognized.json"), "utf8"), "preserve");
-  assert.deepEqual(await readdir(join(archive, "extra")), []);
-  assert.deepEqual(JSON.parse(await readFile(join(archive, "corpus-bootstrap.json"), "utf8")), interrupted);
-  assert.equal(await readFile(join(archive, "corpus-write-lock.db-wal"), "utf8"), "journal fixture");
-  assert.equal(await readFile(join(previousEvidence, "signin-0"), "utf8"), "earlier fixture");
-  assert.equal(await readFile(join(evidence, "signin-0"), "utf8"), "current fixture");
-  assert.equal((await lstat(authoring, { bigint: true })).ino, identity.ino);
-
-  const compatibilityRun = "43-1";
-  const compatibilityEvidence = windowsHarnessDirectory(accountHome, compatibilityRun);
-  const compatibilityRoot = join(windowsAttemptDirectory(accountHome, compatibilityRun), "authoring");
-  await mkdir(compatibilityEvidence, { recursive: true });
-  await mkdir(compatibilityRoot);
-  const compatibilityIdentity = await lstat(compatibilityRoot, { bigint: true });
-  const remote = "git@example.invalid:fixture/setup-test-nightly-43-windows.git";
-  const compatibilityRecord = { ...record, version: 2, remote, commit: "a".repeat(40), tree: "b".repeat(40),
-    root: compatibilityRoot, temporary: join(windowsAttemptDirectory(accountHome, compatibilityRun), ".cairn-corpus-fixture"),
-    device: String(compatibilityIdentity.dev), inode: String(compatibilityIdentity.ino) };
-  await mkdir(statePath);
-  await writeFile(recordPath, JSON.stringify(compatibilityRecord));
-  const protectFixture = () => Promise.resolve();
-  await assert.rejects(archiveWindowsCorpusState(accountHome, compatibilityRun, node, true, { previousRemote: "unrelated", protect: protectFixture }),
-    /record does not identify this attempt/u);
-  assert.deepEqual(await archiveWindowsCorpusState(accountHome, compatibilityRun, node, true, { previousRemote: remote, protect: protectFixture }), { unrecordedEntries: 0 });
-  assert.deepEqual(JSON.parse(await readFile(join(compatibilityEvidence, "retained-product-state", "corpus-bootstrap.json"), "utf8")), compatibilityRecord);
-});
-
-void test("a cloud run moves its own leftover run state aside so the next run's clean-machine check passes", async context => {
-  const directory = await mkdtemp(join(tmpdir(), "cloud-run-state-"));
-  context.after(() => rm(directory, { recursive: true, force: true }));
-  const state = join(directory, "state.json");
-  assert.equal(await releaseCloudRun(state, "41-1"), "Cloud run state: none left");
-  await writeFile(state, JSON.stringify({ run: "41-1" }));
-  assert.equal(await releaseCloudRun(state, "41-1"), "Cloud run state moved to failed-41-1.json");
-  assert.equal(existsSync(state), false);
-  assert.deepEqual(JSON.parse(await readFile(join(directory, "failed-41-1.json"), "utf8")), { run: "41-1" });
-  await writeFile(state, JSON.stringify({ run: "40-2" }));
-  await assert.rejects(releaseCloudRun(state, "41-1"), /Cloud run state belongs to run 40-2; left in place/u);
-  assert.equal(existsSync(state), true);
 });
 
 void test("the excerpt preserves event order and link correlation while withholding unapproved data", () => {

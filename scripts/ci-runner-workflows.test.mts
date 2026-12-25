@@ -359,20 +359,17 @@ function assertNightlyConcurrency({ group, "cancel-in-progress": cancel, queue }
   assert.equal(queue, "max", "pending runs in each group must queue without replacing one another");
 }
 
-void test("an unavailable Windows host is reported without stopping the Mac check, and a hand run with no machines is refused", async testContext => {
+void test("the home route writes the legs its target selects, and a hand run with no machines is refused", async testContext => {
   const directory = await mkdtemp(join(tmpdir(), "install-host-route-"));
   testContext.after(() => rm(directory, { recursive: true, force: true }));
   const output = join(directory, "output"), summary = join(directory, "summary");
-  testContext.mock.property(process, "env", { ...process.env, GITHUB_EVENT_NAME: "workflow_dispatch", REPLICA_TARGET: "all", MEMBER_LABELS: "",
-    GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
-  for (const [role, available] of [["host", true], ["member", false]] as const) {
-    Object.assign(process.env, { INSTALL_SLOT: "2026-11-26", MACHINES: "cloud", CLOUD_LABELS: JSON.stringify(["self-hosted", "Windows", `cairn-cloud-windows-${role}`]) });
+  testContext.mock.property(process, "env", { ...process.env, MACHINES: "home", INSTALL_MODE: "current", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
+  for (const [target, legs] of [["windows", "host=true\n"], ["macos", ""], ["all", "host=true\nmember=true\n"]] as const) {
+    process.env.REPLICA_TARGET = target;
     await Promise.all([writeFile(output, ""), writeFile(summary, "")]);
-    // Exit 0 is what lets the Mac check go on.
-    assert.deepEqual([await routeMachines(), await readFile(output, "utf8")], [0, `host=${available}\n`], role);
-    assert.equal((await readFile(summary, "utf8")).includes("WINDOWS_ROUTE_UNAVAILABLE"), !available, role);
+    assert.deepEqual([await routeMachines(), await readFile(output, "utf8"), await readFile(summary, "utf8")], [0, legs, "Machines: home\n"], target);
   }
-  Object.assign(process.env, { INSTALL_SLOT: "", MACHINES: "" });
+  process.env.MACHINES = "";
   assert.equal(await routeMachines(), 1);
 });
 
@@ -719,6 +716,19 @@ void test("public download secrets reach only two main-only steps in the environ
     needs: { ...dispatch.needs, publish: { result: "success" }, release: { result: "success" } } };
   assert.equal(evaluateJob(build.jobs.page, push), true);
   assert.equal(evaluateJob(build.jobs.page, { ...push, needs: { ...push.needs, publish: { result: "failure" } } }), false);
+});
+void test("the release job confirms a published build on a rerun, and the clean-up follows a failed release but no skipped one", async () => {
+  const { workflow: { jobs } } = await readWorkflow("build-archive.yml");
+  const needs = (published: string, release = "success") => ({ github: { event_name: "push", ref: "refs/heads/main" }, inputs: {}, vars: {},
+    needs: { archive: { result: "success", outputs: { "already-published": published } }, publish: { result: "skipped" }, release: { result: release } } });
+  assert.deepEqual(["true", "false"].map(published => evaluateJob(jobs.release, needs(published))), [true, true]);
+  const download = jobs.release!.steps.find(step => step.uses === "actions/download-artifact@v4");
+  assert.deepEqual(["true", "false"].map(published => evaluateCondition(download?.if, needs(published))), [false, true]);
+  assert.deepEqual(["success", "failure", "skipped"].map(result => evaluateJob(jobs.clean, needs("false", result))), [true, true, false]);
+  assert.deepEqual(jobs.clean!.permissions, { contents: "write" });
+  // Neither job installs packages, so each command must run from a bare checkout.
+  const commands = [jobs.archive!.steps.find(step => step.id === "published")!, jobs.release!.steps.at(-1)!, jobs.clean!.steps.at(-1)!].map(step => step.run!.split(" ").slice(0, 3).join(" "));
+  assert.deepEqual(commands, ["find", "publish", "clean"].map(command => `node scripts/release-builds.mts ${command}`));
 });
 void test("release publishers use the archive job's artifact ID from the same run", async () => {
   const { workflow: { jobs } } = await readWorkflow("build-archive.yml");

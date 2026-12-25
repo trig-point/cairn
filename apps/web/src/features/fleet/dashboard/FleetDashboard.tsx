@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
+import { PaidKeyMark } from "../../../shared/ui/PaidKeyMark.tsx";
 import type { AgentRow, MachineFeed } from "../../../shared/fleet/model.ts";
 import { selectionForRow, type AgentSelection } from "../../../shared/fleet/selection.ts";
 import { GroupBox, GroupLanes } from "../components/GroupBox.tsx";
@@ -94,6 +95,7 @@ function StatusLine({ card, name, lanes }: {
       <span aria-hidden="true" className={`fleet-dashboard__dot fleet-dashboard__dot--${status.tone}`} />
       <span className="fleet-dashboard__name" title={name}>{name}</span>
       <OneShotMark row={card.row} />
+      <PaidKeyMark row={card.row} />
       {hasStatus ? (
         <span
           className={`fleet-dashboard__state fleet-dashboard__state--${status.tone}`}

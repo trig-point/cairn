@@ -737,7 +737,7 @@
   },
   "packages/connector/src/actions/executor.ts": {
     "count": 14,
-    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; verifyCodexProfile: catch without a binding; admitProfile: catch without a binding; runGitHubLaneShellSetup: silent rejection handler; resolvePaneExecutable: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
+    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; verifyCodexProfile: catch without a binding; admitProfile: catch without a binding; runGitHubLaneShellSetup: silent rejection handler; paneProgram: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
   },
   "packages/connector/src/actions/launch-flags.ts": {
     "count": 3,
@@ -913,7 +913,7 @@
   },
   "packages/connector/src/gemini-launch-env.ts": {
     "count": 1,
-    "reason": "readGeminiChildEnvironment: catch without a binding."
+    "reason": "environmentMatches: catch without a binding."
   },
   "packages/connector/src/gemini-session-launch.ts": {
     "count": 3,
@@ -1544,8 +1544,8 @@
     "reason": "track: silent rejection handler."
   },
   "packages/critic-harness/src/review-admission/platform.ts": {
-    "count": 2,
-    "reason": "processSignal: caught error not rethrown, returned or recorded; posixProcessIdentity: catch without a binding."
+    "count": 1,
+    "reason": "posixProcessIdentity: catch without a binding."
   },
   "packages/critic-harness/src/review-admission/profile.ts": {
     "count": 1,
@@ -1683,6 +1683,10 @@
     "count": 2,
     "reason": "openPlaneConnection: catch without a binding (x2)."
   },
+  "packages/host-service/src/process-signal.ts": {
+    "count": 1,
+    "reason": "processSignal: caught error not rethrown, returned or recorded."
+  },
   "packages/host-service/src/profile-confirmation.ts": {
     "count": 1,
     "reason": "requireSeparation: silent rejection handler."
@@ -1700,8 +1704,8 @@
     "reason": "stage: silent rejection handler; writeUnitFiles: silent rejection handler; inspectAntigravity: silent rejection handler."
   },
   "packages/host-service/src/windows-atomic-client.ts": {
-    "count": 14,
-    "reason": "cutoffWithin: catch without a binding; startWorker: catch without a binding (x3); openAtomicSession: catch without a binding (x3); absent: silent rejection handler; settle: catch without a binding; arm: catch without a binding (x2); permitWorker: caught error not rethrown, returned or recorded; permitWorker: catch without a binding; ended: silent rejection handler."
+    "count": 13,
+    "reason": "cutoffWithin: catch without a binding; startWorker: catch without a binding (x3); openAtomicSession: catch without a binding (x3); absent: silent rejection handler; settle: catch without a binding; arm: catch without a binding (x2); permitWorker: catch without a binding; ended: silent rejection handler."
   },
   "packages/host-service/src/windows-atomic-frame.ts": {
     "count": 1,

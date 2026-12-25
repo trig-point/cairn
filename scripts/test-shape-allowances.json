@@ -417,6 +417,10 @@
         "count": 3,
         "reason": "test \"a supervisor whose pipe server is not the guardian it was started for ends before it creates a worker\": spawn(...) (child launch); test \"a supervisor whose pipe server is not the guardian it was started for ends before it creates a worker\": spawnSync(...) (child launch)."
       },
+      "packages/host-service/test/windows-job-tool.test.mts": {
+        "count": 1,
+        "reason": "test \"a guardian killed under a real job leaves a grandchild that is gone and a job shown gone\": spawn(...) (child launch)."
+      },
       "packages/host-service/test/windows-job-restart.test.mts": {
         "count": 4,
         "reason": "test \"the actual launcher job type recovers from captured AlreadyExists and bounds both waits on a stepped clock\": execFileSync(...) (child launch); module initializer dotnet: spawnSync(...) (child launch)."

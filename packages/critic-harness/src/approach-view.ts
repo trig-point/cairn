@@ -34,11 +34,9 @@ export async function createApproachView(repository: ApproachRepository, scratch
   const command = resolveReviewExecutable(repo, paths, "git", undefined, [caller]);
   if (!command) throw new Error("Git launcher is unavailable");
   const env = snapshotGitEnvironment({ PATH: paths.join(delimiter) });
-  // A local review seat's copy can outlast 30 seconds on a slow host, so only the seat's own deadline ends it.
-  const budget = options.everyFile === true ? signal : AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   const run = (cwd: string, environment: NodeJS.ProcessEnv, args: string[], limit: number, input?: string) =>
     runReviewPreparation({ command, args, cwd, env: environment, limit, unverifiedDrain,
-      ...(input === undefined ? {} : { input }) }, budget, gate);
+      ...(input === undefined ? {} : { input }) }, signal, gate);
   const top = (await run(repo, env, ["rev-parse", "--show-toplevel"], 32_768)).toString("utf8").replace(/\n$/u, "");
   if (realpathSync.native(top) !== repo) throw new Error("Expected the repository root");
   const objects = realpathSync.native((await run(repo, env, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], 32_768)).toString("utf8").trim());
@@ -58,7 +56,7 @@ export async function createApproachView(repository: ApproachRepository, scratch
   mkdirSync(root, { mode: 0o700 });
   for (const { path, bytes } of contents) {
     const file = join(root, path);
-    budget.throwIfAborted();
+    signal.throwIfAborted();
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     await writeFile(file, bytes, { flag: "wx", mode: 0o400 });
   }
