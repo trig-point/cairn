@@ -1,4 +1,4 @@
-import type { GATEWAY_UNREACHABLE_REASON, RESTARTING_REASON, WAITING_REASON } from "@cairn/contract";
+import type { GeminiWaitingReason, RESTARTING_REASON, WAITING_REASON } from "@cairn/contract";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -10,7 +10,7 @@ export type RestartReason =
   | "held by two panes" | "no name or settings recorded" | "bypass not allowed" | "no login route"
   | "pinned profile" | "started but not seen" | "not supported yet" | "no saved conversation for its folder"
   | "running elsewhere" | "waiting for you" | "not started on Windows" | "another Codex version" | "paid key" | "start refused"
-  | typeof GATEWAY_UNREACHABLE_REASON | (typeof MOVED_REASONS)[keyof typeof MOVED_REASONS] | GeminiSentence;
+  | GeminiWaitingReason | (typeof MOVED_REASONS)[keyof typeof MOVED_REASONS] | GeminiSentence;
 
 /** No reason until a pass has looked at it. */
 export type MissingAgent = Readonly<{ reason?: RestartReason }>;

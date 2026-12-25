@@ -39,7 +39,8 @@ export type RestartSweepOptions = Readonly<{
   /** The sessions any live Claude on this machine is on; undefined where that cannot be read. */
   liveClaudeSessions(): Promise<ReadonlySet<string> | undefined>;
   /** Why the listed Gemini conversation is not its agent's own; undefined where nothing says so. */
-  geminiMoved(sessionId: string): GeminiMoved | undefined;
+  geminiMoved(cairnAgentId: string): GeminiMoved | undefined;
+  clearGeminiMoved(cairnAgentId: string): void;
   geminiBack(pane: Readonly<{ paneId: string; terminalId: string }>, info: unknown, sessionId: string): Promise<boolean>;
   /** Whether anyone holds the conversation's lock; undefined where it cannot be told. */
   geminiHeld(sessionId: string): Promise<boolean | undefined>;
@@ -471,8 +472,9 @@ export class RestartSweep {
     const { agentKind } = record;
     if (agentKind === "gemini") {
       if (this.options.platform === "win32") return reason("not started on Windows");
-      const moved = this.options.geminiMoved(record.tuple.value);
-      if (moved !== undefined) return reason(MOVED_REASONS[moved.why]);
+      const moved = this.options.geminiMoved(record.cairnAgentId);
+      if (moved !== undefined && moved.held !== record.tuple.value) return reason(MOVED_REASONS[moved.why]);
+      if (moved !== undefined) this.options.clearGeminiMoved(record.cairnAgentId);
       // A restored shell remembers a session, so a folder that is wrong says more than the pane does.
       const folder = await this.folderReason(record, pane);
       if (folder !== undefined) return reason(folder);
@@ -540,7 +542,8 @@ export class RestartSweep {
       const elsewhere = await this.runningElsewhere(record);
       if (epoch !== this.epoch) return;
       if (elsewhere !== false) {
-        next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId);
+        const unread = record.agentKind === "gemini" ? "lock unreadable" : undefined;
+        next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId, unread);
       } else if (!await this.markTried(cairnAgentId, terminalId)) {
         this.options.log(`restart sweep: pane ${paneId}: the attempt could not be recorded`);
         next = this.pause(cairnAgentId, terminalId);
@@ -551,11 +554,13 @@ export class RestartSweep {
           return;
         }
         await this.options.resume({ type: "session.resume", kind: resumableKind(record.agentKind) ?? "claude", unasked: true, name: record.lastName!, paneId, terminalId,
-          cwd: record.attached!.cwd, sessionId: record.tuple.value });
+          cwd: record.attached!.cwd, sessionId: record.tuple.value,
+          // The probes before the launch take seconds, in which the conversation can be opened by hand.
+          ...(record.agentKind === "gemini" ? { stillFree: async () => await this.options.geminiHeld(record.tuple.value) === false } : {}) });
         next = { terminalId, phase: "started" };
       }
     } catch (error) {
-      next = await this.refused(cairnAgentId, terminalId, error);
+      next = await this.refused(record, terminalId, error);
     }
     if (epoch === this.epoch && next !== undefined) this.attempts.set(cairnAgentId, next);
   }
@@ -570,7 +575,7 @@ export class RestartSweep {
     });
   }
 
-  private async refused(cairnAgentId: string, terminalId: string, error: unknown): Promise<Attempt> {
+  private async refused({ cairnAgentId, agentKind }: AgentIdentityRecord, terminalId: string, error: unknown): Promise<Attempt> {
     // One agent's refusals are logged once per connection, however often it is tried.
     if (!this.refusedIds.has(cairnAgentId)) this.options.log("restart sweep: start not confirmed", error);
     this.refusedIds.add(cairnAgentId);
@@ -582,7 +587,7 @@ export class RestartSweep {
       return { terminalId, phase: "refused", reason: "waiting for you" };
     }
     if (error.paid) return { terminalId, phase: "refused", reason: "paid key" };
-    const gemini = geminiRefusalVerdict(error.code, error.refusalCause);
+    const gemini = agentKind === "gemini" ? geminiRefusalVerdict(error.code, error.refusalCause) : undefined;
     if (gemini?.retry === false) return { terminalId, phase: "refused", reason: gemini.reason };
     if (gemini === undefined && (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code))) {
       const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";

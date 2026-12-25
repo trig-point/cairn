@@ -132,6 +132,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     liveClaudeSessions: () => sessions.liveSessions(),
     commandLines: () => Promise.resolve([]),
     geminiMoved: () => undefined,
+    clearGeminiMoved: () => {},
     geminiBack: () => Promise.resolve(false),
     geminiHeld: () => Promise.resolve(false),
     checkProfile: () => Promise.resolve(),
@@ -203,6 +204,8 @@ const ROWS: readonly Row[] = [
   { name: "a Gemini on Windows", records: [gemini()], panes: [geminiPane()], options: { platform: "win32" }, reason: "not started on Windows" },
   ...([["unsaved", "cleared, nothing said since"], ["refused", "conversation refused"], ["pending", "conversation not yet known"]] as const).map(([why, reason]) => (
     { name: `a Gemini that left the listed conversation (${why})`, records: [gemini()], panes: [geminiPane()], options: { geminiMoved: () => ({ held: sessionOf(9), why }) }, reason })),
+  { name: "a Claude refused for a missing route", records: [record(1)], panes: [pane(1)],
+    options: { resume: () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, true, true, false, false, "Gateway route missing.")) }, reason: "no login route" },
   { name: "a Gemini whose conversation is held", records: [gemini()], panes: [geminiPane()], options: { geminiHeld: () => Promise.resolve(true) }, reason: "running elsewhere" },
   { name: "an agent of a kind the sweep does not start", records: [record(1, { agentKind: "muse" })], reason: "not supported yet" },
   { name: "a pinned Codex", records: [codex({ codexProfileDigest: "a".repeat(64) })], panes: [codexPane()], reason: "pinned profile" },
@@ -300,9 +303,10 @@ void test("a Gemini refusal that passes is tried again and a final one is named 
     () => Promise.reject(new LocalResumeRefusal("refused", code, true, false, false, false, false, cause));
   for (const [code, cause, reason, retried] of [
     ["gateway-unreachable", "Model gateway unreachable.", "gateway unreachable", true],
-    ["gateway-unreachable", "Gemini gateway port not ready.", "waiting", true],
-    ["launch-precondition-failed", "Herdr's restore setting could not be checked.", "waiting", true],
-    ["reader-unavailable", undefined, "waiting", true],
+    ["gateway-unreachable", "Gemini gateway port not ready.", "gateway port not ready", true],
+    ["launch-precondition-failed", "Herdr's restore setting could not be checked.", "Herdr config unchecked", true],
+    ["gateway-unreachable", "Fleet mode change pending.", "mode change pending", true],
+    ["reader-unavailable", undefined, "agy reader unavailable", true],
     ["gateway-unreachable", "Gateway rejected this machine's key.", "Gateway rejected this machine's key.", false],
     ["launch-precondition-failed", "Gateway conversation was not recorded.", "Gateway conversation was not recorded.", false],
   ] as const) {
@@ -314,6 +318,48 @@ void test("a Gemini refusal that passes is tried again and a final one is named 
     made.state.now += 60_000;
     await made.list([geminiPane()]);
     assert.equal(made.state.started.length, retried ? 2 : 1, cause ?? code);
+  }
+});
+
+void test("a Claude or Codex refusal is judged as before, whatever its cause says", async (context) => {
+  for (const [code, final, cause, reason] of [
+    ["reader-unavailable", true, undefined, "start refused"],
+    ["gateway-unreachable", false, "Model gateway unreachable.", "waiting"],
+    ["gateway-unreachable", true, "Gateway route missing.", "start refused"],
+  ] as const) {
+    for (const kind of [record(1), codex()]) {
+      const made = await rig(context, [kind]);
+      made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", code, true, false, final, false, false, cause));
+      const panes = [kind.agentKind === "codex" ? codexPane() : pane(1)];
+      await made.list(panes);
+      await made.list(panes);
+      assert.deepEqual(made.reasons(), [reason], `${kind.agentKind} ${cause ?? code}`);
+    }
+  }
+});
+
+void test("a Gemini whose lock cannot be read says so, and one opened meanwhile is not typed", async (context) => {
+  let held: boolean | undefined;
+  const made = await rig(context, [gemini()], { geminiHeld: () => Promise.resolve(held) });
+  await made.list([geminiPane()]);
+  await made.list([geminiPane()]);
+  assert.deepEqual([made.state.started.length, made.reasons()], [0, ["lock unreadable"]]);
+  held = false;
+  made.state.now += 60_000;
+  await made.list([geminiPane()]);
+  const [target] = made.state.started;
+  assert.equal(await target!.stillFree!(), true);
+  held = true;
+  assert.equal(await target!.stillFree!(), false);
+});
+
+void test("a Gemini row counts until the agent's record names where its agy is", async (context) => {
+  for (const [held, started, cleared] of [[sessionOf(9), 0, 0], [sessionOf(1), 1, 1]] as const) {
+    let clears = 0;
+    const made = await rig(context, [gemini()], { geminiMoved: () => ({ held, why: "pending" }), clearGeminiMoved: () => { clears += 1; } });
+    await made.list([geminiPane()]);
+    await made.list([geminiPane()]);
+    assert.deepEqual([made.state.started.length, clears > 0 ? 1 : 0], [started, cleared], held);
   }
 });
 

@@ -33,10 +33,12 @@ export interface GeminiSessionSyncOptions {
   /** False when the conversation's route is not known, so Herdr is not told of it. */
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
   readonly report: (paneId: string, conversation: string) => Promise<void>;
-  /** Kept on disk, so a restart still knows the listed conversation is not the one the agy was in. */
+  /** Kept on disk, so a restart still knows the agent's record does not name where its agy is. */
   readonly moved: {
-    note(listed: string, held: string, why: GeminiMovedWhy): void;
-    clear(listed: string): void;
+    /** The Cairn agent in this pane and the conversation its record names. Throws when that cannot be read. */
+    agent(pane: Readonly<{ paneId: string; terminalId: string }>): Promise<GeminiAgent | undefined>;
+    note(agent: string, held: string, why: GeminiMovedWhy): void;
+    clear(agent: string): void;
   };
   readonly refresh: () => void;
   /** Changes whenever an agy may have taken another conversation. */
@@ -45,6 +47,8 @@ export interface GeminiSessionSyncOptions {
   readonly summariesStamp?: () => string;
   readonly onDiagnostic: (message: string, error?: unknown) => void;
 }
+
+export type GeminiAgent = Readonly<{ id: string; conversation: string }>;
 
 /** A starting agy can hold no lock for a moment. */
 const EMPTY_READINGS = 5;
@@ -243,12 +247,16 @@ export class GeminiSessionSync {
     state.emptyLeft = 0;
     this.held.set(pane.terminalId, lock.conversation);
     try {
+      // Written before anything else, so a stop at any later step leaves it behind.
+      const agent = await this.options.moved.agent(pane);
+      const left = agent !== undefined && agent.conversation !== lock.conversation ? agent.id : undefined;
+      if (left !== undefined) this.options.moved.note(left, lock.conversation, "pending");
+      else if (agent !== undefined) this.options.moved.clear(agent.id);
       if (lock.conversation === pane.session) {
-        this.options.moved.clear(lock.conversation);
         await this.remember(pane, lock.conversation);
         return false;
       }
-      return await this.move(pane, lock.conversation, state);
+      return await this.move(pane, lock.conversation, state, left);
     } catch (error: unknown) {
       state.again = true;
       this.onDiagnosticOnce(notReported(pane, lock.conversation), error);
@@ -271,12 +279,10 @@ export class GeminiSessionSync {
   }
 
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */
-  private async move(pane: GeminiForeground & { paneId: string }, conversation: string, state: PaneState): Promise<boolean> {
+  private async move(pane: GeminiForeground & { paneId: string }, conversation: string, state: PaneState,
+    left: string | undefined): Promise<boolean> {
     const epoch = this.epoch;
-    const { session } = pane;
-    const note = (why: GeminiMovedWhy) => { if (session !== undefined) this.options.moved.note(session, conversation, why); };
-    // Written before anything else, so a stop at any later step leaves it behind.
-    note("pending");
+    const note = (why: GeminiMovedWhy) => { if (left !== undefined) this.options.moved.note(left, conversation, why); };
     const saved = this.saved();
     if (saved === undefined) {
       state.again = true;
@@ -305,7 +311,6 @@ export class GeminiSessionSync {
       state.again = true;
       return false;
     }
-    if (session !== undefined) this.options.moved.clear(session);
     return true;
   }
 }

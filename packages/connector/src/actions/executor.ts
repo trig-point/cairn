@@ -5723,6 +5723,9 @@ export class ActionExecutor {
     return { beforeWrite: async () => {
       await this.checkLocalResumePane(entry, local);
       await verifyRoute?.();
+      if (local.stillFree !== undefined && !await local.stillFree()) {
+        throw new ActionRefusalError("source-held", "The conversation is open in another agy.");
+      }
     } };
   }
 

@@ -21,7 +21,7 @@ void test("a Gemini is back when its agy holds the lock, and on a gateway route 
     const argv = ["/opt/cairn/agy"];
     const info = { shell_pid: 1, foreground_process_group_id: 7, foreground_processes: [{ pid: 7, name: "agy", argv }] };
     const marker = { link: argv[0]!, argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex") };
-    const back = (route: "gateway" | "own-login", link: string, conversation = FIRST) => geminiIsBack({
+    const back = (route: "gateway" | "own-login" | "unrecorded", link: string, conversation = FIRST) => geminiIsBack({
       attempts: { geminiConversationRoute: () => route, geminiTerminalLane: () => ({ id: "lane", marker: { ...marker, link } }) } as unknown as
         NonNullable<GeminiBackOptions["attempts"]>,
       daemonIdentity: () => "daemon", lock: { platform: "linux", procRoot: root, geminiHome: root },
@@ -29,6 +29,7 @@ void test("a Gemini is back when its agy holds the lock, and on a gateway route 
     assert.equal(await back("own-login", "/other"), true);
     assert.equal(await back("gateway", argv[0]!), true);
     assert.equal(await back("gateway", "/other"), false);
+    assert.equal(await back("unrecorded", "/other"), false);
     assert.equal(await back("own-login", "/other", SECOND), false);
   } finally {
     await rm(root, { recursive: true, force: true });

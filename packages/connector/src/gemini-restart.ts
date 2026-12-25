@@ -1,5 +1,5 @@
 import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
-import { GATEWAY_UNREACHABLE_REASON } from "@cairn/contract";
+import { GATEWAY_UNREACHABLE_REASON, type GeminiWaitingReason } from "@cairn/contract";
 
 import type { GeminiMovedWhy, StartAttempts } from "./actions/start-attempts.ts";
 import { readHeldConversations, type GeminiLockOptions } from "./gemini-lock.ts";
@@ -13,22 +13,26 @@ export const MOVED_REASONS = {
   pending: "conversation not yet known",
 } as const satisfies Record<GeminiMovedWhy, string>;
 
-/** Refusals that pass by themselves, by the sentence the start was refused with. */
-const PASSING: ReadonlySet<string> = new Set((["gateway-unreachable", "port-not-ready", "record-pending",
-  "herdr-config-unverified"] as const).map((reason) => GEMINI_GATEWAY_REFUSALS[reason]));
+/** Refusals that pass by themselves, by the sentence the start was refused with, and what the list says meanwhile. */
+const PASSING: ReadonlyMap<string, GeminiWaitingReason> = new Map([
+  [GEMINI_GATEWAY_REFUSALS["gateway-unreachable"], GATEWAY_UNREACHABLE_REASON],
+  [GEMINI_GATEWAY_REFUSALS["port-not-ready"], "gateway port not ready"],
+  [GEMINI_GATEWAY_REFUSALS["record-pending"], "mode change pending"],
+  [GEMINI_GATEWAY_REFUSALS["herdr-config-unverified"], "Herdr config unchecked"],
+]);
 const SENTENCES: ReadonlySet<string> = new Set(Object.values(GEMINI_GATEWAY_REFUSALS));
 
 export type GeminiSentence = (typeof GEMINI_GATEWAY_REFUSALS)[keyof typeof GEMINI_GATEWAY_REFUSALS];
 export type GeminiRefusalVerdict =
-  | Readonly<{ retry: true; reason: typeof GATEWAY_UNREACHABLE_REASON | undefined }>
+  | Readonly<{ retry: true; reason: GeminiWaitingReason }>
   | Readonly<{ retry: false; reason: GeminiSentence }>;
 
 /** Undefined for a refusal that is not Gemini's own, which is judged as every other kind's is. */
 export function geminiRefusalVerdict(code: string, cause: string | undefined): GeminiRefusalVerdict | undefined {
-  if (code === "reader-unavailable") return { retry: true, reason: undefined };
+  if (code === "reader-unavailable") return { retry: true, reason: "agy reader unavailable" };
   if (cause === undefined || !SENTENCES.has(cause)) return undefined;
-  if (!PASSING.has(cause)) return { retry: false, reason: cause as GeminiSentence };
-  return { retry: true, reason: cause === GEMINI_GATEWAY_REFUSALS["gateway-unreachable"] ? GATEWAY_UNREACHABLE_REASON : undefined };
+  const waiting = PASSING.get(cause);
+  return waiting === undefined ? { retry: false, reason: cause as GeminiSentence } : { retry: true, reason: waiting };
 }
 
 export type GeminiBackOptions = Readonly<{
@@ -49,7 +53,7 @@ export async function geminiIsBack(
   const held = (await readHeldConversations([pid], options.lock)).get(pid);
   if (typeof held !== "object" || held.conversation !== conversation) return false;
   const { attempts } = options;
-  if (attempts?.geminiConversationRoute(conversation, pane.paneId) !== "gateway") return true;
+  if (attempts?.geminiConversationRoute(conversation, pane.paneId) === "own-login") return true;
   const identity = options.daemonIdentity();
   const lane = identity === undefined ? undefined : attempts.geminiTerminalLane(pane.terminalId, identity);
   return lane !== undefined && markedProcess(info, lane.marker) === pid;

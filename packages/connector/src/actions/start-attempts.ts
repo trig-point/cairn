@@ -166,7 +166,7 @@ export class StartAttempts {
           session TEXT PRIMARY KEY NOT NULL, unrouted INTEGER NOT NULL CHECK (unrouted IN (0, 1))
         ) STRICT;
         CREATE TABLE IF NOT EXISTS gemini_moved (
-          listed TEXT PRIMARY KEY NOT NULL, held TEXT NOT NULL,
+          agent TEXT PRIMARY KEY NOT NULL, held TEXT NOT NULL,
           why TEXT NOT NULL CHECK (why IN ('pending', 'unsaved', 'refused'))
         ) STRICT;
         CREATE TABLE IF NOT EXISTS bulk_move_hold (
@@ -464,20 +464,20 @@ export class StartAttempts {
       && row.terminal === terminalId && row.revoked === 0 && row.started === 0;
   }
 
-  /** An agy was in `held` while Herdr listed `listed`, so `listed` may not be resumed as that agent's own. */
-  public noteGeminiMoved(listed: string, held: string, why: GeminiMovedWhy): void {
+  /** The agent's agy is in `held`. Until its identity record names that, the record may not be resumed. */
+  public noteGeminiMoved(agent: string, held: string, why: GeminiMovedWhy): void {
     this.open().prepare(`
-      INSERT INTO gemini_moved (listed, held, why) VALUES (?, ?, ?)
-      ON CONFLICT(listed) DO UPDATE SET held = excluded.held, why = excluded.why
-    `).run(listed, held, why);
+      INSERT INTO gemini_moved (agent, held, why) VALUES (?, ?, ?)
+      ON CONFLICT(agent) DO UPDATE SET held = excluded.held, why = excluded.why
+    `).run(agent, held, why);
   }
 
-  public clearGeminiMoved(listed: string): void {
-    this.existingDatabase()?.prepare("DELETE FROM gemini_moved WHERE listed = ?").run(listed);
+  public clearGeminiMoved(agent: string): void {
+    this.existingDatabase()?.prepare("DELETE FROM gemini_moved WHERE agent = ?").run(agent);
   }
 
-  public geminiMoved(listed: string): GeminiMoved | undefined {
-    const row = this.existingDatabase()?.prepare("SELECT held, why FROM gemini_moved WHERE listed = ?").get(listed);
+  public geminiMoved(agent: string): GeminiMoved | undefined {
+    const row = this.existingDatabase()?.prepare("SELECT held, why FROM gemini_moved WHERE agent = ?").get(agent);
     return row === undefined ? undefined
       : { held: String(row.held), why: row.why as GeminiMovedWhy };
   }

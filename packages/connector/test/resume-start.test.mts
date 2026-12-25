@@ -32,6 +32,7 @@ import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
+import { geminiRefusalVerdict } from "../src/gemini-restart.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
 import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
 import { seedCodexTrust } from "../src/trust/codex-trust.ts";
@@ -1038,6 +1039,22 @@ void test("a Gemini restore of an unrecorded conversation launches on a member w
   harness.daemon.cwd = harness.directory;
   await harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION }, 0);
   assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a Gemini resume is not typed once its conversation is held, and its refusal reads as one that passes or not", async context => {
+  const target = (directory: string, free: boolean) => ({ ...restoreTarget(directory), kind: "gemini", sessionId: SESSION,
+    stillFree: () => Promise.resolve(free) } as const);
+  for (const free of [false, true]) {
+    const harness = await world(context, { gatewayMember: "missing", geminiGateway: true });
+    harness.daemon.cwd = harness.directory;
+    const refusal = await harness.resume(target(harness.directory, free), 0).then(() => undefined, (error: unknown) => error as LocalResumeRefusal);
+    assert.deepEqual([harness.daemon.starts.length, refusal?.code], free ? [1, undefined] : [0, "source-held"]);
+  }
+  const unrouted = await world(context, { startAttempts: true });
+  unrouted.daemon.cwd = unrouted.directory;
+  recordStart(unrouted.attempts, undefined, true, "w9:p9", "term-w9:p9", unrouted.directory);
+  const refusal = await unrouted.resume(target(unrouted.directory, true), 0).then(() => undefined, (error: unknown) => error as LocalResumeRefusal);
+  assert.deepEqual(geminiRefusalVerdict(refusal!.code, refusal!.refusalCause), { retry: false, reason: "Gateway conversation was not recorded." });
 });
 
 function recordStart(attempts: StartAttempts | undefined, conversation: string | undefined, gateway = true, paneId = "w1:p1",

@@ -1108,7 +1108,8 @@ export class FleetConnector {
       processInfo: async (paneId) =>
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
-      geminiMoved: (sessionId) => this.startAttempts?.geminiMoved(sessionId),
+      geminiMoved: (cairnAgentId) => this.startAttempts?.geminiMoved(cairnAgentId),
+      clearGeminiMoved: (cairnAgentId) => this.startAttempts?.clearGeminiMoved(cairnAgentId),
       geminiBack: async (pane, info, sessionId) => await geminiIsBack({ attempts: this.startAttempts,
         daemonIdentity: () => daemonClient.readSocketIdentity?.(), lock: this.geminiLockOptions() }, pane, info, sessionId),
       geminiHeld: async (sessionId) => await readLockHeld(sessionId, this.geminiLockOptions()),
@@ -1843,6 +1844,19 @@ export class FleetConnector {
     return startedAtMs === undefined ? undefined : { pid, startedAtMs };
   }
 
+  /** By pane or terminal, never by conversation: the record can lag behind what Herdr lists. */
+  private async geminiAgent({ paneId, terminalId }: Readonly<{ paneId: string; terminalId: string }>) {
+    const identities = this.options.agentIdentities?.port;
+    if (identities === undefined) return undefined;
+    const store = await identities.read();
+    if (store.kind !== "ok") throw new Error(`The agent identities could not be read (${store.reason}).`);
+    const own = store.records.filter((record) => record.herdrSession === identities.herdrSession && record.agentKind === "gemini");
+    const found = own.find((record) => record.lastBoundTerminalId === terminalId)
+      ?? own.find((record) => record.launchTerminalId === terminalId)
+      ?? own.find((record) => record.lastBoundTerminalId === undefined && record.launchPaneId === paneId);
+    return found === undefined ? undefined : { id: found.cairnAgentId, conversation: found.tuple.value };
+  }
+
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
     if (daemon === undefined || (process.platform !== "darwin" && process.platform !== "linux")) return undefined;
     const { options } = this;
@@ -1869,8 +1883,9 @@ export class FleetConnector {
         recordGeminiRoute(this.startAttempts, daemon.readSocketIdentity?.(), pane, conversation, readGeminiGatewayMark),
       // Without attempts state there is no restart sweep record to keep.
       moved: {
-        note: (listed, held, why) => this.startAttempts?.noteGeminiMoved(listed, held, why),
-        clear: (listed) => this.startAttempts?.clearGeminiMoved(listed),
+        agent: async (pane) => await this.geminiAgent(pane),
+        note: (agent, held, why) => this.startAttempts?.noteGeminiMoved(agent, held, why),
+        clear: (agent) => this.startAttempts?.clearGeminiMoved(agent),
       },
       report: async (paneId, conversation) => {
         await daemon.request(options.credential.nodeId, "pane.report_agent_session", {

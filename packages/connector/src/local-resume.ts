@@ -21,6 +21,8 @@ export type LocalResume = Readonly<{
   priorProcess?: ProcessIdentity;
   /** Start nothing where the CLI would stop to ask. Set in process only; the local socket refuses it. */
   unasked?: true;
+  /** Asked right before the start is typed; false refuses it. */
+  stillFree?: () => Promise<boolean>;
   /** Overrides the mode the session was launched with; the machine still decides whether bypass is allowed. */
   permissionMode?: AgentPermissionMode;
 }>;

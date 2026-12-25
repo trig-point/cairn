@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -40,7 +40,7 @@ void test("the held conversation is the lock an agy keeps open, never a lock fil
   }
 });
 
-void test("a reading that fails is unknown, not an empty pane", { skip: process.platform === "win32" }, async () => {
+void test("a reading that fails is unknown, not an empty pane", { skip: process.platform === "win32", timeout: timeoutMs }, async () => {
   const root = await mkdtemp(join(tmpdir(), "gemini-lock-failed-"));
   try {
     const missing = join(root, "missing");
@@ -76,6 +76,27 @@ void test("a conversation is held while any process has its lock open, and a fai
     }
     assert.equal(await readLockHeld(FIRST, { geminiHome, platform: "darwin", lsofPath: join(geminiHome, "missing") }), undefined);
   } finally {
+    await rm(geminiHome, { recursive: true, force: true });
+  }
+});
+
+void test("a process that hides its open files is passed over unless it is an agy", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async () => {
+  const geminiHome = await mkdtemp(join(tmpdir(), "gemini-hidden-"));
+  const procRoot = join(geminiHome, "proc");
+  const hidden = join(procRoot, "7", "fd");
+  try {
+    await mkdir(geminiPresenceFolder(geminiHome), { recursive: true });
+    await writeFile(join(geminiPresenceFolder(geminiHome), `${FIRST}.lock`), "");
+    await mkdir(hidden, { recursive: true });
+    await chmod(hidden, 0o000);
+    for (const [name, held] of [["sd-pam", false], ["agy", undefined]] as const) {
+      await writeFile(join(procRoot, "7", "comm"), `${name}\n`);
+      assert.equal(await readLockHeld(FIRST, { geminiHome, platform: "linux", procRoot }), held, name);
+    }
+  } finally {
+    await chmod(hidden, 0o700);
     await rm(geminiHome, { recursive: true, force: true });
   }
 });

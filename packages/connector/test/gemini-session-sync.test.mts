@@ -10,6 +10,7 @@ import { geminiFolderStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiCon
 
 const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
 const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
+const THIRD = "9b1c5e42-7a30-4f18-8c2d-6e5a4b3c2d10";
 
 /** One agy pane as Herdr, the system and agy's database would show it. */
 function pane() {
@@ -17,6 +18,8 @@ function pane() {
     listed: FIRST as string | undefined, held: { conversation: FIRST } as HeldConversation, saved: true, routed: true,
     takes: true, startedAtMs: 1, folder: 1, restartAfterRead: false, summaries: 1, lockReadThrows: false,
     busy: false, inFront: true, looks: 0, diagnoses: 0,
+    agent: { id: "agent-1", conversation: FIRST } as { id: string; conversation: string } | undefined,
+    rowAtRecord: [] as (string | undefined)[],
   };
   const calls: string[] = [];
   const rows = new Map<string, string>();
@@ -31,9 +34,10 @@ function pane() {
       if (state.restartAfterRead) state.startedAtMs += 1;
       return state.lockReadThrows ? Promise.reject(new Error("presence unreadable")) : Promise.resolve(new Map([[11, state.held]]));
     },
-    saved: () => state.busy ? undefined : new Set(state.saved ? [FIRST, SECOND] : []),
+    saved: () => state.busy ? undefined : new Set(state.saved ? [FIRST, SECOND, THIRD] : []),
     record: (_pane, conversation) => {
       calls.push(`record ${conversation}`);
+      state.rowAtRecord.push(rows.get("agent-1"));
       return Promise.resolve(state.routed);
     },
     report: (_paneId, conversation) => {
@@ -43,8 +47,9 @@ function pane() {
     },
     refresh: () => { calls.push("refresh"); },
     moved: {
-      note: (listed, held, why) => { rows.set(listed, `${why} ${held}`); },
-      clear: (listed) => { rows.delete(listed); },
+      agent: () => Promise.resolve(state.agent),
+      note: (agent, held, why) => { rows.set(agent, `${why} ${held}`); },
+      clear: (agent) => { rows.delete(agent); },
     },
     folderStamp: () => String(state.folder),
     summariesStamp: () => String(state.summaries),
@@ -171,37 +176,67 @@ void test("a pane listed as agy with no agy in front stops being looked at", asy
   assert.equal(state.looks, looks);
 });
 
-void test("a row stays while Herdr lists a conversation the agy has left, and goes once it is reported", async () => {
+void test("a row is on disk before a route is recorded, and outlives Herdr's confirmation until the record names it", async () => {
   const { state, list, cleared, rows } = pane();
   await list();
   state.saved = false;
   cleared();
   await list();
-  assert.deepEqual([...rows], [[FIRST, `unsaved ${SECOND}`]]);
+  assert.deepEqual([...rows], [["agent-1", `unsaved ${SECOND}`]]);
   state.saved = true;
   state.routed = false;
   state.summaries += 1;
   await list();
-  assert.deepEqual([...rows], [[FIRST, `refused ${SECOND}`]]);
+  assert.deepEqual([...rows], [["agent-1", `refused ${SECOND}`]]);
   state.routed = true;
-  state.takes = false;
+  state.rowAtRecord.length = 0;
   cleared();
   await list();
-  assert.deepEqual([...rows], [[FIRST, `pending ${SECOND}`]]);
-  state.takes = true;
+  assert.deepEqual(state.rowAtRecord, [`pending ${SECOND}`]);
+  assert.equal(state.listed, SECOND);
+  // The record's own write is late, or fails: the row stays.
+  cleared();
+  await list();
+  assert.deepEqual([...rows], [["agent-1", `pending ${SECOND}`]]);
+  state.agent = { id: "agent-1", conversation: SECOND };
+  cleared();
   await list();
   assert.deepEqual([...rows], []);
 });
 
-void test("a row goes when the agy is back in the listed conversation", async () => {
+void test("another agent's agy in the left conversation leaves the first agent's row", async () => {
   const { state, list, cleared, rows } = pane();
   await list();
   state.saved = false;
   cleared();
   await list();
+  state.agent = { id: "agent-2", conversation: FIRST };
   state.held = { conversation: FIRST };
   state.folder += 1;
   await list();
+  assert.deepEqual([...rows], [["agent-1", `unsaved ${SECOND}`]]);
+});
+
+void test("a second move while the record still names the first conversation is noted for the same agent", async () => {
+  const { state, list, cleared, rows } = pane();
+  await list();
+  cleared();
+  await list();
+  state.held = { conversation: THIRD };
+  state.saved = false;
+  state.folder += 1;
+  await list();
+  assert.equal(state.listed, SECOND);
+  assert.deepEqual([...rows], [["agent-1", `unsaved ${THIRD}`]]);
+});
+
+void test("an agy in a pane that is no Cairn agent's is reported and leaves no row", async () => {
+  const { state, list, cleared, rows } = pane();
+  state.agent = undefined;
+  await list();
+  cleared();
+  await list();
+  assert.equal(state.listed, SECOND);
   assert.deepEqual([...rows], []);
 });
 

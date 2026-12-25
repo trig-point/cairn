@@ -104,7 +104,10 @@ async function heldInProc(file: string, options: GeminiLockOptions): Promise<boo
         if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== process.pid) return true;
       }
     } catch (error: unknown) {
-      if (!gone(error)) throw error;
+      if (gone(error)) continue;
+      // sd-pam and ssh-agent hide their files from their own user. Only a hidden agy could hold the lock.
+      if (!["EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException).code))) throw error;
+      if ((await readFile(join(root, pid, "comm"), "utf8")).trim() === "agy") throw error;
     }
   }
   return false;
