@@ -409,7 +409,7 @@ void test("member startup reopens the Gemini ingress and persists a new port whe
   await (await first.start()).geminiReady;
   const baseUrl = first.route.geminiBaseUrl;
   assert.ok(baseUrl);
-  assert.ok((await first.route.openPaidCodexIngress()).port > 0);
+  assert.ok(Number(readFileSync(join(stateRoot, "paid-codex-ingress-port"), "utf8")) > 0, "the start opens the paid Codex port");
   await first.stop();
   const second = makeMember();
   context.after(() => second.stop());

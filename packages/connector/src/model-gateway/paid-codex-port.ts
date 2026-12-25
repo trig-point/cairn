@@ -107,8 +107,9 @@ export function createPaidCodexServer(upstreamPort: number, readKey: () => strin
     }
     const raw = await read(reply, MODEL_LIST_LIMIT);
     if (reply.statusCode !== 200 || raw === undefined) return refuse(incoming, response, 502, "The balancer's model list is unreadable");
+    const models = ownModels(raw, name);
     response.writeHead(200, { "content-type": "application/json", connection: "close" });
-    response.end(ownModels(raw, name));
+    response.end(models);
   }
 
   return server;

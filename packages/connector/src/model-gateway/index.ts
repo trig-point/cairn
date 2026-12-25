@@ -226,7 +226,7 @@ export class ModelGateway {
     }
   }
 
-  /** Only with the Gemini port bound: a program that holds it would be sent this machine's key. */
+  /** On a member only once its Gemini port is bound: a program that holds it would be sent this machine's key. */
   private async openPaidCodexPort(): Promise<void> {
     this.route.geminiUpstreamBound();
     try {

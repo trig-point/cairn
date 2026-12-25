@@ -291,7 +291,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       if (paid !== undefined) paidFields = paidSettings(folder!, paid);
       ingress = await this.openIngress(port, undefined, undefined, paid);
     } catch (error: unknown) {
-      this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorCode(error)})`);
+      this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorReason(error)})`);
       return refuse("route-target-unreadable");
     }
     const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
@@ -317,7 +317,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       return account === null ? this.codexFlags((await this.openCodexIngress()).port)
         : toFlags(codexPaidProviderSettings((await this.openPaidCodexIngress()).port, account));
     } catch (error: unknown) {
-      this.gatewayOptions.onDiagnostic?.(`model gateway: no Codex port (${errorCode(error)})`);
+      this.gatewayOptions.onDiagnostic?.(`model gateway: no Codex port (${errorReason(error)})`);
       return undefined;
     }
   }
@@ -414,7 +414,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return this.codexIngress;
   }
 
-  /** This machine's own Gemini port is bound, so what answers there is the balancer. */
+  /**
+   * On a member the connector itself now holds the Gemini port, so its relay answers there. On the gateway machine the
+   * balancer holds it and nothing checks that, as with that machine's Claude and Codex ports.
+   */
   public geminiUpstreamBound(): void {
     this.geminiUpstreamIsOurs = true;
   }
@@ -637,6 +640,12 @@ export function removeClaudePortFile(path: string, onDiagnostic?: (message: stri
 
 function errorCode(error: unknown): string {
   return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+}
+
+/** The code, or the words of an error made here, which has none. */
+function errorReason(error: unknown): string {
+  const code = errorCode(error);
+  return code === "unknown" && error instanceof Error ? error.message : code;
 }
 
 function listenerRefusal(error: unknown): string {

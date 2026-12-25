@@ -179,7 +179,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
   }
   const existing = await identities.read();
   if (existing.kind === "unreadable") {
-    request.onDiagnostic(`agent.start ${request.name} launched unrecorded: identity store unreadable (${existing.reason})`);
+    request.onDiagnostic(`agent.start ${request.name} has no record: identity store unreadable (${existing.reason})`);
     return plain({ identity: "store-unreadable" });
   }
   if (existing.records.some((record) => record.cairnAgentId === cairnAgentId)) {
@@ -231,7 +231,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
   }
   // The store became unreadable under the lock, or the chosen session collides with one already
   // held or listed: either way the agent launches without a recorded session.
-  request.onDiagnostic(`agent.start ${request.name} launched unrecorded: ${outcome.kind}`);
+  request.onDiagnostic(`agent.start ${request.name} has no record: ${outcome.kind}`);
   return plain(outcome.kind === "store-unreadable"
     ? { identity: "store-unreadable" }
     : { identity: "unrecorded", identityReason: "session-already-listed" });
