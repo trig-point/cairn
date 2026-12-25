@@ -70,7 +70,8 @@ async function readRecords(path: string, marker: string, stopped: () => boolean,
     let record: unknown;
     try {
       record = JSON.parse(line.toString("utf8"));
-    } catch {
+    } catch (error: unknown) {
+      if (!(error instanceof SyntaxError)) throw error;
       // Only the last line may be half written.
       if (ended) throw new NotCounted("file-unreadable");
       return;
@@ -125,13 +126,11 @@ async function readClaudeFile(path: string, stopped: () => boolean): Promise<Cla
   return { messages, writtenAtMs };
 }
 
-async function claudeSubagentFiles(sessionFile: string): Promise<readonly string[]> {
+/** Undefined when the folder is there and cannot be listed. */
+async function claudeSubagentFiles(sessionFile: string): Promise<readonly string[] | undefined> {
   const folder = join(sessionFile.slice(0, -".jsonl".length), "subagents");
-  const names = await readdir(folder).catch((error: unknown) => {
-    if (isMissing(error)) return [];
-    throw error;
-  });
-  return names.filter((name) => CLAUDE_SUBAGENT_FILE_PATTERN.test(name)).map((name) => join(folder, name));
+  const names = await readdir(folder).catch((error: unknown) => isMissing(error) ? [] : undefined);
+  return names?.filter((name) => CLAUDE_SUBAGENT_FILE_PATTERN.test(name)).map((name) => join(folder, name));
 }
 
 async function countClaude(claudeHome: string, sessionId: string, spans: readonly Span[], stopped: () => boolean): Promise<SessionTokens> {
@@ -144,22 +143,17 @@ async function countClaude(claudeHome: string, sessionId: string, spans: readonl
   const messages = new Map(main.messages);
   let writtenAtMs = main.writtenAtMs;
   let partial = false;
-  const skip = (error: unknown): void => {
-    if (error instanceof NotCounted && error.reason === "not-reached") throw error;
-    partial = true;
-  };
-  try {
-    for (const subagentPath of await claudeSubagentFiles(path)) {
-      try {
-        const subagent = await readClaudeFile(subagentPath, stopped);
-        for (const [messageId, use] of subagent.messages) messages.set(messageId, use);
-        writtenAtMs = Math.max(writtenAtMs, subagent.writtenAtMs);
-      } catch (error: unknown) {
-        skip(error);
-      }
+  const subagentFiles = await claudeSubagentFiles(path);
+  if (subagentFiles === undefined) partial = true;
+  for (const subagentPath of subagentFiles ?? []) {
+    try {
+      const subagent = await readClaudeFile(subagentPath, stopped);
+      for (const [messageId, use] of subagent.messages) messages.set(messageId, use);
+      writtenAtMs = Math.max(writtenAtMs, subagent.writtenAtMs);
+    } catch (error: unknown) {
+      if (error instanceof NotCounted && error.reason === "not-reached") throw error;
+      partial = true;
     }
-  } catch (error: unknown) {
-    skip(error);
   }
   let total = NO_TOKENS;
   for (const { atMs, counts } of messages.values()) {

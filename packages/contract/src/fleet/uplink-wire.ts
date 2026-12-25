@@ -1210,14 +1210,14 @@ type AgentSessionsListActionPayload = Readonly<{
   sessionId?: string;
 }>;
 
-export const MAX_SESSION_TOKENS_SESSIONS = 32;
-export const MAX_SESSION_TOKENS_SPANS = 64;
+const MAX_SESSION_TOKENS_SESSIONS = 32;
+const MAX_SESSION_TOKENS_SPANS = 64;
 
 /** `from` is inside the span and `to` is not, so two spans that touch never count a use twice. */
-export type SessionTokensSpan = Readonly<{ from: string; to: string }>;
+type SessionTokensSpan = Readonly<{ from: string; to: string }>;
 /** The spans are in time order and do not overlap. */
 export type SessionTokensQuery = Readonly<{ kind: SessionListKind; sessionId: string; spans: readonly SessionTokensSpan[] }>;
-export type AgentSessionsTokensActionPayload = Readonly<{ sessions: readonly SessionTokensQuery[] }>;
+type AgentSessionsTokensActionPayload = Readonly<{ sessions: readonly SessionTokensQuery[] }>;
 
 const SESSION_TOKENS_GAPS = ["no-reader", "file-missing", "file-unreadable", "no-use", "not-reached"] as const;
 
