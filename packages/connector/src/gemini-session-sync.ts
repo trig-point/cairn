@@ -31,7 +31,7 @@ export interface GeminiSessionSyncOptions {
   readonly refresh: () => void;
   /** Changes whenever an agy may have taken another conversation. */
   readonly folderStamp?: () => string;
-  readonly diagnose: (message: string, error?: unknown) => void;
+  readonly onDiagnostic: (message: string, error?: unknown) => void;
 }
 
 /** A starting agy can hold no lock for a moment. */
@@ -75,7 +75,7 @@ export class GeminiSessionSync {
   /** One pass at a time; a list that arrives during one is covered by the next. */
   public observe(agents: readonly GeminiListedAgent[]): Promise<void> {
     this.running ??= this.pass(agents)
-      .catch((error: unknown) => this.options.diagnose("Gemini conversations were not checked.", error))
+      .catch((error: unknown) => this.options.onDiagnostic("Gemini conversations were not checked.", error))
       .finally(() => { this.running = undefined; });
     return this.running;
   }
@@ -107,7 +107,7 @@ export class GeminiSessionSync {
         if (pane !== undefined) read.push({ ...pane, paneId: agent.paneId });
       } catch (error: unknown) {
         state.again = true;
-        this.options.diagnose(`Gemini pane ${agent.paneId}: processes not read.`, error);
+        this.options.onDiagnostic(`Gemini pane ${agent.paneId}: processes not read.`, error);
       }
     }
     if (read.length === 0) return;
@@ -129,7 +129,7 @@ export class GeminiSessionSync {
           reported = await this.move(pane, lock.conversation, state) || reported;
         } catch (error: unknown) {
           state.again = true;
-          this.options.diagnose(`Gemini pane ${pane.paneId}: conversation not reported.`, error);
+          this.options.onDiagnostic(`Gemini pane ${pane.paneId}: conversation not reported.`, error);
         }
       }
     }
@@ -161,7 +161,7 @@ export class GeminiSessionSync {
  * Whether agy has saved a turn of the conversation. The database is agy's own, so anything but a
  * readable row with a step reads as not saved.
  */
-export function savedGeminiConversations(geminiHome: string, diagnose: (message: string, error?: unknown) => void): (conversation: string) => boolean {
+export function savedGeminiConversations(geminiHome: string, onDiagnostic: (message: string, error?: unknown) => void): (conversation: string) => boolean {
   let reported = false;
   return (conversation) => {
     let database: DatabaseSync | undefined;
@@ -171,7 +171,7 @@ export function savedGeminiConversations(geminiHome: string, diagnose: (message:
       const row = database.prepare("SELECT step_count FROM conversation_summaries WHERE conversation_id = ?").get(conversation);
       return Number(row?.step_count ?? 0) > 0;
     } catch (error: unknown) {
-      if (!reported) diagnose("Gemini conversation summaries could not be read.", error);
+      if (!reported) onDiagnostic("Gemini conversation summaries could not be read.", error);
       reported = true;
       return false;
     } finally {

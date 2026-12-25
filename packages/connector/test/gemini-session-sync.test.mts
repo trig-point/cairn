@@ -35,7 +35,7 @@ function pane() {
     },
     refresh: () => { calls.push("refresh"); },
     folderStamp: () => String(state.folder),
-    diagnose: () => {},
+    onDiagnostic: () => {},
   });
   const list = async () => {
     calls.length = 0;

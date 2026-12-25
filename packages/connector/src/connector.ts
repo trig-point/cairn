@@ -45,6 +45,8 @@ import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-bench
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
 import { LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import type { ProcessTableRead } from "./process-table.ts";
+import type { ProcessReadBounds } from "./agent-process-reader.ts";
+import type { ProcessIdentity } from "./agent-identities.ts";
 import { readPosixCommandLines } from "./posix-command-lines.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
@@ -1817,12 +1819,10 @@ export class FleetConnector {
     return link.sendChecked(serializeFrame(frame));
   }
 
-  private geminiProcessTable(): { readTable?: () => Promise<ProcessTableRead> } {
-    const table = this.options.processTable;
-    if (table === undefined || table.platform === "windows") return {};
-    const { platform, maxBufferBytes, read } = table;
-    return { readTable: async () => read === undefined
-      ? await readProcessTable({ platform, maxBufferBytes, timeoutMs: 2_000 }) : await read(2_000) };
+  private async agyBirth(pid: number, bounds: ProcessReadBounds): Promise<ProcessIdentity | undefined> {
+    const startedAtMs = await readPosixProcessStartedAtMs({ pid, signal: bounds.signal,
+      timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
+    return startedAtMs === undefined ? undefined : { pid, startedAtMs };
   }
 
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
@@ -1840,7 +1840,7 @@ export class FleetConnector {
         const pid = programName(harnessArgv(info)?.[0] ?? "") === "agy" ? agentProcessId(info) : undefined;
         if (pid === undefined) return undefined;
         if (typeof pane?.terminal_id !== "string" || typeof pane.workspace_id !== "string") throw new Error("Unreadable pane");
-        const startedAtMs = await readPosixProcessStartedAtMs({ pid, timeoutMs: 2_000, maxBufferBytes: 65_536 });
+        const startedAtMs = (await this.agyBirth(pid, { timeoutMs: 2_000 }))?.startedAtMs;
         if (startedAtMs === undefined) throw new Error("Unreadable agy process start");
         return { terminalId: pane.terminal_id, workspaceId: pane.workspace_id, session: geminiSessionOf(pane.agent_session),
           pid, startedAtMs, info };
@@ -1869,7 +1869,7 @@ export class FleetConnector {
       },
       refresh: () => options.feedSource.refresh?.(),
       folderStamp: () => geminiFolderStamp(geminiHome),
-      diagnose: this.onDiagnostic,
+      onDiagnostic: this.onDiagnostic,
     });
   }
 
@@ -1886,17 +1886,20 @@ export class FleetConnector {
       || (process.platform !== "darwin" && process.platform !== "linux")) return undefined;
     const { options } = this;
     return new UnroutedGemini({
-      attempts, coverage, diagnose: this.onDiagnostic, ...this.geminiProcessTable(), daemonIdentity: () => daemon.readSocketIdentity?.(),
+      attempts, coverage, diagnose: this.onDiagnostic,
+      readTable: async () => {
+        const table = options.processTable;
+        if (table === undefined || table.platform === "windows") return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
+        const { platform, maxBufferBytes, read } = table;
+        return read === undefined ? await readProcessTable({ platform, maxBufferBytes, timeoutMs: 2_000 }) : await read(2_000);
+      },
+      daemonIdentity: () => daemon.readSocketIdentity?.(),
       listedAgent: paneId => this.latestAgentList?.agents.find(agent => agent.pane_id === paneId),
       generation: () => this.stopped || this.controlLink === undefined ? undefined : this.daemonGeneration,
       clock: options.actionClock ?? monotonicNowMs, processStartResolutionMs: START_TIME_RESOLUTION_MS.posix,
       timer: (callback, milliseconds) => { setTimeout(callback, milliseconds).unref(); },
       read: (method, params, expected, bounds) => daemon.request(options.credential.nodeId, method, params, expected, bounds),
-      readBirth: async (pid, bounds) => {
-        const startedAtMs = await readPosixProcessStartedAtMs({ pid, signal: bounds.signal,
-          timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
-        return startedAtMs === undefined ? undefined : { pid, startedAtMs };
-      },
+      readBirth: (pid, bounds) => this.agyBirth(pid, bounds),
     });
   }
 
