@@ -263,7 +263,7 @@
       },
       "packages/connector/test/gemini-lock.test.mts": {
         "count": 1,
-        "reason": "test \"another process holding the lock counts, also while it is stopped\": spawn(...) (child launch)."
+        "reason": "test \"another process holding the lock counts, also while it is stopped\": spawn(...) (child launch).; the case needs a real second process holding a real file."
       },
       "packages/connector/test/harness-versions.test.mts": {
         "count": 3,
