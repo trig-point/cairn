@@ -21,7 +21,7 @@ const uploaded = (name: string, content = built(name)) =>
 
 /** Answers the release file calls as GitHub does, and passes every other call to `rest`. */
 function withReleaseFiles(rest: (args: string[], input?: string) => string, attached: ReturnType<typeof uploaded>[] = [],
-  { build = built, drop = "", alter = "" } = {}) {
+  { build = built, drop = "", alter = "", place = "builds", refusal = "release not found" } = {}) {
   const calls: string[][] = [];
   const folders: string[] = [];
   const attach = (paths: string[]) => attached.push(...paths.filter(path => basename(path) !== drop)
@@ -32,6 +32,7 @@ function withReleaseFiles(rest: (args: string[], input?: string) => string, atta
     if (first !== "release") return rest(args, input);
     calls.push(args);
     if (second === "download") {
+      if (args[2] !== place) throw new Error(`gh release exited 1: ${refusal}`);
       const folder = args[args.indexOf("--dir") + 1]!;
       folders.push(folder);
       for (const name of names) writeFileSync(join(folder, name), build(name));
@@ -70,6 +71,28 @@ void test("a retried release gets only its missing installer files and keeps a d
     assert.deepEqual(different.calls.map(args => args[1]), ["download"]);
   }
   assert.ok(partial.folders.every(folder => !existsSync(folder)));
+});
+
+void test("a real release takes its files from the shared pre-release first", () => {
+  const shared = withReleaseFiles(released);
+  assert.equal(publishDeployRelease(target, rollback, shared.command), "v0.24.1");
+  assert.deepEqual(shared.calls.filter(args => args[1] === "download").map(args => args[2]), ["builds"]);
+  assert.deepEqual(shared.attached.map(asset => asset.name), names);
+});
+
+void test("a build that is not in the shared pre-release comes from its own release, and only then", () => {
+  const own = `build-${target}`;
+  for (const refusal of ["release not found", "no assets match the file pattern", "no assets to download"]) {
+    const older = withReleaseFiles(released, [], { place: own, refusal });
+    assert.equal(publishDeployRelease(target, rollback, older.command), "v0.24.1");
+    assert.deepEqual(older.calls.filter(args => args[1] === "download").map(args => args[2]), ["builds", own]);
+    assert.deepEqual(older.attached.map(asset => asset.name), names);
+  }
+  const unreadable = withReleaseFiles(released, [], { place: own, refusal: "HTTP 502" });
+  assert.throws(() => publishDeployRelease(target, rollback, unreadable.command), /HTTP 502/u);
+  assert.deepEqual(unreadable.calls.map(args => args[2]), ["builds"]);
+  const gone = withReleaseFiles(released, [], { place: "none" });
+  assert.throws(() => publishDeployRelease(target, rollback, gone.command), new RegExp(`Build ${target} is in none of these releases: builds, ${own}$`, "u"));
 });
 
 void test("a release is never reported with a missing or unchecked installer file", () => {
