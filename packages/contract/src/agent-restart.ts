@@ -37,3 +37,8 @@ export const DROPPED_FLAGS_MAX = 16;
 
 /** How long a caller waits for the not-back list. Longer than the host waits for a machine by default, so a silent one is still named. */
 export const AGENT_RESTARTS_REQUEST_MILLISECONDS = 30_000;
+
+/** A not-back entry with one of these reasons is still being worked on, so a later read can differ. */
+export const RESTARTING_REASON = "restarting";
+export const WAITING_REASON = "waiting";
+export const RESTART_UNFINISHED_REASONS: readonly string[] = [RESTARTING_REASON, WAITING_REASON];

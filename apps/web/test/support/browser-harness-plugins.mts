@@ -28,6 +28,7 @@ const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
       'export { act, createElement } from "react";',
       'export { createRoot } from "react-dom/client";',
       'export { createMemoryHistory } from "@tanstack/react-router";',
+      'export { QueryClient, QueryClientProvider } from "@tanstack/react-query";',
       'export { createPageStory } from "/src/app/pages/storySupport.tsx";',
       'export { LeaseStateStore } from "/src/features/lease/index.ts";',
       'export { LeaseKeepaliveController } from "/src/features/lease/keepalive.ts";',
