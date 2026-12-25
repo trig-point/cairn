@@ -2852,6 +2852,40 @@ void test("a paid record that cannot be read refuses the resume instead of billi
   }
 });
 
+// Prompt hooks that never end: what a start does when it cannot see the shell alone.
+for (const [name, resumed, unreadable] of [
+  ["starts where a reading of the shell fails, saying so", false, true],
+  ["of a resume keeps its own time back from the wait for the shell", true, false],
+] as const) void test(`a start ${name}`, posixLane, async (context) => {
+  const budgetMs = 8_000;
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true, budgetMs });
+  let typed = false;
+  harness.daemon.beforeShellSetup = () => { typed = true; };
+  context.mock.method(harness.daemon, "processInfo" as never, (() => {
+    if (typed && unreadable) throw new Error("socket closed");
+    return { type: "pane_process_info", process_info: { shell_pid: 4242, foreground_process_group_id: typed ? 5000 : 4242,
+      foreground_processes: [typed ? { pid: 5000, name: "jenv" } : { pid: 4242, name: "zsh" }] } };
+  }) as never);
+  const allowedMs: number[] = [];
+  const request = harness.daemon.request.bind(harness.daemon);
+  context.mock.method(harness.daemon, "request", ((...sent: Parameters<typeof request>) => {
+    if (typed && sent[1] === "pane.process_info") allowedMs.push(sent[4]!.deadline!.remainingMs());
+    return request(...sent);
+  }) as typeof request);
+  let startedAtMs: number | undefined;
+  const beganAtMs = harness.clock.now();
+  harness.daemon.runStart = () => { startedAtMs = harness.clock.now() - beganAtMs; return Promise.resolve(); };
+  harness.receive(resumed ? resumePayload("claude") : startPayload("claude", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.equal(harness.daemon.starts.length, 1);
+  assert.equal(harness.diagnostics.some(line => line.includes(unreadable ? "could not be read" : "not seen alone")), true,
+    harness.diagnostics.join("\n"));
+  // Each reading is given no longer than the wait has, and a resume is left its 4251 ms.
+  assert.ok(allowedMs.every(ms => ms <= 5_000), `allowed ${allowedMs.join(" ")}`);
+  if (resumed) assert.ok(startedAtMs! <= budgetMs - 4_251, `started after ${startedAtMs} ms`);
+});
+
 for (const [name, hookMs] of [
   ["waits for the prompt hooks after the setup line and starts once", 500],
   ["starts anyway, saying why, where the shell is never seen alone", Number.POSITIVE_INFINITY],

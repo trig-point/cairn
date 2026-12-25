@@ -501,6 +501,37 @@ for (const scenario of fallbackScenarios) {
   void test(`fallback start: ${scenario}`, { skip: crossDriveSkip(scenario) }, context => proveProbedStart(context, scenario));
 }
 
+void test("a pinned Codex start waits for the shell after its pane probe", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-pinned-wait-"));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const attempt = { id: "attempt", terminalId: "term-a" };
+  const pane = { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
+  const client = new FakeDaemonClient();
+  const pinned = preparePinnedStart(client, store, root, pane);
+  client.enqueue("agent.list", { result: { agents: [] } });
+  for (let read = 0; read < 8; read++) {
+    client.enqueue("pane.get", { result: { pane } });
+    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  }
+  let readsAtLaunch: number | undefined;
+  const reads = () => client.calls.filter(call => call.method === "pane.process_info").length;
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => { readsAtLaunch = reads(); } });
+  const world = actionWorld(client, { platform: "darwin", startAttempts: store, ...pinned.options, ...sampledClock(),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined }, isAdmittedLink: () => true,
+    launchClock: { readLaunchProcessClockMs: () => Promise.resolve(0) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "codex", args: [],
+    workingDirectory: root, attempt, ...pinned.payload }, "pinned-wait"), world.link);
+  await until(() => readsAtLaunch !== undefined || replies(world.link).length > 0, context.signal);
+  // One reading before the probe, two of the quiet window after it, one for the launch itself.
+  assert.ok(readsAtLaunch !== undefined && readsAtLaunch >= 4, `${readsAtLaunch} readings; ${JSON.stringify(refusalReason(world.link))}`);
+});
+
 void test("marked start refuses an occupied pane with an idle shell", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, context => proveProbedStart(context, "busy"));
@@ -701,7 +732,6 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
     store.consumeCreate(attempt.id, DAEMON_GENERATION);
     store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
     const client = new FakeDaemonClient();
-    // The samples of the wait for the shell, ahead of the two readings around the probe.
     // Two readings of the wait for the shell go without a pane check of their own.
     for (let read = 0; read < 2; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
     for (let read = 0; read < 3; read++) {
@@ -899,7 +929,7 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   client.enqueue("pane.send_input", { deferAdmission: true });
   client.enqueue("agent.start", { result: { agent: pane } });
   client.enqueue("agent.list", { result: { agents: [] } });
-  // A POSIX start waits for its shell after the setup line, one reading for each sample of the stable window.
+  // A POSIX start waits for its shell after the setup line; these are more readings than that wait takes.
   for (let sample = 0; shell === "-zsh" && sample <= MAX_WINDOW_SAMPLES; sample++) {
     client.enqueue("pane.process_info", { result: processInfoResult({ ...process, foreground_process_group_id: shellPid }) });
     client.enqueue("pane.get", { result: { pane } });
@@ -5872,7 +5902,8 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
   const client = new FakeDaemonClient();
   const pinned = preparePinnedStart(client, store, root, pane, { sessionId, digest });
   for (let read = 0; read < 6; read++) client.enqueue("pane.get", { result: { pane } });
-  for (let read = 0; read < 2; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  // Two more readings for the wait for the shell after the pane probe.
+  for (let read = 0; read < 4; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
   client.enqueue("agent.list", { result: { agents: [] } });
   client.enqueue("workspace.list", { result: { workspaces: [{ workspace_id: pane.workspace_id, label: pinned.payload.profileHandoff.marker }] } });
   let launched = "";
@@ -5886,7 +5917,7 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
   const profile = await pinned.options.verifySpawnProfile();
   const diagnostics: string[] = [];
   const world = actionWorld(client, { ...pinned.options, diagnostics, platform: "darwin", startAttempts: store, isAdmittedLink: () => true,
-    refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
+    ...sampledClock(), refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
     sessionLister: { find: () => Promise.resolve(true), list: () => assert.fail("a resume lists no sessions") },
     verifySpawnProfile: () => Promise.resolve({ ...profile, resumeFlags: saved }),
     identities: { ...pinned.options.identities, relaunch: () => Promise.resolve({ kind: "relaunched", previous: { herdrSession: "default" } }),

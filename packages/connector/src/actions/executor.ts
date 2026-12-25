@@ -4754,7 +4754,7 @@ export class ActionExecutor {
       if (foregroundShellVerdict(process.process_info) !== "qualified") throw new Error("Codex launch shell is unavailable.");
       const nonce = randomUUID().replaceAll("-", "");
       await this.requestDaemon(entry, "pane.send_input", { ...paneParams, text: codexPaneProbe(nonce, profile.probeDigest), keys: ["Enter"] },
-        "ok", deadline, { readOnly: true });
+        "ok", deadline, { readOnly: true, onWritten: () => { entry.shellTyped = true; } });
       while (!deadline.expired()) {
         const result = await call("pane.read", { ...paneParams, source: "recent", lines: 20, format: "text" }, "pane_read");
         const lines = requireString(requireRecord(result.read, "Codex probe"), "text", "Codex probe").split(/\r?\n/u);
@@ -5344,9 +5344,8 @@ export class ActionExecutor {
       const local = this.localResumes.get(entry.request.requestId)?.target;
       await this.requestDaemon(entry, "pane.send_input", {
         ...params, text: probe.text, keys: ["Enter"],
-      }, "ok", deadline, { readOnly: true,
+      }, "ok", deadline, { readOnly: true, onWritten: () => { entry.shellTyped = true; },
         ...(local === undefined ? {} : { beforeWrite: () => this.checkLocalResumePane(entry, local) }) });
-      entry.shellTyped = true;
       while (!deadline.expired()) {
         const reading = readPaneCliProbe(family, kind, await readPaneProbeFile(output, "utf8"));
         if (reading !== undefined) {
@@ -5475,7 +5474,7 @@ export class ActionExecutor {
     let stable: { shellPid: number; sinceMs: number } | undefined;
     while (!deadline.expired()) {
       const result = await this.requestDaemon(
-        entry, "pane.process_info", params, "pane_process_info", undefined, { readOnly: true },
+        entry, "pane.process_info", params, "pane_process_info", quiet === undefined ? undefined : deadline, { readOnly: true },
       );
       const observedAtMs = this.clock();
       if (quiet === undefined) await this.readBoundLaunchPane(entry, paneId, terminalId!);
@@ -5488,7 +5487,7 @@ export class ActionExecutor {
         if (stable?.shellPid !== shellPid) {
           stable = { shellPid, sinceMs: observedAtMs };
         } else if (observedAtMs - stable.sinceMs >= windowMs) {
-          if (quiet !== undefined && terminalId !== undefined) await this.readBoundLaunchPane(entry, paneId, terminalId);
+          if (quiet !== undefined && terminalId !== undefined) await this.readBoundLaunchPane(entry, paneId, terminalId, deadline);
           entry.shellTyped = false;
           return shell;
         }
@@ -5514,12 +5513,18 @@ export class ActionExecutor {
     const reserve = local !== undefined ? RESUME_AFTER_SHELL_RESERVE_MS
       : LAUNCH_ROUTE_REPLY_RESERVE_MS + (resumes ? RESUME_REPLY_MARGIN_MS + HERDR_MIN_READINESS_TIMEOUT_MS : 0);
     const spare = entry.deadline.remainingMs() - reserve;
-    const deadline = Deadline.after(Math.max(0, Math.min(TYPED_SHELL_SETTLE_CEILING_MS, spare)), this.clock);
+    if (spare <= 0) {
+      this.onDiagnostic("No time to wait for the lane shell after Cairn typed into it; starting anyway");
+      return;
+    }
+    const deadline = Deadline.after(Math.min(TYPED_SHELL_SETTLE_CEILING_MS, spare), this.clock);
     try {
       await this.waitForFallbackShell(entry, paneId, terminal, deadline, { windowMs: TYPED_SHELL_QUIET_WINDOW_MS });
     } catch (error) {
-      if (!deadline.expired() || error instanceof ActionRefusalError) throw error;
-      this.onDiagnostic("The lane shell was not seen alone in front after Cairn typed into it; starting anyway", error);
+      // A failed reading says nothing about the shell, so Herdr gives the answer, as with no wait.
+      if (error instanceof ActionRefusalError || entry.cancelled) throw error;
+      this.onDiagnostic(deadline.expired() ? "The lane shell was not seen alone in front after Cairn typed into it; starting anyway"
+        : "The lane shell could not be read after Cairn typed into it; starting anyway", error);
     }
   }
 
@@ -5541,9 +5546,9 @@ export class ActionExecutor {
     return { ...runtime, baseline };
   }
 
-  private async readBoundLaunchPane(entry: PendingAction, paneId: string, terminalId: string) {
+  private async readBoundLaunchPane(entry: PendingAction, paneId: string, terminalId: string, deadline?: Deadline) {
     const params = { pane_id: paneId };
-    const pane = asOptionalRecord((await this.requestDaemon(entry, "pane.get", params, "pane_info", undefined, { readOnly: true })).pane);
+    const pane = asOptionalRecord((await this.requestDaemon(entry, "pane.get", params, "pane_info", deadline, { readOnly: true })).pane);
     if (pane?.terminal_id !== terminalId || (typeof pane.pane_id === "string" && pane.pane_id !== paneId)) {
       throw new ActionRefusalError("launch-precondition-failed", "Managed launch terminal changed", "Managed launch terminal changed");
     }
