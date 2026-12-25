@@ -105,13 +105,6 @@ function harnessName(record: SpawnRecord): string {
   return harnessNames.get(record.kind) ?? record.kind;
 }
 
-/** Only a Gemini start names a route. */
-export function spawnRouteNotice(record: SpawnRecord): string | null {
-  const route = record.status === "acknowledged" ? record.spawnedAgent?.route : undefined;
-  if (route === undefined) return null;
-  return route === "gateway" ? "Started through the gateway" : "Started on own sign-in";
-}
-
 export function spawnTrustNotice(record: SpawnRecord): string | null {
   const outcome = spawnTrustOutcome(record);
   const harness = harnessName(record);

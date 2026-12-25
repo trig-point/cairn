@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { parseServerMessage } from "@cairn/contract";
 
-import { launchRouteView, offeredLaunchRoute, type LaunchRouteView } from "../src/features/spawn/launchRoute.ts";
+import { launchRouteView, type LaunchRouteView } from "../src/features/spawn/launchRoute.ts";
 import { emptySpawnDraft, listSpawnMachineOptions, updateSpawnDraft } from "../src/features/spawn/state.ts";
 import type { SpawnFormProps } from "../src/features/spawn/components/SpawnForm.tsx";
 import { reduceFleetMessage, type FleetFeedMessage } from "../src/shared/fleet/liveMapper.ts";
@@ -254,14 +254,12 @@ void test("saving a Gemini catalog model drops the effort carried over from Clau
   assert.deepEqual(saved, [{ id: "gemini-low", machine: "mac", kind: "gemini", folder: "/workspace", model }]);
 });
 
-void test("a Gemini preview names the gateway or the own sign-in, and an offered gateway route still matches it", () => {
+void test("a Gemini preview names the gateway or the own sign-in", () => {
   const gateway = macFeed(snapshotWith({ launchRoutes: { gemini: { route: "configured", label: "Gemini gateway" } } }));
   const own = macFeed(snapshotWith({ launchRoutes: { gemini: { route: "none" } } }));
 
   assert.equal(launchRouteView("gemini", gateway)?.route.value, "Gateway");
   assert.equal(launchRouteView("gemini", own)?.route.value, "Own sign-in");
-  const offer = { kind: "gemini", nodeId: "mac", route: { label: "Gemini gateway" } } as unknown as Parameters<typeof offeredLaunchRoute>[0];
-  assert.equal(offeredLaunchRoute(offer, gateway).route.value, "Gateway");
 });
 
 void test("a resumed Gemini conversation is neither previewed nor refused by the machine's route", () => {

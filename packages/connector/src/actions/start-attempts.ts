@@ -489,8 +489,9 @@ export class StartAttempts {
       currentDaemon: row.currentDaemon === 1 };
   }
 
-  public hasGeminiGatewayLane(paneId: string): boolean {
-    return this.existingDatabase()?.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} AND json_extract(result, '$.terminalReleased') IS NOT 1 LIMIT 1`).get(paneId) !== undefined;
+  public hasGeminiGatewayLane(paneId: string, terminalId?: string): boolean {
+    return this.existingDatabase()?.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} AND json_extract(result, '$.terminalReleased') IS NOT 1
+      AND terminal = COALESCE(?, terminal) LIMIT 1`).get(paneId, terminalId ?? null) !== undefined;
   }
 
   /** Reads every pane and needs no socket identity, so a conversation is found wherever it began. Throws on an unreadable store. */
@@ -532,7 +533,7 @@ export class StartAttempts {
     `).all() ?? [];
   }
 
-  private startedConversation(sessionId: string): boolean {
+  public startedConversation(sessionId: string): boolean {
     return this.existingDatabase()?.prepare(`
       SELECT 1 FROM start_attempts JOIN start_receipts USING (id)
       WHERE started = 1 AND refusal IS NULL AND ${RECEIPT_HOLDS} LIMIT 1
