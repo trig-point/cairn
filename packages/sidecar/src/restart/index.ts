@@ -9,13 +9,14 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
 import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
   claudeFooterShowing, geminiTaskStripShowing, promptPermissionMode, recognizeClaudeDraft, recognizeEmptyPrompt,
   recognizeGeminiDraft, recognizeGeminiIdleDraft, recognizeGeminiWorkingEmptyPrompt, recognizeTurnInProgress,
 } from "../answer/index.ts";
+import { monotonicNowMs } from "@cairn/herdr-client";
 import type { AuthorityCaller } from "../connector-uplink/machine-authority.ts";
 import { agentKindForSnapshot, usableSessionId } from "../feed/index.ts";
 import type {
@@ -39,6 +40,9 @@ type ObservedRestartProcess = RestartProcess & Readonly<{
 }>;
 
 const EXIT_COMMAND = "/exit";
+const RELAUNCH_ATTEMPTS = 3;
+/** A relaunch is repeated only while this much of the start wait is left to resume in. */
+export const RELAUNCH_REPEAT_MIN_MS = 20_000;
 export const RESTART_OPERATOR_REQUIRED = "operator-session-required";
 
 export type RestartCaller = AuthorityCaller & Readonly<{ operatorCurrent?: () => boolean }>;
@@ -56,17 +60,24 @@ export type RestartScreenRead =
 /** Whether the machine holds the conversation for the folder; unknown when its list cannot say. */
 export type ConversationHeld = "held" | "not-held" | "unknown";
 
+/** What is left of the start wait, and the least of it a start may still be sent with. */
+export type RestartStartLimits = Readonly<{ leftMs: number; minimumMs: number }>;
+
 /** The machine writes and reads a switch makes, each bounded by the port's own call deadline. */
 export interface RestartPort {
   readScreen(nodeId: string, paneId: string): Promise<RestartScreenRead>;
   holdsConversation(nodeId: string, kind: RestartableKind, workingDirectory: string, sessionId: string): Promise<ConversationHeld>;
+  readSettings?(nodeId: string, payload: AgentSettingsReadActionPayload): Promise<AgentSettingsReadResult | undefined>;
   readProcess?(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): Promise<ObservedRestartProcess | undefined>;
   processExited?(nodeId: string, process: RestartProcess): Promise<boolean>;
+  /** The machine's Herdr run and a lone shell in the pane; without both, no relaunch is repeated. */
+  herdrRun?(nodeId: string): number | undefined;
+  paneEmpty?(nodeId: string, paneId: string): Promise<boolean>;
   submitPrompt(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
   sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep>;
   sendText(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
   start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void, onSent?: () => void): Promise<RestartStep>;
+    beforeDispatch?: () => void, onSent?: () => void, limits?: RestartStartLimits): Promise<RestartStep>;
 }
 
 export interface RestartFeedView {
@@ -105,12 +116,14 @@ export type RestartHandlerOptions = Readonly<{
   launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
   requireLaunchSlot?: (nodeId: string) => void;
   trackLaunch?: (nodeId: string, payload: AgentStartActionPayload, terminalId: string, priorOccurrence: string) =>
-    ((confirmedIdentity: string | null | undefined, launched?: AgentStartActionResult) => void) | undefined;
+    ((confirmedIdentity: string | null | undefined, launched?: AgentStartActionResult, refused?: boolean) => void) | undefined;
   /** How long a working agent has to finish its step before the switch gives up, stopping nothing. */
   wrapUpWaitMs: number;
   stopWaitMs: number;
   startWaitMs: number;
   schedule?: RestartTimer;
+  /** The clock the start wait is measured on, in milliseconds. */
+  now?: () => number;
   mintAgentId?: () => string;
   /** Keeps terminal input from landing between an empty-box read and the write that follows it. */
   inAgentOrder?: AgentInputOrder;
@@ -396,6 +409,9 @@ export class AgentRestartHandler {
     if (held === "not-held") {
       return this.#result(message, "no-conversation");
     }
+    // Read while the old session still runs: a long transcript takes seconds. It wins over a later model change.
+    const settings = target.kind === "claude" ? await this.#options.port.readSettings?.(message.nodeId,
+      { kind: "claude", sessionId, ...recordedSettings(target) }) : undefined;
     if (admission?.canWrite() === false) return this.#unavailable(message);
     const watch = new AgentWatch(this.#options.feed, message.nodeId, (snapshot) => snapshot.terminal_id === message.agentId);
     let releaseHold: (() => void) | undefined;
@@ -435,7 +451,7 @@ export class AgentRestartHandler {
       } finally {
         watch.close();
       }
-      return await this.#relaunch(target, admission, prior, progress);
+      return await this.#relaunch(target, admission, prior, progress, settings);
     } finally {
       releaseHold?.();
     }
@@ -721,7 +737,7 @@ export class AgentRestartHandler {
   }
 
   async #relaunch(target: Switch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined,
-    progress: Progress): Promise<ServerMessage> {
+    progress: Progress, settings: AgentSettingsReadResult | undefined): Promise<ServerMessage> {
     const { message, record, sessionId } = target;
     if (target.caller.operatorCurrent?.() === false) {
       return this.#result(message, "start-failed", { sessionId, startCode: RESTART_OPERATOR_REQUIRED });
@@ -739,21 +755,36 @@ export class AgentRestartHandler {
     let finishLaunch: ReturnType<NonNullable<RestartHandlerOptions["trackLaunch"]>>;
     let confirmedIdentity: string | null | undefined;
     let launched: AgentStartActionResult | undefined;
+    const herdrRun = this.#options.port.herdrRun?.(message.nodeId);
+    const deadline = this.#now() + this.#options.startWaitMs;
     try {
       watch.arm(this.#schedule, this.#options.startWaitMs);
-      const effect = admission?.effect("relaunch");
-      if (admission !== undefined && effect === undefined) {
-        return this.#result(message, "start-failed", { sessionId, startCode: "source-held" });
+      let payload: AgentStartActionPayload | undefined;
+      let previous: string | undefined;
+      let started: RestartStep;
+      for (let attempt = 1; ; attempt += 1) {
+        const effect = admission?.effect("relaunch");
+        if (admission !== undefined && effect === undefined) {
+          return this.#result(message, "start-failed", { sessionId, startCode: previous ?? "source-held" });
+        }
+        const sent = payload ??= this.#startPayload(target, settings);
+        started = await this.#options.port.start(message.nodeId, target.caller, sent, effect, () => {
+          finishLaunch = this.#options.trackLaunch?.(message.nodeId, sent, message.agentId, message.occurrenceId);
+        }, () => { progress.relaunchSent = true; },
+          { leftMs: deadline - this.#now(), minimumMs: attempt === 1 ? 0 : RELAUNCH_REPEAT_MIN_MS });
+        if (started.kind !== "refused") break;
+        // A refused start runs nothing, so its record ends here and nothing counts as sent.
+        progress.relaunchSent = false;
+        finishLaunch?.(undefined, undefined, true);
+        finishLaunch = undefined;
+        const fenced = started.code === "stale-fence" || (started.code === "busy" && previous === "stale-fence");
+        if (!fenced || attempt === RELAUNCH_ATTEMPTS || !await this.#canRepeat(target, admission, prior, herdrRun, deadline)) {
+          return this.#result(message, "start-failed", { sessionId, startCode: started.code });
+        }
+        previous = started.code;
       }
-      const payload = this.#startPayload(target);
-      const started = await this.#options.port.start(message.nodeId, target.caller, payload, effect, () => {
-        finishLaunch = this.#options.trackLaunch?.(message.nodeId, payload, message.agentId, message.occurrenceId);
-      }, () => { progress.relaunchSent = true; });
       const stopped = { sessionId };
       if (started.kind === "done") launched = started.replacement;
-      if (started.kind === "refused") {
-        return this.#result(message, "start-failed", { ...stopped, startCode: started.code });
-      }
       if (started.kind !== "done" || (admission !== undefined && (
         started.replacement?.agentId !== message.agentId || started.replacement.paneId !== record.paneId
         || (started.replacement.sessionId !== null && started.replacement.sessionId !== sessionId)))) return this.#result(message, "start-unconfirmed", stopped);
@@ -768,6 +799,29 @@ export class AgentRestartHandler {
       watch.close();
       finishLaunch?.(confirmedIdentity, launched);
     }
+  }
+
+  /** One unclear answer ends the repeats: a second start beside a live one would corrupt the conversation. */
+  async #canRepeat(target: Switch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined,
+    herdrRun: number | undefined, deadline: number): Promise<boolean> {
+    const { message, record } = target;
+    try {
+      if (herdrRun === undefined || await this.#options.port.paneEmpty?.(message.nodeId, record.paneId) !== true) return false;
+      if (prior !== undefined && await this.#options.port.processExited?.(message.nodeId, prior) !== true) return false;
+    } catch (error) {
+      this.#options.onDiagnostic?.(error);
+      return false;
+    }
+    // Read after the awaits, so what changed during them counts.
+    return this.#options.port.herdrRun?.(message.nodeId) === herdrRun
+      && this.#snapshotOf(message.nodeId, message.agentId) === undefined
+      && target.caller.operatorCurrent?.() !== false && admission?.canWrite() !== false
+      && this.#geminiRouteRefusal(message.nodeId, target.kind) === undefined
+      && deadline - this.#now() >= RELAUNCH_REPEAT_MIN_MS;
+  }
+
+  #now(): number {
+    return (this.#options.now ?? monotonicNowMs)();
   }
 
   async #confirmRelaunch(target: Switch, watch: AgentWatch, back: (record: RawAgentSnapshot) => boolean,
@@ -802,12 +856,8 @@ export class AgentRestartHandler {
       : promptPermissionMode(screen.text, target.kind) === target.message.permissionMode);
   }
 
-  #startPayload(target: Switch): AgentStartActionPayload {
-    const { message, record, snapshot, launch } = target;
-    // A recorded Claude agent sends only its record's values: the pane's read-back describes its first flags.
-    const claude = target.kind === "claude";
-    const model = claude && launch !== undefined ? launch.model : launch?.model ?? snapshot.observed_launch?.model;
-    const effort = claude && launch !== undefined ? launch.effort : launch?.effort ?? snapshot.observed_launch?.effort;
+  #startPayload(target: Switch, settings: AgentSettingsReadResult | undefined): AgentStartActionPayload {
+    const { message, record, snapshot } = target;
     const parentName = snapshot.parent_name ?? undefined;
     const parentNode = snapshot.parent_node ?? undefined;
     const self = rowIdentity(snapshot);
@@ -823,9 +873,9 @@ export class AgentRestartHandler {
       ...(parentNode === undefined ? {} : { parentNode }),
       ...placementField("parentAgentId", parentPlacement({ source: "relaunch", row: snapshot, namedRows })),
       ...placementField("agentRole", rolePlacement({ newConversation: false, self, stored })),
-      ...(model === undefined ? {} : { model }),
-      ...(effort === undefined ? {} : { effort }),
-      ...(target.kind === "claude" ? { settingsAreFallback: true } : {}),
+      ...(settings === undefined
+        ? { ...recordedSettings(target), ...(target.kind === "claude" ? { settingsAreFallback: true } : {}) }
+        : { ...settings, settingsFinal: true as const }),
       // Bypass needs a recorded launch, so an agent Cairn never recorded gets a new ID.
       cairnAgentId: snapshot.cairn_agent_id ?? this.#mintAgentId(),
       ...(message.permissionMode === "bypass" ? { permissionMode: "bypass" as const } : {}),
@@ -937,6 +987,14 @@ export class AgentRestartHandler {
       ...(extra.droppedFlags === undefined ? {} : { droppedFlags: [...extra.droppedFlags] }),
     };
   }
+}
+
+// A recorded Claude agent sends only its record's values: the pane's read-back describes its first flags.
+function recordedSettings({ kind, launch, snapshot }: Switch): Pick<AgentStartActionPayload, "model" | "effort"> {
+  const claude = kind === "claude";
+  const model = claude && launch !== undefined ? launch.model : launch?.model ?? snapshot.observed_launch?.model;
+  const effort = claude && launch !== undefined ? launch.effort : launch?.effort ?? snapshot.observed_launch?.effort;
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
 
 /** Only a conversation the member confirms as own-login may be relaunched without the gateway. */
