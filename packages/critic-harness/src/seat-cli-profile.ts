@@ -444,7 +444,7 @@ export function museVersionText(command: string, platform: NodeJS.Platform = pro
 }
 
 async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortSignal, gate?: SeatProcessGate,
-  unverifiedDrain?: () => void, checkLaunch?: () => void): Promise<void> {
+  unverifiedDrain?: (words: string) => void, checkLaunch?: () => void): Promise<void> {
   const expected = museVersionText(profile.command);
   let probed = "version";
   const preparation: SeatProcessGate | undefined = gate && (start => gate(start, "preparation").catch(error => {
@@ -453,10 +453,10 @@ async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortS
   }));
   async function inspect(args: string[], capture: CliSeatCapture): Promise<boolean> {
     const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
-    const probe = await runSeatCli({ ...profile, args,
+    const probe = await runSeatCli({ ...profile, args, unverifiedDrain,
       ...(process.platform === "win32" && { windowsDeadline: Math.min(deadline, Date.now() + timeout) }) },
     AbortSignal.any([signal, AbortSignal.timeout(timeout)]), capture, preparation, checkLaunch);
-    if (!probe.canRemoveScratch) unverifiedDrain?.();
+    if (!probe.canRemoveScratch) unverifiedDrain?.("");
     if (probe.outcome.status === "harness_error") throw new SeatQualificationError(probe.outcome.reason);
     return probe.outcome.status === "reviewed";
   }
@@ -498,7 +498,7 @@ export function strippedCodexCatalog(output: string, model: string): string | un
 }
 
 export async function qualifyCli(profile: CliProfile, model: string, deadline: number, signal: AbortSignal,
-  gate?: SeatProcessGate, unverifiedDrain?: () => void, checkLaunch?: () => void,
+  gate?: SeatProcessGate, unverifiedDrain?: (words: string) => void, checkLaunch?: () => void,
   observe?: (reading: Qualification) => void): Promise<void> {
   if (profile.binary === "muse") return qualifyMuse(profile, deadline, signal, gate, unverifiedDrain, checkLaunch);
   let drainUnverified = false;
@@ -513,9 +513,9 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
       const output = (await runReviewPreparation({ command: profile.command, args, cwd: profile.cwd, env: profile.env,
         ...(gate.windowsPreparation && { windowsDeadline: Math.min(deadline, Date.now() + timeout), checkLaunch,
           ...(loginStatus && { seatExit: (code: number | null) => { loginExit = code; } }) }),
-        limit: 2 * 1024 * 1024, stderrFallback: true, unverifiedDrain: unverifiedDrain && (() => {
+        limit: 2 * 1024 * 1024, stderrFallback: true, unverifiedDrain: unverifiedDrain && ((words: string) => {
           drainUnverified = true;
-          unverifiedDrain();
+          unverifiedDrain(words);
         }) }, AbortSignal.any([signal, AbortSignal.timeout(timeout)]), gate)).toString("utf8").trim();
       if (loginExit === 0 || loginExit === 1 && qualifyingLogin(profile.binary, output, pooled) === "unqualified") return output;
       throw new Error("CLI preflight failed");
