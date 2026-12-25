@@ -304,7 +304,7 @@ void test("a Gemini refusal that passes is tried again and a final one is named 
     ["launch-precondition-failed", "Herdr's restore setting could not be checked.", "waiting", true],
     ["reader-unavailable", undefined, "waiting", true],
     ["gateway-unreachable", "Gateway rejected this machine's key.", "Gateway rejected this machine's key.", false],
-    ["launch-precondition-failed", "This conversation has no recorded route.", "This conversation has no recorded route.", false],
+    ["launch-precondition-failed", "Gateway conversation was not recorded.", "Gateway conversation was not recorded.", false],
   ] as const) {
     const made = await rig(context, [gemini()]);
     made.state.answer = refused(code, cause);
@@ -1075,7 +1075,11 @@ void test("the reasons the page reads again on are the words the sweep sends", a
   await starting.sweep.idle();
   const held = await rig(context, [record(1)], { ready: () => false });
   await held.list([pane(1)]);
-  assert.deepEqual([...starting.reasons(), ...held.reasons()], RESTART_UNFINISHED_REASONS);
+  const unreachable = await rig(context, [gemini()]);
+  unreachable.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, false, false, false, false, "Model gateway unreachable."));
+  await unreachable.list([geminiPane()]);
+  await unreachable.list([geminiPane()]);
+  assert.deepEqual([...starting.reasons(), ...held.reasons(), ...unreachable.reasons()], RESTART_UNFINISHED_REASONS);
 });
 
 void test("waiting for Herdr and an empty list are different answers, and the first-seen time outlasts a lost host link", async (context) => {

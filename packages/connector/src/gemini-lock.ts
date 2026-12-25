@@ -57,11 +57,16 @@ export async function readLockHeld(conversation: string, options: GeminiLockOpti
   const platform = options.platform ?? process.platform;
   if (platform !== "darwin" && platform !== "linux") return undefined;
   try {
-    const file = await realpath(join(geminiPresenceFolder(options.geminiHome), `${conversation}.lock`));
+    let file: string;
+    try {
+      file = await realpath(join(geminiPresenceFolder(options.geminiHome), `${conversation}.lock`));
+    } catch (error: unknown) {
+      // No lock file, so nobody is in that conversation. A missing lsof is no such answer.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
     return platform === "linux" ? await heldInProc(file, options) : await heldByLsof(file, options);
   } catch (error: unknown) {
-    // No lock file, so nobody is in that conversation.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     options.onDiagnostic?.("Gemini conversation lock not read.", error);
     return undefined;
   }
