@@ -57,7 +57,10 @@ function isRunning(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
+    throw error;
   }
 }
 
@@ -91,7 +94,7 @@ export type GeminiWindowsLaunch = Readonly<{
 }>;
 
 /** The Windows form of `prepareManagedLauncher`; undefined when the pane's shell can't quote a path. */
-export async function prepareGeminiWindowsLauncher(launch: GeminiWindowsLaunch): Promise<PreparedManagedLauncher | undefined> {
+export function prepareGeminiWindowsLauncher(launch: GeminiWindowsLaunch): PreparedManagedLauncher | undefined {
   const { root, executable, args, childEnv } = launch;
   const id = randomUUID();
   const argumentsFile = join(root, `${id}.args.json`);
