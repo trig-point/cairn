@@ -2083,6 +2083,8 @@ export const wireMessageTable = {
       takeover: { kind: "boolean", optional: true },
       // Optional live agent identity on a /lane machine; the sidecar pins its machine to the authenticated lane socket.
       senderRef: promptSenderRefField,
+      // True marks a question, false a message that needs no answer. Absent says neither.
+      expectsReply: { kind: "boolean", optional: true },
     },
   },
   "report.status.get": {

@@ -9,6 +9,7 @@ import {
   type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
   type SentId, type SentImage, sentImageId, type ToolsReconnectNotice, type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
+import { NUMBERS_WINDOW_DAYS, type DirectorWait } from "@cairn/contract/tracked-work-page";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { toolsReconnectedItemId } from "@cairn/connector";
 import { isLiveOperator } from "./access/index.ts";
@@ -40,6 +41,11 @@ export type ResolvePromptSenderInput = Readonly<{
 
 const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const DELIVERY_ID_BYTES = 8;
+const DIRECTOR_WAIT_WINDOW_MS = NUMBERS_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
+const DIRECTOR_WAIT_DETAIL = "Questions a sender marked as needing an answer. An answer is the director's next message to the same asker, "
+  + "which may be about something else. Answers typed outside Cairn, slash commands and director inbox posts are not seen.";
+/** A delivery between the director and another agent. `askerRef` is that agent's Cairn ref, null when it has none. */
+type DirectorPeer = Readonly<{ toDirector: boolean; askerRef: string | null }>;
 /** An agent that hears of a reconnect later than this has long since seen its effect. */
 const NOTICE_AGE_MS = 60 * 60 * 1_000;
 /** How long a chat page waits for a running command to save which entry it made. */
@@ -47,6 +53,17 @@ const COMMAND_SENDER_WAIT_MS = 2_000;
 /** The agent that ran a start, and the fleet around it, as they were when the start was admitted. */
 type StartedBy = Readonly<{ agent: FleetGroupableAgent; name: string; role: AgentRole; roster: readonly FleetGroupableAgent[] }>;
 const refKeyOf = (ref: AgentRoleRef): string => fleetParentRefKey(fleetParentRefFromWire(ref));
+/** Only a Cairn ref outlives a restart or a clear. */
+const lastingKeyOf = (agent: FleetGroupableAgent): string | null => {
+  const ref = stableAgentRef(agent);
+  return ref?.kind === "cairn" ? refKeyOf(ref) : null;
+};
+const directorWaitOf = (peer: DirectorPeer | undefined, expectsReply: boolean | undefined): string | null => {
+  if (peer === undefined) return null;
+  if (!peer.toDirector) return "from-director";
+  if (expectsReply === undefined) return "unsaid";
+  return expectsReply ? "asked" : "no-answer";
+};
 
 export function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
   return {
@@ -86,6 +103,11 @@ function openDatabase(path: string): DatabaseSync {
       + "CREATE TABLE IF NOT EXISTS agent_command_notices (request_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, delivery_id TEXT);"
       + "CREATE TABLE IF NOT EXISTS sent_images (delivery_id TEXT NOT NULL, number INTEGER NOT NULL, type TEXT NOT NULL, size_bytes INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('kept', 'gone', 'not-kept')), PRIMARY KEY (delivery_id, number));",
     );
+    // A store from an earlier release holds rows, so the columns are added to it.
+    const columns = new Set(db.prepare("PRAGMA table_info(prompt_deliveries)").all().map(column => column.name));
+    for (const column of ["asker_ref", "director_wait"]) {
+      if (!columns.has(column)) db.exec(`ALTER TABLE prompt_deliveries ADD COLUMN ${column} TEXT`);
+    }
     return db;
   } catch (error) {
     db.close();
@@ -163,6 +185,8 @@ export class SenderIdentityStore {
   readonly #clock: Pick<RetryClock, "wait">;
   /** The commands running now, by the session they type into. */
   readonly #running = new Map<string, Set<Promise<void>>>();
+  /** Kept from resolving a sender, which sees the roster, until its delivery is recorded. */
+  readonly #directorPeers = new WeakMap<PromptSender, DirectorPeer>();
   #db: DatabaseSync | undefined;
   #closed = false;
   #loggedFailure = false;
@@ -278,11 +302,62 @@ export class SenderIdentityStore {
         primaryDirectorKey: this.primaryDirectorKey(),
         senderDisplayName: displayNameOf(resolved.entry.message),
       });
+      const peer = targets.length === 1 && targets[0] !== undefined
+        ? this.#directorPeer(resolved.groupable, toGroupable(targets[0])) : undefined;
+      if (peer !== undefined) this.#directorPeers.set(sender, peer);
       this.#loggedFailure = false;
       return sender;
     } catch (error: unknown) {
       this.#logStoreFailure("resolve prompt sender", error);
       return undefined;
+    }
+  }
+
+  /** A role can be stored under the session from before the agent had its Cairn ID. */
+  #roleOfEither(agent: FleetGroupableAgent): AgentRole {
+    const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
+    return refs.reduce<AgentRole | undefined>((known, ref) => known ?? (ref && this.roleForRef(ref)), undefined) ?? "lane";
+  }
+
+  #directorPeer(sender: FleetGroupableAgent, target: FleetGroupableAgent): DirectorPeer | undefined {
+    const toDirector = this.#roleOfEither(target) === "director";
+    if (toDirector === (this.#roleOfEither(sender) === "director")) return undefined;
+    return { toDirector, askerRef: lastingKeyOf(toDirector ? sender : target) };
+  }
+
+  /** Waits that ended in the last seven days, and every question still open. */
+  public directorWait(): DirectorWait {
+    try {
+      const now = this.#nowMs();
+      const since = now - DIRECTOR_WAIT_WINDOW_MS;
+      const open = new Map<string, number[]>();
+      const waits: number[] = [];
+      let notJudged = 0;
+      // rowid is the order of delivery, which a clock cannot change.
+      const rows = this.#store().prepare("SELECT asker_ref, director_wait, recorded_at FROM prompt_deliveries WHERE director_wait IS NOT NULL ORDER BY rowid").all();
+      for (const row of rows) {
+        const asker = typeof row.asker_ref === "string" ? row.asker_ref : undefined;
+        const at = Number(row.recorded_at);
+        if (row.director_wait === "asked" && asker !== undefined) {
+          open.set(asker, [...open.get(asker) ?? [], at]);
+        } else if (row.director_wait === "asked" || row.director_wait === "unsaid") {
+          if (at >= since) notJudged += 1;
+        } else if (row.director_wait === "from-director" && asker !== undefined) {
+          if (at >= since) waits.push(...(open.get(asker) ?? []).map(askedAt => Math.max(0, at - askedAt)));
+          open.delete(asker);
+        }
+      }
+      waits.sort((left, right) => left - right);
+      const middle = waits.length / 2;
+      const openSince = [...open.values()].flat();
+      return { state: "read", answered: waits.length,
+        medianMs: waits.length === 0 ? null : (waits[Math.floor(middle)]! + waits[Math.ceil(middle) - 1]!) / 2,
+        longestMs: waits.at(-1) ?? null, open: openSince.length,
+        oldestOpenMs: openSince.length === 0 ? null : Math.max(0, now - openSince.reduce((oldest, at) => Math.min(oldest, at))),
+        notJudged, detail: DIRECTOR_WAIT_DETAIL };
+    } catch (error: unknown) {
+      this.#logStoreFailure("read how long questions waited", error);
+      return { state: "not-read" };
     }
   }
 
@@ -292,9 +367,7 @@ export class SenderIdentityStore {
     if (found === undefined) return "the pane does not hold exactly one agent";
     const agent = found.groupable;
     try {
-      // A role can be stored under the session from before the agent had its Cairn ID.
-      const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
-      const role = refs.reduce<AgentRole | undefined>((known, ref) => known ?? (ref && this.roleForRef(ref)), undefined) ?? "lane";
+      const role = this.#roleOfEither(agent);
       const startedBy = { agent, name: displayNameOf(found.entry.message), role, roster: roster.map(toGroupable) };
       return spawned => this.#briefSender(startedBy, spawned);
     } catch (error: unknown) {
@@ -437,9 +510,11 @@ export class SenderIdentityStore {
       const db = this.#store();
       const recordedAt = this.#nowMs();
       let claimed = false;
+      const peer = this.#directorPeers.get(record.sender);
       inTransaction(db, () => {
-        claimed = Number(db.prepare("INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (delivery_id) DO NOTHING")
-          .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt).changes) > 0;
+        claimed = Number(db.prepare("INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at, asker_ref, director_wait) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (delivery_id) DO NOTHING")
+          .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt,
+            peer?.askerRef ?? null, directorWaitOf(peer, record.expectsReply)).changes) > 0;
         // Claimed with the delivery, so it is told once: a crash before typing loses it and never repeats it.
         if (claimed) {
           db.prepare("UPDATE agent_command_notices SET delivery_id = ? WHERE delivery_id IS NULL AND node_id = ? AND session_id = ?")

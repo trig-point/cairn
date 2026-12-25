@@ -631,6 +631,35 @@ The host SHALL ask the machines on a timer of its own and never when the page op
 - **WHEN** no row of the session table names the ticket before the merge
 - **THEN** the pull request is left out as one with no session known
 
+### Requirement: The host measures how long a question waited for the director
+
+The host SHALL record with each delivery between the director and another agent that agent's Cairn ID and whether the sender marked the message as needing an answer, as not needing one, or did not say. It MUST NOT read the message text for this and MUST NOT match an asker by name. A question is a message to the director that was marked as needing an answer. The director's first later message to that asker answers each of its open questions, each with its own wait. The tracked-work numbers SHALL give the count, median and longest wait of the questions answered in the last seven days, the open questions apart with the age of the oldest, and how many messages of those days could not be judged. No line for this number is shown on the page yet.
+
+#### Scenario: Two questions before one answer
+
+- **WHEN** an agent asks twice and the director then writes to it once
+- **THEN** two questions count as answered, each with its own wait
+
+#### Scenario: A message that needs no answer
+
+- **WHEN** a message to the director is marked as needing no answer
+- **THEN** it is neither a question nor counted as not judged
+
+#### Scenario: The sender did not say, or has no Cairn ID
+
+- **WHEN** a message carries no mark, or a question comes from an agent with no Cairn ID
+- **THEN** it counts as not judged, and with no marked question there is no median
+
+#### Scenario: New sessions
+
+- **WHEN** the director or the asker starts a new session before the answer
+- **THEN** the answer still closes the question
+
+#### Scenario: The records cannot be read
+
+- **WHEN** the host cannot read its delivery records
+- **THEN** the number says it was not read and gives no count
+
 ### Requirement: The host keeps each open pull request's last review round
 
 While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
