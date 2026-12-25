@@ -131,7 +131,7 @@ export class GeminiSessionSync {
   /** One pass at a time; a list that arrives during one is covered by the next. */
   public observe(agents: readonly GeminiListedAgent[]): Promise<void> {
     this.running ??= this.pass(agents)
-      .catch((error: unknown) => this.options.onDiagnostic("Gemini conversations were not checked.", error))
+      .catch((error: unknown) => this.onDiagnosticOnce("Gemini conversations were not checked.", error))
       .finally(() => { this.running = undefined; });
     return this.running;
   }

@@ -299,7 +299,7 @@ void test("a permission switch is told which login began the Gemini conversation
   attempts.consumeStart("start", 7, "w9:p9", "term-9", { result: { sessionId: conversationId },
     launch: { childEnv: { set: {}, unset: [] } } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
   assert.equal(await capture({ startAttempts: attempts }, conversationId), "gateway");
-  context.mock.method(attempts, "geminiGatewayConversation", () => { throw new Error("database disk image is malformed"); });
+  context.mock.method(attempts, "rememberedGeminiRoute", () => { throw new Error("database disk image is malformed"); });
   assert.equal(await capture({ startAttempts: attempts }, conversationId), "unreadable");
 });
 

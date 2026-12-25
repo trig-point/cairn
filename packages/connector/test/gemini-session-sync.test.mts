@@ -16,7 +16,7 @@ function pane() {
   const state = {
     listed: FIRST as string | undefined, held: { conversation: FIRST } as HeldConversation, saved: true, routed: true,
     takes: true, startedAtMs: 1, folder: 1, restartAfterRead: false, summaries: 1, lockReadThrows: false,
-    busy: false, inFront: true, looks: 0,
+    busy: false, inFront: true, looks: 0, diagnoses: 0,
   };
   const calls: string[] = [];
   const sync = new GeminiSessionSync({
@@ -43,7 +43,7 @@ function pane() {
     refresh: () => { calls.push("refresh"); },
     folderStamp: () => String(state.folder),
     summariesStamp: () => String(state.summaries),
-    onDiagnostic: () => {},
+    onDiagnostic: () => { state.diagnoses += 1; },
   });
   const list = async () => {
     calls.length = 0;
@@ -154,7 +154,7 @@ void test("a new daemon generation drops the lock proofs and pane states", async
   await list();
   sync.reset();
   assert.equal(sync.proven("term-1", FIRST), false);
-  assert.deepEqual(await list(), ["read"]);
+  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
 });
 
 void test("a pane listed as agy with no agy in front stops being looked at", async () => {
@@ -173,6 +173,16 @@ void test("a lock proof is dropped when the pane has no agy in front", async () 
   sync.statusChanged("w1:p1");
   await list();
   assert.equal(sync.proven("term-1", FIRST), false);
+});
+
+void test("a lock reading that keeps failing is diagnosed once", async () => {
+  const { state, list, cleared } = pane();
+  await list();
+  cleared();
+  state.lockReadThrows = true;
+  await list();
+  await list();
+  assert.equal(state.diagnoses, 1);
 });
 
 void test("a report Herdr ignored is sent again on the next list", async () => {
