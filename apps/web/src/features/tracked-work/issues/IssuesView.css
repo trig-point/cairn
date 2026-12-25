@@ -99,6 +99,11 @@
   overflow-wrap: anywhere;
 }
 
+.tracked-issues__review {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+}
+
 .tracked-issues__stalled {
   color: var(--diagram-chip-warning);
   font-size: var(--step--1);

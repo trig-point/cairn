@@ -1,12 +1,12 @@
 import type { UplinkTimer } from "./uplink/socket.ts";
 import { createServer, type Socket } from "node:net";
 import { randomUUID } from "node:crypto";
-import type { ConnectorAgentSpawnReplyFrame } from "@cairn/contract/fleet";
+import type { AgentRestartsResult, ConnectorAgentSpawnReplyFrame } from "@cairn/contract/fleet";
 import { localGitHubTokenRequestSchema, localLaneAttemptsRequestSchema, type GitHubTokenResult, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import { MAX_SPAWN_RELAY_BYTES, SPAWN_RELAY_TIMEOUT_MS, parseSpawnRelayRequest, parseSpawnRelayReply, spawnProfileRefusal, spawnRelayReplyForLegacyPeer,
   type SpawnRelayRequest, type SpawnRelayReply } from "@cairn/contract/fleet";
 import { authenticateLocalClient, closeServer, listenOwnerOnly, prepareOwnerOnlySocket, readLocalLine } from "./local-socket.ts";
-import { SPAWN_READINESS_REQUEST, startOnlyFailure, withSpawnRelayConnection, type SpawnReadiness } from "./spawn-relay-client.ts";
+import { AGENT_RESTARTS_REQUEST, SPAWN_READINESS_REQUEST, startOnlyFailure, withSpawnRelayConnection, type SpawnReadiness } from "./spawn-relay-client.ts";
 import { LOCAL_RESUME_READY, parseLocalResume, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import { startWindowsPrivatePipe } from "./windows-private-pipe.ts";
 export { loadSpawnRelayKey, withSpawnRelayConnection } from "./spawn-relay-client.ts";
@@ -70,6 +70,11 @@ export async function requestSpawnRelay(socketPath: string, key: Buffer, request
     throw error;
   }
 }
+/** The type of a request that carries nothing else. */
+function bareRequestType(value: unknown): unknown {
+  return typeof value === "object" && value !== null && "type" in value && Object.keys(value).length === 1 ? value.type : undefined;
+}
+
 export async function startSpawnRelayListener(options: Readonly<{
   socketPath: string; key: Buffer; relay(request: SpawnRelayRequest): Promise<SpawnRelayReply>;
   resumeInPane?: ResumeInPane;
@@ -78,6 +83,7 @@ export async function startSpawnRelayListener(options: Readonly<{
   checkSpawnReadiness?: () => Promise<SpawnReadiness>;
   readGitHubToken?: (owner: string, signal: AbortSignal) => Promise<GitHubTokenResult>;
   readLaneAttempts?: (after: number, signal: AbortSignal) => Promise<LaneAttemptsResult>;
+  agentRestarts?: () => Promise<AgentRestartsResult>;
   deadlineSignal?: DeadlineSignal;
   privateWindowsPipe?: Readonly<{ onFailure?: () => void }>;
 }>): Promise<Readonly<{ close(): Promise<void> }>> {
@@ -100,12 +106,12 @@ export async function startSpawnRelayListener(options: Readonly<{
       const resume = parseLocalResume(value);
       const tokenRequest = localGitHubTokenRequestSchema.safeParse(value);
       const laneAttempts = localLaneAttemptsRequestSchema.safeParse(value);
-      let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | { ready: boolean } | SpawnReadiness | ResumeReply;
+      let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | AgentRestartsResult | { ready: boolean } | SpawnReadiness | ResumeReply | { error: string };
       if (resume !== undefined) {
         reply = await replyToLocalResume(resume, resumeInPane);
-      } else if (typeof value === "object" && value !== null && "type" in value && value.type === LOCAL_RESUME_READY && Object.keys(value).length === 1) {
+      } else if (bareRequestType(value) === LOCAL_RESUME_READY) {
         reply = { ready: resumeInPane !== undefined && options.resumeReady?.() === true };
-      } else if (typeof value === "object" && value !== null && "type" in value && value.type === SPAWN_READINESS_REQUEST && Object.keys(value).length === 1) {
+      } else if (bareRequestType(value) === SPAWN_READINESS_REQUEST) {
         reply = await options.checkSpawnReadiness?.() ?? { ready: false, reason: "Spawn readiness check unavailable" };
       } else if (tokenRequest.success) {
         if (!canAccessPrivateRequests || options.readGitHubToken === undefined) { socket.destroy(); return; }
@@ -113,6 +119,8 @@ export async function startSpawnRelayListener(options: Readonly<{
       } else if (laneAttempts.success) {
         if (!canAccessPrivateRequests) { socket.destroy(); return; }
         reply = await options.readLaneAttempts?.(laneAttempts.data.after, signal) ?? { kind: "unsupported" };
+      } else if (bareRequestType(value) === AGENT_RESTARTS_REQUEST && canAccessPrivateRequests && options.agentRestarts !== undefined) {
+        reply = await options.agentRestarts().catch((error: unknown) => ({ error: `not-back list unread: ${String(error)}` }));
       } else {
         const request = parseSpawnRelayRequest(text);
         const refusal = request.startOnly === true || request.profile == null ? undefined : spawnProfileRefusal(request.profile);

@@ -159,7 +159,7 @@ export function superviseJudgeSeat(work: JudgeSeatWindow, remainingLaunches: () 
         const window = { ...work, executeUntil: cutoff };
         handedOff = true;
         const result = await runSeatCli(options, childSignal, capture, undefined,
-          () => { check(launches); qualify?.(); check(launches); }, window, true, record.paid ? record : pid => {
+          () => { check(launches); qualify?.(); check(launches); }, window, true, record.paid ? record : (pid: number | undefined) => {
             recorded = true;
             record(pid);
           });

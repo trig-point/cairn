@@ -20,7 +20,7 @@ export type LaneRecentOptions = LaneHistoryOptions & Readonly<{
   readLiveAgents?: (config: CairnConfig) => Promise<LiveHerdrAgents>;
 }>;
 
-type ReopenInvocation = Readonly<{ briefPath?: string | undefined; bypass?: boolean; keepOpen?: boolean }>;
+type ReopenInvocation = Readonly<{ briefPath?: string | undefined; bypass?: boolean; oneShot?: boolean }>;
 type SavedParent = Pick<AttemptRow, "parentName" | "parentNode">;
 
 type EndedLane = SavedParent & Readonly<{
@@ -66,7 +66,7 @@ export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" 
       ...(lane.parentName === undefined ? {} : { parentName: lane.parentName }),
       ...(lane.parentNode === undefined ? {} : { parentNode: lane.parentNode }),
       ...(invocation.bypass === true ? { permissionMode: "bypass" } : {}),
-      keepOpen: invocation.keepOpen === true,
+      oneShot: invocation.oneShot === true,
     }));
   } catch { return "-"; }
   const parts = ["cairn", "lane", "start", lane.name, "--machine", lane.machine, "--kind", kind, "--cwd", folder, "--resume", lane.sessionId, "--brief", invocation.briefPath ?? "<brief-file>"];
@@ -74,7 +74,7 @@ export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" 
   if (lane.parentName !== undefined) parts.push("--parent", lane.parentName);
   if (lane.parentNode !== undefined) parts.push("--parent-machine", lane.parentNode);
   if (invocation.bypass === true) parts.push("--bypass");
-  if (invocation.keepOpen === true) parts.push("--keep-open");
+  if (invocation.oneShot === true) parts.push("--one-shot");
   return shellCommandLine(process.platform, parts);
 }
 

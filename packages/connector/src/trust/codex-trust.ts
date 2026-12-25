@@ -21,6 +21,8 @@ export type CodexTrustSeedOptions = Readonly<{
   homeDirectory: string;
   configDirectory?: string;
   record?: TrustRecorder;
+  /** Read, never write, the trust of a folder outside the spawn root. Only the restart sweep asks for it. */
+  readTrusted?: true | undefined;
 }>;
 
 const TRUSTED_AGENT_KIND = "codex";
@@ -33,24 +35,22 @@ export async function seedCodexTrust(
     return "not-applicable";
   }
   const spawnRoot = options.spawnRoot;
-  if (spawnRoot === undefined) {
-    return "outside-spawn-root";
-  }
   const trustKey = resolve(options.workingDirectory);
-  // Seeding the root itself would be the broadest grant this connector can make, and a browser
-  // spawn always names a directory beneath it, so an exact root match is refused rather than widened.
-  if (!isInsideRoot(spawnRoot, trustKey) || isSameDirectory(spawnRoot, trustKey)) {
-    return "outside-spawn-root";
-  }
   const configurationPath = options.configDirectory === undefined ? codexConfigurationPath(options.homeDirectory)
     : join(options.configDirectory, "config.toml");
+  // Seeding the root itself would be the broadest grant this connector can make, and a browser
+  // spawn always names a directory beneath it, so an exact root match is refused rather than widened.
   try {
+    if (spawnRoot === undefined || !isInsideRoot(spawnRoot, trustKey) || isSameDirectory(spawnRoot, trustKey)) {
+      const level = options.readTrusted === true ? recordedTrustLevel(await readConfiguration(configurationPath), trustKey) : undefined;
+      return level === TRUSTED_LEVEL ? "already-trusted" : "outside-spawn-root";
+    }
     return await serializeByPath(
       configurationPath,
       async () => await appendTrustEntry(configurationPath, trustKey, options.record),
     );
   } catch {
-    return "failed";
+    return spawnRoot === undefined ? "outside-spawn-root" : "failed";
   }
 }
 

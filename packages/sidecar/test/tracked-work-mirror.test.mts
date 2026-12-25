@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import type { KeelSource } from "@cairn/contract/tracked-work";
 import { TrackerDriverRegistry } from "../src/tracked-work-drivers.ts";
 import { LinearDriver, type LinearDriverConnection } from "../src/tracked-work-linear.ts";
 import { connectionPolicy, keyFileSource } from "../src/tracked-work-linear-connections.ts";
@@ -27,7 +28,7 @@ const WRITES = new Set(["MirrorSetStatus", "MirrorCreateUpdate"]);
 type MutableSource = { -readonly [Key in keyof Source]: Source[Key] };
 
 /** One item on a mirrored project behind the fake Linear; each `boot` is a fresh driver and refresher on the same store, as after a restart. */
-function mirrorLab(options: Readonly<{ statuses?: Readonly<Record<string, string>>; quota?: (now: () => Date) => LinearQuota; hold?: (call: string) => Promise<void> | undefined }> = {}) {
+function mirrorLab(options: Readonly<{ keelSource?: KeelSource; statuses?: Readonly<Record<string, string>>; quota?: (now: () => Date) => LinearQuota; hold?: (call: string) => Promise<void> | undefined }> = {}) {
   const mirror: MirrorSource = {
     project: { id: PROJECT_UUID, status: { id: "status-paused" }, health: null, archivedAt: null, trashed: false },
     statuses: ["status-planned", "status-started", "status-paused"].map((id) => ({ id, name: id, type: "started", archivedAt: null })),
@@ -39,7 +40,7 @@ function mirrorLab(options: Readonly<{ statuses?: Readonly<Record<string, string
   if (opened.kind !== "opened") return assert.fail(opened.kind);
   stores.push(opened.store);
   const store = opened.store;
-  const registered = store.register({ projectRef: { connectionId: "linear-work", externalId: "tracked-work" }, words: "Ship the mirror", tier: "standard", doneCheck: { kind: "merged-prs" } });
+  const registered = store.register({ projectRef: { connectionId: "linear-work", externalId: "tracked-work" }, words: "Ship the mirror", tier: "standard", doneCheck: { kind: "merged-prs" }, ...(options.keelSource === undefined ? {} : { keelSource: options.keelSource }) });
   const itemId = registered.kind === "registered" ? registered.itemId : assert.fail(registered.kind);
   const clock = { at: START };
   const now = () => new Date(clock.at);
@@ -213,4 +214,10 @@ void test("CAI-5795: a project updatedAt change alone stages no new version and 
   await lab.poll(refresher);
   assert.notEqual(changedAt(), first, "the read saw the new updatedAt");
   assert.deepEqual([lab.row().version, lab.sent(before).filter((name) => WRITES.has(name))], [1, []]);
+});
+
+void test("the status text of a project with a plan has no next step line", async () => {
+  const lab = mirrorLab({ keelSource: { repository: "trig-point/cairn", changeId: "tracked-work-items" } });
+  await lab.boot().start();
+  assert.deepEqual(lab.mirror.updates.map(({ body }) => body), ["State: In progress\nNot stale"]);
 });

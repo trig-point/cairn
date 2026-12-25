@@ -4,7 +4,7 @@ import { reviewBootIdentity } from "@cairn/critic-harness";
 import { randomUUID } from "node:crypto";
 import {
   CORPUS_RELAY_LOCAL_VERSION, encodeReviewHistoryFrame, requiresJudgeWriter, REVIEW_HISTORY_ATTEMPT_MS, reviewHistoryDeliveryFailure, reviewHistoryOperationId,
-  type CorpusReadLocalReply, type CorpusReadLocalRequest, type ReviewHistoryOperation, type ReviewHistoryResult,
+  type CorpusReadLocalReply, type CorpusReadLocalRequest, type ReviewHistoryResult, type ReviewHistoryServeOperation,
 } from "@cairn/contract/fleet";
 import type { CanonicalDocumentRead, openReviewHistory, ReviewToolStore } from "@cairn/review-store";
 import type { CorpusReaderPort } from "./corpus/reader.ts";
@@ -95,7 +95,7 @@ export function createReviewHistoryHost(
   config: CairnConfig,
   legacyDatabasePath: string,
   configPath: string,
-  dispatch?: (operation: ReviewHistoryOperation, store: ReviewHistoryStore) => ReviewHistoryResult,
+  dispatch?: (operation: ReviewHistoryServeOperation, store: ReviewHistoryStore) => ReviewHistoryResult,
   readCanonical: CanonicalDocumentRead = noCanonicalRead,
 ): ReviewHistoryRoute {
   const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
@@ -181,6 +181,7 @@ export function createReviewHistoryHost(
         queryJudgeRoutingCounts: (roundKey) => read((reader) => reader.queryJudgeRoutingCounts(roundKey)),
         queryScorecard: (filters) => read((reader) => reader.queryScorecard(filters)),
         queryReport: (date, now) => read((reader) => reader.queryReport(date, now)),
+        queryLastReviews: (input) => read((reader) => reader.queryLastReviews(input)),
         write(request) {
           const operationId = reviewHistoryOperationId(operation);
           if (operationId === undefined) throw new Error("Review history write requires an operation ID");

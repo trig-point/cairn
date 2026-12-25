@@ -23,13 +23,15 @@ it adds the parent to each one the roster names. The lane never sets its own par
 `cairn lane start` is the usual way to start a lane on any machine in the fleet:
 
 ```
-cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> --effort <effort> [--bypass] [--keep-open] [--resume <session ID>] [--managed] [--ticket <KEY>]
+cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> --effort <effort> [--bypass] [--one-shot] [--resume <session ID>] [--managed] [--ticket <KEY>]
 ```
 
 `agy` is another name for `gemini`. `--template` fills the machine, kind, folder, model and effort
 from a saved template, and flags you pass override it. `--bypass` starts the agent with
-permissions bypassed (Muse can't). `--keep-open` keeps the lane open after its report is
-delivered. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`
+permissions bypassed (Muse can't). A lane stays open after its report. `--one-shot` marks a lane
+started for one job: Cairn closes it once its turn has ended and its DONE report has reached its
+parent, and tells the parent the command that reopens it. Later input only cancels the pending close: a later DONE closes it. A
+question or a missing report keeps it open. It needs a parent, and Muse lanes, managed lanes and orchestrators (by name) cannot be one-shot. In the web app, check **Close after its report** in the start form and choose a parent; the lane's row then shows `1×`. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`
 limits the `--parent` search to one machine while resuming. `--ticket` and `--managed` tie the lane
 to a ticket; see [Managed lanes](features.md#managed-lanes). Use `--standalone` to start a top-level lane, such
 as an orchestrator, with no parent. It can stand in for `--parent` with `--ticket` and cannot be

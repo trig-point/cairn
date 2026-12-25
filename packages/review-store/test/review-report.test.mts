@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { openReviewHistory } from "../src/index.ts";
+import { dispatchReviewHistoryTool, openReviewHistory, type ReviewToolStore } from "../src/index.ts";
 import { loadSql } from "./support.mts";
 
 type Seat = { id: string; status?: string; reason?: string; vote?: string; start?: string; minutes?: number; usage?: object; model?: string };
 type Round = {
-  label?: string; commit?: string; repo?: string; pr?: number; verdict?: string; recordedAt?: string; supersedes?: string;
-  selected?: string[]; seats?: Seat[]; findings?: { foundBy: string; assessment: string }[];
+  label?: string; commit?: string; repo?: string; pr?: number; verdict?: string; recordedAt?: string; supersedes?: string | undefined;
+  selected?: string[]; seats?: Seat[]; findings?: unknown;
 };
 
 const later = "2026-12-30T12:00:00.000Z";
@@ -34,7 +34,7 @@ function store(context: TestContext) {
       pr: round.pr, roundVerdict: round.verdict, selectedSeatIds: round.selected,
       census: seats.map(({ id, status = "reviewed", reason, vote, usage, model }) =>
         ({ seatId: id, outcome: { status, reason, verdict: vote, usage, observedModel: model } })),
-      findings: round.findings ?? [],
+      findings: "findings" in round ? round.findings : [],
     };
     writer.prepare(`INSERT INTO review_round (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator, comparable,
       comparability_reason, changed_files_json, payload_json, supersedes_round_key) VALUES (?, ?, ?, ?, ?, 'judge', 1, '', '[]', ?, ?)`)
@@ -54,7 +54,21 @@ function store(context: TestContext) {
       reader.close();
     }
   };
-  return { writer, add, report };
+  const hostReviews = (pullRequests: [repository: string, number: number][], since?: string) => {
+    const reader = openReviewHistory({ databasePath, environment: {} });
+    try {
+      const asked = pullRequests.map(([repository, number]) => ({ repository, number }));
+      const store: ReviewToolStore = { ...reader, write: () => assert.fail("a read writes nothing") };
+      const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { tickets: [], ...since === undefined ? { pullRequests: asked } : { pullRequests: [], tokens: { pullRequests: asked, since } } } }, store);
+      const text = reply.outcome === "tool-result" ? reply.result.content[0]?.text : assert.fail(reply.outcome);
+      return JSON.parse(typeof text === "string" ? text : "{}") as { code?: string; message?: string; pullRequests: { round: unknown }[]; tokens: { pullRequests: object[]; unnamedRounds: object[] } };
+    } finally {
+      reader.close();
+    }
+  };
+  const lastRounds = (...pullRequests: [repository: string, number: number][]) => hostReviews(pullRequests);
+  const tokens = (since: string, ...pullRequests: [repository: string, number: number][]) => hostReviews(pullRequests, since).tokens;
+  return { writer, add, report, lastRounds, tokens };
 }
 
 void test("an Eastern day follows the clock change and leaves its end out", (context) => {
@@ -307,4 +321,146 @@ void test("the text lists the biggest rounds after the weeks and each seat's fin
   assert.match(markdown, /\| 21abcdef0 \| paid \| 21 \|/u);
   assert.doesNotMatch(markdown, /01abcdef0/u);
   assert.match(markdown, /\| a \| m1 \| paid \|[^\n]*\| 0 of 0 assessed \|\n\| a \| m1 \| subscription \|[^\n]*\| {2}\|\n\| a \| m2 \| paid \|[^\n]*\| {2}\|/u);
+});
+
+void test("a pull request's last round is found by its recorded number, and a late correction keeps its place", (context) => {
+  const { writer, add, lastRounds } = store(context);
+  const at = (hour: number) => `2026-12-22T${hour}:00:00.000Z`;
+  const panel = (hour: number) => [{ id: "codex", start: at(hour) }];
+  const first = add({ pr: 1, commit: "c1", verdict: "SHIP", seats: panel(10) });
+  add({ pr: 1, commit: "c2", verdict: "HOLD", seats: panel(12), recordedAt: at(13) });
+  add({ pr: 1, commit: "c1", verdict: "HOLD", seats: panel(10), recordedAt: at(20), supersedes: first });
+  add({ label: "pr-2-r1", commit: "c3", verdict: "SHIP", seats: panel(10) });
+  add({ pr: 9, label: "pr-2-r2", verdict: "HOLD", seats: panel(12) });
+  add({ label: "pr-2 and pr-3", verdict: "HOLD", seats: panel(13) });
+  add({ pr: 2, label: "backfill:bot", verdict: "HOLD", seats: panel(14) });
+  add({ pr: 4, commit: "c4", verdict: "SHIP", seats: panel(10) });
+  // Their keys end in 9 and 10, so the later key in text order was stored first.
+  add({ pr: 7, commit: `pr:7@${"a".repeat(40)}`, verdict: "SHIP", seats: panel(10) });
+  add({ pr: 7, commit: "c7", verdict: "HOLD", seats: panel(10) });
+  add({ pr: 8, commit: "c8", verdict: "SHIP", seats: panel(10), recordedAt: at(14) });
+  add({ pr: 8, commit: "c9", verdict: "HOLD", seats: panel(10), recordedAt: at(13) });
+  add({ pr: 4, commit: "c5", seats: panel(12) });
+  add({ pr: 5, commit: "c6", verdict: "SHIP", repo: "repo", seats: panel(10) });
+  // Neither another repository's round nor a sweep round is opened, so text that is not JSON there breaks nothing.
+  for (const key of [add({ repo: "owner/other" }), add({ label: "backfill:other" })]) writer.prepare("UPDATE review_round SET payload_json = 'x' WHERE round_key = ?").run(key);
+  const round = (number: number, result: string, commit: string, hour: number) => ({ number, result, commit, at: at(hour),
+    ...result === "not-recorded" ? { worst: result, touches: [result] } : { worst: "none", touches: [] } });
+  const cases: [string, [string, number], unknown][] = [
+    ["a corrected round 1 recorded last stays round 1", ["owner/repo", 1], round(2, "HOLD", "c2", 12)],
+    ["a label counts only without a number, and only when it names one", ["owner/repo", 2], round(1, "SHIP", "c3", 10)],
+    ["a newest round without a result is not answered with the earlier one", ["owner/repo", 4], round(2, "not-recorded", "c5", 12)],
+    ["another spelling of the repository", ["Owner/Repo", 5], round(1, "SHIP", "c6", 10)],
+    ["same start and record time: the round's key decides, and the commit is given without its ref", ["owner/repo", 7], round(2, "SHIP", "a".repeat(40), 10)],
+    ["same start time: the record time decides", ["owner/repo", 8], round(2, "SHIP", "c8", 10)],
+    ["no round", ["owner/repo", 6], null],
+  ];
+  const answer = lastRounds(...cases.map(([, asked]) => asked)).pullRequests;
+  for (const [index, [name, [repository, number], expected]] of cases.entries()) assert.deepEqual(answer[index], { repository, number, round: expected }, name);
+});
+
+void test("a pull request's last round answers its worst open finding and what the open findings touch, and no text of one", (context) => {
+  const { add, lastRounds } = store(context);
+  const finding = (marks: object) => ({ summary: "private words", foundBy: "codex", severity: "low", critical: false, touches: [], ...marks });
+  const unread = ["not-recorded"];
+  const cases: [string, Round, string, string[]][] = [
+    ["a critical finding outranks an unmarked one", { verdict: "HOLD", findings: [finding({ critical: undefined }), finding({ critical: true })] }, "critical", []],
+    ["a security finding on a round that ships", { verdict: "SHIP", findings: [finding({ severity: "medium", touches: ["security"] }), finding({})] }, "medium", ["security"]],
+    ["one unmarked finding hides the worst", { verdict: "HOLD", findings: [finding({ severity: "high" }), finding({ critical: undefined })] }, "not-recorded", []],
+    ["a finding judged false is closed", { verdict: "SHIP", findings: ["false_positive", "hallucination"].map((assessment) => finding({ assessment, critical: true, touches: ["keys"] })) }, "none", []],
+    ["a finding without a judgment is open", { verdict: "SHIP", findings: [finding({ severity: "high", assessment: "unadjudicated" })] }, "high", []],
+    ["mixed touches come in one order, with the unmarked one last", { verdict: "HOLD", findings: [finding({ touches: undefined }), finding({ touches: ["data-migration", "money"] }), finding({ touches: ["money", "security"] })] },
+      "low", ["security", "money", "data-migration", "not-recorded"]],
+    ["no result, all closed", { findings: [finding({ assessment: "false_positive" })] }, "not-recorded", unread],
+    ["no result, an open finding that touches nothing", { findings: [finding({ severity: "high" })] }, "high", unread],
+    ["no seat reviewed", { verdict: "SHIP", seats: [{ id: "codex", status: "no_output", reason: "empty" }] }, "not-recorded", unread],
+    ["only the caller's own review", { verdict: "SHIP", seats: [{ id: "caller:model" }, { id: "codex", status: "no_output", reason: "empty" }] }, "not-recorded", unread],
+    ["no stored list", { verdict: "SHIP", findings: undefined }, "not-recorded", unread],
+    ["checked and nothing found", { verdict: "SHIP" }, "none", []],
+  ];
+  for (const [index, [, round]] of cases.entries()) add({ ...round, pr: index + 1 });
+  const answer = lastRounds(...cases.map((_, index): [string, number] => ["owner/repo", index + 1]));
+  for (const [index, [name, , worst, touches]] of cases.entries()) {
+    const { worst: gotWorst, touches: gotTouches } = answer.pullRequests[index]!.round as { worst: string; touches: string[] };
+    assert.deepEqual([gotWorst, gotTouches], [worst, touches], name);
+  }
+  assert.doesNotMatch(JSON.stringify(answer), /private words/u);
+});
+
+void test("a findings value that cannot be read fails the read by name, without its text", (context) => {
+  const { add, lastRounds } = store(context);
+  const good = { severity: "low", critical: false, touches: [] };
+  const values = [null, "private words", ["private words"], [{ ...good, severity: "private words" }], [{ ...good, critical: "private words" }],
+    [{ ...good, touches: ["private words"] }], [{ ...good, assessment: "private words" }]];
+  for (const [index, findings] of values.entries()) {
+    add({ pr: index + 1, verdict: "SHIP", findings });
+    const { code, message } = lastRounds(["owner/repo", index + 1]);
+    assert.deepEqual([code, message], ["STORE_ERROR", "Review round contains invalid findings"], JSON.stringify(findings));
+  }
+});
+
+void test("a correction takes a missing pull request and start from the rounds it replaced, and nothing else", (context) => {
+  const { add, lastRounds } = store(context);
+  const at = (hour: number) => `2026-12-22T${hour}:00:00.000Z`;
+  const chain = (...rounds: Round[]) => {
+    let supersedes: string | undefined;
+    for (const round of rounds) supersedes = add({ seats: [{ id: "codex" }], findings: [{ severity: "high", critical: true, touches: ["keys"] }], supersedes, ...round });
+  };
+  const last = { commit: "last", verdict: "SHIP", recordedAt: at(20), findings: [{ severity: "medium", critical: false, touches: ["money"] }] };
+  chain({ pr: 1, verdict: "HOLD", seats: [{ id: "codex", start: at(10) }] }, { seats: [{ id: "codex", start: at(11) }], recordedAt: at(15) }, last);
+  add({ pr: 1, commit: "second", verdict: "SHIP", seats: [{ id: "codex", start: at(12) }] });
+  chain({ pr: 2, recordedAt: at(13) }, { pr: 3, recordedAt: at(14) }, last);
+  chain({ pr: 4, seats: [{ id: "codex", start: at(10) }] }, { seats: [{ id: "codex", start: at(11) }] }, last);
+  chain({ pr: 6, recordedAt: at(13) }, { repo: "owner/other", pr: 5, recordedAt: at(14) }, last);
+  chain({ pr: 7, seats: [{ id: "codex", start: at(10) }] }, { ...last, pr: 7 });
+  const round = (hour: number) => ({ number: 1, result: "SHIP", commit: "last", at: at(hour), worst: "medium", touches: ["money"] });
+  const cases: [string, number, unknown][] = [
+    ["the corrected first round stays before the second", 1, { number: 2, result: "SHIP", commit: "second", at: at(12), worst: "none", touches: [] }],
+    ["the nearest replaced round names the pull request", 2, null],
+    ["no start anywhere: the earliest record time", 3, round(13)],
+    ["the first start, with the correction's own result, commit and findings", 4, round(10)],
+    ["a replaced round of another repository names no pull request", 6, round(13)],
+    ["a correction with its own number still takes the first start", 7, round(10)],
+  ];
+  const answer = lastRounds(...cases.map(([, number]): [string, number] => ["owner/repo", number])).pullRequests;
+  for (const [index, [name, , expected]] of cases.entries()) assert.deepEqual(answer[index]!.round, expected, name);
+});
+
+void test("a read of 1,000 pull requests is answered and one more is refused by name", (context) => {
+  const { lastRounds } = store(context);
+  const asked = Array.from({ length: 1001 }, (_, index): [string, number] => ["owner/repo", index + 1]);
+  assert.equal(lastRounds(...asked.slice(1)).pullRequests.length, 1000);
+  assert.equal(lastRounds(...asked).code, "TOO_MANY_PULL_REQUESTS");
+});
+
+void test("the review tokens of a pull request count all its rounds, keep unknown counts unknown, and never count a corrected round twice", (context) => {
+  const { add, tokens } = store(context);
+  const old = noon("2026-12-01");
+  const claude = { id: "sonnet", usage: spent("claude-cap", 10, 90, 5) };
+  const codex = { id: "codex", usage: spent("codex-cap", 100, 60, 7) };
+  add({ pr: 1, recordedAt: old, seats: [{ ...claude, start: old }] });
+  add({ pr: 1, seats: [codex] });
+  add({ pr: 2, seats: [codex, { id: "grok" }] });
+  add({ pr: 3, seats: [{ id: "codex", usage: { inputTokens: 100, cachedInputTokens: 60, outputTokens: 7 } }] });
+  add({ pr: 4, supersedes: add({ pr: 4, seats: [codex] }), seats: [codex] });
+  add({ pr: 5, seats: [{ id: "grok" }] });
+  add({ pr: 6, repo: "Owner/Repo", seats: [codex] });
+  add({ label: "no-number", seats: [codex] });
+  add({ label: "no-number-before", recordedAt: old, seats: [codex] });
+  const row = (rounds: number | null, [counted, uncounted, withoutPool]: number[], [newInput, cachedInput, output]: (number | null)[]) =>
+    ({ rounds, counted, uncounted, withoutPool, newInput, cachedInput, output });
+  const none = [null, null, null];
+  const cases: [string, string, number, object][] = [
+    ["two rounds, one from before the window, in two pools", "owner/repo", 1, row(2, [2, 0, 0], [50, 150, 12])],
+    ["a seat without counts", "owner/repo", 2, row(1, [1, 1, 0], [40, 60, 7])],
+    ["a seat without a pool", "owner/repo", 3, row(1, [1, 0, 1], [null, 60, 7])],
+    ["a corrected round", "owner/repo", 4, row(1, [1, 0, 0], [40, 60, 7])],
+    ["a round without token counts", "owner/repo", 5, row(1, [0, 1, 0], none)],
+    ["a repository stored with another spelling", "owner/repo", 6, row(1, [1, 0, 0], [40, 60, 7])],
+    ["no round", "owner/repo", 7, row(0, [0, 0, 0], none)],
+    ["a repository the store does not know", "owner/unknown", 1, row(null, [0, 0, 0], none)],
+  ];
+  const answer = tokens(noon("2026-12-20"), ...cases.map(([, repository, number]): [string, number] => [repository, number]));
+  for (const [index, [name, repository, number, expected]] of cases.entries()) assert.deepEqual(answer.pullRequests[index], { repository, number, ...expected }, name);
+  assert.deepEqual(answer.unnamedRounds, [{ repository: "owner/repo", rounds: 1 }]);
 });

@@ -23,6 +23,23 @@ void test("preserves the caller mutation ID and raw tool result", async () => {
   assert.deepEqual(output, [JSON.stringify(result)]);
 });
 
+void test("an approach record succeeds only when the store confirms that run", async () => {
+  const operation = { name: "approach_record", operationId: "approach-op", arguments: { runId: "approach-run" } };
+  const stored = { ok: true, status: "recorded", runId: "approach-run", tickets: ["CAI-1"] };
+  const reply = (body: unknown, isError?: true) => ({ outcome: "tool-result" as const, result: { ...isError && { isError }, content: [{ type: "text", text: JSON.stringify(body) }] } });
+  for (const [name, result, expected] of [
+    ["stored", reply(stored), 0], ["stored before", reply({ ...stored, status: "already_recorded" }), 0],
+    ["refused", reply({ code: "RUN_CONFLICT", message: "other content" }, true), 1], ["another run", reply({ ...stored, runId: "other-run" }), 1],
+    ["no confirmation", reply({ ok: true }), 1], ["no reply", { outcome: "delivery-unconfirmed" as const }, 1],
+  ] as const) {
+    const output: string[] = [], warnings: string[] = [];
+    const exitCode = await runReviewRequest([], { input: Readable.from([JSON.stringify(operation)]), write: body => output.push(body), warn: line => warnings.push(line),
+      judge: () => assert.fail("Record reached judge dispatch"), judgeUnenrolled: () => assert.fail("Record read judge enrollment"),
+      dispatch: () => Promise.resolve({ kind: "fleet", result }) });
+    assert.deepEqual([exitCode, output.length, warnings.length], expected === 0 ? [0, 1, 0] : [1, 0, 1], name);
+  }
+});
+
 void test("rejects invalid review request envelopes before dispatch", async () => {
   for (const payload of ["", "{}{}", Buffer.of(0xff), '{"name":"review_record","arguments":{}}',
     '{"name":"review_query","arguments":{},"operationId":"write"}', Buffer.alloc(MAX_REVIEW_HISTORY_FRAME_BYTES + 1)]) {
@@ -235,7 +252,7 @@ void test("a member without a judge handoff or subscriptionJudge fails JUDGE_CRE
     judgeUnenrolled: () => Promise.resolve(true),
   });
   const failure = { ok: false, status: "failed", code: "JUDGE_CREDENTIAL_UNAVAILABLE",
-    message: "No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge or reviewHistory.codexJudge. Run review_judge_round under the "
+    message: "No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge, reviewHistory.codexJudge or reviewHistory.claudeJudge. Run review_judge_round under the "
       + "credential owner: cairn-review-credential-owner --judge-handoff --google <Google API base URL> -- cairn review-request",
     judgeRunId: null };
   // An ID this CLI minted names no earlier request, so nothing was spent.
@@ -289,8 +306,9 @@ void test("only a member without subscriptionJudge is unenrolled", () => {
     memberWithout: isUnenrolledMember({ dataHostNodeId: "host" }, "member"),
     memberWith: isUnenrolledMember({ dataHostNodeId: "host", subscriptionJudge }, "member"),
     memberWithCodex: isUnenrolledMember({ dataHostNodeId: "host", codexJudge: {} }, "member"),
+    memberWithClaude: isUnenrolledMember({ dataHostNodeId: "host", claudeJudge: {} }, "member"),
     dataHost: isUnenrolledMember({ dataHostNodeId: "host" }, "host"),
-  }, { memberWithout: true, memberWith: false, memberWithCodex: false, dataHost: false });
+  }, { memberWithout: true, memberWith: false, memberWithCodex: false, memberWithClaude: false, dataHost: false });
 });
 
 void test("a judge handoff sends a paid request and prints its tier, an enrolled member without one sends the subscription request, and an invalid handoff sends nothing", async () => {

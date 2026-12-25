@@ -1,6 +1,9 @@
 /** One CI shard of the package test files, from CAIRN_TEST_SHARD ("index/total", 1-based). */
 type TestShard = Readonly<{ index: number; total: number }>;
 
+/** Written beside the coverage reports by a sharded test step, which the check cannot otherwise tell from a whole run. */
+export const SHARDED_MARKER = "test-shard.txt";
+
 /** Printed by run-package-tests when a shard holds none of a package's files; package-task-report counts it as a pass. */
 const EMPTY_SHARD_PREFIX = "CAIRN_TEST_SHARD_EMPTY";
 

@@ -1,10 +1,11 @@
 import { parseRevocationDocument, REVOCATION_STATE_VERSION, supportsRevocationStateVersion } from "@cairn/contract/fleet-revocation";
 export { parseRevocationDocument, RevocationStateError, REVOCATION_STATE_VERSION } from "@cairn/contract/fleet-revocation";
-import { randomUUID } from "node:crypto";
+import { resolveFleetStateLockPaths } from "@cairn/contract/config";
+import type { InstallLockHolder } from "@cairn/contract/fleet";
+import { tryTakeRunLock, type RunLock } from "@cairn/host-service";
 import { constants as fileConstants } from "node:fs";
-import { chmod, link, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { uptime as systemUptime } from "node:os";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -33,7 +34,6 @@ export const INDETERMINATE_COMMIT_MARKER = "the commit could not be confirmed";
 
 const STATE_DIRECTORY_MODE = 0o700;
 const STATE_FILE_MODE = 0o600;
-const CURRENT_BOOT_ID = deriveBootId();
 /**
  * Windows refuses a rename over a file another process holds open without delete sharing, which a
  * scanner or indexer can do for a moment (CAI-2781). Six retries, doubling from 50 ms: about 3 s.
@@ -41,21 +41,6 @@ const CURRENT_BOOT_ID = deriveBootId();
 const WINDOWS_RENAME_RETRY_LIMIT = 6;
 const WINDOWS_RENAME_FIRST_DELAY_MILLISECONDS = 50;
 const WINDOWS_TRANSIENT_RENAME_CODES: ReadonlySet<string> = new Set(["EPERM", "EACCES", "EBUSY"]);
-
-type ProcessProbe = (pid: number) => void;
-
-type ParsedLockHolder = Readonly<{
-  pid: number;
-  bootId: string | undefined;
-}>;
-
-type StaleLock = Readonly<{
-  pid: number;
-  bootId: string | undefined;
-  reason: "dead-process";
-}>;
-
-type ReclaimResult = "retry" | "acquired";
 
 /**
  * A commit that got past the rename and could not confirm itself. The document on disk may be the
@@ -69,15 +54,17 @@ export class RevocationStateIndeterminateError extends Error {
   }
 }
 
+/** Said when the lock is busy and its holder left no readable name. */
+export const UNNAMED_STATE_HOLDER = "another sidecar or a cairn tracked-work command";
+
 export class RevocationStateLockedError extends Error {
   public readonly holder: string;
 
-  public constructor(lockPath: string, holder: string, displayedHolder = holder) {
-    super(
-      `the fleet state lock at ${lockPath} is held by ${displayedHolder}; another sidecar owns this state directory. If no sidecar is running, remove that file and start again.`,
-    );
+  public constructor(lockPath: string, holder: InstallLockHolder | undefined) {
+    const named = holder === undefined ? UNNAMED_STATE_HOLDER : `${holder.command} (pid ${holder.pid})`;
+    super(`the fleet state lock at ${lockPath} is held by ${named}`);
     this.name = "RevocationStateLockedError";
-    this.holder = holder;
+    this.holder = named;
   }
 }
 
@@ -101,12 +88,6 @@ export interface RevocationStateFilesystem {
    * across power loss is not guaranteed. */
   syncDirectory(directoryPath: string): Promise<void>;
   discardTemporaryDocument(temporaryPath: string): Promise<void>;
-  /** Resolves undefined when the lock was taken, or the holder's text when someone else holds it. */
-  acquireLock(lockPath: string, holder: string): Promise<string | undefined>;
-  /** Moves a stale lock aside without overwriting the destination. */
-  renameLock(lockPath: string, tombstonePath: string): Promise<void>;
-  /** Unlinks a lock only if its current text still names the expected holder. */
-  releaseLock(lockPath: string, holder: string): Promise<void>;
 }
 
 type RevocationStateFileHandle = Pick<FileHandle, "chmod" | "writeFile" | "sync" | "close">;
@@ -121,9 +102,6 @@ export type NodeRevocationStateFilesystemOptions = Readonly<{
   openFileHandle?: RevocationStateFileHandleFactory;
   platform?: NodeJS.Platform;
   renameFile?: (fromPath: string, toPath: string) => Promise<void>;
-  /** Removes a lock claim file after the claim is linked or refused; a failure is only logged. */
-  removeClaimFile?: (claimPath: string) => Promise<void>;
-  onDiagnostic?: (message: string) => void;
   /** Waits between win32 rename retries; a test steps it instead of sleeping. */
   wait?: (milliseconds: number) => Promise<void>;
 }>;
@@ -134,8 +112,6 @@ export function createNodeRevocationStateFilesystem(
   const openFileHandle = options.openFileHandle ?? open;
   const platform = options.platform ?? process.platform;
   const renameFile = options.renameFile ?? rename;
-  const removeClaimFile = options.removeClaimFile ?? ((claimPath: string) => rm(claimPath, { force: true }));
-  const onDiagnostic = options.onDiagnostic ?? ((message: string) => console.error(message));
   const wait = options.wait ?? ((milliseconds: number) => delay(milliseconds));
   const renameWithRetry = async (fromPath: string, toPath: string): Promise<void> => {
     for (let retry = 0; ; retry += 1) {
@@ -217,133 +193,10 @@ export function createNodeRevocationStateFilesystem(
       await rm(temporaryPath, { force: true });
     },
 
-    async acquireLock(lockPath: string, holder: string): Promise<string | undefined> {
-      // CAI-3143: the holder is written before the lock appears, so a crash mid-write cannot leave
-      // an empty lock that no later open can classify as stale.
-      const claimPath = `${lockPath}.claim-${randomUUID()}`;
-      try {
-        const handle = await openFileHandle(claimPath, "wx", STATE_FILE_MODE);
-        try {
-          await handle.writeFile(`${holder}\n`, "utf8");
-        } finally {
-          await handle.close();
-        }
-        await link(claimPath, lockPath);
-        return undefined;
-      } catch (error: unknown) {
-        if (!isExistingFile(error)) {
-          throw error;
-        }
-      } finally {
-        // A leftover claim file is harmless; turning a lock already taken into an error is not.
-        await removeClaimFile(claimPath).catch((error: unknown) => {
-          onDiagnostic(`could not remove lock claim file ${claimPath}: ${error instanceof Error ? error.message : String(error)}`);
-        });
-      }
-      return await readLockHolder(lockPath);
-    },
-
-    async renameLock(lockPath: string, tombstonePath: string): Promise<void> {
-      await renameWithRetry(lockPath, tombstonePath);
-    },
-
-    async releaseLock(lockPath: string, holder: string): Promise<void> {
-      await releaseOwnedLock(lockPath, holder);
-    },
   };
 }
 
 export const nodeRevocationStateFilesystem: RevocationStateFilesystem = createNodeRevocationStateFilesystem();
-
-async function releaseOwnedLock(lockPath: string, holder: string): Promise<void> {
-  let currentHolder: string;
-  try {
-    currentHolder = (await readFile(lockPath, "utf8")).trim();
-  } catch (error: unknown) {
-    if (isMissingFile(error)) {
-      return;
-    }
-    throw error;
-  }
-  if (currentHolder !== holder.trim()) {
-    return;
-  }
-  await rm(lockPath, { force: true });
-}
-
-async function releaseLockQuietly(
-  filesystem: RevocationStateFilesystem,
-  lockPath: string,
-  holder: string,
-  onDiagnostic: (message: string) => void,
-): Promise<void> {
-  try {
-    await filesystem.releaseLock(lockPath, holder);
-  } catch (error: unknown) {
-    onDiagnostic(
-      `could not remove lock cleanup file ${lockPath}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-}
-
-async function readLockHolder(lockPath: string): Promise<string> {
-  try {
-    const holderText = await readFile(lockPath, "utf8");
-    return holderText.trim().length === 0 ? "an unnamed holder" : holderText.trim();
-  } catch {
-    // The lock existed a moment ago and cannot be read now. Refusing on "a holder we cannot name"
-    // is the fail-closed answer; treating the unreadable lock as absent would admit a second owner.
-    return "a holder whose lock file could not be read";
-  }
-}
-
-function deriveBootId(): string {
-  return String(Math.round((Date.now() - systemUptime() * 1000) / 1000));
-}
-
-function parseLockHolder(holder: string): ParsedLockHolder | undefined {
-  const holderMatch = /^pid ([1-9][0-9]*)(?: boot (\S+))?$/u.exec(holder.trim());
-  if (holderMatch === null || holderMatch[1] === undefined) {
-    return undefined;
-  }
-  const pid = Number(holderMatch[1]);
-  if (!Number.isSafeInteger(pid) || pid <= 0) {
-    return undefined;
-  }
-  return { pid, bootId: holderMatch[2] };
-}
-
-function classifyStaleLock(holder: string, processProbe: ProcessProbe): StaleLock | undefined {
-  const parsedHolder = parseLockHolder(holder);
-  if (parsedHolder === undefined) {
-    return undefined;
-  }
-  if (parsedHolder.pid === process.pid) {
-    return undefined;
-  }
-  try {
-    processProbe(parsedHolder.pid);
-  } catch (error: unknown) {
-    const code = errorCode(error);
-    if (code === "ESRCH") {
-      return { ...parsedHolder, reason: "dead-process" };
-    }
-  }
-  return undefined;
-}
-
-function describeStaleLock(lockPath: string, staleLock: StaleLock): string {
-  return `the fleet state lock at ${lockPath} is stale because pid ${staleLock.pid} is dead; replacing it`;
-}
-
-function describeLockedHolder(holder: string, currentBootId: string): string {
-  const parsedHolder = parseLockHolder(holder);
-  if (parsedHolder === undefined) {
-    return holder;
-  }
-  const recordedBootId = parsedHolder.bootId ?? "unknown";
-  return `${holder} (pid ${parsedHolder.pid}; recorded boot ${recordedBootId}; current boot ${currentBootId})`;
-}
 
 function errorCode(error: unknown): string | undefined {
   if (typeof error === "object" && error !== null && "code" in error) {
@@ -357,84 +210,11 @@ function isMissingFile(error: unknown): boolean {
   return errorCode(error) === "ENOENT";
 }
 
-function isExistingFile(error: unknown): boolean {
-  return errorCode(error) === "EEXIST";
-}
-
-type ReclaimStaleLockOptions = Readonly<{
-  filesystem: RevocationStateFilesystem;
-  lockPath: string;
-  holder: string;
-  existingHolder: string;
-  staleLock: StaleLock;
-  bootId: string;
-  processProbe: ProcessProbe;
-  onDiagnostic: (message: string) => void;
-}>;
-
-async function reclaimStaleLock(options: ReclaimStaleLockOptions): Promise<ReclaimResult> {
-  const reclaimPath = `${options.lockPath}.reclaim`;
-  const existingReclaimer = await options.filesystem.acquireLock(reclaimPath, options.holder);
-  if (existingReclaimer !== undefined) {
-    if (classifyStaleLock(existingReclaimer, options.processProbe) === undefined) {
-      throw new RevocationStateLockedError(
-        reclaimPath,
-        existingReclaimer,
-        describeLockedHolder(existingReclaimer, options.bootId),
-      );
-    }
-    await options.filesystem.releaseLock(reclaimPath, existingReclaimer);
-    return "retry";
-  }
-
-  let tombstonePath: string | undefined;
-  try {
-    const currentHolder = await options.filesystem.acquireLock(options.lockPath, options.holder);
-    if (currentHolder === undefined || currentHolder !== options.existingHolder) {
-      return currentHolder === undefined ? "acquired" : "retry";
-    }
-    tombstonePath = `${options.lockPath}.stale-${process.pid}-${Date.now()}-${randomUUID()}`;
-    await options.filesystem.renameLock(options.lockPath, tombstonePath);
-    options.onDiagnostic(describeStaleLock(options.lockPath, options.staleLock));
-    const replacementHolder = await options.filesystem.acquireLock(options.lockPath, options.holder);
-    if (replacementHolder !== undefined) {
-      throw new RevocationStateLockedError(
-        options.lockPath,
-        replacementHolder,
-        describeLockedHolder(replacementHolder, options.bootId),
-      );
-    }
-    return "acquired";
-  } catch (error: unknown) {
-    if (errorCode(error) === "ENOENT") {
-      return "retry";
-    }
-    throw error;
-  } finally {
-    if (tombstonePath !== undefined) {
-      await releaseLockQuietly(
-        options.filesystem,
-        tombstonePath,
-        options.existingHolder,
-        options.onDiagnostic,
-      );
-    }
-    await releaseLockQuietly(
-      options.filesystem,
-      reclaimPath,
-      options.holder,
-      options.onDiagnostic,
-    );
-  }
-}
-
 export type DurableRevocationStoreOptions = Readonly<{
   statePath: string;
-  lockPath: string;
+  /** Published as the lock holder's name; without it a refusal cannot name anyone, nor can this store. */
+  command?: string;
   filesystem?: RevocationStateFilesystem;
-  bootId?: string;
-  onDiagnostic?: (message: string) => void;
-  processProbe?: ProcessProbe;
   /**
    * Whether every other reader of the document reads v2. Asked before a commit that would write v1,
    * and never again once v2 is on disk; omitting it, a failure, or `false` keeps the commit at v1.
@@ -458,74 +238,43 @@ export class DurableRevocationStore implements RevocationStore {
   private readonly temporaryPath: string;
   private readonly directoryPath: string;
   private readonly filesystem: RevocationStateFilesystem;
-  private readonly holder: string;
-  private readonly bootId: string;
-  private readonly onDiagnostic: (message: string) => void;
-  private readonly processProbe: ProcessProbe;
+  private readonly command: string | undefined;
   private readonly registryV2Ready: (() => Promise<boolean>) | undefined;
   /** Never steps back: once v2 is read or renamed into place, a v1 write would drop roles and crews. */
   private writtenVersion: 1 | 2 = 1;
-  private lockHeld = false;
+  private lock: RunLock | undefined;
 
   public constructor(options: DurableRevocationStoreOptions) {
     this.statePath = options.statePath;
-    this.lockPath = options.lockPath;
+    this.lockPath = resolveFleetStateLockPaths(options.statePath).runLockPath;
     this.temporaryPath = `${options.statePath}.next`;
     this.directoryPath = dirname(options.statePath);
     this.filesystem = options.filesystem ?? nodeRevocationStateFilesystem;
-    this.bootId = options.bootId ?? CURRENT_BOOT_ID;
-    this.holder = `pid ${process.pid} boot ${this.bootId}`;
-    this.onDiagnostic = options.onDiagnostic ?? ((message) => console.error(message));
-    this.processProbe = options.processProbe ?? ((pid) => {
-      process.kill(pid, 0);
-    });
+    this.command = options.command;
     this.registryV2Ready = options.registryV2Ready;
   }
 
-  /**
-   * Takes sole ownership of the state directory: replaces a dead lock, refuses a live lock or live
-   * reclaim fence, releases a dead fence before retrying, and never reads tombstones.
-   * Between rename and exclusive creation, a newcomer may take the vacant lock and the original winner then refuses, so only one owner exists.
-   */
+  /** Takes sole ownership of the state directory. The operating system frees the lock when its process ends. */
   public async open(): Promise<void> {
     await this.filesystem.ensureDirectory(this.directoryPath);
-    while (true) {
-      const existingHolder = await this.filesystem.acquireLock(this.lockPath, this.holder);
-      if (existingHolder === undefined) {
-        this.lockHeld = true;
+    const attempt = await tryTakeRunLock(this.lockPath, this.command);
+    switch (attempt.kind) {
+      case "held":
+        this.lock = attempt.lock;
         return;
-      }
-      const staleLock = classifyStaleLock(existingHolder, this.processProbe);
-      if (staleLock === undefined) {
-        throw new RevocationStateLockedError(
-          this.lockPath,
-          existingHolder,
-          describeLockedHolder(existingHolder, this.bootId),
-        );
-      }
-      const reclaimResult = await reclaimStaleLock({
-        filesystem: this.filesystem,
-        lockPath: this.lockPath,
-        holder: this.holder,
-        existingHolder,
-        staleLock,
-        bootId: this.bootId,
-        processProbe: this.processProbe,
-        onDiagnostic: this.onDiagnostic,
-      });
-      if (reclaimResult === "acquired") {
-        this.lockHeld = true;
-        return;
-      }
+      case "busy":
+        throw new RevocationStateLockedError(this.lockPath, attempt.holder);
+      case "failed":
+        throw new Error(attempt.message);
+      case "sqlite-unavailable":
+        throw new Error(`cannot take the run lock ${this.lockPath}, SQLite is unavailable: ${attempt.message}`);
     }
   }
 
-  public async close(): Promise<void> {
-    if (!this.lockHeld) {
-      return;
-    }
-    this.lockHeld = false;
-    await this.filesystem.releaseLock(this.lockPath, this.holder);
+  public close(): Promise<void> {
+    const lock = this.lock;
+    this.lock = undefined;
+    return Promise.resolve().then(() => lock?.release());
   }
 
   public async read(): Promise<RegistrySnapshot> {

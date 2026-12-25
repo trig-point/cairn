@@ -155,6 +155,17 @@ export class ClaudeSessionStatusReader {
     }
   }
 
+  /** Every session a live process may be on, one whose start time is unread too; undefined where that cannot be read. */
+  public async liveSessions(): Promise<ReadonlySet<string> | undefined> {
+    try {
+      const live = await this.#sessionFilesWithStatus(await this.#readFiles());
+      return live === undefined ? undefined : new Set(live.map((file) => file.sessionId));
+    } catch (error: unknown) {
+      this.#options.onDiagnostic?.(`Claude sessions could not be read: ${String(error)}`);
+      return undefined;
+    }
+  }
+
   /** The read in progress, if any; resolves once its readings are in place. */
   public async settled(): Promise<void> {
     await this.#inFlight;

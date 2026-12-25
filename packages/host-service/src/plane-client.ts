@@ -1,11 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { debuglog } from "node:util";
 import { readFile, stat } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import WebSocket from "ws";
-import { isLoopbackBind, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, serverMessageSchema, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { isLoopbackBind, MAX_USAGE_REPLY_BYTES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, serverMessageSchema, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { loadConfig, resolveConfigFilePath } from "@cairn/contract/config";
 import { connectCauseRetryable, describeConnectCause, retryConnect, systemRetryClock, type ConnectCause, type RetryClock } from "@cairn/contract/connect-retry";
-import { LANE_UPLINK_PATH, machineSubprotocols, parseMachineCredential } from "@cairn/contract/fleet";
+import { decodeUsageSnapshot, LANE_UPLINK_PATH, machineSubprotocols, parseMachineCredential, PROVIDER_USAGE_VERSION, type UsageSnapshot } from "@cairn/contract/fleet";
 
 export { CALLER_PANE_REFUSALS, callerPane } from "./caller-pane.ts";
 export { createPaneCheck, PANE_CHECK_MILLISECONDS, type PaneCheck } from "./pane-check.ts";
@@ -14,6 +15,8 @@ export type PlaneEndpoint = Readonly<{
   url: string; origin: string; protocols: readonly string[];
   headers: Readonly<Record<string, string>>; credentialFiles: readonly string[];
   maxPayload?: number;
+  /** The machine whose credential this is. */
+  nodeId?: string;
 }>;
 export type PlaneConnection = Readonly<{
   send(message: ClientMessage): void;
@@ -54,7 +57,7 @@ export async function loadLanePlaneEndpoint(environment: NodeJS.ProcessEnv, sign
   if (!(await stat(uplink.credentialPath)).isFile()) throw new Error("Lane credential must be a regular file");
   const text = await readFile(uplink.credentialPath, { encoding: "utf8", signal });
   const credential = parseMachineCredential(JSON.parse(text));
-  return { url: url.href, origin: url.origin, protocols: machineSubprotocols(credential.secret), headers: {},
+  return { url: url.href, origin: url.origin, protocols: machineSubprotocols(credential.secret), headers: {}, nodeId: credential.nodeId,
     credentialFiles: [uplink.credentialPath], maxPayload };
 }
 
@@ -161,11 +164,12 @@ export const openPlaneConnection: OpenPlaneConnection = async (endpoint, signal)
 };
 
 /** Sends a request and resolves with the first later message that carries its requestId. */
-export function sendAndWait(plane: PlaneConnection, request: ClientMessage & { requestId: string }, signal: AbortSignal): Promise<ServerMessage> {
+export function sendAndWait(plane: PlaneConnection, request: ClientMessage & { requestId: string }, signal: AbortSignal,
+  isReply: (message: ServerMessage) => boolean = () => true): Promise<ServerMessage> {
   const fromIndex = plane.history().length;
   plane.send(request);
   return plane.waitFor(message =>
-    "requestId" in message && message.requestId === request.requestId ? message : undefined, signal, fromIndex);
+    "requestId" in message && message.requestId === request.requestId && isReply(message) ? message : undefined, signal, fromIndex);
 }
 
 export type PlaneRetryOptions = Readonly<{
@@ -215,4 +219,43 @@ function wholeSeconds(milliseconds: number): string {
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
+}
+
+/** Subscribes to the agent feed and resolves once the feed's initial replay is in the plane's history. */
+export async function awaitFeedSnapshot(plane: PlaneConnection, { feedId, fenceId, nodeId, signal, fromIndex, onFeedError }: Readonly<{
+  feedId: string; fenceId: string; nodeId: string; signal: AbortSignal; fromIndex?: number;
+  onFeedError?: (message: Extract<ServerMessage, { type: "error" }>) => Error;
+}>): Promise<void> {
+  plane.send({ type: "agent.feed.subscribe", requestId: feedId });
+  // The plane answers this release after the feed's initial replay, so its reply fences the snapshot.
+  plane.send({ type: "lease.release", requestId: fenceId, nodeId, sessionId: fenceId, epoch: 1 });
+  await plane.waitFor(message => {
+    if (onFeedError !== undefined && message.type === "error" && message.requestId === feedId) throw onFeedError(message);
+    return "requestId" in message && message.requestId === fenceId ? true : undefined;
+  }, signal, fromIndex);
+}
+
+/** One read of the fleet's account usage over this machine's own plane credential. */
+export async function readPlaneUsage(environment: NodeJS.ProcessEnv, signal: AbortSignal): Promise<UsageSnapshot> {
+  const endpoint = await loadLanePlaneEndpoint(environment, signal, MAX_USAGE_REPLY_BYTES);
+  const plane = await openPlaneConnection(endpoint, signal);
+  try {
+    signal.throwIfAborted();
+    const requestId = randomUUID();
+    const fromIndex = plane.history().length;
+    plane.send({ type: "usage.get", requestId, version: PROVIDER_USAGE_VERSION });
+
+    const snapshot = await plane.waitFor(message => {
+      if (!("requestId" in message) || message.requestId !== requestId) return undefined;
+      if (message.type === "error") throw new Error("Plane refused the usage request");
+      if (message.type !== "usage.snapshot") return undefined;
+      const decoded = decodeUsageSnapshot(message.snapshot);
+      if (decoded === undefined) throw new Error("Plane returned an invalid usage snapshot");
+      return decoded;
+    }, signal, fromIndex);
+    signal.throwIfAborted();
+    return snapshot;
+  } finally {
+    plane.close("terminate");
+  }
 }

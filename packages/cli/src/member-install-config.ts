@@ -106,7 +106,8 @@ function setReviewDataHost(config: CairnConfigInput, nodeId: string, declared: s
   if (declared === nodeId) { problems.push("--review-data-host must name another machine; a member install does not create the review database"); return; }
   if (saved !== undefined && !overwrite) { problems.push("reviewHistory.dataHostNodeId requires --overwrite"); return; }
   const kept = { ...(saved?.subscriptionJudge !== undefined && { subscriptionJudge: saved.subscriptionJudge }),
-    ...(saved?.codexJudge !== undefined && { codexJudge: saved.codexJudge }) };
+    ...(saved?.codexJudge !== undefined && { codexJudge: saved.codexJudge }),
+    ...(saved?.claudeJudge !== undefined && { claudeJudge: saved.claudeJudge }) };
   config.reviewHistory = { dataHostNodeId: declared, ...kept };
 }
 

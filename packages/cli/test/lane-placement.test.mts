@@ -196,7 +196,7 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
 void test("automatic placement refuses a mismatched offer or launch node", async () => {
   const { brief, facts } = fixture();
   const placement = lanePlacement(undefined);
-  const request = { relay: 1, name: "placed", kind: "codex", workingDirectory: ".", keepOpen: false, firstPrompt: brief, placement } as const;
+  const request = { relay: 1, name: "placed", kind: "codex", workingDirectory: ".", oneShot: false, firstPrompt: brief, placement } as const;
   const offer = { startId: placement.startId, kind: "codex", nodeId: facts.nodeId, route: { label: "Own login", revision: "f".repeat(64) } };
   await assert.rejects(requestLanePlacement(request, () => Promise.resolve({ relay: 1, outcome: "placement", status: "confirm",
     offer: { ...offer, startId: lanePlacement(undefined).startId } }), () => assert.fail()), /lane-placement-invalid-offer/u);

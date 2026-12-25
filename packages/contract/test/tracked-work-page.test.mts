@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, type ExternalRef, type Observation, type RefreshScope, type StoredSnapshot } from "../src/tracked-work.ts";
+import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, type ExternalRef, type Observation, type PullRequestReview, type RefreshScope, type StoredSnapshot } from "../src/tracked-work.ts";
 import { trackedWorkOrchestratorSetSchema } from "../src/generated/validators.ts";
 import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
 import {
+  boardNumberLines,
+  reviewTokenRowText,
   KEEL_NOT_READ_WORDS,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   READY_DOUBT_TEXT,
   TRACKED_WORK_NOT_REPORTING_REASONS,
+  reviewRoundText,
   TRACKED_WORK_PAGE_MAX_BYTES,
   TRACKED_WORK_REQUEST_MAX_BYTES,
   TRACKED_WORK_SECTIONS,
@@ -18,6 +21,8 @@ import {
   TRACKED_WORK_SUMMARY_MAX_BYTES,
   decodeTrackedWorkPage,
   decodeTrackedWorkPageTolerant,
+  type BoardNumbers,
+  type ReviewTokenRow,
   decodeTrackedWorkSlice,
   decodeTrackedWorkSliceRequest,
   decodeTrackedWorkSummary,
@@ -226,12 +231,31 @@ void test("CAI-5519: a page the size of the real 1,190-ticket Web V1 project enc
   const template = detailOf(sample);
   const sized = <Row,>(build: (padding: string) => Row, bytes: number) => build("x".repeat(bytes - byteLength(JSON.stringify(build("")))));
   const member = sized((title) => ({ ...template.members![0]!, title: `T${title}` }), 497 - 1);
-  const pullRequest = sized((name) => ({ prRef: linear("PR"), issueRef: member.issueRef, name: `P${name}`, url: null, merge: null, review: null }), 232 - 1);
+  const pullRequest = sized((name) => ({ prRef: linear("PR"), issueRef: member.issueRef, name: `P${name}`, url: null, merge: null }), 232 - 1);
   const note = sized((externalId) => ({ code: "linked-pr-missing", subject: { connectionId: "linear", externalId: `N${externalId}` } }), 199);
   const detail = { ...template, members: Array(1190).fill(member), pullRequests: Array(1196).fill(pullRequest), notes: Array(726).fill(note) };
   const encoded = encodeTrackedWorkPage({ ...sample, selection: { kind: "project", detail } });
   assert.ok(encoded.ok, encoded.ok ? "" : encoded.detail);
   assert.ok(byteLength(encoded.value) > 1_000_000, `${byteLength(encoded.value)} bytes, the measured reply was 1,015,463`);
+});
+
+void test("the words for a pull request's last review round, for each state of the read and each judged commit", () => {
+  const round = (judged: "current-commit" | "other-commit" | "current-commit-unknown", number = 2, result: "SHIP" | "HOLD" | "not-recorded" = "SHIP") =>
+    ({ state: "round", judged, round: { number, result, commit: "a".repeat(40), at: "2026-12-06T10:00:00.000Z", worst: "none", touches: [] as [] } }) as const;
+  const failed = (review: ReturnType<typeof round> | { state: "none" } | null) =>
+    ({ state: "failed", failure: "offline", lastGood: review === null ? null : { review, ageMs: 600_000 } }) as const;
+  const cases: readonly (readonly [PullRequestReview, string])[] = [
+    [{ state: "not-read" }, "Not read yet"],
+    [{ state: "none" }, "No review yet"],
+    [failed(null), "Could not be read"],
+    [failed(round("current-commit")), "Round 2: SHIP (could not be read again)"],
+    [failed({ state: "none" }), "No review yet (could not be read again)"],
+    [round("current-commit"), "Round 2: SHIP"],
+    [round("other-commit", 1, "HOLD"), "Round 1: HOLD, not the current commit"],
+    [round("current-commit-unknown"), "Round 2: SHIP, current commit unknown"],
+    [round("current-commit", 3, "not-recorded"), "Round 3: result not recorded"],
+  ];
+  assert.deepEqual(cases.map(([review]) => reviewRoundText(review)), cases.map(([, words]) => words));
 });
 
 void test("CAI-5467: a reply decodes with or without notSetUp, and an unknown section or field is still refused", () => {
@@ -640,4 +664,63 @@ void test("the reasons why a wait cannot be told hold exactly these words", () =
     "pull-requests-failed": "pull request read failed",
     "pull-requests-too-old": "pull requests not up to date",
   });
+});
+
+const NUMBER = { state: "measured", medianMs: 48 * 60_000, slowestTenthMs: 180 * 60_000, measured: 41, total: 46, noOpeningTime: 2, timesNotKnown: 0, noAccess: 1, notRead: 2, incomplete: false, oldestReadAt: "2026-12-25T18:06:00.000Z" } as const;
+
+void test("a number above the projects reads in one line, with its reasons and oldest read apart", () => {
+  const none = { measured: 0, total: 0, noOpeningTime: 0, timesNotKnown: 0, noAccess: 0, notRead: 0, incomplete: false, oldestReadAt: null };
+  const base = "Last 7 days, pull requests linked to a ticket";
+  const cases: readonly [BoardNumbers["openToMerge"], string, string][] = [
+    [NUMBER, "48 min median, 3 h slowest tenth (41 of 46)", `${base}. Left out: 2 with no opening time, 1 in a repository without access, 2 not read. Oldest read 2026-12-25T18:06:00.000Z`],
+    [{ ...NUMBER, medianMs: 90 * 60_000, slowestTenthMs: 60 * 3_600_000, incomplete: true }, "1.5 h median, 2.5 d slowest tenth (41 of 46, incomplete)",
+      `${base}. Left out: 2 with no opening time, 1 in a repository without access, 2 not read. Some reads are missing or old. Oldest read 2026-12-25T18:06:00.000Z`],
+    [{ ...none, state: "too-few", measured: 4, total: 5, timesNotKnown: 1 }, "too few to tell (4 of 5)", `${base}. Left out: 1 with times not known`],
+    [{ ...none, state: "none-merged" }, "none merged", base],
+    [{ ...none, state: "not-read", incomplete: true }, "not read", `${base}. Some reads are missing or old`],
+  ];
+  for (const [openToMerge, value, rest] of cases) assert.deepEqual(boardNumberLines({ openToMerge }, (time) => time), [{ line: `Opening to merge: ${value}`, detail: rest }]);
+  assert.deepEqual([boardNumberLines({}, String), boardNumberLines(undefined, String)], [[], []]);
+});
+
+void test("a reader skips a number it does not know and keeps the ones it does", () => {
+  const newer = JSON.stringify({ ...sample, numbers: { openToMerge: NUMBER, stopsByType: { state: "measured" } } });
+  const decoded = decodeTrackedWorkPageTolerant(newer);
+  assert.ok(decoded.ok, decoded.ok ? "" : decoded.detail);
+  assert.deepEqual(decoded.value.numbers, { openToMerge: NUMBER });
+  assert.equal(decodeTrackedWorkPage(newer).ok, false);
+});
+
+void test("the review tokens read in one line with what is left out and not counted, and each pull request in one", () => {
+  const counts = { measured: 41, total: 46, repositoryNotKnown: 1, noRound: 2, noCounts: 0, noPool: 1, notRead: 1, runsCounted: 120, runs: 130, unnamedRounds: 3, mergeNoAccess: 97, mergeNotRead: 2, incomplete: true, readAt: "2026-12-25T18:06:00.000Z" };
+  const base = "Last 7 days, merged pull requests linked to a ticket. Left out: 1 in a repository the review store does not know, 2 with no review round, 1 with new input not known, 1 not read. " +
+    "Merge not known: 97 in a repository without access, 2 not read. Counted 120 of 130 seat runs. Rounds that name no pull request: 3. Not counted: the judge, Claude's cache writes, seats without a meter. Some reads are missing or old. Read 2026-12-25T18:06:00.000Z";
+  const value = (median: number, atLeast = false) => ({ median, atLeast });
+  const lines: [BoardNumbers["reviewTokens"], string][] = [
+    [{ ...counts, state: "measured", newInput: value(1_200_000), cachedInput: value(8_400_000), output: value(60_000) }, ", median: 1.2M new, 8.4M cached, 60k out (41 of 46, incomplete)"],
+    [{ ...counts, state: "measured", newInput: value(999_950, true), cachedInput: value(999, true), output: value(0, true) }, ", median: at least 1M new, 999 cached, 0 out (41 of 46, incomplete)"],
+    [{ ...counts, state: "too-few" }, ": too few to tell (41 of 46, incomplete)"], [{ ...counts, state: "none-merged" }, ": none merged"], [{ ...counts, state: "not-read" }, ": not read"],
+  ];
+  for (const [reviewTokens, words] of lines) assert.deepEqual(boardNumberLines({ reviewTokens }, (time) => time), [{ line: `Review tokens${words}`, detail: base }]);
+  const row: ReviewTokenRow = { repository: "owner/repo", number: 7, mergedAt: null, rounds: 2, counted: 8, uncounted: 0, withoutPool: 1, newInput: 1_500, cachedInput: 20, output: 3, gap: null };
+  const rows: [Partial<ReviewTokenRow>, string][] = [
+    [{}, "at least 1.5k new, 20 cached, 3 out (8 of 8 seat runs)"], [{ uncounted: 1, withoutPool: 0 }, "at least 1.5k new, at least 20 cached, at least 3 out (8 of 9 seat runs)"],
+    [{ newInput: null, gap: "no-pool" }, "unknown new, 20 cached, 3 out (8 of 8 seat runs)"], [{ gap: "no-round" }, "no review round"], [{ gap: "repository-not-known" }, "in a repository the review store does not know"],
+  ];
+  for (const [change, words] of rows) assert.equal(reviewTokenRowText({ ...row, ...change }), `owner/repo#7  ${words}`);
+});
+
+void test("the build tokens read in one line with what is left out and not counted, and beside the review counts of each pull request", () => {
+  const value = (median: number, atLeast: boolean) => ({ median, atLeast });
+  const counts = { measured: 12, total: 20, leftOut: [{ gap: "several-tickets", pullRequests: 1 }, { gap: "no-session", pullRequests: 7 }], sessions: 15, inFull: 13, notInFull: [{ gap: "machine-off", sessions: 2 }],
+    mergeNoAccess: 0, mergeNotRead: 1, incomplete: false, readAt: "2026-12-25T18:06:00.000Z" } satisfies Partial<BoardNumbers["buildTokens"]>;
+  const detail = "Last 7 days, merged pull requests linked to a ticket. Left out: 1 with several tickets, 7 with no session known. Merge not known: 1 not read. Counted in full: 13 of 15 sessions. " +
+    "Not in full: 2 on a machine that is off or needs an update. Not counted: Codex sub-agents, codex exec runs, reviews. Read 2026-12-25T18:06:00.000Z";
+  assert.deepEqual(boardNumberLines({ buildTokens: { ...counts, state: "measured", newInput: value(1_200_000, true), cachedInput: value(84_000_000, true), output: value(60_000, true) } }, (time) => time),
+    [{ line: "Build tokens, median: at least 1.2M new, 84M cached, 60k out (12 of 20)", detail }]);
+  const row: ReviewTokenRow = { repository: "owner/repo", number: 7, mergedAt: null, rounds: 0, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, gap: "no-round" };
+  const build: NonNullable<ReviewTokenRow["build"]> = { gap: null, sessions: 2, inFull: 1, notInFull: ["machine-off"], newInput: 1_500, cachedInput: 20, output: 3 };
+  const rows: [Partial<typeof build>, string][] = [[{}, "at least 1.5k new, at least 20 cached, at least 3 out (1 of 2 sessions in full, on a machine that is off or needs an update)"],
+    [{ inFull: 2, notInFull: [] }, "1.5k new, 20 cached, 3 out (2 of 2 sessions in full)"], [{ gap: "no-session", notInFull: [] }, "no session known"]];
+  for (const [change, words] of rows) assert.equal(reviewTokenRowText({ ...row, build: { ...build, ...change } }), `owner/repo#7  no review round. Build: ${words}`);
 });

@@ -398,3 +398,26 @@ void test("a prompt refused while waiting for the fence logs its settlement line
   ]);
   }
 });
+
+void test("a prompt that requires an idle empty composer is sent only to a connector that offers the check, and returns its mark", async () => {
+  for (const offered of [false, true]) {
+    const sent: unknown[] = [];
+    const authority = { dispatch: (...args: unknown[]) => {
+      sent.push(args[3]);
+      return { kind: "dispatched", settled: Promise.resolve({ settlement: { outcome: "ok", result: { accepted: true, transcriptMark: 9 } } }) };
+    } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+    const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+      capabilitiesFor: () => offered ? ["agent.prompt", "agent.command.proof"] : ["agent.prompt"] });
+    const admission: InputAdmissionValidator = {
+      inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "claude-session", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1 },
+      admit: () => ({ kind: "ok" }),
+    };
+    const marks: number[] = [];
+    const submitted = remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "/mcp reconnect cairn-corpus", admission, undefined, undefined,
+      { requireIdleEmpty: { claudeSessionId: "claude-session", onMark: (mark) => marks.push(mark) } });
+    if (offered) await submitted;
+    else await assert.rejects(submitted, /update Cairn on that machine/u);
+    assert.deepEqual(sent, offered ? [{ paneId: REMOTE_PANE_ID, text: "/mcp reconnect cairn-corpus", requireIdleEmpty: { claudeSessionId: "claude-session" } }] : []);
+    assert.deepEqual(marks, offered ? [9] : []);
+  }
+});

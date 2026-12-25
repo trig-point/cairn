@@ -1,4 +1,4 @@
-import { workflowCategorySchema, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { workflowCategorySchema, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { ReadCost } from "./tracked-work-drivers.ts";
 
 /** How long an answer about a ticket that no tracked project holds is kept before it is asked again. */
@@ -21,6 +21,12 @@ export type OutsideTicketReader = Readonly<{ readTickets(keys: readonly string[]
 export const readsOutsideTickets = <Driver extends object>(driver: Driver): driver is Driver & OutsideTicketReader => "readTickets" in driver;
 
 const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
+
+/** The issue behind a plan's uppercase key, by Linear's id, under the key it has now. */
+export function outsideMemberOf(entries: OutsideEntries, connectionId: string, key: string): Readonly<{ issueRef: ExternalRef; identifier: string }> | undefined {
+  const ticket = entries.get(key)?.answer?.ticket;
+  return ticket ? { issueRef: { connectionId, externalId: ticket.issueId }, identifier: ticket.key } : undefined;
+}
 
 /** Whether an answer about an open or missing ticket no longer counts. */
 export const tooOld = (readAt: string, now: number, staleAfterMs: number | null): boolean =>

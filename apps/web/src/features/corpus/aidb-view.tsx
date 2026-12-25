@@ -9,6 +9,7 @@ import {buildLaunchPlan} from "./adapters/claude-code-launcher.ts";
 import {openPath} from "./adapters/opener.ts";
 import {ProjectResolver} from "./adapters/project-resolver.ts";
 import {useDebouncedValue} from "./adapters/use-debounced-value.ts";
+import {useLayoutRange} from "../../shared/layoutRange.ts";
 import {CorpusDesktop, ResizeHandle} from "./ui/index.ts";
 import {Button, Input} from "../../shared/ui/index.ts";
 import {DetailHost} from "./adapters/detail-host.tsx";
@@ -83,6 +84,10 @@ function isTextEditingTarget(t: EventTarget | null): boolean {
 }
 
 const NO_INBOX_MACHINE: InboxMachine = {nodeId: undefined, known: false};
+
+function HiddenOnPhone({children}: {children: React.ReactNode}): React.ReactNode {
+	return useLayoutRange() === "phone" ? null : children;
+}
 
 export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 	// C28.1 - per-field selectors. The docs list no longer re-renders when
@@ -595,29 +600,32 @@ export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 				// but-hidden below (scroll/focus preserved on Back); the rail is
 				// the visible minimap while reading.
 				<div className="flex h-full min-h-0 flex-1 overflow-hidden">
-					{railWidth > 0 ? (
-						<PeekRail
-							items={railItems}
-							activeId={readerDocPath}
-							selectedIds={selected}
-							onActivate={onRailActivate}
-							width={railWidth}
-							ariaLabel="Docs minimap"
+					{/* A phone has room for the document alone; Back returns to the list. */}
+					<HiddenOnPhone>
+						{railWidth > 0 ? (
+							<PeekRail
+								items={railItems}
+								activeId={readerDocPath}
+								selectedIds={selected}
+								onActivate={onRailActivate}
+								width={railWidth}
+								ariaLabel="Docs minimap"
+							/>
+						) : null}
+						{/* Resizable separator - drag to widen (titles appear past the
+						 *  threshold), double-click to collapse/restore. */}
+						<ResizeHandle
+							value={railWidth}
+							min={PEEK_RAIL_MIN_WIDTH}
+							max={PEEK_RAIL_MAX_WIDTH}
+							onResize={onRailResize}
+							onCommit={persistRailWidth}
+							onToggle={toggleRailCollapsed}
+							side="left"
+							ariaLabel="Resize document minimap"
 						/>
-					) : null}
-					{/* Resizable separator - drag to widen (titles appear past the
-					 *  threshold), double-click to collapse/restore. */}
-					<ResizeHandle
-						value={railWidth}
-						min={PEEK_RAIL_MIN_WIDTH}
-						max={PEEK_RAIL_MAX_WIDTH}
-						onResize={onRailResize}
-						onCommit={persistRailWidth}
-						onToggle={toggleRailCollapsed}
-						side="left"
-						ariaLabel="Resize document minimap"
-					/>
-					<div className="min-w-0 flex-1 pl-3">
+					</HiddenOnPhone>
+					<div className="min-w-0 flex-1 not-first:pl-3">
 						<DetailHost
 							bareBody
 							header={
