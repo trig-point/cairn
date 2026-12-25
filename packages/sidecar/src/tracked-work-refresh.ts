@@ -1128,16 +1128,27 @@ export class TrackedWorkRefresher {
     return new Map(items.flatMap((item) => this.#ticketsToRead(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
   }
 
-  /** The pull requests the board has open, those of finished tickets too. An unfinished ticket's counts until it is read as merged or closed. */
-  #openPullRequests(): ReviewsInput["pullRequests"] {
-    const items = this.#store.listItems();
-    const linked = [...this.#linkedPrs(items).values()].map(({ ref }) => ref).filter((ref) =>
-      (confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state ?? "open") === "open");
-    const finished = items.flatMap((item) => [...this.#mergeGroups(item.projectRef).values()]).filter(({ prRef, scopes }) => scopes.some((scope) => {
-      const row = this.#store.readObservation(prRef, scope);
-      return "latest" in row && row.confirmed?.outcome === "read" && row.confirmed.snapshot.state === "open";
-    })).map(({ prRef }) => prRef);
-    const asked = new Map([...linked, ...finished].map(({ externalId }) => [externalId.toLowerCase(), PULL_REQUEST_REF.exec(externalId)]));
+  /**
+   * The pull requests the board has open, read one project per turn of the event loop; none once the refresher stops. An
+   * unfinished ticket's counts until it is read as merged or closed, a finished one's only when it was read as open.
+   */
+  async #openPullRequests(): Promise<ReviewsInput["pullRequests"]> {
+    const statusOf = (ref: ExternalRef) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
+    const open: ExternalRef[] = [];
+    for (const item of this.#store.listItems()) {
+      await yieldToEventLoop();
+      if (this.#shutdown.signal.aborted) return [];
+      open.push(...[...this.#linkedPrs([item]).values()].map(({ ref }) => ref).filter((ref) => (statusOf(ref) ?? "open") === "open"));
+      for (const { prRef, scopes } of this.#mergeGroups(item.projectRef).values()) {
+        const states = scopes.flatMap((scope) => {
+          const row = this.#store.readObservation(prRef, scope);
+          return "latest" in row && row.confirmed?.outcome === "read" ? [row.confirmed.snapshot.state] : [];
+        });
+        // Until the first merge read, the status from when the ticket was unfinished still tells.
+        if (states.length === 0 ? statusOf(prRef) === "open" : states.includes("open")) open.push(prRef);
+      }
+    }
+    const asked = new Map(open.map(({ externalId }) => [externalId.toLowerCase(), PULL_REQUEST_REF.exec(externalId)]));
     return [...asked.values()].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]);
   }
 
@@ -1150,7 +1161,7 @@ export class TrackedWorkRefresher {
 
   /** Not among the reads `stop` waits for: an answer after the stop is dropped before the store is touched. */
   async #refreshReviews(read: HostReviewRead): Promise<void> {
-    const pullRequests = this.#openPullRequests();
+    const pullRequests = await this.#openPullRequests();
     if (pullRequests.length === 0) return;
     const startedAt = this.#now().toISOString();
     const result = await readReviews(read, { pullRequests }, this.#now);

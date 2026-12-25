@@ -29,6 +29,7 @@ export type ReportRound = {
   commit: string;
   pr: number | null;
   at: number;
+  recordedAt: string;
   started: boolean;
   result: RoundVerdict | null;
   detail?: RoundDetail;
@@ -91,6 +92,7 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
       commit: row.target_ref,
       pr: prNumber(row.pr, row.correlation_id),
       at: first ?? instant(row.recorded_at),
+      recordedAt: row.recorded_at,
       started: first !== undefined,
       result: row.result as RoundVerdict | null,
     };
@@ -182,18 +184,24 @@ export function readReportRounds(database: DatabaseSync, detailed: (at: number) 
   return rounds;
 }
 
+/** By start, then by record time, then by key, so rounds that started together keep one order. */
+const inOrder = (left: ReportRound, right: ReportRound) => left.at - right.at ||
+  instant(left.recordedAt) - instant(right.recordedAt) || (left.key < right.key ? -1 : 1);
+/** A target may be stored as `<ref>@<commit>`. */
+const commitOf = (target: string) => /@([0-9a-f]{40})$/u.exec(target)?.[1] ?? target;
+
 /** Each asked pull request's last round. Its number counts the rounds no later record replaced, in the order they started. */
 export function queryLastRounds(database: DatabaseSync, { pullRequests }: ReviewsInput): SourceSnapshot<"reviews"> {
   const spellings = new Map([...new Set(pullRequests.map(({ repository }) => repository))].map((repository) => [repository, selectRepo(database, repository)]));
   const display = repoDisplaySpellings(storedRepoCounts(database));
   const keyOf = (repo: string | undefined, pr: number | null) => JSON.stringify([repo, pr]);
   const rounds = Map.groupBy(readRounds(database, seatTimes(database), [...new Set([...spellings.values()].flat())])
-    .sort((left, right) => left.at - right.at), (round) => keyOf(round.repo, round.pr));
+    .sort(inOrder), (round) => keyOf(round.repo, round.pr));
   return { pullRequests: pullRequests.map(({ repository, number }) => {
     const [stored] = spellings.get(repository) ?? [];
     const own = stored === undefined ? [] : rounds.get(keyOf(display.get(stored), number)) ?? [];
     const last = own.at(-1);
     return { repository, number, round: last === undefined ? null
-      : { number: own.length, result: last.result ?? "not-recorded", commit: last.commit, at: new Date(last.at).toISOString() } };
+      : { number: own.length, result: last.result ?? "not-recorded", commit: commitOf(last.commit), at: new Date(last.at).toISOString() } };
   }) };
 }

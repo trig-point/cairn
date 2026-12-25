@@ -746,9 +746,44 @@ void test("the review store is asked every five minutes, one request at a time, 
   await fire(19);
   await fire(20);
   assert.deepEqual(reviews.asked, [[1], [1]]);
+  const before = run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
   await run.refresher.stop();
   await reviews.answer(reviews.rounds(1, 2));
   assert.ok(!run.pending.some(({ delayMs }) => delayMs === 5 * MINUTE), "nothing is armed after the stop");
+  assert.deepEqual(run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }), before, "the late answer is not stored");
+});
+
+void test("a stop while the pull requests to ask for are listed sends no request and stores nothing", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  run.link("done", [cairnPr(1)]);
+  await run.refresher.start();
+  run.fireDue(5);
+  await run.refresher.stop();
+  await nextTick();
+  assert.deepEqual([reviews.asked, run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" })], [[], { outcome: "unread" }]);
+});
+
+void test("an open pull request stays in the review read while its ticket is ready, started and finished, and an old finished ticket's unread one is left out", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, status: statusGithub().status, linkedKeel: KEEL_SOURCE, readReviewHistory: reviews.read });
+  run.failing.add("trig-point");
+  run.link("1", [cairnPr(1)], X, "unstarted");
+  run.link("2", [cairnPr(2)]);
+  planOf(run, [{ task: "1.1", ticket: "CAI-1" }]);
+  await run.refresher.start();
+  run.fireDue(2);
+  await run.refresher.idle();
+  for (const [minute, category] of [[5, "started"], [10, "completed"], [15, "completed"]] as const) {
+    run.fireDue(minute);
+    await nextTick();
+    await run.refresher.idle();
+    await reviews.answer(reviews.rounds(1));
+    run.members[0]!.category = category;
+    await run.poll(minute + 1);
+  }
+  assert.deepEqual(reviews.asked, [[1], [1], [1]]);
+  await run.refresher.stop();
 });
 
 void test("a failed review read keeps the last good answer with its time, and both are there after the store is opened again", async () => {
@@ -758,8 +793,10 @@ void test("a failed review read keeps the last good answer with its time, and bo
   run.link("done", [cairnPr(1)]);
   await run.refresher.start();
   run.fireDue(5);
+  await nextTick();
   await reviews.answer(reviews.rounds(1));
   run.fireDue(10);
+  await nextTick();
   await reviews.answer({ outcome: "unavailable", reason: "data-host-unavailable" });
   await run.refresher.stop();
   const row = stored(openStore(path).readObservation(REVIEWS_SUBJECT, { role: "reviews" }));

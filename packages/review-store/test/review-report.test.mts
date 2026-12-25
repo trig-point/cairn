@@ -332,6 +332,11 @@ void test("a pull request's last round is found by its recorded number, and a la
   add({ label: "pr-2 and pr-3", verdict: "HOLD", seats: panel(13) });
   add({ pr: 2, label: "backfill:bot", verdict: "HOLD", seats: panel(14) });
   add({ pr: 4, commit: "c4", verdict: "SHIP", seats: panel(10) });
+  // Their keys end in 9 and 10, so the later key in text order was stored first.
+  add({ pr: 7, commit: `pr:7@${"a".repeat(40)}`, verdict: "SHIP", seats: panel(10) });
+  add({ pr: 7, commit: "c7", verdict: "HOLD", seats: panel(10) });
+  add({ pr: 8, commit: "c8", verdict: "SHIP", seats: panel(10), recordedAt: at(14) });
+  add({ pr: 8, commit: "c9", verdict: "HOLD", seats: panel(10), recordedAt: at(13) });
   add({ pr: 4, commit: "c5", seats: panel(12) });
   add({ pr: 5, commit: "c6", verdict: "SHIP", repo: "repo", seats: panel(10) });
   // Neither another repository's round nor a sweep round is opened, so text that is not JSON there breaks nothing.
@@ -342,6 +347,8 @@ void test("a pull request's last round is found by its recorded number, and a la
     ["a label counts only without a number, and only when it names one", ["owner/repo", 2], round(1, "SHIP", "c3", 10)],
     ["a newest round without a result is not answered with the earlier one", ["owner/repo", 4], round(2, "not-recorded", "c5", 12)],
     ["another spelling of the repository", ["Owner/Repo", 5], round(1, "SHIP", "c6", 10)],
+    ["same start and record time: the round's key decides, and the commit is given without its ref", ["owner/repo", 7], round(2, "SHIP", "a".repeat(40), 10)],
+    ["same start time: the record time decides", ["owner/repo", 8], round(2, "SHIP", "c8", 10)],
     ["no round", ["owner/repo", 6], null],
   ];
   const answer = lastRounds(...cases.map(([, asked]) => asked)).pullRequests;
