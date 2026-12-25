@@ -1461,18 +1461,19 @@ void test("keeps calibration runs and sidecars out of production history", posix
 
 void test("finalizes a dead holder's accepted request and replays it to the waiter", posix, async context => {
   const directory = await admissionFixture(context);
-  let identity = "holder";
-  const admission = await ReviewAdmission.open(directory, fixtureHost(undefined, () => identity));
-  context.after(() => admission.close());
+  const admission = await ReviewAdmission.open(directory, fixtureHost());
+  const waiter = await ReviewAdmission.open(directory, fixtureHost());
+  context.after(() => waiter.close());
   assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), { kind: "queued" });
   await admission.grant("held-request", new AbortController().signal);
   assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), { kind: "wait" });
   assert.throws(() => admission.admit("held-request", "unknown", "print-b"), /different review/u);
-  assert.deepEqual(admission.lookup("held-request", "print-a"), { kind: "wait" });
-  identity = "successor";
+  assert.deepEqual(waiter.lookup("held-request", "print-a"), { kind: "wait" });
+  // Closing gives up the lock, as the holder's end does.
+  admission.close();
   const ended = { kind: "finished", result: { exitCode: 2, stdout: "", stderr: "Review run held-request ended without a result" } };
-  assert.deepEqual(admission.lookup("held-request", "print-a"), ended);
-  assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), ended);
+  assert.deepEqual(waiter.lookup("held-request", "print-a"), ended);
+  assert.deepEqual(waiter.admit("held-request", "unknown", "print-a"), ended);
 });
 
 void test("activates only when no review run outside admission is still running", posix, async context => {
@@ -1521,21 +1522,23 @@ void test("capacity snapshot reads committed WAL and leaves dead reservations fo
   const zero = { activity: { activePanelCount: 0, observedAt: 100 }, calibration: null };
   assert.equal(existsSync(path + "-wal"), false);
   assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()), zero);
-  const writer = await ReviewAdmission.open(directory, fixtureHost());
+  // A judge reads the real clock, so the round beside it must be written on it.
+  const host = () => fixtureHost(() => Number(process.hrtime.bigint() / 1_000_000n));
+  const writer = await ReviewAdmission.open(directory, host());
   const pending = new DatabaseSync(path);
   const signal = new AbortController().signal;
   try {
     await writer.reserve("reserved", "profile", signal);
     assert.ok(statSync(path + "-wal").size > 32);
     pending.exec("BEGIN IMMEDIATE; UPDATE panels SET phase='queued'");
-    assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost())).activity?.activePanelCount, 1);
+    assert.equal((await ReviewAdmission.readCapacity(service, host())).activity?.activePanelCount, 1);
     pending.exec("ROLLBACK");
     const window = { now: () => 0, executeUntil: 60_000, drainUntil: 120_000 };
     await ReviewAdmission.runPaid(service, "judge", "judge", window, signal, async () => {
-      assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost())).activity?.activePanelCount, 1);
+      assert.equal((await ReviewAdmission.readCapacity(service, host())).activity?.activePanelCount, 1);
     });
     pending.exec("UPDATE panels SET lock='review-gone.lock'");
-    assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()), zero);
+    assert.deepEqual(await ReviewAdmission.readCapacity(service, host()), zero);
     assert.equal(pending.prepare("SELECT phase FROM panels").get()?.phase, "reserved");
   } finally { pending.close(); writer.close(); }
 });

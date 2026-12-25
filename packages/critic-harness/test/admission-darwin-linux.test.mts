@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer as createHttpServer } from "node:http";
-import { createServer, type AddressInfo, type Socket } from "node:net";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -578,7 +578,7 @@ async function panelAdmission(context: TestContext, directory: string, host: Ret
 }
 
 void test("a live round keeps its place while this process reads the capacity, and loses it at its end time", posix, async context => {
-  const { directory, service, panel, admit } = await paidFixture(context);
+  const { directory, service, admit } = await paidFixture(context);
   let now = 0;
   const owner = await panelAdmission(context, directory, panelHost(() => now));
   assert.deepEqual(owner.admit("live", "fixture:fixture", "request"), { kind: "queued" });
@@ -684,25 +684,32 @@ void test("a reviewer left by a dead owner is stopped by the next caller", noLau
   const admission = await panelAdmission(context, fixture.directory, panelHost());
   await admission.reserve("panel", "fixture:fixture", context.signal);
   await connector.until(() => preparationGroupGone(orphanPid));
+  assert.equal(preparationGroupGone(orphanPid), true);
 });
 
 for (const recorded of [true, false]) {
   const outcome = recorded ? "is stopped when the round gives up its place" : "is left alone when its identity is not the recorded one";
   void test(`a round's reviewer that leads its group ${outcome}`, posix, async context => {
-    const { directory, database } = await paidFixture(context);
+    const { root, directory, database } = await paidFixture(context);
     const owner = await panelAdmission(context, directory, panelHost());
-    const reviewer = spawn(process.execPath, ["-e", 'new (require("node:worker_threads").MessageChannel)().port1.on("message", () => {})'],
-      { detached: true, stdio: "ignore", windowsHide: true });
-    context.after(() => reviewer.kill("SIGKILL"));
-    const exited = once(reviewer, "exit");
-    await once(reviewer, "spawn");
+    const started = Promise.withResolvers<number>();
+    let answered = Promise.withResolvers<void>();
+    const reviewer = startToolProcess({ command: process.execPath, args: ["-e", "process.stdin.pipe(process.stdout)"], cwd: root, env: {},
+      signal: context.signal, record: pid => started.resolve(pid!), receive: () => answered.resolve(),
+      disconnected: error => answered.reject(error ?? new Error("Reviewer exited")) });
+    context.after(async () => { reviewer.close(); await reviewer.exited; });
+    const echo = async () => { answered = Promise.withResolvers<void>(); reviewer.send("ping"); await answered.promise; };
+    const pid = await started.promise;
+    await echo();
     await owner.reserve("round", "fixture:fixture", context.signal);
-    await owner.launch("round", context.signal, record => record(reviewer.pid));
+    await owner.launch("round", context.signal, record => record(pid));
     if (!recorded) database.exec("UPDATE launches SET birth='another'");
     await owner.finish("round", false);
-    // A SIGKILL already sent would be what ends it, not this later signal.
-    if (!recorded) reviewer.kill("SIGTERM");
-    assert.deepEqual(await exited, [null, recorded ? "SIGKILL" : "SIGTERM"]);
+    // A killed process cannot answer, so an answer is proof that no signal was sent.
+    if (recorded) {
+      await reviewer.exited;
+      assert.equal(preparationGroupGone(pid), true);
+    } else await echo();
   });
 }
 

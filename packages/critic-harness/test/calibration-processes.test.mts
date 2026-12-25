@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inspectReviewProcess, observeCalibrationProcesses, parseLinuxProcessStat, retryIncompleteCensus,
+import { observeCalibrationProcesses, parseLinuxProcessStat, retryIncompleteCensus,
   reviewProcessCensus, type CalibrationLaunch } from "../src/review-admission/calibration-processes.ts";
 import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
 import { reviewProcessBaseline } from "../src/seat-process-ownership.ts";

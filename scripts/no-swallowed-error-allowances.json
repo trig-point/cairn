@@ -239,10 +239,6 @@
     "count": 1,
     "reason": "writeInitialCliproxyConfig: catch without a binding."
   },
-  "packages/host-service/src/cliproxy-gemini-pool.ts": {
-    "count": 1,
-    "reason": "parseJson: catch without a binding."
-  },
   "packages/cli/src/cliproxy-usage-command.ts": {
     "count": 2,
     "reason": "runGeminiUsageCommand: catch without a binding; readUsage: silent rejection handler."
@@ -1536,8 +1532,8 @@
     "reason": "readCapacity: catch without a binding; readCalibration: catch without a binding; capacitySnapshot: catch without a binding; reclaimStoppedCalibration: silent rejection handler."
   },
   "packages/critic-harness/src/review-admission/calibration-processes.ts": {
-    "count": 3,
-    "reason": "inspectCalibrationLaunch: catch without a binding; probePid: caught error not rethrown, returned or recorded; paidLaunchRetainReason: caught error not rethrown, returned or recorded."
+    "count": 1,
+    "reason": "inspectCalibrationLaunch: catch without a binding."
   },
   "packages/critic-harness/src/review-admission/calibration-recovery.ts": {
     "count": 1,
@@ -1646,6 +1642,10 @@
   "packages/host-service/src/cliproxy-client-keys.ts": {
     "count": 3,
     "reason": "mint: catch without a binding; read: silent rejection handler; parseJson: catch without a binding."
+  },
+  "packages/host-service/src/cliproxy-gemini-pool.ts": {
+    "count": 1,
+    "reason": "parseJson: catch without a binding."
   },
   "packages/host-service/src/cliproxy-install.ts": {
     "count": 3,

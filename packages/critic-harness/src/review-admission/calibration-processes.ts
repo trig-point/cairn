@@ -184,7 +184,7 @@ export function signalCalibrationProcess(row: ProcessRow, remainingMs?: () => nu
 export function stopRecordedReviewer(pid: number, birth: string): void {
   try {
     const row = inspectReviewProcess(pid);
-    if (pid <= 1 || row?.birth !== birth) return;
+    if (pid <= 1 || pid === process.pid || row?.birth !== birth) return;
     process.kill(row.group === pid ? -pid : pid, "SIGKILL");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
