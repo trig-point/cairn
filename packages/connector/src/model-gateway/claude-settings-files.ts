@@ -280,14 +280,15 @@ export class ClaudeSettingsFiles {
 
 /**
  * A move changes the pane ID and keeps the terminal, so a known agent is followed by its terminal.
- * A Herdr handoff changes the terminal and keeps the pane ID, so there the session must match.
+ * A Herdr handoff changes the terminal and keeps the pane ID: there only a known, different session
+ * ends it, because a file removed too early cuts off a running agent.
  */
 function agentRow(agents: readonly RawAgentSnapshot[], file: SettingsFile): RawAgentSnapshot | undefined {
   const known = file.agent;
   const inPane = agents.filter((agent) => agent.pane_id === file.paneId);
   if (known === undefined) return inPane.find((agent) => agent.agent === "claude") ?? inPane[0];
   return agents.find((agent) => agent.terminal_id === known.terminalId)
-    ?? inPane.find((agent) => known.sessionId !== undefined && agent.agent_session?.value === known.sessionId);
+    ?? inPane.find((agent) => known.sessionId === undefined || (agent.agent_session?.value ?? known.sessionId) === known.sessionId);
 }
 
 function errorMessage(error: unknown): string {

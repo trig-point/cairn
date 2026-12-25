@@ -1614,17 +1614,28 @@ void test("closing a moved pane removes its file and port at once", posixOnly, a
 
 void test("another agent in the old pane ID does not keep a gone Claude's file", posixOnly, async (context) => {
   const lane = await listedLane(context);
-  listTwice(lane.route, agentIn("w1:p1", "claude"), movedAgent("w1:p1", "w2:p1"));
+  listTwice(lane.route, movedAgent("w9:p9", "w1:p1"), movedAgent("w1:p1", "w2:p1"));
   listTwice(lane.route, movedAgent("w9:p9", "w1:p1"));
   await assertRemoved(lane);
 });
 
-void test("a Herdr handoff, which gives the pane a new terminal, keeps the same session's file", posixOnly, async (context) => {
+const sessionRow = (value: string): Partial<RawAgentSnapshot> => ({ agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value } });
+const HANDOFF = { terminal_id: "terminal-after-handoff" };
+
+void test("a Herdr handoff, which gives the pane a new terminal, keeps a file while no other session is reported", posixOnly, async (context) => {
+  for (const [known, listed] of [["session-1", "session-1"], ["session-1", undefined], [undefined, undefined], [undefined, "session-1"]]) {
+    const lane = await listedLane(context);
+    lane.route.observe({ event: "agent.list", agents: [movedAgent("w1:p1", "w1:p1", known === undefined ? {} : sessionRow(known))] });
+    const row = movedAgent("w1:p1", "w1:p1", { ...HANDOFF, ...(listed === undefined ? {} : sessionRow(listed)) });
+    listTwice(lane.route, row);
+    listTwice(lane.route, row);
+    assert.equal(existsSync(lane.file), true, `saved ${String(known)}, listed ${String(listed)}`);
+  }
+});
+
+void test("another session in the pane's new terminal does not keep the file", posixOnly, async (context) => {
   const lane = await listedLane(context);
-  const session = { agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "session-1" } };
-  lane.route.observe({ event: "agent.list", agents: [movedAgent("w1:p1", "w1:p1", session)] });
-  listTwice(lane.route, movedAgent("w1:p1", "w1:p1", { ...session, terminal_id: "terminal-after-handoff" }));
-  assert.equal(existsSync(lane.file), true);
-  listTwice(lane.route, movedAgent("w9:p9", "w1:p1"));
+  lane.route.observe({ event: "agent.list", agents: [movedAgent("w1:p1", "w1:p1", sessionRow("session-1"))] });
+  listTwice(lane.route, movedAgent("w1:p1", "w1:p1", { ...HANDOFF, ...sessionRow("session-2") }));
   await assertRemoved(lane);
 });
