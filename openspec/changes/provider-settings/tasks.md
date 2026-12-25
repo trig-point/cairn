@@ -3,7 +3,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 ## Order of work
 
 1. **Finish the Gemini balancer:** 4.45 turns Gemini on in the live gateway, once the operator says yes. 4.43 goes in with it, because the install refuses a codex-lb that the config does not name. 4.46 fits in anywhere.
-2. **Gemini agents on every machine go through the gateway** (operator, Dec 24, 2026; holds Web V1): 4.45, 6.7, then new starts that ask for the gateway (CAI-6976, project "Lanes of every kind on every machine"), 6.9 for Windows, 4.52 and then 4.3 as the proof. Nobody signs in to Google on each machine. The saved Gemini mode in Providers is one setting for the fleet: CLI starts new lanes on each machine's own login, API starts them on the gateway or refuses.
+2. **Gemini agents on every machine go through the gateway** (operator, Dec 24, 2026; holds Web V1): 4.45, 6.7, then new starts that ask for the gateway (CAI-6976, project "Lanes of every kind on every machine"), 6.9 for Windows, 4.52 and then 4.3 as the proof. Nobody signs in to Google on each machine. No saved mode decides this (operator, Dec 25, 2026): a machine whose gateway serves Gemini uses it for every new start or refuses, and a machine without one keeps its own login.
 3. **Subscription accounts in Settings:** 7.2, 7.24, 7.27 and 7.4, then 7.30, 7.3, 7.31 and 7.5, which start after 9.5. 7.32 follows 7.3, and 7.34 follows 7.32; 7.33 fits in anywhere. 7.36 and 7.37 come before 7.35, and 7.5 follows 7.35.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.4, 9.5 and 9.2.
@@ -240,7 +240,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Comes before 4.45. The balancer writes the whole request of a failed call to a log file, also with its request log off.
 
-- [ ] 4.48 The Usage page shows the Gemini balancer's accounts and keys, their use and their errors (CAI-6824)
+- [x] 4.48 The Usage page shows the Gemini balancer's accounts and keys, their use and their errors (CAI-6824)
 
   Starts after 7.50, which reads the accounts. The balancer's own page stays off: the pinned image does not include it, the program downloads it from the latest release at startup, and the page could then change keys from any fleet machine that has the balancer's key. No key is shown in full.
 
@@ -256,9 +256,9 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   agy 1.6.4 asks for `gemini-3.1-flash-lite`. Cairn's port refuses that name, and Google has shut down the preview model it allows instead. The old name stays in the list, because a pool that is already on a machine holds it. Comes before 4.3, whose proof includes the title call.
 
-- [ ] 4.52 OPS (no PR): Gemini is saved as API in Providers, so new Gemini lanes use the gateway (CAI-6985)
+- [ ] 4.52 A new Gemini agent uses the gateway whenever its machine's gateway serves Gemini, and the CLI or API choice leaves Settings (CAI-7051)
 
-  Starts after 4.45 and once CAI-6976 is installed on the Cairn host and every member. A CLI stored before that is no proof of a choice, because saving any provider writes all four values. Claude, Codex and Muse keep their values. Rollback: save CLI for Gemini; conversations that began on the gateway stay on it.
+  Decided by the operator on Dec 25, 2026: Gemini works the same as Claude and Codex. A gateway that can't take the start refuses it by name, never the own login instead. A machine without a Gemini gateway keeps its own login, and a recorded conversation keeps its route. The choice goes for all four providers, with its saved file, its route and its field in the connector's hello. The same pull request corrects the route paragraph of `design.md` and the specs that name the choice.
 
 - [ ] 4.53 An update of a member that kept its earlier admission reads the gateway plan, or says which kind is missing (CAI-6989)
 
@@ -522,10 +522,6 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 7.39 and 7.43. The connector's part of 7.41: one paid Codex port for each machine, and a provider ID of its own, so that a resume by hand cannot go on with a subscription.
 
-- [ ] 7.45 Settings no longer shows the "API" choice for Claude and Codex (CAI-6944)
-
-  Starts after 7.40, which asks at each start. Nothing reads the choice of 2.1 today. Changes 3.2, 4.3 and the specs that give these two an API mode.
-
 - [ ] 7.46 Later: one fleet machine uses its own Claude and Codex logins instead of the gateway (CAI-6906)
 
   An idea of the operator for later (Dec 24, 2026). Starts when the operator asks for it.
@@ -671,7 +667,7 @@ Their numbers are not used again.
     { "task": "4.49", "ticket": "CAI-6834", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.50", "ticket": "CAI-6839", "noPr": null, "dependsOn": ["4.47"], "complexity": "standard", "gate": "none" },
     { "task": "4.51", "ticket": "CAI-6980", "noPr": null, "dependsOn": ["4.50"], "complexity": "standard", "gate": "none" },
-    { "task": "4.52", "ticket": "CAI-6985", "noPr": "OPS", "dependsOn": ["4.45", "4.56"], "waitsFor": "New Gemini lanes follow the saved mode on every machine (CAI-6976 is installed).", "complexity": "standard", "gate": "none" },
+    { "task": "4.52", "ticket": "CAI-7051", "noPr": null, "dependsOn": ["4.45", "4.56"], "complexity": "standard", "gate": "none" },
     { "task": "4.53", "ticket": "CAI-6989", "noPr": null, "dependsOn": [], "waitsFor": "The public cutover is done; setup changes merge after it.", "complexity": "standard", "gate": "none" },
     { "task": "4.54", "ticket": "CAI-6998", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.55", "ticket": "CAI-7020", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -736,7 +732,6 @@ Their numbers are not used again.
     { "task": "7.41", "ticket": "CAI-6929", "noPr": null, "dependsOn": ["7.40", "7.44"], "complexity": "judgment", "gate": "none" },
     { "task": "7.43", "ticket": "CAI-6943", "noPr": null, "dependsOn": ["7.38"], "complexity": "judgment", "gate": "none" },
     { "task": "7.44", "ticket": "CAI-6946", "noPr": null, "dependsOn": ["7.39", "7.43"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.45", "ticket": "CAI-6944", "noPr": null, "dependsOn": ["7.40"], "complexity": "standard", "gate": "none" },
     { "task": "7.46", "ticket": "CAI-6906", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for a machine on its own logins.", "complexity": "judgment", "gate": "none" },
     { "task": "7.47", "ticket": "CAI-6958", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.48", "ticket": "CAI-3183", "noPr": null, "dependsOn": ["7.35"], "waitsFor": "Urgent Operator asks reach the phone (CAI-5134).", "complexity": "judgment", "gate": "none" },

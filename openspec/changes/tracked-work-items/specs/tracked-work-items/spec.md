@@ -8,7 +8,7 @@ V1 SHALL accept only the typed done check that every PR linked to a completed me
 
 Registration SHALL atomically enforce uniqueness on the project ref and return the existing item ID on conflict.
 
-The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address and set its orchestrator, and nothing else on the board. The sender gives its pane ID. Cairn SHALL accept the write only when the machine credential is current, that machine's roster has the pane exactly once, and the agent in it is the named director, and SHALL check this in the same synchronous step as the write. The check SHALL refuse a pane that holds any other agent. It does not prove which program sent the pane ID: any program on the director's machine that can use its credential and sends the director's pane ID counts as the director, whether or not the director's session started it. Removal SHALL stay with the operator.
+The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address, set its orchestrator and change the board setting, and nothing else on the board. The sender gives its pane ID. Cairn SHALL accept the write only when the machine credential is current, that machine's roster has the pane exactly once, and the agent in it is the named director, and SHALL check this in the same synchronous step as the write. The check SHALL refuse a pane that holds any other agent. It does not prove which program sent the pane ID: any program on the director's machine that can use its credential and sends the director's pane ID counts as the director, whether or not the director's session started it. Removal SHALL stay with the operator.
 
 The director's add SHALL use the page's defaults, SHALL refuse a bare slug, an initiative address and a workspace that is not connected, and SHALL answer before Linear is read. When the project is tracked already it SHALL write nothing. It can start a write to Linear only for a project that the mirror settings already list.
 
@@ -778,6 +778,10 @@ The host SHALL read after a membership read and after the read of review rounds 
 
 For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used. The host SHALL gather the facts from its own stored reads, the current agent lists, its table of sessions and tickets, and its record of open lane starts, and SHALL hand over a fact that is missing, old or could not be read as exactly that, also when an earlier read of it succeeded.
 
+A read of a ticket's links, or of a pull request's status, checks or review, SHALL count as unknown when it is older than a lane's last work on the ticket, and the answer SHALL name which read is missing. The ticket's own read SHALL be compared with the merge of its pull requests instead; the reads of its approach check and requirements are compared with neither. An open ticket that was last read before one of its pull requests merged SHALL be unknown until its next good read, which decides, also when someone opened the ticket again; a merge without a recorded time SHALL count as late as the read that saw it. "No pull request" SHALL need a read of the ticket's links after a lane's last work on it, and a step on a pull request SHALL need its commit, checks and review read after that work. A lane's last work is the time its state last changed, or the end of its session when the lane is gone; a lane whose time is not known SHALL leave these reads unknown. A merge is final and needs no later read, so a finished ticket whose pull request is known to be merged SHALL keep that answer when a lane worked after the read; one whose read found no merge SHALL be unknown until a read after that work. Two open pull requests SHALL count as two only when both reads are current. When the reads of a closed pull request are in doubt and its ticket has no lane and is not started, a hold in the plan, a blocker or a missing place in the plan SHALL be named first; if no plan names the ticket, no later read will come, and the answer SHALL be the stop for a closed pull request.
+
+A lane start that is still being sent SHALL count as work on the ticket, with its own mark in the answer, and SHALL be told apart from a start that nobody confirmed, which is a stop. A finished ticket whose pull requests are in doubt and will not be read again, because it was cancelled or is in no tracked project, SHALL be named apart from one that a later read will answer. The cause of a stop SHALL name the ticket by its issue reference and pull requests in a fixed order, so that a new ticket key or another order of the links gives the same cause.
+
 A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
 
 When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds or builds; for a finished ticket, before cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
@@ -808,6 +812,42 @@ When a machine that is not connected last had a lane of the ticket that was not 
 - **WHEN** a ticket is ready and a machine's list of lanes is missing
 - **THEN** the answer is a stop that says the lanes were not read, never a step that starts a build
 
+#### Scenario: A pull request merged and its ticket was not read since
+
+- **WHEN** a started ticket's pull request merged after the ticket was last read
+- **THEN** the answer is the stop "tickets not read", never "started without work"
+- **AND** after the next good read, the ticket's state there decides
+
+#### Scenario: A lane worked after the last read
+
+- **WHEN** a lane went idle or ended after the last read of an open ticket's links, or of its pull request's status or review
+- **THEN** the answer is a stop that names the read that is missing, until that read comes in after the lane's last work
+
+#### Scenario: A lane worked a little after its merge
+
+- **WHEN** a finished ticket's pull request is known to be merged, and its lane went idle after that read
+- **THEN** the answer is clean up, not "merge not read"
+
+#### Scenario: One of two open pull requests was read too early
+
+- **WHEN** a ticket has two open pull requests, no lane works, and one of them was last read before a lane's last work
+- **THEN** the answer is the stop "pull requests not read", not "two pull requests"
+
+#### Scenario: A ticket goes back to the backlog after its pull request was closed
+
+- **WHEN** a lane worked after the last read of a closed pull request, the lane ended, and the ticket is not started and waits for another task of the plan
+- **THEN** the answer is the stop that names that task, not "pull requests not read"
+
+#### Scenario: A lane start is on its way
+
+- **WHEN** a start for the ticket is still being sent
+- **THEN** the answer is nothing to do, marked with the start
+
+#### Scenario: A cancelled ticket still has old pull request reads
+
+- **WHEN** a cancelled ticket's pull requests were last read too long ago
+- **THEN** it is named among the finished tickets that nobody reads again, not among those that a later read will answer
+
 ### Requirement: The board's next steps have a record that survives a restart
 
 The tracked work store SHALL keep one entry each time a ticket's next step or stop changes. An entry SHALL hold the issue, the ticket's key at that time, the tracked projects that held the ticket, the whole answer as first given, the version of the rules, the number of the board setting, and when the answer was first seen. A step SHALL be the same while its target is the same, and a stop while its type and its cause are the same. A doubt about a whole project SHALL be one entry for the project. The record SHALL start, send and merge nothing.
@@ -837,6 +877,42 @@ After a restart the store SHALL give the entries that have not ended, the stops 
 
 - **WHEN** only the record was written since the backup and the operator restores it with `--if-unchanged`
 - **THEN** the restore goes ahead and puts back the record of the backup
+
+### Requirement: A live setting names the projects for which the board works out next steps
+
+The host SHALL keep one board setting: the projects for which it works out next steps, in order, the highest number of them, and the review round from which every further round goes to the operator. The first values SHALL be no project, a limit of 1 and round 4. The host SHALL read the setting each time it uses it. The setting is never permission to start, send or merge anything: an action needs its own permission, which only the operator can give.
+
+Each change SHALL add one row with its time and who made it, and SHALL never change an earlier row. A field that a change leaves out SHALL keep its value, and a change to the values already in force SHALL add no row. A read SHALL also give the setting before the current one. Bad input and a newly named project that is not tracked SHALL be refused, and a refused change SHALL write nothing.
+
+Projects that cannot be read, or a setting that cannot be read at all, SHALL mean no project. A number that cannot be read SHALL take the newest older value that can be read, or else the first value. The answer SHALL name every field that could not be read. The limit SHALL cut the list as it was written; a project within the limit that is no longer tracked is then skipped and named, and no later project takes its place.
+
+The named director SHALL read and change the setting through the check that its other writes use. A command on the host SHALL read and change it over the host's own connection only, with the check repeated inside the write, and its author SHALL be the command on the host, never the operator, because that connection proves a user account and not a person. A lane, a browser and any other machine SHALL be refused. A backup SHALL keep the setting, and a restore that must find nothing changed SHALL refuse when the setting was changed since the backup.
+
+#### Scenario: Nobody has set anything
+
+- **WHEN** the setting is read on a host where no change was made
+- **THEN** it names no project, a limit of 1 and round 4
+
+#### Scenario: A change names one field
+
+- **WHEN** the director sets the projects, and a command on the host then sets only the limit
+- **THEN** the projects stay, the next use of the setting has the new limit without a restart, and each row has its own author
+- **AND** the read gives the director's setting as the one before
+
+#### Scenario: A listed project left the board
+
+- **WHEN** the list names three projects, the limit is 2 and the first is no longer tracked
+- **THEN** only the second is used, the first is named as skipped, and the third stays over the limit
+
+#### Scenario: A field is damaged
+
+- **WHEN** the newest row's projects and limit cannot be read
+- **THEN** the setting names no project, takes the newest older limit that can be read, and names both fields
+
+#### Scenario: The command runs on another machine
+
+- **WHEN** somebody runs the command on a machine that is not the host
+- **THEN** it says to run it on the host, and nothing is written
 
 ### Requirement: Agent delivery uses the store-first channel
 

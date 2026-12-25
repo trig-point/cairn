@@ -14,6 +14,7 @@ import { readRecentClosedLanes } from "./recent-lanes.ts";
 import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import { SpawnRelay } from "./spawn-relay.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
+import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
 import { createGatewayAccountRefusal } from "./gateway-accounts.ts";
 import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
@@ -86,7 +87,7 @@ import {
   stampGeminiRoute,
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
-import { createProviderAccountsDispatch } from "./provider-accounts.ts";
+import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
@@ -1876,6 +1877,29 @@ async function composeStartedSidecar(
     },
     acceptingUsage: () => acceptingUsage,
     readUsageSnapshot: () => providerUsage.read(),
+    readGeminiUsage: createGeminiUsage({
+      onDiagnostic: diagnostics,
+      gateway: () => {
+        const relay = config.modelRelay;
+        return relay?.balancers.includes("gemini") === true
+          ? { capabilities: uplink?.actionCapabilitiesFor(relay.gatewayNodeId) ?? [] } : undefined;
+      },
+      dispatch: async (request) => {
+        const gatewayNodeId = config.modelRelay!.gatewayNodeId;
+        const outcome = machineAuthority.dispatch(
+          gatewayNodeId,
+          { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
+          "balancer.accounts",
+          request,
+          // No reply waits for this; a slow read lands in the cache.
+          { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
+        );
+        if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
+        const { settlement } = await outcome.settled;
+        if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
+        return settlement.result;
+      },
+    }),
     readFleetHealth: createFleetHealthReader({
       hostNodeId,
       corpusNodeId: config.corpus.canonicalNodeId,
