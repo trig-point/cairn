@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { closeSync, openSync, renameSync } from "node:fs";
+import { closeSync, openSync, realpathSync, renameSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
 import fc from "fast-check";
@@ -897,9 +897,12 @@ void test("a gemini member upgrade resumes with its saved bypass, model and effo
     duringUpgrade: true, priorTerminalId: "previous", priorProcess } as const;
   assert.equal(await harness.resume(target, 0), undefined);
   assert.equal(harness.daemon.starts[0]?.kind, "agy");
-  assert.deepEqual(harness.daemon.starts[0]?.args,
-    ["--model", "gemini-4-neon-high", "--dangerously-skip-permissions", "--settings", join(harness.directory, "agy-settings.json"),
-      "--conversation", SESSION]);
+  const args = harness.daemon.starts[0]?.args as string[];
+  const settings = args[4]!;
+  assert.deepEqual(args, ["--model", "gemini-4-neon-high", "--dangerously-skip-permissions", "--settings", settings, "--conversation", SESSION]);
+  assert.equal(dirname(settings), harness.directory);
+  assert.deepEqual(JSON.parse(await readFile(settings, "utf8")),
+    { showFeedbackSurvey: false, trustedWorkspaces: [...new Set([resolve(harness.directory), realpathSync.native(harness.directory)])] });
 });
 
 void test("a Codex or Claude upgrade resume outside the spawn root starts nothing under the production trust seeder", async (context) => {
