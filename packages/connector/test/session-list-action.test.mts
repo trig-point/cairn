@@ -7,6 +7,7 @@ import type { DirectoryResolveMessage, ServerMessage } from "@cairn/contract";
 import type { ConnectorActionReplyFrame, ConnectorActionRequestFrame } from "@cairn/contract/fleet";
 import { ActionExecutor, type ActionControlLink } from "../src/actions/executor.ts";
 import { SessionListRefusal, SessionSavedTwice, type SessionLister } from "../src/sessions/index.ts";
+import type { SessionTokensReader } from "../src/sessions/tokens.ts";
 import type { SessionListRequest } from "../src/sessions/types.ts";
 
 const NODE_ID = "node-a";
@@ -45,9 +46,11 @@ function listerReturning(outcome: () => Promise<typeof LIST_RESULT>) {
   return { lister, requests };
 }
 
-function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister; stateRoot?: string }>): ActionExecutor {
+function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister; stateRoot?: string; tokens?: SessionTokensReader; clock?: () => number }>): ActionExecutor {
   return new ActionExecutor({
     ...(options.stateRoot === undefined ? {} : { agentProfileStateRoot: options.stateRoot }),
+    ...(options.tokens === undefined ? {} : { sessionTokens: options.tokens }),
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
     nodeId: NODE_ID,
     client: { request: () => Promise.reject(new Error("a session list never asks the daemon")) },
     maxBudgetMilliseconds: 5_000,
@@ -138,4 +141,30 @@ void test("a question by session ID is answered by the check a start runs, and n
       { entries: [], olderCount: 0, complete: false, unreadable: 0, conversation }, conversation);
   }
   assert.deepEqual(asked, ["/held", "/gone", "/twice", "/unreadable"], "a bad ID or a refused profile reaches no store");
+});
+
+void test("a token count is told to stop while its answer can still be sent, and at once when the connector stops", async () => {
+  const request = { ...listRequest("/unused"), action: "agent.sessions.tokens",
+    payload: { sessions: [{ kind: "claude", sessionId: "one", spans: [] }] } } as ConnectorActionRequestFrame;
+  const unreached = [{ state: "not-counted", reason: "not-reached" }] as const;
+  let now = 0;
+  const looks: boolean[] = [];
+  const reply = await replyTo(executorWith({ clock: () => now, tokens: (_sessions, stopped) => {
+    looks.push(stopped());
+    now = 4_800;
+    looks.push(stopped());
+    return Promise.resolve(unreached);
+  } }), request);
+  assert.deepEqual(looks, [false, true]);
+  assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { sessions: unreached });
+
+  const stopping = executorWith({ tokens: (_sessions, stopped) => {
+    stopping.stop();
+    looks.push(stopped());
+    return Promise.resolve(unreached);
+  } });
+  stopping.receive(request, { send: () => undefined });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(looks, [false, true, true]);
+  assert.equal((await replyTo(executorWith({}), request)).outcome, "refused", "a connector without a reader refuses");
 });

@@ -676,6 +676,7 @@ void test("the action capability list is exactly the connector actions the sidec
     "agent.parent.set",
     "agent.ticket.set",
     "agent.sessions.list",
+    "agent.sessions.tokens",
     "agent.restarts",
     "agent.settings.read",
     "agent.command.proof",
