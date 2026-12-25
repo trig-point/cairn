@@ -163,13 +163,15 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 Each waits for the trigger on its ticket.
 
 - [x] 8.1 CAI-6163 When a person chose Claude or Codex in setup and later cannot sign in to it, setup lets them drop that agent and continue, instead of failing the run and leaving a manual uninstall; canceled in Linear, replaced by 10.7
-- [ ] 8.2 CAI-6034 The Releases page shows only real releases: builds of single commits move into one shared "Builds" pre-release
+- [ ] 8.2 CAI-6034 The Releases page shows only real releases: builds of single commits move into one shared "Builds" pre-release (depends on: 8.9)
 - [ ] 8.3 CAI-4294 Spec: a planned host restart holds fleet work and resumes it afterwards
 - [ ] 8.4 CAI-4221 Move the host role to another machine in an existing fleet
 - [ ] 8.5 CAI-3200 cairn uninstall on a Linux member removes its systemd user units and the state the member install wrote
 - [ ] 8.6 CAI-2498 `cairn install --role host` runs on Linux, so a Linux machine can host a fleet
 - [ ] 8.7 CAI-2441 A machine flagged as drifted can be brought up to date from the web
 - [ ] 8.8 CAI-7009 Builds are read only from the shared "Builds" pre-release, and the old "Build <sha>" entries and tags are gone (depends on: 8.2)
+- [ ] 8.9 CAI-7013 The bootstrap downloads a build named with `--ref` without a GitHub sign-in
+- [ ] 8.10 CAI-7014 Each real release carries its own installer files, and the guides point there instead of the old downloads page (depends on: 8.2)
 
 ## 9. Tickets of the AWS install route
 
@@ -307,13 +309,15 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "7.19", "ticket": "CAI-6818", "noPr": null, "dependsOn": [], "waitsFor": "A killed backup leaves an empty or cut-short file, or CAI-6763 starts.", "complexity": "standard", "gate": "none" },
     { "task": "7.21", "ticket": "CAI-6920", "noPr": null, "dependsOn": [], "waitsFor": "The next red run, whose log now names the test case that asked for each start.", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": ["8.9"], "complexity": "judgment", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for it, or a planned restart of the host loses work again.", "complexity": "judgment", "gate": "none" },
     { "task": "8.4", "ticket": "CAI-4221", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants to move the host to another machine.", "complexity": "judgment", "gate": "none" },
     { "task": "8.5", "ticket": "CAI-3200", "noPr": null, "dependsOn": [], "waitsFor": "The operator adds a Linux machine to the fleet.", "complexity": null, "gate": "none" },
     { "task": "8.6", "ticket": "CAI-2498", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants a Linux host.", "complexity": "standard", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-2441", "noPr": null, "dependsOn": [], "waitsFor": "An old Claude Code or Codex on a fleet machine causes trouble and is updated by hand.", "complexity": "judgment", "gate": "none" },
     { "task": "8.8", "ticket": "CAI-7009", "noPr": null, "dependsOn": ["8.2"], "waitsFor": "Every fleet machine runs a build that contains CAI-6034, and an install run has passed on such a build.", "complexity": "standard", "gate": "none" },
+    { "task": "8.9", "ticket": "CAI-7013", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "8.10", "ticket": "CAI-7014", "noPr": null, "dependsOn": ["8.2"], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-4735", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-4742", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4739", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },

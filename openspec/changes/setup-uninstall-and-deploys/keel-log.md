@@ -60,3 +60,6 @@
 - 2026-12-25 | 2.23 | added | split | 2.22 was larger than one pull request: the machine reports its system first, then the button
 - 2026-12-25 | 2.22 | dependency | split | The button needs the machine to report its system first
 - 2026-12-25 | 8.8 | added | split | The old build entries go only after a fleet update has run on the new place
+- 2026-12-25 | 8.2 | dependency | split | The download without a sign-in comes first and shrinks this one
+- 2026-12-25 | 8.9 | added | split | Taken out of 8.2, which was larger than one pull request
+- 2026-12-25 | 8.10 | added | review | The approach check found that the guides offer an old build
