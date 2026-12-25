@@ -60,6 +60,13 @@ void test("the operator stops a lane by name with a taken-over lease, and the cl
   assert.equal(result.fake.closed, true);
 });
 
+void test("a lane Herdr lists without its name is still stopped by the name Cairn knows", async () => {
+  const roster = [...ROSTER.filter(row => row.name !== "build-1"),
+    agent("build-1", HERE, "lane", { name: "unnamed agent (build-1-pane)", restoredName: "build-1", ...under("crew-orch", HERE) })];
+  const result = await run(["build-1"], { roster });
+  assert.deepEqual([result.code, result.warned, kills(result.fake).map(kill => kill.paneId)], [0, [], ["build-1-pane"]]);
+});
+
 void test("--machine picks the lane when its name is on two machines, and an unknown or ambiguous name is refused", async () => {
   const roster = [...ROSTER, agent("build-1", THERE, "lane", under("crew-orch", HERE))];
   const picked = await run(["build-1", "--machine", THERE], { roster });
