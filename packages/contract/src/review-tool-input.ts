@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { APPROACH_WORDS, normalizeTicketKey } from "./tracked-work.ts";
+import { APPROACH_WORDS, normalizeTicketKey, REVIEW_TOUCHES } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses } from "./review-panel.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
@@ -83,6 +83,7 @@ export const roundInput = z.strictObject({
     id: text, summary: text, severity: z.enum(["high", "medium", "low"]),
     locations: z.array(z.string()), foundBy: text, corroboratedBy: z.array(text),
     assessment: z.enum(["accepted", "false_positive", "hallucination", "unadjudicated"]).optional(),
+    critical: z.boolean().optional(), touches: z.array(z.enum(REVIEW_TOUCHES)).optional(),
   })),
   verdictsBySeat: z.record(z.string(), verdict).optional(),
   adjudicator: text.optional(),
@@ -92,6 +93,11 @@ export const roundInput = z.strictObject({
   survivingRequirements: trimmedText.optional(),
   roundVerdict: z.enum(["SHIP", "HOLD"]).optional(),
 });
+
+/** The fields of a stored round's findings that carry no text of a review. */
+export const storedFindingMarks = z.array(roundInput.shape.findings.element
+  .pick({ severity: true, assessment: true, critical: true, touches: true }).strip());
+export type FindingMarks = z.output<typeof storedFindingMarks>;
 
 export const queryInput = z.strictObject({
   repo: text.optional(), pr: z.number().int().positive().optional(), roundId: text.optional(),
