@@ -407,7 +407,8 @@ void test("the board read with the board list answers each named project's next 
 	context.mock.method(console, "error", () => undefined);
 	const list = {readAt: "2026-12-25T19:00:00.000Z", unreadable: [], skipped: [], damaged: [], damagedLeftOut: 0, stops: [], projects: [{itemId: "item-1", name: "Sample tracker", named: false}]};
 	const ask = {name: "tracked_work_ready_read", arguments: {list: "board"}};
-	const sidecar = await host(context, () => ({type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)}));
+	const reply = {type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)};
+	const sidecar = await host(context, () => reply);
 	const answer = await (await machine(context, sidecar.port, {})).call(ask);
 	assert.deepEqual([JSON.parse(answer.text), sidecar.connections[0]?.frames.at(-1)?.request],
 		[{...list, note: "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted."}, '{"list":"board"}']);

@@ -224,11 +224,11 @@ export type BoardListDraft = Readonly<{ available: number; slice: (take: number)
 const refKey = ({ connectionId, externalId }: ExternalRef): string => JSON.stringify([connectionId, externalId]);
 
 /** A damaged entry whose projects cannot be read belongs to every answer, so none hides it. */
-function storedProjects(row: Row): readonly string[] | null {
+function storedProjects(row: Row): readonly string[] | Error {
   try {
     return list(JSON.parse(String(row.projects)) as unknown, "projects").map((project) => refKey(checkedRef(project, "project")));
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
   }
 }
 
@@ -247,7 +247,8 @@ export function readBoardList(database: Database, { nowMs, projects, unreadable,
   for (const row of rows) {
     const entry = entryOrDamage(row);
     if (!isRead(entry)) {
-      if (storedProjects(row)?.some((key) => wanted.has(key)) ?? true) damaged.push(entry.ticketKey ?? `entry ${entry.entryId}`);
+      const held = storedProjects(row);
+      if (held instanceof Error || held.some((key) => wanted.has(key))) damaged.push(entry.ticketKey ?? `entry ${entry.entryId}`);
       continue;
     }
     const keys = entry.projects.map(refKey).filter((key) => wanted.has(key));
