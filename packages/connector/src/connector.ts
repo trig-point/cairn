@@ -411,7 +411,7 @@ export type FleetConnectorOptions = Readonly<{
   codexSessionRoute?: ActionExecutorOptions["codexSessionRoute"];
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
-  geminiMode?: ActionExecutorOptions["geminiMode"];
+  newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
@@ -424,7 +424,7 @@ export type FleetConnectorOptions = Readonly<{
   /** Read at every hello on the gateway machine: the TeamClaude public CA the host hands to clients. */
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
-  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"], geminiMode: ConnectorHelloAckFrame["geminiMode"]) => void;
+  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
   /** The ANTHROPIC_API_KEY baseline and its probe, started and stopped with the connector. */
   environmentProbe?: Readonly<{
@@ -555,7 +555,7 @@ function transcriptOptions(
 function launchOptions(
   options: FleetConnectorOptions,
 ): Pick<ActionExecutorOptions,
-  "corpusMcpFlags" | "launchRoute" | "paidConversationsPath" | "codexSessionRoute" | "ownSignIn" | "geminiMode" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
+  "corpusMcpFlags" | "launchRoute" | "paidConversationsPath" | "codexSessionRoute" | "ownSignIn" | "newGeminiStart" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
 > {
   return {
     ...(options.corpusMcpFlags === undefined ? {} : { corpusMcpFlags: options.corpusMcpFlags }),
@@ -563,7 +563,7 @@ function launchOptions(
     ...(options.paidConversationsPath === undefined ? {} : { paidConversationsPath: options.paidConversationsPath }),
     ...(options.codexSessionRoute === undefined ? {} : { codexSessionRoute: options.codexSessionRoute }),
     ...(options.ownSignIn === undefined ? {} : { ownSignIn: options.ownSignIn }),
-    ...(options.geminiMode === undefined ? {} : { geminiMode: options.geminiMode }),
+    ...(options.newGeminiStart === undefined ? {} : { newGeminiStart: options.newGeminiStart }),
     ...(options.workspaceEnvironment === undefined ? {} : { workspaceEnvironment: options.workspaceEnvironment }),
     ...(options.verifySpawnProfile === undefined ? {} : { verifySpawnProfile: options.verifySpawnProfile }),
     ...(options.claudeResume === undefined ? {} : { claudeResume: options.claudeResume }),
@@ -2450,8 +2450,8 @@ export class FleetConnector {
     }
   }
 
-  private applyFleetModelGateway({ modelGateway: fleet, geminiMode }: ConnectorHelloAckFrame, link: OwnedSocket): void {
-    try { this.options.onFleetModelGateway?.(fleet, geminiMode); }
+  private applyFleetModelGateway({ modelGateway: fleet }: ConnectorHelloAckFrame, link: OwnedSocket): void {
+    try { this.options.onFleetModelGateway?.(fleet); }
     catch (error: unknown) { this.onDiagnostic("the hello acknowledgement's gateway choice was not applied", error); }
     this.gatewayAck = this.receiptAdmittedLink === link && fleet?.mode === "gateway"
       ? { link, binding: gatewayHealthBinding(fleet), gemini: fleet.balancers?.includes("gemini") === true } : undefined;

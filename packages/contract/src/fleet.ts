@@ -167,7 +167,6 @@ export {
   parseMemberQualification,
   type MemberQualification,
   type MemberLaunchReadiness,
-  type FleetGeminiMode,
   type MemberLaunchVersions,
   parseAgentParentLink,
   parseSidecarFrame,

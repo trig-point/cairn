@@ -16,6 +16,10 @@ import {
 type ConfiguredRoutes = Partial<Record<ModelBalancerId, Readonly<{ port: number }> | undefined>>;
 type ModelGatewayConfig = NonNullable<NonNullable<CairnConfig["connector"]>["modelGateway"]> & ConfiguredRoutes;
 type FleetModelGateway = NonNullable<ConnectorHelloAckFrame["modelGateway"]>;
+export type NewGeminiStart =
+  | Readonly<{ route: "gateway" }>
+  | Readonly<{ route: "own-sign-in" }>
+  | Readonly<{ route: "refused"; reason: GeminiGatewayRefusalReason }>;
 type GatewayChoice = Extract<FleetModelGateway, { mode: "gateway" }>;
 type LaunchRouteFunction = (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
 
@@ -60,29 +64,46 @@ export class FleetGatewayFollower {
   readonly #options: FleetGatewayFollowerOptions;
   readonly #logged = new Set<string>();
   #acknowledgedGateway: FleetModelGateway | undefined;
-  #geminiMode: ConnectorHelloAckFrame["geminiMode"];
 
   public constructor(options: FleetGatewayFollowerOptions) {
     this.#options = options;
   }
 
-  public geminiMode(): ConnectorHelloAckFrame["geminiMode"] {
-    return this.#geminiMode;
+  /** The one answer for a new Gemini start: the start itself and what the page is told both take it. */
+  public newGeminiStart(platform: NodeJS.Platform): NewGeminiStart {
+    if (this.usesOwnSignIn()) return { route: "own-sign-in" };
+    const served = this.servesGemini();
+    if (served === false) return { route: "own-sign-in" };
+    const fleet = this.#acknowledgedGateway;
+    if (platform === "win32" && fleet?.mode === "gateway" && fleet.balancers?.includes("gemini") === true) {
+      return { route: "refused", reason: "gemini-marked-platform-unsupported" };
+    }
+    const reason = this.#geminiStateRefusal(served);
+    return reason === undefined ? { route: "gateway" } : { route: "refused", reason };
   }
 
-  /** The Gemini entry says what a new start does now; with no saved mode the route table's entry stands. */
+  #geminiStateRefusal(served: true | undefined): GeminiGatewayRefusalReason | undefined {
+    const fleet = this.#acknowledgedGateway;
+    const unreadKinds = fleet?.mode === "gateway" && fleet.balancersUnavailable === true;
+    if (served === true) return this.#geminiRefusalReason();
+    if (fleet !== undefined && !unreadKinds) return this.#geminiRefusalReason() ?? "choice-unknown";
+    const reading = this.#readRecord();
+    if (reading.kind === "invalid") return "record-unreadable";
+    if (reading.kind === "record" && reading.record.mode === "pending") return "record-pending";
+    return unreadKinds ? "kinds-unreadable" : "choice-unknown";
+  }
+
+  /** The Gemini entry says what a new start does now. */
   public launchRoutes(routes: LaunchRoutes, gatewayReading: () => LaunchRoute | undefined, platform: NodeJS.Platform): LaunchRoutes {
-    if (this.#geminiMode === undefined) return routes;
-    if (this.#geminiMode === "cli") return { ...routes, gemini: { route: "none" } };
-    const refusal = this.#geminiMode === "unreadable" ? "mode-unreadable"
-      : this.#geminiRefusalReason() ?? (platform === "win32" ? "gemini-marked-platform-unsupported" as const : undefined);
-    const gemini = refusal === undefined ? gatewayReading() : undefined;
+    const start = this.newGeminiStart(platform);
+    if (start.route === "own-sign-in") return { ...routes, gemini: { route: "none" } };
     // The wire takes the table's key; who shows it looks the sentence up.
-    return { ...routes, gemini: gemini ?? { route: "unusable", reason: refusal ?? "route-missing" } };
+    const gemini = start.route === "refused" ? { route: "unusable" as const, reason: start.reason }
+      : gatewayReading() ?? { route: "unusable" as const, reason: "route-missing" as const };
+    return { ...routes, gemini };
   }
 
-  public acknowledged(fleet: FleetModelGateway | undefined, geminiMode?: ConnectorHelloAckFrame["geminiMode"]): void {
-    this.#geminiMode = geminiMode;
+  public acknowledged(fleet: FleetModelGateway | undefined): void {
     try { this.#acknowledge(fleet); }
     catch (error) { this.#options.onDiagnostic(`model gateway: the acknowledgment's gateway choice was not applied (${error instanceof Error ? error.message : String(error)})`); }
   }

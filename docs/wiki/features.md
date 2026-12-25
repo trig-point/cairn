@@ -162,8 +162,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
   puts the old one back if the new one fails. Run it again if it was stopped partway.
-- The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
-  lanes keep their machine's own login. Setup doesn't ask about it:
+- The gateway can also serve Gemini, for Gemini (`agy`) agents, small apps and the review judge.
+  New Gemini agents on connected machines then go through it. Setup doesn't ask about it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
 - A paid key lane runs your hooks even if you switched them off.

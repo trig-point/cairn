@@ -2632,7 +2632,8 @@ void test("the feed keeps an owner/repo, and drops any other repository value wi
 void test("the Gemini gateway refusal table holds exactly these reasons and sentences", () => {
   assert.deepEqual(GEMINI_GATEWAY_REFUSALS, {
     "route-missing": "Gateway route missing.",
-    "mode-unreadable": "Provider mode cannot be read.",
+    "choice-unknown": "Fleet gateway choice is not known.",
+    "kinds-unreadable": "Gateway agent kinds are unreadable.",
     "route-mismatch": "Gateway route does not match fleet mode.",
     "record-pending": "Fleet mode change pending.",
     "record-unreadable": "Fleet mode record unreadable.",

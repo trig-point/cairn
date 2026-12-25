@@ -284,8 +284,8 @@ type ActionWorld = Readonly<{
   setCurrentLink(link: ActionControlLink | undefined): void;
 }>;
 
-function geminiModeOption(geminiMode: ActionExecutorOptions["geminiMode"]): Pick<ActionExecutorOptions, "geminiMode"> {
-  return geminiMode === undefined ? {} : { geminiMode };
+function newGeminiStartOption(newGeminiStart: ActionExecutorOptions["newGeminiStart"]): Pick<ActionExecutorOptions, "newGeminiStart"> {
+  return newGeminiStart === undefined ? {} : { newGeminiStart };
 }
 
 function actionWorld(
@@ -311,7 +311,7 @@ function actionWorld(
     omitAgentPresence?: boolean;
     isAdmittedLink?: ActionExecutorOptions["isAdmittedLink"];
     launchRoute?: ActionExecutorOptions["launchRoute"];
-    geminiMode?: ActionExecutorOptions["geminiMode"];
+    newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
     wallClock?: ActionExecutorOptions["wallClock"];
     launchClock?: Pick<ActionExecutorOptions, "readLaunchProcessClockMs" | "hasGeminiChildEnvironment">;
     workspaceEnvironment?: ActionExecutorOptions["workspaceEnvironment"];
@@ -376,7 +376,7 @@ function actionWorld(
     probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
-    ...geminiModeOption(options.geminiMode),
+    ...newGeminiStartOption(options.newGeminiStart),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
     ...options.launchClock,
@@ -5921,21 +5921,29 @@ void test("a Claude account change reaches the Claude port and not codex-lb", as
   assert.deepEqual(asked, ["remove"]);
 });
 
-void test("the saved Gemini mode picks a new start's route and leaves a conversation on its own", async () => {
+void test("the gateway's state picks a new start's route and leaves a conversation on its own", async () => {
   const gatewayAsked: (boolean | undefined)[] = [];
   const resumed = "22222222-2222-4222-8222-222222222222";
+  const served = { route: "gateway" } as const;
+  const own = { route: "own-sign-in" } as const;
+  const unknown = { route: "refused", reason: "choice-unknown" } as const;
+  const gateway = { label: "Gemini gateway", revision: "fixture" };
   const rows = [
-    { mode: "api", asked: true }, { mode: "cli", asked: false }, { mode: undefined, asked: false },
-    { mode: "api", asked: false, resumeSessionId: resumed },
-    { mode: "unreadable", asked: undefined, cause: "Provider mode cannot be read." },
+    { start: served, asked: true }, { start: own, asked: false },
+    { start: served, asked: false, resumeSessionId: resumed, conversation: "own-login" },
+    { start: own, asked: true, resumeSessionId: resumed, conversation: "gateway" },
+    { start: unknown, asked: undefined, cause: "Fleet gateway choice is not known." },
+    { start: served, asked: undefined, expectedRoute: { label: "Own login", revision: "fixture" }, cause: "Gemini gateway route changed" },
+    { start: own, asked: true, expectedRoute: gateway, cause: undefined },
   ] as const;
   for (const [index, row] of rows.entries()) {
     const client = new FakeDaemonClient();
     client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", workspace_id: "work-a" } } });
     const before = gatewayAsked.length;
+    const conversation = "conversation" in row ? row.conversation : "own-login";
     const world = actionWorld(client, {
-      geminiMode: () => row.mode,
-      startAttempts: { geminiConversationRoute: () => "own-login", geminiFolderDecides: () => false, hasGeminiGatewayLane: () => false } as unknown as StartAttempts,
+      newGeminiStart: () => row.start,
+      startAttempts: { geminiConversationRoute: () => conversation, geminiFolderDecides: () => false, hasGeminiGatewayLane: () => false } as unknown as StartAttempts,
       launchRoute: (_account, _kind, _paneId, _waitMs, _folder, _managed, requireGateway) => {
         gatewayAsked.push(requireGateway);
         return { accepted: false, reason: "route stop" };
@@ -5943,10 +5951,11 @@ void test("the saved Gemini mode picks a new start's route and leaves a conversa
       githubLane: { supportsStartRefusalCause: () => true },
     });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "gemini", args: [],
-      ...("resumeSessionId" in row ? { resumeSessionId: row.resumeSessionId } : {}) }, `mode-${index}`), world.link);
+      ...("resumeSessionId" in row ? { resumeSessionId: row.resumeSessionId } : {}),
+      ...("expectedRoute" in row ? { expectedRoute: row.expectedRoute } : {}) }, `route-${index}`), world.link);
     await until(() => replies(world.link).length > 0);
     assert.deepEqual(gatewayAsked.slice(before), row.asked === undefined ? [] : [row.asked], String(index));
-    if ("cause" in row) assert.equal((refusalReason(world.link) as { cause?: string } | undefined)?.cause, row.cause);
+    if ("cause" in row && row.cause !== undefined) assert.equal((refusalReason(world.link) as { cause?: string } | undefined)?.cause, row.cause);
   }
 });
 

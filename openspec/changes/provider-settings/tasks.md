@@ -256,7 +256,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   agy 1.6.4 asks for `gemini-3.1-flash-lite`. Cairn's port refuses that name, and Google has shut down the preview model it allows instead. The old name stays in the list, because a pool that is already on a machine holds it. Comes before 4.3, whose proof includes the title call.
 
-- [ ] 4.52 A new Gemini agent uses the gateway whenever its machine's gateway serves Gemini, and the CLI or API choice leaves Settings (CAI-7051)
+- [x] 4.52 A new Gemini agent uses the gateway whenever its machine's gateway serves Gemini, and the CLI or API choice leaves Settings (CAI-7051)
 
   Decided by the operator on Dec 25, 2026: Gemini works the same as Claude and Codex. A gateway that can't take the start refuses it by name, never the own login instead. A machine without a Gemini gateway keeps its own login, and a recorded conversation keeps its route. The choice goes for all four providers, with its saved file, its route and its field in the connector's hello. The same pull request corrects the route paragraph of `design.md` and the specs that name the choice.
 

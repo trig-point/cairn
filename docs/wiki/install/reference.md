@@ -253,8 +253,11 @@ reached, so spawn one agent of each kind to check.
 
 ### Gemini on the gateway
 
-Gemini on the gateway is for small apps and the review judge. Antigravity lanes keep their
-own login on each machine. No default includes it, and setup does not ask about it.
+Gemini on the gateway serves your Gemini (`agy`) agents, small apps and the review judge. Once
+the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
+refused with the reason if the gateway cannot take it. It is not available on Windows yet, where
+the start is refused. Without a Gemini gateway, each machine uses its own sign-in. A conversation
+keeps the route it began on. No default includes Gemini, and setup does not ask about it.
 
 To add it, rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you
 have, as described above. Then add a Google API key on the gateway machine with

@@ -607,7 +607,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   }
 
   /**
-   * Whether a lost answer may stand for a gateway start. The machine applies the saved mode to a new start, and a
+   * Whether a lost answer may stand for a gateway start. The machine decides a new start by what its gateway serves, and a
    * resume keeps its conversation's own route, which no report of the machine says.
    */
   private startsOnGateway(nodeId: string, requester: SpawnRequester, options: StartAgentOptions): boolean {
