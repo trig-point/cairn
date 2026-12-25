@@ -574,6 +574,21 @@ function recordedJudge(choosing: SubscriptionJudgeChoice, runs: JudgeRun[]): Sub
   return same ?? (run.status === "completed" ? choosing.judges[0] : undefined);
 }
 
+/** The judge known before any choice is made: none when this machine has several and the round has no run to go on with. */
+async function judgeBeforeChoice(callHistory: JudgeHistoryCall, options: SubscriptionOptions,
+  configured: SubscriptionJudgeAdmission | SubscriptionJudgeChoice, roundKey: string) {
+  if (!("choose" in configured)) return { judge: configured };
+  const read = { name: "judge.runs", arguments: { roundKey } } satisfies JudgeRead;
+  const runs = await retryHistoryOperation(callHistory, read, judgeRuns, options);
+  return runs.kind === "receipt" ? { judge: recordedJudge(configured, runs.receipt) } : undefined;
+}
+
+/** Every failure after a choice says which judge was chosen. */
+function namingJudge(choice: JudgeChoice | undefined, judge: SubscriptionJudgeAdmission | undefined, message: string): string {
+  if (choice === undefined || judge === undefined) return message;
+  return `${judge.identity.role === "JUDGE_CODEX" ? "Codex" : "Claude"} judge: ${message}`;
+}
+
 async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: SubscriptionOptions,
   configured: SubscriptionJudgeAdmission | SubscriptionJudgeChoice, ids: SubscriptionIds, repoRoot: string): Promise<SubscriptionJudgeResult | undefined> {
   const { roundKey, judgeRunId, claimOperationId, completeOperationId, failOperationId } = ids;
@@ -588,17 +603,11 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
   let claimSent = false;
   let claimed = false;
   let execution: Execution | Extract<SubscriptionClaimReply, { status: "noop" }> | undefined;
-  let admission = "choose" in configured ? undefined : configured;
+  const known = await judgeBeforeChoice(callHistory, options, configured, roundKey);
+  if (known === undefined) return;
+  let admission = known.judge;
   let choice: JudgeChoice | undefined;
-  if ("choose" in configured) {
-    const read = { name: "judge.runs", arguments: { roundKey } } satisfies JudgeRead;
-    const runs = await retryHistoryOperation(callHistory, read, judgeRuns, options);
-    if (runs.kind !== "receipt") return;
-    admission = recordedJudge(configured, runs.receipt);
-  }
-  // Every failure after a choice says which judge was chosen.
-  const named = (message: string) => choice === undefined || admission === undefined ? message
-    : `${admission.identity.role === "JUDGE_CODEX" ? "Codex" : "Claude"} judge: ${message}`;
+  const named = (message: string) => namingJudge(choice, admission, message);
   try {
     if (admission === undefined) {
       const chosen = await (configured as SubscriptionJudgeChoice).choose();
