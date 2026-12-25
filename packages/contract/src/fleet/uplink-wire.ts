@@ -542,6 +542,7 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Gateway route missing.",
   "Gateway route does not match fleet mode.",
   "Conversation runs on the gateway.",
+  "Conversation runs on its own sign-in.",
   "Gateway conversation was not recorded.",
   "Conversation records cannot be read.",
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),

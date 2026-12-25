@@ -2197,7 +2197,7 @@ export class ActionExecutor {
     const processInfo = paneProcessInfoFrom(requireRecord(infoOutcome.value.process_info, "pane.process_info process_info"));
     const { conversationId } = request.payload;
     const conversation = conversationId === undefined ? undefined
-      : this.geminiConversation(request.payload.paneId, conversationId);
+      : await this.capturedGeminiConversation(entry, request.payload.paneId, conversationId);
     const geminiConversation = conversation === "unrecorded" ? "unreadable" as const : conversation;
     const capture = wireCapture(captureProcessTree({
       processInfo,
@@ -3903,18 +3903,33 @@ export class ActionExecutor {
     if (payload.kind !== "gemini") return false;
     const requested = payload.expectedRoute?.label === "Gemini gateway";
     if (payload.resumeSessionId === undefined) return requested;
-    const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId);
+    const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId, payload.workingDirectory);
     if (conversation === "unreadable") throw geminiLaunchRefused("Conversation records cannot be read.");
     if (conversation === "unrecorded") throw geminiLaunchRefused("Gateway conversation was not recorded.");
     if (conversation === "gateway" && payload.expectedRoute !== undefined && !requested) {
       throw geminiLaunchRefused("Conversation runs on the gateway.");
     }
-    return requested || conversation === "gateway";
+    if (conversation === "own-login" && requested) throw geminiLaunchRefused("Conversation runs on its own sign-in.");
+    return conversation === "gateway";
   }
 
-  private geminiConversation(paneId: string, sessionId: string): "gateway" | "own-login" | "unrecorded" | "unreadable" {
+  /** The pane's folder is read only when an unsaved gateway start could match it. */
+  private async capturedGeminiConversation(entry: PendingAction, paneId: string, sessionId: string) {
+    let folder: string | undefined;
     try {
-      return this.startAttempts?.geminiConversationRoute(sessionId, paneId) ?? "own-login";
+      if (this.startAttempts?.hasUnsavedGeminiGatewayStart()) {
+        await this.readPaneTerminalId(entry, paneId, pane => { if (typeof pane.cwd === "string") folder = pane.cwd; });
+      }
+    } catch (error: unknown) {
+      this.onDiagnostic("Gemini conversation records could not be read.", error);
+      return "unreadable";
+    }
+    return this.geminiConversation(paneId, sessionId, folder);
+  }
+
+  private geminiConversation(paneId: string, sessionId: string, folder?: string): "gateway" | "own-login" | "unrecorded" | "unreadable" {
+    try {
+      return this.startAttempts?.geminiConversationRoute(sessionId, paneId, folder) ?? "own-login";
     } catch (error: unknown) {
       this.onDiagnostic("Gemini conversation records could not be read.", error);
       return "unreadable";
@@ -5243,6 +5258,8 @@ export class ActionExecutor {
       await this.writeManagedStart(entry, request, "pane.send_input", {
         params: { pane_id: receipt.result.paneId, text: launcher.command, keys: ["Enter"] },
         terminalId: receipt.result.agentId, receipt: { ...receipt, launch: { ...launcher.marker, notBeforeMs, leg,
+          ...(launcher.marker.childEnv === undefined || request.payload.workingDirectory === undefined
+            ? {} : { folder: request.payload.workingDirectory }),
           ...(runtime === undefined ? {} : { runtime }),
           ...(!readiness || runtime === undefined || current.baseline === undefined ? {} : { ready: { name, baseline: current.baseline } }) } },
         admitProfile, beforeWrite, deadline: Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),
@@ -7051,7 +7068,8 @@ function resumeReadinessTimeoutMs(remainingMs: number): number {
 }
 
 const GEMINI_CONVERSATION_REFUSALS: ReadonlySet<StartRefusalCause> = new Set([
-  "Conversation runs on the gateway.", "Gateway conversation was not recorded.", "Conversation records cannot be read.",
+  "Conversation runs on the gateway.", "Conversation runs on its own sign-in.", "Gateway conversation was not recorded.",
+  "Conversation records cannot be read.",
 ]);
 
 function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {

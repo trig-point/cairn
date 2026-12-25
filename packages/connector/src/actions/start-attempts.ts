@@ -10,6 +10,8 @@ import type { LaunchMarker, LaunchSample } from "../managed-pane-launch.ts";
 
 type LaunchEvidence = LaunchMarker & Readonly<{
   notBeforeMs: number; leg: string;
+  /** Saved for gateway launches, so one that never saved its conversation can be matched by folder. */
+  folder?: string;
   runtime?: Readonly<{ workspaceId: string; shell: ProcessIdentity; kind: MarkedAgentKind }>;
   ready?: Readonly<{ name: string; baseline: number | null }>;
 }>;
@@ -35,6 +37,9 @@ export type FallbackStartWrite = Readonly<{
   terminalId: string; name: string; receipt: AttemptReceipt;
 }>;
 class FallbackCutoffError extends Error {}
+
+/** Case and separators are folded on every platform: a false match only refuses a resume. */
+function folderKey(path: string): string { return path.replaceAll("\\", "/").replace(/(?<=.)\/+$/u, "").toLowerCase(); }
 
 function publicStartReceipt(value: unknown): StartResultReceipt | undefined {
   if (typeof value !== "string") return undefined;
@@ -100,6 +105,9 @@ export class StartAttempts {
             OR (workspace IS NOT NULL AND pane IS NOT NULL AND terminal IS NOT NULL AND generation IS NOT NULL)),
           CHECK (generation IS NOT NULL OR revoked = 1),
           CHECK (started = 0 OR pane IS NOT NULL)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS gemini_conversations (
+          session TEXT NOT NULL, start TEXT NOT NULL, PRIMARY KEY (session, start)
         ) STRICT;
         CREATE TABLE IF NOT EXISTS bulk_move_hold (
           singleton INTEGER PRIMARY KEY CHECK (singleton = 1), operation_id TEXT NOT NULL
@@ -456,9 +464,10 @@ export class StartAttempts {
         ${GATEWAY_LANE_ROWS} AND workspace = ?
       ) AS attempts
       WHERE (terminal = ? AND daemon = ? AND released IS NOT 1) OR session = ?
+        OR id IN (SELECT start FROM gemini_conversations WHERE session = ?)
       ORDER BY (terminal = ? AND daemon = ? AND released IS NOT 1) DESC, receiptOrder DESC LIMIT 1
     `).get(daemonIdentity, target.paneId, target.workspaceId, target.terminalId, daemonIdentity, session ?? null,
-      target.terminalId, daemonIdentity);
+      session ?? null, target.terminalId, daemonIdentity);
     if (row === undefined) return undefined;
     const receipt = (typeof row.result === "string" ? JSON.parse(row.result) : undefined) as ProvisionalStartReceipt | undefined;
     if (typeof row.id !== "string" || typeof row.terminal !== "string" || receipt?.launch?.childEnv === undefined) {
@@ -476,22 +485,37 @@ export class StartAttempts {
   public geminiGatewayConversation(sessionId: string): boolean {
     return this.existingDatabase()?.prepare(`
       SELECT 1 FROM start_receipts
-      WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} = ? LIMIT 1
-    `).get(sessionId) !== undefined;
+      WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} = ?
+      UNION ALL SELECT 1 FROM gemini_conversations WHERE session = ? LIMIT 1
+    `).get(sessionId, sessionId) !== undefined;
   }
 
-  /** Decided by conversation ID and pane alone, since a terminal changes on upgrade and is released by own-login starts. */
-  public geminiConversationRoute(sessionId: string, paneId: string): "gateway" | "own-login" | "unrecorded" {
+  /** Never decided by terminal, which changes on upgrade and is released by own-login starts. */
+  public geminiConversationRoute(sessionId: string, paneId: string, folder?: string): "gateway" | "own-login" | "unrecorded" {
     if (this.geminiGatewayConversation(sessionId)) return "gateway";
-    const started = `SELECT 1 FROM start_attempts AS attempts JOIN start_receipts USING (id)
-      WHERE started = 1 AND refusal IS NULL`;
-    const database = this.existingDatabase();
-    if (database === undefined || database.prepare(`${started} AND ${RECEIPT_SESSION} = ? LIMIT 1`).get(sessionId) !== undefined) {
-      return "own-login";
-    }
-    const unbound = database.prepare(`${started} AND pane = ?
-      AND json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL LIMIT 1`).get(paneId);
-    return unbound === undefined ? "own-login" : "unrecorded";
+    if (this.startedConversation(sessionId)) return "own-login";
+    const asked = folder === undefined ? undefined : folderKey(folder);
+    return this.unsavedGatewayStarts().some(start => start.pane === paneId
+      || (asked !== undefined && typeof start.folder === "string" && folderKey(start.folder) === asked))
+      ? "unrecorded" : "own-login";
+  }
+
+  public hasUnsavedGeminiGatewayStart(): boolean { return this.unsavedGatewayStarts().length > 0; }
+
+  private unsavedGatewayStarts() {
+    return this.existingDatabase()?.prepare(`
+      SELECT pane, json_extract(result, '$.launch.folder') AS folder
+      FROM start_attempts JOIN start_receipts USING (id)
+      WHERE started = 1 AND refusal IS NULL
+        AND json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL
+    `).all() ?? [];
+  }
+
+  private startedConversation(sessionId: string): boolean {
+    return this.existingDatabase()?.prepare(`
+      SELECT 1 FROM start_attempts JOIN start_receipts USING (id)
+      WHERE started = 1 AND refusal IS NULL AND ${RECEIPT_SESSION} = ? LIMIT 1
+    `).get(sessionId) !== undefined;
   }
 
   /** True once an own-login start has taken this terminal back from its latest gateway lane. */
@@ -513,7 +537,26 @@ export class StartAttempts {
     `).run(target.workspaceId, target.paneId, target.terminalId);
   }
 
-  public bindGeminiGatewaySession(id: string, sessionId: string): void {
+  /** False for a conversation begun on the own sign-in, which never becomes a gateway one. */
+  public recordGeminiGatewayConversation(id: string, sessionId: string): boolean {
+    if (!this.geminiGatewayConversation(sessionId)) {
+      if (this.startedConversation(sessionId)) return false;
+    } else if (this.geminiLaneHolds(id, sessionId)) return true;
+    this.bindGeminiGatewaySession(id, sessionId);
+    if (!this.geminiLaneHolds(id, sessionId)) {
+      this.open().prepare("INSERT OR IGNORE INTO gemini_conversations (session, start) VALUES (?, ?)").run(sessionId, id);
+    }
+    return true;
+  }
+
+  public geminiLaneHolds(id: string, sessionId: string): boolean {
+    return this.existingDatabase()?.prepare(`
+      SELECT 1 FROM start_receipts WHERE id = ? AND ${RECEIPT_SESSION} = ?
+      UNION ALL SELECT 1 FROM gemini_conversations WHERE start = ? AND session = ? LIMIT 1
+    `).get(id, sessionId, id, sessionId) !== undefined;
+  }
+
+  private bindGeminiGatewaySession(id: string, sessionId: string): void {
     this.open().prepare(`
       UPDATE start_receipts SET result = json_set(result, '$.result.sessionId', ?)
       WHERE id = ? AND refusal IS NULL AND json_type(result, '$.result.sessionId') = 'null'
