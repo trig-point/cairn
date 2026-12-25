@@ -10,6 +10,7 @@ import {
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatLaunchRecord, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  reviewRanPastEnd,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
@@ -333,7 +334,7 @@ async function acceptRequest(admission: ReviewAdmission, id: string, profile: st
     let state: ReviewRequestState | undefined = admission.admit(id, profile, fingerprint);
     if (state.kind === "queued") {
       // A caller that takes over keeps the limit it started with, as do its credentials.
-      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began)); return undefined; }
+      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began), timeoutMs); return undefined; }
       catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
     }
     while (state?.kind === "wait") {
@@ -380,11 +381,12 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
         return operation && await (execution.storeApproach ?? storeApproachCheck)(operation);
       },
       patchRefusal: undefined,
-      run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void): Promise<PanelRun> => ({
+      run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
+        deadline: number): Promise<PanelRun> => ({
         result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
           unverifiedDrain();
           abort.abort(roundStop("Seat exit unverified"));
-        }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }))),
+        }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true })), deadline),
       }),
     };
   }
@@ -450,7 +452,10 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
     catch (error) { result = failure(new Error("Review run manifest could not be finalized", { cause: error })); }
   }
   try { await publish(result); }
-  catch (error) { result = failure(new Error("Review result could not be recorded", { cause: error })); }
+  catch (error) {
+    result = failure(error instanceof Error && error.message === reviewRanPastEnd ? error
+      : new Error("Review result could not be recorded", { cause: error }));
+  }
   if (!pinned) {
     try { finalize(); }
     catch { process.stderr.write("Review run manifest could not be finalized\n"); }
@@ -472,7 +477,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
   let held = false;
   let drained = true;
   try {
-    // Before admission, which refuses every start after a panel was killed, so its login copy still goes.
+    // Before admission, so a refused start still removes an ended panel's login copy.
     removeEndedSeatScratch(reviewSeatScratchRoot());
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
     const config = readReviewConfig();
@@ -497,7 +502,8 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     }
     held = true;
     const budget = AbortSignal.timeout(options.timeoutMs);
-    const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; })
+    const deadline = Date.now() + options.timeoutMs;
+    const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; }, deadline)
       .catch((error: unknown) => ({ result: failure(error) }));
     held = false;
     const activeAdmission = admission;
@@ -567,11 +573,11 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
     let admitted = false;
     return admission.launch(runId, signal, record => {
       admitted = true;
-      return action(Object.assign((pid: number | undefined, holder?: string | null) => {
-        try { record(pid, holder); }
+      return action((pid: number | undefined) => {
+        try { record(pid); }
         catch (error) { refuse(error); throw error; }
         if (pid !== undefined) started();
-      }, { ended: record.ended }));
+      });
     }, "seat", seat).catch(error => {
       if (!admitted) refuse(error);
       throw error;

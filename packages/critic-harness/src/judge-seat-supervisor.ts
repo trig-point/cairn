@@ -159,10 +159,10 @@ export function superviseJudgeSeat(work: JudgeSeatWindow, remainingLaunches: () 
         const window = { ...work, executeUntil: cutoff };
         handedOff = true;
         const result = await runSeatCli(options, childSignal, capture, undefined,
-          () => { check(launches); qualify?.(); check(launches); }, window, true, record.paid ? record : Object.assign((pid: number | undefined, holder?: string | null) => {
+          () => { check(launches); qualify?.(); check(launches); }, window, true, record.paid ? record : (pid: number | undefined) => {
             recorded = true;
-            record(pid, holder);
-          }, { ended: record.ended }));
+            record(pid);
+          });
         if (!result.canRemoveScratch) { unverified = true; note(budget); controller.abort(budget); }
         lifetime.resolve();
         check();

@@ -1532,8 +1532,8 @@
     "reason": "readCapacity: catch without a binding; readCalibration: catch without a binding; capacitySnapshot: catch without a binding; reclaimStoppedCalibration: silent rejection handler."
   },
   "packages/critic-harness/src/review-admission/calibration-processes.ts": {
-    "count": 3,
-    "reason": "inspectCalibrationLaunch: catch without a binding; probePid: caught error not rethrown, returned or recorded; paidLaunchRetainReason: caught error not rethrown, returned or recorded."
+    "count": 1,
+    "reason": "inspectCalibrationLaunch: catch without a binding."
   },
   "packages/critic-harness/src/review-admission/calibration-recovery.ts": {
     "count": 1,

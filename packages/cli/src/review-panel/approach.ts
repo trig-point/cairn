@@ -250,12 +250,12 @@ function approachGates(options: ApproachOptions, admission: ReviewAdmission, sig
     return admission.launch(runId, signal, record => {
       admitted = true;
       if (role !== "seat") return start(record);
-      return start(Object.assign((pid: number | undefined, holder?: string | null) => {
-        record(pid, holder);
+      return start((pid: number | undefined) => {
+        record(pid);
         if (pid === undefined) return;
         seatStarted = true;
         seatStartedOrFailed(seat);
-      }, { ended: record.ended }));
+      });
     }, role, seat).catch((error: unknown) => {
       if (!admitted && !signal.aborted) {
         gateFailed = true;
@@ -276,7 +276,7 @@ function approachGates(options: ApproachOptions, admission: ReviewAdmission, sig
 
 export async function runReservedApproach(options: ApproachOptions, prompt: string, root: string,
   prepared: Awaited<ReturnType<typeof prepareApproach>>, admission: ReviewAdmission, signal: AbortSignal,
-  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void): Promise<ReviewRequestResult> {
+  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void, deadline: number): Promise<ReviewRequestResult> {
   const runId = options.requestId;
   const manifest: ReviewRunManifest = {
     mode: "approach", runId, tickets: options.tickets, round: options.round, promptFile: basename(options.promptFile),
@@ -309,7 +309,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const answers = await Promise.all(prepared.entries.map(async entry => {
       const gate = gates.forSeat(entry.seat.id);
       const answer = await launchApproachSeat({ ...entry, cwd: prepared.cwd, prompt, round: options.round,
-        signal, processGate: gate, preparationGate: gate, unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded })
+        signal, processGate: gate, preparationGate: gate, unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline })
         .finally(() => gates.seatStartedOrFailed(entry.seat.id));
       settled += 1;
       return { ...answer, timedOut: timedOut(signal) };
