@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { MAX_LANE_ATTEMPTS_REPLY_BYTES, parseAgentRestartsResult, githubTokenResultSchema, laneAttemptsResultSchema, type SpawnRelayReply } from "@cairn/contract/fleet";
+import { MAX_LANE_ATTEMPTS_REPLY_BYTES, parseAgentRestartsResult, githubTokenResultSchema, laneAttemptsResultSchema, type AgentRestartsResult, type SpawnRelayReply } from "@cairn/contract/fleet";
 import { parseMachineCredential } from "@cairn/contract/machine-credential";
 import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, withNativeFileHelper } from "@cairn/host-service/native-file";
 import { authenticateLocalServer, deriveLaneStartKey, readLocalLine } from "./local-socket.ts";
@@ -106,6 +106,35 @@ export async function requestLaneAttemptPage(socketPath: string, key: Buffer, af
 export const AGENT_RESTARTS_REQUEST = "agent.restarts";
 /** A list entry is a few hundred bytes, so this holds far more agents than one machine runs. */
 const MAX_AGENT_RESTARTS_REPLY_BYTES = 1_048_576;
+
+export type LocalAgentRestarts = Readonly<
+  /** "off" is an answer too: this connector starts nothing after a restart. */
+  | { state: "answered"; result: AgentRestartsResult }
+  | { state: "waiting" }
+  | { state: "old-connector" }
+  | { state: "no-answer"; reason: string }>;
+
+/** The same question, never throwing, for an installer that must tell why it has no list. */
+export async function askAgentRestarts(socketPath: string, key: Buffer, signal: AbortSignal): Promise<LocalAgentRestarts> {
+  try {
+    return await withSpawnRelayConnection(socketPath, key, signal, async (socket): Promise<LocalAgentRestarts> => {
+      const greeted = socket.bytesRead;
+      socket.write(`${JSON.stringify({ type: AGENT_RESTARTS_REQUEST })}\n`);
+      let line: string;
+      try {
+        line = await readLocalLine(socket, MAX_AGENT_RESTARTS_REPLY_BYTES, signal);
+      } catch (error) {
+        // A connector that predates the question closes without a byte of reply.
+        if (!signal.aborted && socket.bytesRead === greeted) return { state: "old-connector" };
+        throw error;
+      }
+      const result = parseAgentRestartsResult(JSON.parse(line));
+      return result.state === "waiting" ? { state: "waiting" } : { state: "answered", result };
+    });
+  } catch (error) {
+    return { state: "no-answer", reason: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 /** This machine's not-back list with its reasons, asked of its own connector. */
 export async function requestAgentRestarts(socketPath: string, key: Buffer, signal: AbortSignal) {

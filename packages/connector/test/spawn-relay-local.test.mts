@@ -10,7 +10,7 @@ import { HerdrDaemonClientError } from "@cairn/herdr-client";
 import { startAttemptsPath, StartAttempts } from "../src/actions/start-attempts.ts";
 import { authenticateLocalClient, deriveLaneStartKey, readLocalLine } from "../src/local-socket.ts";
 import { startSpawnRelayListener, requestSpawnRelay } from "../src/spawn-relay.ts";
-import { requestAgentRestarts, requestSpawnReadiness } from "../src/spawn-relay-client.ts";
+import { askAgentRestarts, requestAgentRestarts, requestSpawnReadiness } from "../src/spawn-relay-client.ts";
 import { FleetConnector } from "../src/connector.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -299,4 +299,27 @@ void test("the local not-back request answers with the list and its reasons", { 
     relay: () => Promise.reject(new Error("no relay")), agentRestarts: () => Promise.resolve(listed) });
   try { assert.deepEqual(await requestAgentRestarts(path, key, signal), listed); }
   finally { await listener.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+void test("an installer can tell an answer, still waiting, an old connector and no answer apart", { ...options, skip: process.platform === "win32" }, async ({ signal }) => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "c6961-"));
+  const path = socketFixtureAddress(process.platform, `${randomUUID().slice(0, 8)}.sock`, root).socketPath;
+  const key = deriveLaneStartKey(secret);
+  const off = { state: "off" as const };
+  try {
+    for (const [agentRestarts, expected] of [
+      [() => Promise.resolve(off), { state: "answered", result: off }],
+      [() => Promise.resolve({ state: "waiting" as const }), { state: "waiting" }],
+      [undefined, { state: "old-connector" }],
+      [() => Promise.reject(new Error("store unread")), { state: "no-answer" }],
+    ] as const) {
+      const listener = await startSpawnRelayListener({ socketPath: path, key, relay: () => Promise.reject(new Error("no relay")),
+        ...(agentRestarts === undefined ? {} : { agentRestarts }) });
+      try {
+        const answer = await askAgentRestarts(path, key, signal);
+        assert.deepEqual(answer.state === "no-answer" ? { state: answer.state } : answer, expected);
+      } finally { await listener.close(); }
+    }
+    assert.equal((await askAgentRestarts(path, key, signal)).state, "no-answer");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

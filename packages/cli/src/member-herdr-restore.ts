@@ -114,7 +114,7 @@ async function checkHerdrDirectory(paths: RestorePaths): Promise<void> {
   if (problems.length > 0) throw new Error("Herdr config directory is not safely writable");
 }
 
-async function herdrConfigFile(path: string) {
+export async function herdrConfigFile(path: string) {
   const file = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
@@ -125,7 +125,7 @@ async function herdrConfigFile(path: string) {
   return file;
 }
 
-async function readHerdrConfig(path: string): Promise<string | null> {
+export async function readHerdrConfig(path: string): Promise<string | null> {
   await herdrConfigFile(path);
   const bytes = await readOptionalBytes(path);
   if (bytes === undefined) return null;
@@ -136,14 +136,14 @@ async function readHerdrConfig(path: string): Promise<string | null> {
 
 type HerdrSessionTable = TomlTable & { resume_agents_on_restore?: boolean };
 
-function sessionTable(document: TomlTable): HerdrSessionTable | undefined {
+export function sessionTable(document: TomlTable): HerdrSessionTable | undefined {
   const session = document.session;
   if (session !== undefined && (typeof session !== "object" || session instanceof Date || Array.isArray(session))) throw new Error("Invalid Herdr session config");
   if (session?.resume_agents_on_restore !== undefined && typeof session.resume_agents_on_restore !== "boolean") throw new Error("Invalid Herdr restore setting");
   return session;
 }
 
-async function readNativeRestore(paths: RestorePaths) {
+export async function readNativeRestore(paths: RestorePaths) {
   await checkHerdrDirectory(paths);
   const path = join(paths.herdr, "config.toml");
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
@@ -188,7 +188,7 @@ function restoreEditedConfig(current: string, original: string | null): string {
 }
 
 export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: NodeJS.Platform,
-  writeOperations: ResolvedMemberContext["writeOperations"]): Promise<void> {
+  writeOperations: ResolvedMemberContext["writeOperations"], kept: "leave" | "restore" = "leave"): Promise<void> {
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
   try {
     const entry = await herdrConfigFile(backup);
@@ -196,6 +196,8 @@ export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: No
     await checkHerdrDirectory(paths);
     if (platform !== "win32" && (entry.mode & 0o077) !== 0) throw new Error("Herdr config backup is not private");
     const saved = await readHerdrConfig(backup);
+    // A kept backup holds the value to put back at uninstall, so an upgrade must not consume it.
+    if (kept === "leave" && isKeptHerdrBackup(saved ?? "")) return;
     const { original, disabled, mode } = (JSON.parse(saved ?? "") as { original?: unknown; disabled?: unknown; mode?: unknown } | null) ?? {};
     if ((original !== null && typeof original !== "string") || typeof disabled !== "string"
       || typeof mode !== "number" || !Number.isInteger(mode) || mode < 0 || mode > 0o777) {
