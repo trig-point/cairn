@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -65,6 +65,7 @@ void test("putting the setting back after other lines changed gives the earlier 
   for (const [config, earlier] of [[ON, true], ["[session]\nname = \"a\"\n", undefined], [undefined, undefined], ["[session]\nresume_agents_on_restore = false\n", false]] as const) {
     const made = await machine(context, config);
     await made.keep();
+    await made.upgrade();
     await writeFile(made.path, `${await made.read()}[keys]\nprefix = "b"\n`);
     await made.back();
     const after = plain(await made.read() ?? "");
@@ -74,6 +75,7 @@ void test("putting the setting back after other lines changed gives the earlier 
 
 void test("a machine that had no config has none again", async (context) => {
   const made = await machine(context);
+  await made.keep();
   await made.keep();
   await made.back();
   assert.equal(await made.read(), undefined);
@@ -96,4 +98,22 @@ void test("a value a person turned on again is turned off, and the first one is 
   assert.deepEqual(await made.keep(), { state: "off", changed: true });
   await made.back();
   assert.deepEqual(plain(await made.read() ?? "").session, {});
+});
+
+void test("putting back leaves a removed config removed and drops the backup", async (context) => {
+  const made = await machine(context, ON);
+  await made.keep();
+  await rm(made.path);
+  await made.back();
+  assert.deepEqual([await made.read(), await herdrRestoreKept(made.paths)], [undefined, false]);
+});
+
+void test("a config that exists keeps its mode through both edits", { skip: process.platform === "win32" }, async (context) => {
+  const made = await machine(context, ON);
+  await chmod(made.path, 0o640);
+  await made.keep();
+  assert.equal((await stat(made.path)).mode & 0o777, 0o640);
+  await chmod(made.path, 0o644);
+  await made.back();
+  assert.equal((await stat(made.path)).mode & 0o777, 0o644);
 });

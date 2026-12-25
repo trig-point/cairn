@@ -120,15 +120,21 @@ export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: No
     }
     const path = join(paths.herdr, "config.toml");
     const current = await readHerdrConfig(path);
-    const restored = current === disabled || current === null ? original : restoreEditedConfig(current, original);
+    const lasting = isKeptHerdrBackup(saved ?? "");
+    // A config the person removed since stays removed.
+    const restored = current === null && lasting ? null : current === disabled || current === null ? original : restoreEditedConfig(current, original);
+    const present = await herdrConfigFile(path);
     if (restored !== current) {
       if (await readHerdrConfig(path) !== current) throw new Error("Herdr config changed during recovery");
       if (restored === null) await unlink(path);
-      else await writeConfigFileAtomically(path, restored, { replaceExisting: current !== null }, writeOperations);
+      else {
+        await writeConfigFileAtomically(path, restored, { replaceExisting: current !== null }, writeOperations);
+        if (platform !== "win32" && present !== undefined) await chmod(path, present.mode & 0o777);
+      }
     }
     if (await readHerdrConfig(path) !== restored) throw new Error("Herdr config restore readback failed");
     const file = await herdrConfigFile(path);
-    if (original !== null && platform !== "win32" && file?.nlink === 1 && (file.mode & 0o777) === 0o600 && mode !== 0o600) await chmod(path, mode);
+    if (!lasting && original !== null && platform !== "win32" && file?.nlink === 1 && (file.mode & 0o777) === 0o600 && mode !== 0o600) await chmod(path, mode);
     await unlink(backup);
   } catch (error) {
     throw new MemberHerdrConfigRecoveryError(`Herdr config restore failed. Retry the same install (backup at ${backup}).`, { cause: error });
@@ -223,7 +229,7 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     return false;
   });
   const capture = async () => {
-    const stored = await readAgentIdentities(resolveAgentIdentitiesPath(resolveDispatchRosterPath(config.fleet.dispatchRosterPath)));
+    const stored = await readAgentIdentities(resolveAgentIdentitiesPath(resolveDispatchRosterPath(config.fleet.dispatchRosterPath, context.environment)));
     if (stored.kind !== "ok") throw new Error(stored.reason);
     const { records } = stored;
     const returning: Expected[] = [];
@@ -270,7 +276,7 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     async prepare(this: void, running: boolean, beforeStop: boolean): Promise<string | undefined> {
       const problem = await preflight(running);
       if (problem !== undefined || !beforeStop) return problem;
-      if (!running) { context.print?.("Herdr was stopped."); return; }
+      if (!running) return;
       if (!await takeLock()) return UPGRADE_LOCK_BUSY;
       try { expected = await capture(); }
       catch (error) {

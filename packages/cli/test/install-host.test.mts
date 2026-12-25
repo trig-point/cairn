@@ -39,6 +39,7 @@ import { receiptPath } from "@cairn/contract/install-receipt";
 import { agentDesk } from "./member-install-fixture.mts";
 import { checkSetupHost } from "../src/setup-host-runtime.ts";
 import type { ConfigEnvironment } from "@cairn/contract/config";
+import { writeAttachedRecords } from "./support/attached-records.mts";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
@@ -510,95 +511,66 @@ function hostRestoreAgent(fixture: Fixture) {
     agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "a9ff883d-d037-4789-b9b9-c03cd5decfd5" } };
 }
 
-void test("the host check reads Herdr restore coverage without changing files or services", () => sandbox(async fixture => {
+// Test contract corrected because: no saved pane refuses a restart now; what Cairn did not record comes back as a shell.
+void test("the host check reads only the agent list and changes nothing", () => sandbox(async fixture => {
   const installedContext = await installedGatewayHost(fixture);
   const upgrade = await hostHerdrUpgrade(fixture);
-  const agent = hostRestoreAgent(fixture);
   const reads: string[] = [];
   const context: InstallContext = { ...installedContext, host: { ...installedContext.host, herdrRead: method => {
     reads.push(method);
-    if (method === "agent.list") return Promise.resolve({ type: "agent_list", agents: [agent] });
-    if (method === "pane.list") return Promise.resolve({ type: "pane_list", panes: [agent] });
-    return assert.fail(`Unexpected Herdr read ${method}`);
+    return Promise.resolve({ type: "agent_list", agents: [hostRestoreAgent(fixture)] });
   } } };
-  const config = join(fixture.paths.herdr, "config.toml");
-  await mkdir(fixture.paths.herdr, { recursive: true });
-  await writeFile(config, "[session]\nresume_agents_on_restore = true\n");
-  // A kept backup stays for uninstall and must not read as an unfinished upgrade.
-  await writeFile(join(fixture.paths.herdr, "config.toml.cairn-member-restore.json"), JSON.stringify({ kept: true }), { mode: 0o600 });
   const before = await treeBytes(fixture.root);
   const stops = herdrStopCount(fixture);
   assert.deepEqual(await runHostInstall(upgrade, context, "check"), { status: "checked" });
-  assert.deepEqual(reads, ["agent.list", "pane.list"]);
+  assert.deepEqual(reads, ["agent.list"]);
   assert.deepEqual(await treeBytes(fixture.root), before);
   assert.equal(herdrStopCount(fixture), stops);
 }));
 
-void test("host check skips saved-pane coverage when native Herdr restore is off", () => sandbox(async fixture => {
-  const installedContext = await installedGatewayHost(fixture);
-  const upgrade = await hostHerdrUpgrade(fixture);
-  const agent = hostRestoreAgent(fixture);
-  const idle = { ...agent, pane_id: "w1:p2", agent: null };
-  await mkdir(fixture.paths.herdr, { recursive: true });
-  await writeFile(join(fixture.paths.herdr, "config.toml"), "[session]\nresume_agents_on_restore = false\n");
-  const context: InstallContext = { ...installedContext, host: { ...installedContext.host, herdrRead: method => Promise.resolve(
-    method === "agent.list" ? { type: "agent_list", agents: [agent] } : { type: "pane_list", panes: [agent, idle] },
-  ) } };
-  assert.deepEqual(await runHostInstall(upgrade, context, "check"), { status: "checked" });
-}));
-
-async function withHostResume(fixture: Fixture, resume: () => Promise<"permission-defaulted">,
+async function withHostResume(fixture: Fixture,
   verify: (install: (onHostReady?: InstallContext["onHostReady"]) => ReturnType<typeof runInstall>) => Promise<void>): Promise<void> {
   const context = await installedGatewayHost(fixture);
   const upgrade = await hostHerdrUpgrade(fixture);
   const agent = hostRestoreAgent(fixture);
   const config = join(fixture.paths.herdr, "config.toml");
   await mkdir(fixture.paths.herdr, { recursive: true });
-  const original = "[session]\nresume_agents_on_restore = true\n";
-  await writeFile(config, original);
-  const connector = configSchema.parse(await rawConfig(fixture)).connector!;
+  await writeFile(config, "[session]\nresume_agents_on_restore = true\n");
+  const saved = configSchema.parse(await rawConfig(fixture));
+  const connector = saved.connector!;
+  await writeAttachedRecords(saved.fleet.dispatchRosterPath, fixture.context.environment, [agent]);
   await mkdir(connector.paths.stateRoot, { recursive: true, mode: 0o700 });
   const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot);
-  const attempts: string[] = [];
   const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(connector.paths.stateRoot), key, privateWindowsPipe: {},
-    relay: () => assert.fail("Unexpected spawn"), resumeReady: () => true, resumeInPane: target => {
-      attempts.push(target.priorTerminalId ?? "missing");
-      return resume();
-    } });
+    relay: () => assert.fail("Unexpected spawn"), agentRestarts: () => Promise.resolve({ state: "listed", since: "2026-12-24T12:00:00.000Z", entries: [{
+      cairnAgentId: "00000000-0000-4000-8000-000000000001", name: agent.name, kind: "claude", paneId: agent.pane_id, reason: "start refused", working: false }] }) });
   try {
-    const manager = context.host!.manager!;
-    const wrapped: ServiceManager = { ...manager, replace: (spec, ...args) => {
-      if (serviceName(spec.target) === fixture.service("herdr")) agent.terminal_id = "seen-before-stop";
-      return manager.replace(spec, ...args);
-    } };
+    let restarted = false;
     fixture.launchctl.control.afterBootstrap = async name => {
-      if (name === fixture.service("herdr")) assert.match(await readFile(config, "utf8"), /resume_agents_on_restore\s*=\s*false/u);
+      if (name !== fixture.service("herdr")) return;
+      restarted = true;
+      assert.match(await readFile(config, "utf8"), /resume_agents_on_restore\s*=\s*false/u);
     };
-    await verify(onHostReady => runInstall(upgrade, { ...context, ...(onHostReady && { onHostReady }), host: { ...context.host, manager: wrapped, herdrRead: method => {
-      if (method === "agent.list") return Promise.resolve({ type: "agent_list", agents: [agent] });
-      if (method === "pane.list") return Promise.resolve({ panes: [agent] });
-      if (method === "pane.process_info") return Promise.resolve({});
-      return Promise.resolve({ pane: { ...agent, agent: null, terminal_id: "after-replace" } });
-    } } }));
-    assert.deepEqual(attempts, ["seen-before-stop"]);
-    assert.equal(await readFile(config, "utf8"), original);
+    await verify(onHostReady => runInstall(upgrade, { ...context, ...(onHostReady && { onHostReady }), host: { ...context.host,
+      herdrRead: () => Promise.resolve({ type: "agent_list", agents: restarted ? [] : [agent] }) } }));
+    assert.match(await readFile(config, "utf8"), /resume_agents_on_restore = false/u);
   } finally {
     await listener.close();
     key.fill(0);
   }
 }
 
-void test("host replacement recaptures the pane and reports a defaulted resume", () => sandbox(fixture =>
-  withHostResume(fixture, () => Promise.resolve("permission-defaulted"), async install => {
+void test("host replacement names the agent the connector does not start again", () => sandbox(fixture =>
+  withHostResume(fixture, async install => {
     const outcome = await install();
     assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
     const result = installCommandResult(outcome);
     assert.equal(result.exitCode, 5);
-    assert.equal(result.stderr, "herdr-resume-defaulted (w1:p1): worker: permission-defaulted\n");
+    assert.equal(result.stderr, "herdr-resume-unconfirmed (w1:p1): worker: start refused\n1 agent needs a manual resume.\n");
   }), SOCKET_FIXTURE_PARENT));
 
 void test("a Windows launcher update failure prints the unconfirmed Herdr pane", { skip: process.platform !== "win32" }, () => sandbox(fixture =>
-  withHostResume(fixture, () => Promise.reject(new Error("Resume was refused.")), async install => {
+  withHostResume(fixture, async install => {
     const tools = join(fixture.context.environment.LOCALAPPDATA!, "Cairn", "tools");
     await mkdir(tools, { recursive: true });
     await withLauncherLock(tools, () => assert.rejects(install(), (error: unknown) => {
@@ -611,7 +583,7 @@ void test("a Windows launcher update failure prints the unconfirmed Herdr pane",
 
 function assertResumeWarning(fixture: Fixture): void {
   const isResumeLine = (line: string) => line.startsWith("herdr-resume-");
-  assert.deepEqual(fixture.warnings.filter(isResumeLine), ["herdr-resume-unconfirmed (w1:p1): worker: Resume was refused"]);
+  assert.deepEqual(fixture.warnings.filter(isResumeLine), ["herdr-resume-unconfirmed (w1:p1): worker: start refused"]);
   assert.deepEqual(fixture.output.filter(isResumeLine), []);
 }
 
@@ -621,7 +593,7 @@ void test("a Windows launcher pin read failure warns once and rethrows the read 
   await cp(fixture.context.repositoryRoot, release, { recursive: true });
   await writeFile(join(release, "apps", "web", "dist", "source-sha.txt"), revision);
   const context = { ...fixture.context, repositoryRoot: release, host: { ...fixture.context.host, servedRevision: () => Promise.resolve(revision) } };
-  await withHostResume({ ...fixture, context }, () => Promise.reject(new Error("Resume was refused.")), async install => {
+  await withHostResume({ ...fixture, context }, async install => {
     const { recordPath } = fixture.paths;
     await assert.rejects(install(async () => {
       await unlink(recordPath);
@@ -685,17 +657,6 @@ void test("host configuration recovers a pending Herdr config", () => sandbox(as
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
   assert.equal(await readFile(configPath, "utf8"), original);
   await assert.rejects(stat(backupPath), { code: "ENOENT" });
-}));
-
-void test("host check says to rerun install when a Herdr restore backup is pending", () => sandbox(async fixture => {
-  const context = await installedGatewayHost(fixture);
-  await writePendingHerdrBackup(fixture);
-  const upgrade = await hostHerdrUpgrade(fixture);
-  const before = await treeBytes(fixture.root);
-  assert.deepEqual(await runHostInstall(upgrade, context, "check"), {
-    status: "refused", reason: "Rerun the install to recover the Herdr restore backup.",
-  });
-  assert.deepEqual(await treeBytes(fixture.root), before);
 }));
 
 void test("host services recover a pending Herdr config without a restore handler", () => sandbox(async fixture => {

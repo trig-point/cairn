@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { chmod, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "@cairn/connector";
@@ -62,6 +62,8 @@ export async function keepHerdrRestoreOff(paths: HerdrSettingPaths, platform: No
     if (disabled === original) return { state: "off", changed: false };
     if (await readHerdrConfig(path) !== original) return unchanged("The Herdr config changed during the edit.");
     await writeConfigFileAtomically(path, disabled, { replaceExisting: original !== null }, writeOperations);
+    // The write leaves the file private; one that was there keeps the mode it had.
+    if (platform !== "win32" && original !== null) await chmod(path, mode);
     if (await readHerdrConfig(path) !== disabled) return unchanged("The Herdr restore setting did not read back.");
     return { state: "off", changed: true };
   } catch (error) {

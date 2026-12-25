@@ -230,7 +230,7 @@ export { PublicationJobReader } from "./corpus/publication-job.ts";
 export { authenticateLocalClient, deriveLaneStartKey } from "./local-socket.ts";
 export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError } from "./local-resume.ts";
 export { herdrUpgradeLockPath } from "./herdr-upgrade-lock.ts";
-export { askAgentRestarts, requestAgentRestarts, type LocalAgentRestarts } from "./spawn-relay-client.ts";
+export { askAgentRestarts, type LocalAgentRestarts } from "./spawn-relay-client.ts";
 export { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "./model-gateway/herdr-restore-gate.ts";
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
 export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyReply } from "./spawn-relay-client.ts";
