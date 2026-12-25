@@ -29,7 +29,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [x] 3.4 CAI-6653: the operator sets an agent's role (director, orchestrator or lane) from its menu in the agent list. The first real post with such a role is shown in 3.1 (merged: #366)
 - [x] 3.5 CAI-6790: agent-config sends only the Cairn crews' questions to cairn-director; an orchestrator of any other project asks the operator itself (merged: agent-config#720)
 - [x] 3.6 CAI-6891: the operator picks on the asks page which orchestrators the director directs, and a listed name that no orchestrator has is shown as "Not found" (merged: #723)
-- [ ] 3.7 CAI-6952: the director's crew list on the asks page shows only orchestrators that are open now, without the director itself
+- [x] 3.7 CAI-6952: the director's crew list on the asks page shows only orchestrators that are open now, without the director itself (merged: #776)
 
 ## 4. Management nodes
 
