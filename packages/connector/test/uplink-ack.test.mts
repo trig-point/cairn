@@ -610,3 +610,45 @@ void test("a Gemini key action is offered only over TLS or loopback and with tra
     } finally { await connector.stop(); }
   }
 });
+
+void test("after a reconnect that no longer offers the key action, a key request on the new link reaches nothing", async (context) => {
+  const before = process.env.NODE_DEBUG;
+  context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
+  let listed = 0;
+  const providerKeys = { list: () => { listed += 1; return Promise.resolve({ status: "available" as const, fingerprints: [] }); },
+    add: () => Promise.reject(new Error("unused")) };
+  const first = fakeSocket();
+  const second = fakeSocket();
+  const sockets = [first, second];
+  let redial = (): void => assert.fail("no redial was scheduled");
+  const connector = connectorOn(first, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined,
+    () => sockets.shift()!, undefined, undefined, undefined, { providerKeys, reconnectDelayTimer: {
+      setTimeout: (callback: () => void) => { redial = callback; return 0 as never; }, clearTimeout: () => undefined,
+    } });
+  const ask = (socket: FakeSocket, requestId: string) => socket.receive(JSON.stringify({ type: "connector.action.request", requestId,
+    nodeId: CREDENTIAL.nodeId, budgetMs: 30_000, fence: 0, daemonGeneration: 1, action: "balancer.providerKeys",
+    payload: { balancer: "gemini", op: "list" } }));
+  const ack = serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 });
+  const replied = (socket: FakeSocket, requestId: string) => socket.sent.some((text) => text.includes(requestId));
+  try {
+    connector.start();
+    first.open();
+    first.receive(ack);
+    ask(first, "offered-request");
+    await waitUntil(() => replied(first, "offered-request"));
+    assert.equal(listed, 1, "the offered link reaches the keys");
+    process.env.NODE_DEBUG = "stream";
+    first.remoteClose("gone", 1001);
+    redial();
+    second.open();
+    second.receive(ack);
+    ask(second, "unoffered-request");
+    delete process.env.NODE_DEBUG;
+    // An action this connector refuses, sent afterwards: its reply shows the earlier request has been handled.
+    second.receive(JSON.stringify({ type: "connector.action.request", requestId: "later-request", nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
+      fence: 0, daemonGeneration: 1, action: "balancer.accounts", payload: { balancer: "codex", op: "list" } }));
+    await waitUntil(() => replied(second, "later-request"));
+    assert.equal(listed, 1);
+    assert.equal(replied(second, "unoffered-request"), false);
+  } finally { await connector.stop(); }
+});

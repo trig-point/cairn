@@ -545,9 +545,10 @@ void test("a pasted Gemini key is sent once, leaves the field, and the page clai
   const answers: (number | object)[] = [500, 403, { status: "added", fingerprint: "a".repeat(64) }];
   const sent: string[] = [];
   let fingerprints: string[] = [];
+  let debugOn = true;
   await page.route("**/settings/provider-keys", (route) => {
     const request = route.request().postDataJSON() as { op: string; key?: string };
-    if (request.op === "list") return route.fulfill({ json: { status: "available", fingerprints } });
+    if (request.op === "list") return route.fulfill({ json: debugOn ? { status: "unavailable", reason: "debug-on" } : { status: "available", fingerprints } });
     sent.push(request.key!);
     const answer = answers.shift()!;
     if (typeof answer === "number") return route.fulfill({ status: answer, json: { error: "refused" } });
@@ -556,6 +557,15 @@ void test("a pasted Gemini key is sent once, leaves the field, and the page clai
   });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiKeys(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountGeminiKeys(container);
+  }, sharedWebTestServerUrl());
+  await page.getByText("Turn off NODE_DEBUG to add keys").waitFor();
+  assert.equal(await page.getByLabel("Google API key").count(), 0, "debug output leaves no field to paste into");
+  debugOn = false;
   await page.evaluate(async (origin) => {
     const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiKeys(container: Element): void };
     const container = document.createElement("div");
