@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
 import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
 import { applyGoogleModelNames, GOOGLE_MODEL_NAMES } from "@cairn/host-service/cliproxy-google";
-import type { CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import { CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { createCliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import type { DockerCommandResult } from "../src/model-gateway-runtime.ts";
 import type { runDockerProgram, runDockerProgramWithInput } from "../src/model-gateway-install.ts";
@@ -414,4 +414,36 @@ void test("the Google model names are written only when something differs, and e
     assert.deepEqual(gateway.held(), section([other, ...right], false), faults.join());
   }
   await assert.rejects(applyGoogleModelNames(balancer(section([], false), ["dropped", "dropped", "dropped"]).manage), /did not confirm/u);
+});
+
+void test("a Google model name keeps the fields a person set on it", async () => {
+  const held = { "model-alias": { antigravity: [
+    { name: "stale", alias: "gemini-helium", "display-name": "made-up name", "force-mapping": true },
+    { name: "staler", alias: "gemini-helium", "display-name": "second" },
+  ] } };
+  let written: unknown;
+  await applyGoogleModelNames((request) => {
+    if (request.method === "PUT") written = request.body;
+    return Promise.resolve({ status: 200, etag: ETAG, body: JSON.stringify(written ?? held) });
+  });
+  const entries = (written as { "model-alias": { antigravity: { alias: string }[] } })["model-alias"].antigravity;
+  assert.deepEqual(entries.filter((entry) => entry.alias === "gemini-helium"),
+    [{ name: "gemini-helium-high", alias: "gemini-helium", "display-name": "made-up name", "force-mapping": true, fork: true }]);
+});
+
+void test("a Google model name write is read again after an unreadable reply, and a status is named", async () => {
+  let held: unknown = {};
+  let writes = 0;
+  await applyGoogleModelNames((request) => {
+    if (request.method === "GET") return Promise.resolve({ status: 200, etag: ETAG, body: JSON.stringify(held) });
+    assert.ok(request.method === "PUT");
+    held = request.body;
+    writes += 1;
+    return Promise.reject(new CliproxyReadError("Invalid CLIProxyAPI management ETag.", "malformed-response"));
+  });
+  assert.equal(writes, 1);
+  for (const status of [404, 500]) {
+    await assert.rejects(applyGoogleModelNames(() => Promise.resolve({ status, body: "" })),
+      { message: `CLIProxyAPI refused the OAuth config read (HTTP ${status}).` });
+  }
 });

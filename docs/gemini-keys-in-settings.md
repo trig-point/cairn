@@ -20,7 +20,7 @@ Paste the key into Google API key and press Add key. The page reads "Added" once
 - A Google account does not serve `gemini-3.1-flash-lite-preview`.
 - "Already added" means the gateway holds this key.
 - "Remove the Google account first" means a Google account is signed in on the gateway. A key and an account are never held together.
-- An account also answers to the short names `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-helium` and `gemini-3.8-flash`.
+- After the next `cairn install` run, an account also answers to the short names `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-helium` and `gemini-3.8-flash`.
 - "Not confirmed" means the list did not show the key yet. Check it before you paste again.
 - "Not added, try again" means the gateway was being changed.
 - "Turn off NODE_DEBUG to add keys" means Node's debug output is on, on the host.

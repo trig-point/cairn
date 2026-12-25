@@ -2401,7 +2401,7 @@ void test("CAI-3286 case 16: install records only the image it pulled, with the 
 
 function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
   const docker = new FakeDockerAdapter();
-  const state = { secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0 };
+  const state = { secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
   let etag = `"${"a".repeat(64)}"`;
   const expectedProgram = platform === "win32" ? "wsl.exe" : "docker";
   const run: DockerProgramRunner = (program, raw, mode) => {
@@ -2436,7 +2436,6 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     } else emit(state.secret + "\0" + (state.malformed && docker.containers.get(name)?.running ? "{" : state.config));
     return { exitCode: 0, stdout: "" };
   }
-  let oauth = "{}";
   const withInput: typeof runDockerProgramWithInput = async (program, args, input, signal, output) => {
     assert.equal(program, expectedProgram);
     if (platform === "win32") assert.deepEqual(args.slice(0, 2), ["--exec", "docker"]);
@@ -2451,8 +2450,12 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     const path = /\/v8\/management([^"]*)"/u.exec(stdin)?.[1];
     if (path === "/credentials" || path === "/config/oauth") {
       const written = stdin.split("\n").find(line => line.startsWith("data-binary = "));
-      if (written !== undefined) oauth = JSON.parse(written.slice("data-binary = ".length)) as string;
-      emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${path === "/credentials" ? '{"files":[]}' : oauth}`);
+      if (written !== undefined) {
+        state.oauth = JSON.parse(written.slice("data-binary = ".length)) as string;
+        state.oauthWrites++;
+      }
+      const accounts = JSON.stringify({ files: state.googleAccount ? [{ provider: "antigravity", name: "fixture-account" }] : [] });
+      emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${path === "/credentials" ? accounts : state.oauth}`);
       return { exitCode: 0, stdout: "" };
     }
     const config = JSON.parse(state.config) as { "api-keys": { gemini: unknown[] } };
@@ -3256,7 +3259,7 @@ void test("a gateway machine's member install adds Gemini when admitted with it 
   } finally { await fixture.close(); }
 });
 
-const GEMINI_WARNING = "Removing Gemini deletes its Google keys, its Google account and every machine's access to Gemini.";
+const GEMINI_WARNING = "Removing Gemini deletes its Google keys, Google account, paid OpenAI keys and endpoints, and every machine's access to Gemini.";
 const GEMINI_REMOVED = "Removed the Gemini gateway and its keys.";
 
 void test("taking Gemini out removes its container, volume and record entries and says so", async () => withTemporaryDirectory(async (directory) => {
@@ -3521,6 +3524,37 @@ async function geminiCommands(context: TestContext, directory: string) {
   };
   return { ...gateway, keys, output, run, assertHidden };
 }
+
+void test("a gateway install writes the Google model names with paid credits off, and a second one writes nothing", async () => {
+  const { adapter, state } = fakeGemini("darwin");
+  const options = { adapter, record: emptyRecord(), platform: "darwin", stateDirectory: geminiStateDirectory,
+    balancers: ["gemini"], rerunCommand: "unused", persist: async () => {}, print: () => {} } as const;
+  assert.equal(await installModelGatewayProduction(options), undefined);
+  assert.deepEqual(JSON.parse(state.oauth), {
+    "model-alias": { antigravity: [
+      { name: "gemini-4-neon-high", alias: "gemini-4-neon", fork: true },
+      { name: "gemini-4-hydrogen-high", alias: "gemini-4-hydrogen", fork: true },
+      { name: "gemini-helium-high", alias: "gemini-helium", fork: true },
+      { name: "gemini-3.8-flash-tiered", alias: "gemini-3.8-flash", fork: true },
+    ] },
+    providers: { antigravity: { "antigravity-credits": false } },
+  });
+  const writes = state.oauthWrites;
+  assert.equal(await installModelGatewayProduction(options), undefined);
+  assert.equal(state.oauthWrites, writes);
+});
+
+void test("the Gemini key command refuses a signed-in Google account before it asks for a key", async context => {
+  await withTemporaryDirectory(async directory => {
+    const { state, output, run } = await geminiCommands(context, directory);
+    state.googleAccount = true;
+    let asked = false;
+    const keyInput = Object.assign(typedKey(randomBytes(32).toString("base64url")), { setRawMode() { asked = true; return keyInput; } });
+    assert.equal(await run(["login", "gemini"], { keyInput }), 1);
+    assert.equal(asked, false);
+    assert.ok(output.includes("Remove the Google account first"), output.join("\n"));
+  });
+});
 
 void test("Gemini keys are replaced and removed by fingerprint without showing a key", async context => {
   await withTemporaryDirectory(async directory => {
