@@ -672,16 +672,16 @@ void test("a reader skips a number it does not know and keeps the ones it does",
 });
 
 void test("the review tokens read in one line with what is left out and not counted, and each pull request in one", () => {
-  const counts = { measured: 41, total: 46, repositoryNotKnown: 1, noRound: 2, noCounts: 0, noPool: 1, notRead: 1, runsCounted: 120, runs: 130, unnamedRounds: 3, mergeNotRead: 2, incomplete: true, readAt: "2026-12-25T18:06:00.000Z" };
+  const counts = { measured: 41, total: 46, repositoryNotKnown: 1, noRound: 2, noCounts: 0, noPool: 1, notRead: 1, runsCounted: 120, runs: 130, unnamedRounds: 3, mergeNoAccess: 97, mergeNotRead: 2, incomplete: true, readAt: "2026-12-25T18:06:00.000Z" };
   const base = "Last 7 days, merged pull requests linked to a ticket. Left out: 1 in a repository the review store does not know, 2 with no review round, 1 with new input not known, 1 not read. " +
-    "Merge not read: 2. Counted 120 of 130 seat runs. Rounds that name no pull request: 3. Not counted: the judge, Claude's cache writes, seats without a meter, builds. Some reads are missing or old. Read 2026-12-25T18:06:00.000Z";
+    "Merge not known: 97 in a repository without access, 2 not read. Counted 120 of 130 seat runs. Rounds that name no pull request: 3. Not counted: the judge, Claude's cache writes, seats without a meter, builds. Some reads are missing or old. Read 2026-12-25T18:06:00.000Z";
   const value = (median: number, atLeast = false) => ({ median, atLeast });
   const lines: [BoardNumbers["reviewTokens"], string][] = [
-    [{ ...counts, state: "measured", newInput: value(1_200_000), cachedInput: value(8_400_000), output: value(60_000) }, "1.2M new, 8.4M cached, 60k out, median (41 of 46, incomplete)"],
-    [{ ...counts, state: "measured", newInput: value(999_950, true), cachedInput: value(999), output: value(0) }, "at least 1M new, 999 cached, 0 out, median (41 of 46, incomplete)"],
-    [{ ...counts, state: "too-few" }, "too few to tell (41 of 46, incomplete)"], [{ ...counts, state: "none-merged" }, "none merged"], [{ ...counts, state: "not-read" }, "not read"],
+    [{ ...counts, state: "measured", newInput: value(1_200_000), cachedInput: value(8_400_000), output: value(60_000) }, ", median: 1.2M new, 8.4M cached, 60k out (41 of 46, incomplete)"],
+    [{ ...counts, state: "measured", newInput: value(999_950, true), cachedInput: value(999, true), output: value(0, true) }, ", median: at least 1M new, 999 cached, 0 out (41 of 46, incomplete)"],
+    [{ ...counts, state: "too-few" }, ": too few to tell (41 of 46, incomplete)"], [{ ...counts, state: "none-merged" }, ": none merged"], [{ ...counts, state: "not-read" }, ": not read"],
   ];
-  for (const [reviewTokens, words] of lines) assert.deepEqual(boardNumberLines({ reviewTokens }, (time) => time), [{ line: `Review tokens: ${words}`, detail: base }]);
+  for (const [reviewTokens, words] of lines) assert.deepEqual(boardNumberLines({ reviewTokens }, (time) => time), [{ line: `Review tokens${words}`, detail: base }]);
   const row: ReviewTokenRow = { repository: "owner/repo", number: 7, mergedAt: null, rounds: 2, counted: 8, uncounted: 0, withoutPool: 1, newInput: 1_500, cachedInput: 20, output: 3, gap: null };
   const rows: [Partial<ReviewTokenRow>, string][] = [
     [{}, "at least 1.5k new, 20 cached, 3 out (8 of 8 seat runs)"], [{ uncounted: 1, withoutPool: 0 }, "at least 1.5k new, at least 20 cached, at least 3 out (8 of 9 seat runs)"],

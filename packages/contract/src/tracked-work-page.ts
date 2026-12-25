@@ -460,8 +460,8 @@ const tokenMedianSchema = zod.object({ median: count, atLeast: zod.boolean() }).
 const reviewTokensFields = {
   measured: count, total: count, repositoryNotKnown: count, noRound: count, noCounts: count, noPool: count, notRead: count,
   runsCounted: count, runs: count, unnamedRounds: count,
-  /** Linked pull requests that may have merged, but whose merge is not read; they are not in `total`. */
-  mergeNotRead: count, incomplete: zod.boolean(), readAt: timestamp.nullable(),
+  /** Linked pull requests that may have merged, but whose merge is not known, by reason; they are not in `total`. */
+  mergeNoAccess: count, mergeNotRead: count, incomplete: zod.boolean(), readAt: timestamp.nullable(),
 };
 const reviewTokensSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("measured"), newInput: tokenMedianSchema, cachedInput: tokenMedianSchema, output: tokenMedianSchema, ...reviewTokensFields }).strict(),
@@ -506,15 +506,17 @@ export function reviewTokenRowText(row: ReviewTokenRow): string {
 
 function reviewTokensText(number: ReviewTokens, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
   const coverage = ` (${number.measured} of ${number.total}${number.incomplete ? ", incomplete" : ""})`;
-  const median = (value: Readonly<{ median: number; atLeast: boolean }>) => atLeastText(value.median, value.atLeast);
-  const value = number.state === "measured" ? `${median(number.newInput)} new, ${median(number.cachedInput)} cached, ${median(number.output)} out, median${coverage}`
-    : number.state === "too-few" ? `too few to tell${coverage}` : number.state === "none-merged" ? "none merged" : "not read";
+  // New input is a lower bound whenever one of the others is, so the word stands once, before it.
+  const value = number.state === "measured"
+    ? `, median: ${atLeastText(number.newInput.median, number.newInput.atLeast)} new, ${tokenText(number.cachedInput.median)} cached, ${tokenText(number.output.median)} out${coverage}`
+    : number.state === "too-few" ? `: too few to tell${coverage}` : number.state === "none-merged" ? ": none merged" : ": not read";
   const counts = { "repository-not-known": number.repositoryNotKnown, "no-round": number.noRound, "no-counts": number.noCounts, "no-pool": number.noPool, "not-read": number.notRead };
   const rest = REVIEW_TOKEN_GAPS.flatMap((gap) => counts[gap] === 0 ? [] : [`${counts[gap]} ${GAP_WORDS[gap]}`]);
-  return { line: `Review tokens: ${value}`, detail: [
+  const unknown = ([[number.mergeNoAccess, "in a repository without access"], [number.mergeNotRead, "not read"]] as const).flatMap(([left, reason]) => left === 0 ? [] : [`${left} ${reason}`]);
+  return { line: `Review tokens${value}`, detail: [
     `Last ${NUMBERS_WINDOW_DAYS} days, merged pull requests linked to a ticket`,
     ...(rest.length === 0 ? [] : [`Left out: ${rest.join(", ")}`]),
-    ...(number.mergeNotRead === 0 ? [] : [`Merge not read: ${number.mergeNotRead}`]),
+    ...(unknown.length === 0 ? [] : [`Merge not known: ${unknown.join(", ")}`]),
     `Counted ${number.runsCounted} of ${number.runs} seat runs`,
     ...(number.unnamedRounds === 0 ? [] : [`Rounds that name no pull request: ${number.unnamedRounds}`]),
     "Not counted: the judge, Claude's cache writes, seats without a meter, builds",

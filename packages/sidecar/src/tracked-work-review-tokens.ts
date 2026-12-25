@@ -5,7 +5,7 @@ import { REVIEW_TOKENS_INTERVAL_MS } from "./tracked-work-limits.ts";
 /** A pull request that merged inside the window; `mergedAt` is null when its reads give no one merge time. */
 export type MergedPull = Readonly<{ repository: string; number: number; mergedAt: string | null }>;
 /** The merged pull requests of the window, and how much of the reads behind them is missing. */
-export type MergedWindow = Readonly<{ start: number; merged: readonly MergedPull[]; notRead: number; incomplete: boolean }>;
+export type MergedWindow = Readonly<{ start: number; merged: readonly MergedPull[]; noAccess: number; notRead: number; incomplete: boolean }>;
 type TokenRead = Observation<"review-tokens">;
 
 export const pullKey = ({ repository, number }: Readonly<{ repository: string; number: number }>): string => `${repository.toLowerCase()}#${number}`;
@@ -40,7 +40,7 @@ function rowsOf(read: TokenRead, merged: readonly MergedPull[]): ReviewTokenRow[
 }
 
 /** What the reviews of the window's merged pull requests took, from the stored read only. Undefined before the review store was ever asked. */
-export function reviewTokensOf(read: TokenRead, { merged, notRead: mergeNotRead, incomplete: mergesIncomplete }: MergedWindow, now: number): ReviewTokens | undefined {
+export function reviewTokensOf(read: TokenRead, { merged, noAccess: mergeNoAccess, notRead: mergeNotRead, incomplete: mergesIncomplete }: MergedWindow, now: number): ReviewTokens | undefined {
   if (!("latest" in read)) return undefined;
   const rows = rowsOf(read, merged);
   const last = confirmedTokens(read);
@@ -53,14 +53,14 @@ export function reviewTokensOf(read: TokenRead, { merged, notRead: mergeNotRead,
   const shared = { measured: measured.length, total: rows.length,
     repositoryNotKnown: left("repository-not-known"), noRound: left("no-round"), noCounts: left("no-counts"), noPool: left("no-pool"), notRead: left("not-read"),
     runsCounted, runs: runsCounted + sum(({ uncounted }) => uncounted), unnamedRounds: (last?.snapshot.unnamedRounds ?? []).reduce((total, { rounds }) => total + rounds, 0),
-    mergeNotRead, incomplete: mergesIncomplete || (rows.length > 0 && (old || lastReadFailed(read) || left("not-read") > 0)), readAt: last?.readAt ?? null };
+    mergeNoAccess, mergeNotRead, incomplete: mergesIncomplete || (rows.length > 0 && (old || lastReadFailed(read) || left("not-read") > 0)), readAt: last?.readAt ?? null };
   if (measured.length >= NUMBER_MIN_DURATIONS) {
     const lacksCounts = measured.some(({ uncounted }) => uncounted > 0);
     const medianFor = (key: "newInput" | "cachedInput" | "output", atLeast = lacksCounts) => ({ median: medianOf(measured.map((row) => row[key]!)), atLeast });
     return { state: "measured", newInput: medianFor("newInput", lacksCounts || measured.some(({ withoutPool }) => withoutPool > 0)),
       cachedInput: medianFor("cachedInput"), output: medianFor("output"), ...shared };
   }
-  if (rows.length === 0) return { state: shared.incomplete || mergeNotRead > 0 ? "not-read" : "none-merged", ...shared };
+  if (rows.length === 0) return { state: shared.incomplete || mergeNoAccess + mergeNotRead > 0 ? "not-read" : "none-merged", ...shared };
   return { state: shared.notRead === rows.length ? "not-read" : "too-few", ...shared };
 }
 

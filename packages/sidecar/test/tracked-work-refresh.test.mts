@@ -799,19 +799,19 @@ void test("the review tokens of merged pull requests are read every hour, sooner
     return reviews.tokens.asked.slice(before).map(({ length }) => length);
   };
   const tokens = () => stored(run.store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" })).confirmed!.snapshot!;
-  const outputs = () => [1, 51].map((number) => tokens().pullRequests.find((entry) => entry.number === number)?.output);
-  merge("many", 1, 50);
+  const outputs = () => [1, 201].map((number) => tokens().pullRequests.find((entry) => entry.number === number)?.output);
+  merge("many", 1, 200);
   await run.refresher.start();
-  assert.deepEqual([await fire(5), await fire(10)], [[50], []], "no pull request is open, and an answer counts for an hour");
-  merge("new", 51, 1);
+  assert.deepEqual([await fire(5), await fire(10)], [[200], []], "no pull request is open, and an answer counts for an hour");
+  merge("new", 201, 1);
   await run.poll(11);
   output = 2;
-  assert.deepEqual([await fire(15), outputs(), tokens().unnamedRounds], [[50, 1], [2, 2], [{ repository: "trig-point/cairn", rounds: 1 }]], "a merged one without an answer");
+  assert.deepEqual([await fire(15), outputs(), tokens().unnamedRounds], [[200, 1], [2, 2], [{ repository: "trig-point/cairn", rounds: 1 }]], "a merged one without an answer");
   output = 3;
-  failing.add(51);
-  assert.deepEqual([await fire(70), await fire(75), outputs(), tokens().failure], [[], [50, 1], [3, 2], "data-host-unavailable"]);
+  failing.add(201);
+  assert.deepEqual([await fire(70), await fire(75), outputs(), tokens().failure], [[], [200, 1], [3, 2], "data-host-unavailable"]);
   failing.clear();
-  assert.deepEqual([await fire(80), outputs(), tokens().failure, await fire(85)], [[50, 1], [3, 3], undefined, []], "read again at the next tick");
+  assert.deepEqual([await fire(80), outputs(), tokens().failure, await fire(85)], [[200, 1], [3, 3], undefined, []], "read again at the next tick");
   await run.refresher.stop();
 });
 

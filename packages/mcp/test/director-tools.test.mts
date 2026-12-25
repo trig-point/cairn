@@ -357,7 +357,7 @@ void test("a named project gives its ready tickets in the host's order, those th
 
 void test("both answers of the board read carry the number for opening to merge", async context => {
 	const numbers = {openToMerge: {state: "none-merged", measured: 0, total: 0, noOpeningTime: 0, timesNotKnown: 0, noAccess: 0, notRead: 0, incomplete: false, oldestReadAt: "2026-12-25T18:06:00.000Z"},
-		reviewTokens: {state: "too-few", measured: 4, total: 5, repositoryNotKnown: 0, noRound: 1, noCounts: 0, noPool: 0, notRead: 0, runsCounted: 9, runs: 9, unnamedRounds: 0, mergeNotRead: 0, incomplete: false, readAt: "2026-12-25T18:06:00.000Z"}};
+		reviewTokens: {state: "too-few", measured: 4, total: 5, repositoryNotKnown: 0, noRound: 1, noCounts: 0, noPool: 0, notRead: 0, runsCounted: 9, runs: 9, unnamedRounds: 0, mergeNoAccess: 0, mergeNotRead: 0, incomplete: false, readAt: "2026-12-25T18:06:00.000Z"}};
 	const sidecar = await host(context, frame => {
 		const reply = hostBoard(frame);
 		return {...reply, summary: JSON.stringify({...JSON.parse(reply.summary) as object, numbers})};

@@ -454,16 +454,16 @@ export const mergedInWindow = (input: MergedInput): MergedWindow => mergedOf(pul
 
 function mergedOf(reads: PullReads, now: number): MergedWindow {
   const merged: MergedPull[] = [];
-  let notRead = 0;
+  const left = { noAccess: 0, notRead: 0 };
   for (const pull of reads.pulls.values()) {
     const found = openDuration(pull, reads.windowStart, now);
-    if (found === "noAccess" || found === "notRead") notRead += 1;
+    if (found === "noAccess" || found === "notRead") left[found] += 1;
     else if (found !== null) {
       const mergedAt = onlyTime(pull.merged.map((read) => read.mergedAt));
       merged.push({ repository: pull.repository, number: pull.number, mergedAt: mergedAt === null ? null : new Date(mergedAt).toISOString() });
     }
   }
-  return { start: reads.windowStart, merged, notRead, incomplete: reads.incomplete };
+  return { start: reads.windowStart, merged, ...left, incomplete: reads.incomplete };
 }
 
 /** The numbers over every tracked project, from stored reads only. Undefined while nothing reads GitHub. */

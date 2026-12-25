@@ -258,7 +258,7 @@ void test("tracked-work review-tokens prints each merged pull request and how ma
 // Purpose: show ends with the number above the page's projects and its reasons, and --json carries its values.
 void test("tracked-work show prints how long pull requests took to merge and why some are left out, plain and --json", SOCKET, async context => {
   const numbers = { openToMerge: { state: "measured", medianMs: 2_880_000, slowestTenthMs: 10_800_000, measured: 41, total: 46, noOpeningTime: 5, timesNotKnown: 0, noAccess: 0, notRead: 0, incomplete: false, oldestReadAt: "2026-12-25T18:06:00.000Z" },
-    reviewTokens: { state: "too-few", measured: 4, total: 5, repositoryNotKnown: 0, noRound: 1, noCounts: 0, noPool: 0, notRead: 0, runsCounted: 9, runs: 9, unnamedRounds: 0, mergeNotRead: 0, incomplete: false, readAt: "2026-12-25T18:06:00.000Z" } };
+    reviewTokens: { state: "too-few", measured: 4, total: 5, repositoryNotKnown: 0, noRound: 1, noCounts: 0, noPool: 0, notRead: 0, runsCounted: 9, runs: 9, unnamedRounds: 0, mergeNoAccess: 0, mergeNotRead: 0, incomplete: false, readAt: "2026-12-25T18:06:00.000Z" } };
   const secret = randomBytes(32).toString("base64url");
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
     trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: JSON.stringify({ ...JSON.parse(hostileSummary()) as object, numbers }) }] });
