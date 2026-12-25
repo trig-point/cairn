@@ -517,7 +517,7 @@ async function recordLaunch(path: string, kind: "claude" | "codex", paidKey: str
   over: Readonly<Record<string, unknown>> = {}): Promise<void> {
   await recordAgentIdentity(path, keptIdentity(kind, { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID,
     launchedAtMs: 1, attached: ATTACHED,
-    launchSettings: { permissionMode: "default", ...(paidKey === undefined ? {} : { paidKey }) }, ...over } as Partial<AgentIdentityRecord>), []);
+    launchSettings: { permissionMode: "default", ...(paidKey === undefined ? {} : { paidKey }) }, ...over }), []);
 }
 
 async function savedKey(path: string): Promise<string | undefined> {
