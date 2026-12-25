@@ -27,6 +27,8 @@ import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-boo
 import { mcpSafeState, previewMcp, removeMcp, reportMcp } from "./uninstall-mcp.ts";
 import { stopUninstallMux } from "./uninstall-mux.ts";
 import { applyHerdrSigning, previewHerdrSigning, reportHerdrSigning } from "./uninstall-herdr-signing.ts";
+import { returnHerdrRestore } from "./herdr-restart-switch.ts";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { herdrSocketEntry, removeStaleHerdrSocket, type HerdrSocketState } from "./herdr-socket.ts";
 import { bootstrapRoot, CLI_ONLY_RECEIPT_WRITER } from "@cairn/contract/install-receipt";
 import { applyReplay, deleteRecordedTunnels, loadReceipt, planReplay, previewReplay, removeReceipt, removeReceiptContainers, removeRecordedWindowsHolder, replayRoots, replayWork, type LoadedReceipt, type ReplayBase, type ReplayContext, type ReplayPlan } from "./uninstall-receipt.ts";
@@ -273,6 +275,7 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
       printHostCleanup(removed.hostCleanup, print);
     }
     await removeHerdrSockets(plan.herdrSockets ?? [], check, print);
+    await returnHerdrRestore(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print });
     await clearTunnelStrays({ platform: context.platform, config: plan.tunnelConfig, tunnelConfigPath: plan.paths.tunnelConfigPath, programs: [], launchers: recordedTunnelLaunchers(plan.record),
       targets: [...plan.services.map((service) => service.target), ...Object.values(plan.record.services).map((saved) => saved.target)],
       ...(context.tunnelStrays === undefined ? {} : { sweep: context.tunnelStrays }), print });

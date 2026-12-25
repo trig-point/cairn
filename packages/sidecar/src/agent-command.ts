@@ -23,7 +23,7 @@ const NOTHING_TYPED: ReadonlySet<ErrorMessage["code"]> = new Set(["operator-sess
 
 export type AgentCommandOptions = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "rosterTargets">;
-  identities: Pick<SenderIdentityStore, "resolvePromptSender" | "resolvePaneIdentity" | "readAgentCommand" | "beginAgentCommand" | "finishAgentCommand">;
+  identities: Pick<SenderIdentityStore, "resolvePromptSender" | "resolvePaneIdentity" | "readAgentCommand" | "beginAgentCommand" | "finishAgentCommand" | "trackAgentCommand">;
   asks: Parameters<typeof checkNamedDirector>[2]["asks"] & Readonly<{ readDirectedCrews(): string[] }>;
   leases: Pick<LeaseRegistry, "claim" | "release">;
   holderOf: MachineAuthorityRegistry["holderOf"];
@@ -184,6 +184,7 @@ export function agentCommandDisposition(options: AgentCommandOptions): RouterDis
     }
     if (saved === "taken") return refused(TAKEN);
     if (saved !== "new") return saved;
+    const settle = options.identities.trackAgentCommand(nodeId, target.sessionId);
     let result: AgentCommandOutcome & { entryId?: string };
     try {
       result = await typeAndProve(options, context, message, target, sender);
@@ -193,9 +194,11 @@ export function agentCommandDisposition(options: AgentCommandOptions): RouterDis
     }
     const { entryId, ...answer } = result;
     try {
-      options.identities.finishAgentCommand(requestId, answer, entryId);
+      options.identities.finishAgentCommand(requestId, answer, entryId, target);
     } catch (error: unknown) {
       options.diagnostics(error);
+    } finally {
+      settle();
     }
     return answer;
   }

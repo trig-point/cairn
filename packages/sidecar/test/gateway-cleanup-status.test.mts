@@ -18,12 +18,12 @@ void test("status publication preserves node fingerprints and replaces protected
     const removal = { nodeId: "member", fingerprint: "a".repeat(64), storeAbsent: true, reason: "probe-unknown" } as const;
     const result = { expected: ["claude"], claude: { available: true, keys: [], cleanup: [removal] } } as const;
     await publish({ generation: 8, admitted: ["gateway"], result });
-    const before = await stat(paths.status);
+    const before = await stat(paths.status, { bigint: true });
     await assertOwnerOnly(paths.status);
     const status = parseGatewayCleanupStatus(await readFile(paths.status, "utf8"));
     assert.deepEqual(status.result.claude?.cleanup, [removal]);
     await publish({ generation: 9, admitted: ["gateway"], result });
-    assert.notEqual((await stat(paths.status)).ino, before.ino);
+    assert.notEqual((await stat(paths.status, { bigint: true })).ino, before.ino);
     assert.equal(parseGatewayCleanupStatus(await readFile(paths.status, "utf8")).generation, 9);
     await createGatewayCleanupPublisher(statePath, "gateway", "second-instance", (message) => diagnostics.push(message));
     assert.equal(parseGatewayInstance(await readFile(paths.instance, "utf8")).incarnation, "second-instance");

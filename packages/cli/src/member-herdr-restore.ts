@@ -187,6 +187,17 @@ function restoreEditedConfig(current: string, original: string | null): string {
   return edited;
 }
 
+/** What the config should hold again: Cairn's setting alone is undone, and a config the person removed since stays removed. */
+function configToPutBack(current: string | null, { original, disabled, lasting }: { original: string | null; disabled: string; lasting: boolean }): string | null {
+  if (current === null) return lasting ? null : original;
+  return current === disabled ? original : restoreEditedConfig(current, original);
+}
+
+/** A write leaves the file private; one that was there keeps the mode it had. */
+async function keepMode(path: string, present: Readonly<{ mode: number }> | undefined, platform: NodeJS.Platform): Promise<void> {
+  if (platform !== "win32" && present !== undefined) await chmod(path, present.mode & 0o777);
+}
+
 export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: NodeJS.Platform,
   writeOperations: ResolvedMemberContext["writeOperations"], kept: "leave" | "restore" = "leave"): Promise<void> {
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
@@ -205,15 +216,20 @@ export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: No
     }
     const path = join(paths.herdr, "config.toml");
     const current = await readHerdrConfig(path);
-    const restored = current === disabled || current === null ? original : restoreEditedConfig(current, original);
+    const lasting = isKeptHerdrBackup(saved ?? "");
+    const restored = configToPutBack(current, { original, disabled, lasting });
+    const present = lasting ? await herdrConfigFile(path) : undefined;
     if (restored !== current) {
       if (await readHerdrConfig(path) !== current) throw new Error("Herdr config changed during recovery");
       if (restored === null) await unlink(path);
-      else await writeConfigFileAtomically(path, restored, { replaceExisting: current !== null }, writeOperations);
+      else {
+        await writeConfigFileAtomically(path, restored, { replaceExisting: current !== null }, writeOperations);
+        await keepMode(path, present, platform);
+      }
     }
     if (await readHerdrConfig(path) !== restored) throw new Error("Herdr config restore readback failed");
     const file = await herdrConfigFile(path);
-    if (original !== null && platform !== "win32" && file?.nlink === 1 && (file.mode & 0o777) === 0o600 && mode !== 0o600) await chmod(path, mode);
+    if (!lasting && original !== null && platform !== "win32" && file?.nlink === 1 && (file.mode & 0o777) === 0o600 && mode !== 0o600) await chmod(path, mode);
     await unlink(backup);
   } catch (error) {
     throw new MemberHerdrConfigRecoveryError(`Herdr config restore failed. Retry the same install (backup at ${backup}).`, { cause: error });
