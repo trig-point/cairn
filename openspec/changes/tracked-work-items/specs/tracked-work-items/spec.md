@@ -452,6 +452,15 @@ The name SHALL stay until the operator or the named director clears it or the pr
 - **WHEN** no agent has the stored name and a connected machine's roster is stale
 - **THEN** the state is unknown and a notice waits
 
+### Requirement: An unconfirmed lane start keeps its ticket
+
+The host SHALL save a lane start's ticket before it sends the start to a machine. For a ticket, it SHALL list the starts that are still being sent and those that are not confirmed, and count the open starts whose ticket was not recorded. Only proof about the same start ends it.
+
+#### Scenario: The host restarts before a start is confirmed
+
+- **WHEN** a lane start for a ticket gets no answer and the host restarts
+- **THEN** the ticket still has an open start, with its machine, its time and the reason once there is one, until that start is confirmed or proved ended
+
 ### Requirement: Linear receives the project mirror
 
 Ticket status SHALL remain authoritative in Linear. Cairn SHALL own the derived tracked-item state and mirror it one way to the Linear project through its status and a project update. Incoming mirror fields SHALL NOT drive evaluation. The Linear driver MUST confirm both writes before reporting synchronization and reconcile partial or uncertain results on retry.
@@ -518,6 +527,32 @@ Item input updates SHALL compare the caller's item version with the stored versi
 
 - **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
 - **THEN** the update is rejected and the stored item is unchanged
+
+### Requirement: The host keeps each open pull request's last review round
+
+While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged and its time, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+
+#### Scenario: The newest round has no stored result
+
+- **WHEN** a pull request's newest round was stored without a result
+- **THEN** the answer gives that round's number and commit with "result not recorded", never an earlier round's result
+
+#### Scenario: An earlier round is corrected late
+
+- **WHEN** a corrected record of round 1 is stored after round 2
+- **THEN** round 2 stays the last round
+
+#### Scenario: The review store cannot be read
+
+- **WHEN** a read fails after a good one
+- **THEN** the last good answer stays with its age, and the failure is recorded
+- **AND** a pull request that the last good read did not ask for reads "not read yet"
+
+#### Scenario: A new commit arrives after the round
+
+- **WHEN** the confirmed head commit is not the commit the last round judged
+- **THEN** the round reads as judged on another commit, with no extra read of the review store
+- **AND** without a confirmed head commit it reads that the current commit is unknown
 
 ### Requirement: Agent delivery uses the store-first channel
 

@@ -129,8 +129,10 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Split from 5.4, whose sender line makes each brief longer. A capture of Dec 24, 2026 showed that the check never recognizes a brief of 4 or more lines. Tests: the placeholder with the right number of lines counts as held; another number, other text beside it or two placeholders do not.
 - [x] 5.26 A link to a corpus document opens that document, or says why it can't, instead of showing the Docs list (CAI-6892) (merged: #711)
   A document that waits for approval is not in the Docs listing, so a link to it showed the list without a word. The page takes its text from the request that the page for waiting documents already uses. No change to who may read what. Tests: a waiting document, a live one that is not in the listing, a missing one, one that cannot be read.
-- [ ] 5.27 After a host restart, a waiting document that is open keeps its text and its place, instead of "Couldn't open" (CAI-6991)
-  Seen by the operator on Dec 24, 2026 and reproduced: while the host is back but no machine offers the waiting documents yet, the page drops the text, and it returns scrolled to the top. Only a real answer about the document replaces its text. Tests: the machine goes and comes back, a refused list, a failed list, a removed document, a changed text, a first opening with no machine.
+- [ ] 5.27 After a host restart, an open document keeps its text and its place, instead of "host-unreachable" or "Couldn't open" (CAI-6991)
+  Reproduced on Dec 24, 2026, after the operator reported a broken reader: while the host is back but its connector is not, the page shows one line in place of the document, live or waiting, and the text returns scrolled to the top. Only a real answer about the document replaces its text. Tests: the machine goes and comes back, a refused list, a failed list, a removed document, a changed text, a first opening with no machine.
+- [ ] 5.28 On a phone, an open document uses the full width, instead of half the screen beside the document list (CAI-6995)
+  Measured at 390 pixels while 5.27 was reproduced: the list beside the document takes 180 pixels on every screen and leaves the document 116. Uses the width rule the fleet pages already follow. Tests: the list is hidden at phone width and shown above it; the chosen list width is unchanged after a visit at phone width.
 
 ## Keel
 
@@ -184,7 +186,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.24", "ticket": "CAI-6821", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.25", "ticket": "CAI-6849", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.26", "ticket": "CAI-6892", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.27", "ticket": "CAI-6991", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "5.27", "ticket": "CAI-6991", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.28", "ticket": "CAI-6995", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

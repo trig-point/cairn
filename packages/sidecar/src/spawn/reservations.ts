@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage } from "@cairn/contract";
-import { isGatewayKeyNodeId, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
+import { isGatewayKeyNodeId, isLaneTicketKey, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
@@ -50,6 +50,8 @@ type Observation = Readonly<{
 export type OnboardingClaim = Readonly<{ repository: string; newestPullRequest: number | null }>;
 type Row = {
   request: Request;
+  /** The lane's ticket, null when the start named none; absent on a row saved before tickets were. */
+  ticket?: string | null;
   onboarding?: OnboardingClaim;
   /** The onboarding lane got its brief; absent means that nothing proved it. */
   briefed?: true;
@@ -82,6 +84,12 @@ type Row = {
   createdAt?: string;
   liveAt?: string;
 };
+
+/** A start that is neither confirmed nor ended. An unconfirmed one has no reason yet while its answer may still come. */
+type OpenTicketStart = Readonly<{ name: string; since: string | undefined }>
+  & (Readonly<{ state: "sending"; machine: string | undefined }> | Readonly<{ state: "unconfirmed"; machine: string; reason: string | undefined }>);
+/** `ticketNotRecorded` counts open starts saved without a ticket field: any of them could be this ticket's. */
+export type OpenTicketStarts = Readonly<{ starts: readonly OpenTicketStart[]; ticketNotRecorded: number }>;
 
 export type RecoveredAttempt = Readonly<{
   outcome: StartAttemptActionResult;
@@ -236,7 +244,7 @@ export class LaneReservations {
   public readonly launches: Launches;
   #launchGeneration: ((nodeId: string) => number | undefined) | undefined;
   readonly #rows = new Map<string, Row>();
-  readonly #active = new Map<string, Pick<Row, "principal" | "digest">>();
+  readonly #active = new Map<string, Pick<Row, "principal" | "digest" | "ticket"> & { name: string; machine: string | undefined; since: string }>();
   #liveFleet: ((nodeId: string) => LiveFleetInventory) | undefined;
   readonly #charged = new Map<string, Set<string>>();
   readonly #endedBySession = new Map<string, Set<string>>();
@@ -275,7 +283,8 @@ export class LaneReservations {
         || typeof row.id !== "string" || typeof row.digest !== "string" || typeof row.principal !== "string"
         || (row.ticketOnly !== undefined && (row.ticketOnly !== true || row.placement !== undefined))
         || (row.placement !== undefined && (!isResumeSessionId(row.placement?.startId) || row.request.requestId !== row.id))
-        || (row.onboarding !== undefined && !isOnboardingClaim(row.onboarding))) {
+        || (row.onboarding !== undefined && !isOnboardingClaim(row.onboarding))
+        || (row.ticket !== undefined && row.ticket !== null && !isLaneTicketKey(row.ticket))) {
         throw new Error("Invalid lane attempt record");
       }
       if (row.reply !== undefined) agentSpawnedSchema.parse(row.reply);
@@ -414,7 +423,8 @@ export class LaneReservations {
     if (this.#active.has(key)) throw new ReservationRefused("Start already pending");
     const principal = hash(requester.admissionOwner);
     const digest = admissionDigest(requester, request);
-    this.#active.set(key, { principal, digest });
+    const ticket = requester.ticket ?? null;
+    this.#active.set(key, { principal, digest, ticket, name, machine: request.nodeId, since: new Date().toISOString() });
     let failure: StartFailure | undefined;
     let finished = false;
     let row: Row | undefined;
@@ -545,7 +555,7 @@ export class LaneReservations {
         if (this.database.prepare("SELECT 1 FROM lane_attempts WHERE request_id = ?").get(storageId) !== undefined) {
           throw new StartIdUsed("Start ID already used");
         }
-        row = { request: { requestId: storageId, nodeId, name, kind }, principal, digest, id: reservation.id,
+        row = { request: { requestId: storageId, nodeId, name, kind }, ticket, principal, digest, id: reservation.id,
           phase: "held", createdAt: new Date().toISOString(),
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
           ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
@@ -626,9 +636,8 @@ export class LaneReservations {
 
   // Why an unseen start reads as failed. Nothing is stored for time, so a late reply or live evidence wins.
   private unconfirmedReason(row: Row): string | undefined {
-    if (row.reply !== undefined) return undefined;
+    if (!awaitsConfirmation(row)) return undefined;
     const known = row.cause ?? row.refusal;
-    if (row.phase !== "create" && row.phase !== "start") return undefined;
     const key = rowKey(row.placement?.startId ?? row.request.requestId, row.placement !== undefined);
     if (this.#active.has(key) || this.credits(row.request.nodeId).has(row.id)) return undefined;
     if (known !== undefined) return known;
@@ -1093,6 +1102,29 @@ export class LaneReservations {
     })];
   }
 
+  /** The starts for this ticket that may still become a lane, on every machine. */
+  public openStartsForTicket(ticket: string): OpenTicketStarts {
+    this.requireStorage();
+    const starts: OpenTicketStart[] = [];
+    let ticketNotRecorded = 0;
+    // A claimed start has no row until its machine is chosen and checked.
+    for (const [key, claimed] of this.#active) {
+      if (claimed.ticket === ticket && !this.#rows.has(key)) {
+        starts.push({ name: claimed.name, machine: claimed.machine, since: claimed.since, state: "sending" });
+      }
+    }
+    for (const key of [...this.#charged.values()].flatMap(keys => [...keys])) {
+      const row = this.#rows.get(key)!;
+      if (row.phase !== "held" && !awaitsConfirmation(row)) continue;
+      if (row.ticket === undefined) ticketNotRecorded += 1;
+      if (row.ticket !== ticket) continue;
+      const start = { name: row.request.name, machine: row.request.nodeId, since: row.createdAt };
+      starts.push(this.#active.has(key) ? { ...start, state: "sending" }
+        : { ...start, state: "unconfirmed", reason: this.unconfirmedReason(row) });
+    }
+    return { starts, ticketNotRecorded };
+  }
+
   private listedStart(row: Row): AgentSpawnStuckListedMessage["starts"][number] {
     const reason = paneGoneText(row) ?? this.unconfirmedReason(row);
     return { startAttemptId: row.id, name: row.request.name,
@@ -1390,6 +1422,10 @@ export function rowMatchesReadySettlement(
     || raw.kind !== request.kind || raw.sequence === undefined || !Number.isFinite(raw.sequence) || raw.sequence !== proof.sequence
     || raw.name !== proof.name) return false;
   return nameRequired ? proof.name === request.name : raw.name === null || raw.name === request.name;
+}
+
+function awaitsConfirmation(row: Pick<Row, "reply" | "phase">): boolean {
+  return row.reply === undefined && (row.phase === "create" || row.phase === "start");
 }
 
 // A settled start can never succeed, so its repeat reads as any other settled one.
