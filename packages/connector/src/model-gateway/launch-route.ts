@@ -170,15 +170,20 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   public async readPaidModel(name: string, model: string, signal: AbortSignal): Promise<AgentPaidModelReadResult> {
     // Judged here as a launch judges it: the port serves no key it has not judged.
     const key = this.readKey(this.gatewayOptions.clientKeyPath);
-    if (key.kind !== "read" || !await this.windowsKeyIsPrivate(key.identity)) return { answer: "unreadable" };
+    const problem = key.kind !== "read" ? key.reason : await this.windowsKeyIsPrivate(key.identity) ? undefined : "gateway-key-unsafe";
+    if (key.kind !== "read" || problem !== undefined) return this.unreadablePaidModels(String(problem));
     try {
       const { port } = await this.openPaidCodexIngress();
       if (!(await paidModelIds(port, name, signal)).includes(paidModel(name, model))) return { answer: "not-served" };
     } catch (error: unknown) {
-      this.gatewayOptions.onDiagnostic?.(`model gateway: the paid model list is unreadable (${errorCode(error)})`);
-      return { answer: "unreadable" };
+      return this.unreadablePaidModels(errorReason(error));
     }
     return { answer: "served", route: this.routeRevision("codex", key.key, name) };
+  }
+
+  private unreadablePaidModels(reason: string): AgentPaidModelReadResult {
+    this.gatewayOptions.onDiagnostic?.(`model gateway: the paid model list is unreadable (${reason})`);
+    return { answer: "unreadable" };
   }
 
   /** The CLIs this route replaces any configured launch route for. */

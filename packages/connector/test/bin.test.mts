@@ -1598,7 +1598,12 @@ void test("a Windows connector reports unavailable GitHub setup and keeps its up
   skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
 }, async context => await nonCanonicalConnector(context, "permission", false, true));
 
-async function nonCanonicalConnector(context: TestContext, startupFailure: "timeout" | "permission", refuseDial = false, missingGitHub = false): Promise<void> {
+void test("a connector with a model gateway offers the paid model question and answers it over the uplink", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => await nonCanonicalConnector(context, "permission", false, false, true));
+
+async function nonCanonicalConnector(context: TestContext, startupFailure: "timeout" | "permission", refuseDial = false, missingGitHub = false,
+  paidGateway = false): Promise<void> {
   const fixtureRoot = await mkdtemp(join(tmpdir(), "cairn-noncanonical-sync-"));
   const address = socketFixtureAddress(process.platform);
   const daemon = daemonServer([]);
@@ -1631,12 +1636,13 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
   const listening = listenWebSocketServer(server);
   const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   const reply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  const paidReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   let control: WebSocket | undefined;
   const heartbeat = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   server.on("connection", (socket) => socket.on("message", (data) => {
     const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
     control = socket;
-    if (frame.type === "connector.action.reply") reply.resolve(frame);
+    if (frame.type === "connector.action.reply") (frame.requestId === "paid-model" ? paidReply : reply).resolve(frame);
     if (frame.type === "connector.hello") {
       socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
         nodeId, fence: 0 }));
@@ -1647,12 +1653,17 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
   const port = await listening;
   if (refuseDial) await closeWebSocketServer(server);
   const input = connectorConfigInput(port, credentialPath, 22, undefined, stateRoot);
+  const modelGateway = { mode: "client" as const, relayUrl: "ws://127.0.0.1:18454", clientKeyPath: join(fixtureRoot, "key"), codex: { port: 18455 } };
   const config = configSchema.parse({
     ...input,
     corpus: { canonicalNodeId: "another-node" },
     daemon: { ...input.daemon, nodeId, stateFeedUrl: address.socketUrl },
+    ...(paidGateway ? { connector: { ...input.connector, modelGateway } } : {}),
   });
   assert.ok(config.connector);
+  const gateway = createModelGateway(config, "fixture-secret", nodeId);
+  const served = { answer: "served" as const, route: { label: "paid-work", revision: "a".repeat(64) } };
+  if (gateway !== undefined) context.mock.method(gateway, "readPaidModel", () => Promise.resolve(served));
   const claude = join(fixtureRoot, "claude");
   await writeFile(claude, "", { mode: 0o700 });
   const environment = { HOME: fixtureRoot, XDG_CONFIG_HOME: join(fixtureRoot, "config"),
@@ -1662,7 +1673,7 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
   const timer = new ManualTimer();
   const uplink = new UplinkTestGuard(context.signal);
   const connector = await buildConnector(config, () => undefined,
-    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }), undefined, undefined, environment, undefined, undefined, {
+    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }), undefined, undefined, environment, gateway, undefined, {
       ...(missingGitHub ? { windowsGitHubReady: () => true } : {}),
       onDiagnostic: (message, error) => { diagnostics.push(message); uplink.onDiagnostic(message, error); },
       keepaliveTimer: timer,
@@ -1702,6 +1713,11 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
     payload: { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] } }));
   assert.deepEqual((await uplink.waitFor(reply.promise)).reason, { code: missingGitHub ? "daemon-refused" : "muse-cli-missing" });
   assert.equal(commands.filter((command) => command === "muse").length, missingGitHub ? 1 : 2);
+  if (!paidGateway) return;
+  assert.ok((controlHello.capabilities as readonly string[]).includes("agent.paid-model.read"));
+  control!.send(serializeFrame({ type: "connector.action.request", requestId: "paid-model", nodeId, fence: 1, daemonGeneration: 1,
+    budgetMs: 5_000, action: "agent.paid-model.read", payload: { name: "work", model: "gpt-5.5" } }));
+  assert.deepEqual((await uplink.waitFor(paidReply.promise)).result, served);
 }
 
 /**

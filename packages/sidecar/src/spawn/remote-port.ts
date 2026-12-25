@@ -1,4 +1,4 @@
-import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, type LaunchRoute } from "@cairn/contract";
+import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
@@ -451,8 +451,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   private requireManagedRoute(nodeId: string, { expectedRoute: expected, paidCodexKey }: SpawnRequester): void {
     // A paid route is not among those the machine reports, so its machine compares it.
     if (paidCodexKey !== undefined) {
-      if (expected !== undefined) return;
-      throw new SpawnAdapterFailure("A paid Codex agent needs its launch route", { agentPresent: false, dispatch: "not dispatched" });
+      if (expected?.route.label === `${PAID_KEY_PREFIX}${paidCodexKey}`) return;
+      const line = expected === undefined ? "A paid Codex agent needs its launch route" : "Launch route changed";
+      throw new SpawnAdapterFailure(line, { agentPresent: false, dispatch: "not dispatched" });
     }
     if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {
       const line = expected.route.label === "Gemini gateway" ? GEMINI_GATEWAY_REFUSALS["route-changed"] : "Launch route changed";
