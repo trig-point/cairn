@@ -1399,7 +1399,8 @@ export class FeedLeaseRouterController {
       ...(message.oneShot === true ? { oneShot: true } : {}),
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
-      ...(!setup && !isAutomationConnection(context) && this.hasMutationCredential(context) ? { operator: true as const } : {}),
+      // A live operator, not only the right to write: a host without Access lets any page write.
+      ...(!setup && !isAutomationConnection(context) && isLiveOperator(context) ? { operator: true as const } : {}),
       ...(read === undefined ? { profile: null } : { readApprovedProfile: () => read(this.connectionSignal(context)) }),
       isCurrent: () => setup
         ? this.isLiveConnection(context) && context.setupHostCurrent?.() === true

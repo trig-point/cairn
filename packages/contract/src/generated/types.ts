@@ -1457,6 +1457,7 @@ export type AgentSpawnManagedMessage = {
         revision: string;
         native?: "muse" | "gemini" | undefined;
       };
+      paidKey?: string | undefined;
     } | undefined;
   } | {
     mode: "explicit";
@@ -1471,9 +1472,11 @@ export type AgentSpawnManagedMessage = {
         revision: string;
         native?: "muse" | "gemini" | undefined;
       };
+      paidKey?: string | undefined;
     } | undefined;
     nodeId: string;
   });
+  paidKey?: string | undefined;
 };
 
 export type AgentSpawnReleaseMessage = {
@@ -1533,6 +1536,7 @@ export type AgentSpawnPlacementMessage = {
       revision: string;
       native?: "muse" | "gemini" | undefined;
     };
+    paidKey?: string | undefined;
   } | undefined;
   nodeId?: string | undefined;
   message?: string | undefined;

@@ -212,7 +212,8 @@ type PlacementOffer = NonNullable<AgentSpawnPlacementMessage["offer"]>;
 
 function matchesPlacementOffer(confirmation: PlacementOffer | undefined, offer: PlacementOffer): boolean {
   return confirmation?.nodeId === offer.nodeId && confirmation.startId === offer.startId
-    && confirmation.kind === offer.kind && sameManagedRoute(confirmation.route, offer.route);
+    && confirmation.kind === offer.kind && confirmation.paidKey === offer.paidKey
+    && sameManagedRoute(confirmation.route, offer.route);
 }
 
 function refusedPlacementStatus(error: ReservationRefused, reservation: LaneReservation | undefined): "consumed" | "reusable" {
@@ -908,7 +909,8 @@ export class SpawnHandler {
       }
       const { candidate, route } = selection;
       nodeId = candidate.message.nodeId;
-      const offer = { nodeId, startId: placement.startId, kind: selected.kind, route };
+      const offer = { nodeId, startId: placement.startId, kind: selected.kind, route,
+        ...(selected.paidKey === undefined ? {} : { paidKey: selected.paidKey }) };
       if (claim === undefined || !matchesPlacementOffer(confirmation, offer)) {
         return response("confirm", { offer });
       }

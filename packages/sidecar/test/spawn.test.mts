@@ -1145,3 +1145,47 @@ void test("a paid start carries the key's name to the connector, and only for th
   const subscription = await run(SPAWN_MESSAGE, undefined, operator);
   assert.deepEqual([subscription.asked, subscription.port.startOptions.map((options) => "paidKey" in options)], [[], [false]]);
 });
+
+void test("a managed paid start is checked on the chosen machine and keeps its key through the confirmation", async () => {
+  const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "claude" };
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  const port = new FakeSpawnPort();
+  const route = { label: "Cairn gateway", revision: "a".repeat(64) };
+  const asked: string[] = [];
+  let refusal: string | undefined;
+  let subscription: string | undefined;
+  const handler = new SpawnHandler({ accountRefusalFor: () => subscription,
+    machines: new FixedMachineDirectory(true), port, reservations: pool, allowedKinds: ["claude"],
+    paidKeyRefusalFor: (target, name) => { asked.push(`${target} ${name}`); return Promise.resolve(refusal); },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
+    placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+  });
+  const operator = { ownerId: "operator", admissionOwner: "operator", operator: true } as const;
+  const placement = { mode: "explicit", nodeId, version: "1", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const paid: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", placement, paidKey: "work" };
+  const unpaid: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", placement };
+  const confirmed = async (message: AgentSpawnManagedMessage, offered: AgentSpawnManagedMessage) => {
+    const preview = await handler.handleManagedMessage(offered, operator);
+    assert.equal(preview.type, "agent.spawn.placement");
+    return await handler.handleManagedMessage({ ...message, placement: { ...placement, confirmation: preview.offer! } }, operator);
+  };
+  try {
+    for (const [message, offered] of [[unpaid, paid], [paid, unpaid]] as const) {
+      assert.partialDeepStrictEqual(await confirmed(message, offered), { status: "confirm" });
+      assert.deepEqual(port.calls, []);
+    }
+    const lane = await handler.handleManagedMessage({ ...paid, placement: { ...placement, startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" } },
+      { ownerId: "lane", admissionOwner: "lane", fromLane: true });
+    assert.partialDeepStrictEqual(lane, { status: "reusable", message: "Only the operator can start on a paid key." });
+    // From here on there is no subscription, which a paid start must not need.
+    subscription = "No Claude account on the gateway. Add one in Settings.";
+    refusal = "Paid key work is not in Settings.";
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(paid, operator), { status: "reusable", message: refusal });
+    assert.deepEqual(port.calls, []);
+    refusal = undefined;
+    asked.length = 0;
+    await confirmed(paid, paid);
+    assert.deepEqual([[...new Set(asked)], port.startOptions.map((options) => options.paidKey)], [[`${nodeId} work`], ["work"]]);
+  } finally { pool.close(); }
+});

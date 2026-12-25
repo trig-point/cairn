@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { requestLaneTemplates, requestRecentClosedLanes, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
+import { PAID_KEY_PREFIX, requestLaneTemplates, requestProviderAccounts, requestRecentClosedLanes, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
 
 import {
   useSpawnRecord,
@@ -72,6 +72,16 @@ export function SpawnPage(): React.JSX.Element {
     retry: false,
     gcTime: 0,
   });
+  // The list that Settings reads, which only a signed-in operator is given.
+  const claudeAccounts = useQuery({
+    queryKey: ["spawn", "claude-accounts"],
+    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal),
+    enabled: auth?.accessSession === true,
+    retry: false,
+    gcTime: 0,
+  });
+  const paidKeys = claudeAccounts.data?.status !== "available" ? undefined : claudeAccounts.data.accounts.flatMap(({ paidKey, displayLabel }) =>
+    paidKey === undefined || displayLabel === null ? [] : [displayLabel.slice(PAID_KEY_PREFIX.length)]);
   const queryClient = useQueryClient();
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),
@@ -212,6 +222,7 @@ export function SpawnPage(): React.JSX.Element {
                 isSaving: saveTemplate.isPending,
                 saveError: saveTemplate.isError ? "Could not save" : null,
               }}
+              paidKeys={paidKeys}
               onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}
               onSubmit={(draft, previousRequestId) => {
                 const nextRequestId = spawnTransport.spawnAgent(draft, previousRequestId);

@@ -366,9 +366,11 @@ const managedRouteField = {
 } as const;
 const managedStartId = { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source } as const;
 const startReleaseToken = { kind: "string", pattern: "^[\\s\\S]{1,81}$", optional: true } as const;
+// The paid key's name in Settings. Only the operator's page sends it; the relay has no field.
+const paidKeyField = { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true } as const;
 const managedOfferField = {
   kind: "object",
-  fields: { nodeId: nodeIdField, startId: managedStartId, kind: requiredIdentifier, route: managedRouteField },
+  fields: { nodeId: nodeIdField, startId: managedStartId, kind: requiredIdentifier, route: managedRouteField, paidKey: paidKeyField },
 } as const;
 const placementFields = {
   version: { kind: "literal", value: "1" },
@@ -2108,8 +2110,7 @@ export const wireMessageTable = {
       nodeId: nodeIdField,
       ...spawnLaunchFields,
       setupCheck: { kind: "boolean", optional: true },
-      // The paid key's name in Settings. Only the operator's page sends it; the relay and managed starts have no field.
-      paidKey: { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true },
+      paidKey: paidKeyField,
     },
   },
   "agent.spawn.managed": {
@@ -2119,6 +2120,7 @@ export const wireMessageTable = {
       requestId: requestIdField,
       ...spawnLaunchFields,
       placement: managedPlacementField,
+      paidKey: paidKeyField,
     },
   },
   "agent.spawn.release": {

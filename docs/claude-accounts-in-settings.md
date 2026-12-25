@@ -77,6 +77,14 @@ You can add an Anthropic API key, billed per use, below the accounts. Set the sp
 
 A paid key is not a Claude account: the row reads "No accounts" when only paid keys are left, and usage leaves them out.
 
+### Start an agent on a paid key
+
+- On the start page, choose Claude and then "Paid key: <name>" under account. "Subscriptions" is the default, and drafts and templates don't keep the choice. Only a signed-in operator can start on a paid key.
+- The list of keys needs a Cloudflare Access sign-in. Without one the field offers only "Subscriptions".
+- A resume shows the conversation's saved choice and can't change it. The agent's row reads "Paid key: <name>".
+- Claude's own sub-agents and a `claude` started from the agent's shell use the paid key too, and so does a conversation opened there with `/resume`. An agent that it starts through Cairn uses the subscriptions.
+- "Paid conversation, not on its key" means the agent has a paid conversation open and was not started on its key. It can't switch permissions, and Cairn doesn't restart it by itself: resume the conversation in Cairn Web.
+
 ## The list
 
 When the live list cannot be read, the row says why and shows what the Usage page shows. "Gateway machine needs an update" means the gateway runs an earlier TeamClaude. Run `cairn model-gateway update` on that machine.

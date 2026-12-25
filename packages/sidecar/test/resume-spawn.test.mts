@@ -179,3 +179,25 @@ void test("the host marks every start from a lane's connection, and none from th
   }
   assert.deepEqual(marks, [true, undefined]);
 });
+
+void test("on a host without Access only a connection with the configured token starts as the operator", async (context) => {
+  const marks: (true | undefined)[] = [];
+  const spawnHandler = { handleClientMessage: (message: AgentSpawnMessage, requester: SpawnRequester) => {
+    marks.push(requester.operator);
+    return Promise.resolve<ServerMessage>({ type: "error", requestId: message.requestId, code: "internal", message: "seen" });
+  } } as unknown as SpawnHandler;
+  const ttlMs = TEST_HANG_CEILING_MILLISECONDS;
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: ttlMs });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs }), assert.ifError, { spawnHandler });
+  context.after(() => { controller.close(); consumer.close(); });
+  const route = controller.createDispositionTable()["agent.spawn"];
+  assert.equal(route.kind, "handler");
+  const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
+    peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    terminate: assert.fail };
+  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAuthenticated: true }]) {
+    controller.openConnection(sender);
+    await route.handle(spawnMessage("claude", "from-a-page", ENDED_SESSION), sender);
+  }
+  assert.deepEqual(marks, [undefined, true]);
+});

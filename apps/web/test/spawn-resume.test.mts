@@ -3,11 +3,14 @@ import { createElement, type ComponentType } from "react";
 import test, { before } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type { AgentSessionsListedMessage } from "@cairn/contract";
+import type { AgentSessionsListedMessage, AgentSpawnManagedMessage } from "@cairn/contract";
 import { pastConversationsView, type PastConversationsState } from "../src/features/spawn/pastConversations.ts";
 import {
   agentSpawnMessage,
   emptySpawnDraft,
+  SpawnStateStore,
+  templateFromDraft,
+  withSavedPaidKey,
   updateSpawnDraft,
   writeSpawnDraft,
   type SpawnDraft,
@@ -28,10 +31,21 @@ type ListProps = Readonly<{
 }>;
 let selectModule!: { PastConversationsList: ComponentType<ListProps> };
 
+type FieldProps = Readonly<{
+  paidKeys: readonly string[];
+  chosen: string | undefined;
+  resuming: boolean;
+  saved: AgentSessionsListedMessage["entries"][number] | undefined;
+  disabled: boolean;
+  onChange: (name: string | null) => void;
+}>;
+let fieldModule!: { PaidKeyField: ComponentType<FieldProps> };
+
 before(async function loadSelect() {
-  [selectModule] = await loadWebSsrModules([
+  [selectModule, fieldModule] = await loadWebSsrModules([
     "/src/features/spawn/components/PastConversationsSelect.tsx",
-  ]) as [{ PastConversationsList: ComponentType<ListProps> }];
+    "/src/features/spawn/components/PaidKeyField.tsx",
+  ]) as [{ PastConversationsList: ComponentType<ListProps> }, { PaidKeyField: ComponentType<FieldProps> }];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 function listed(): AgentSessionsListedMessage {
@@ -117,4 +131,54 @@ void test("past conversations can be chosen, except one already open, which name
   assert.match(markup, new RegExp(`<option value="${SESSION_A}" selected="">Fix the gate · 5 min ago</option>`, "u"));
   assert.match(markup, new RegExp(`<option value="${SESSION_B}" disabled="">Earlier work · Open in orch-b</option>`, "u"));
   assert.doesNotMatch(markup, /not available yet/u);
+});
+
+void test("a new start names the chosen paid key, keeps it through edits and never stores it", () => {
+  const paid = updateSpawnDraft(draft, "paidKey", "work");
+  const edited = updateSpawnDraft(updateSpawnDraft(updateSpawnDraft(paid, "name", "lane-b"), "machine", "pc"), "workingDirectory", "/srv/other");
+  const sent = (value: SpawnDraft) => (agentSpawnMessage(value, "request-1") as { paidKey?: string }).paidKey;
+  assert.deepEqual([sent(paid), sent(edited), sent(draft), sent(updateSpawnDraft(paid, "kind", "codex")), sent(updateSpawnDraft(paid, "paidKey", null))],
+    ["work", "work", undefined, undefined, undefined]);
+  const stored: string[] = [];
+  writeSpawnDraft(paid, { getItem: () => null, setItem: (_key, value) => stored.push(value), removeItem: () => undefined });
+  assert.equal("paidKey" in (JSON.parse(stored[0]!) as object), false);
+  assert.equal(templateFromDraft("kept", paid) !== undefined && "paidKey" in templateFromDraft("kept", paid)!, false);
+});
+
+void test("a resume drops the chosen key and sends the conversation's saved one", () => {
+  const resumed = updateSpawnDraft(updateSpawnDraft(draft, "paidKey", "work"), "resume", SESSION_A);
+  assert.equal(resumed.paidKey, undefined, "a choice made for a new conversation");
+  const [first] = listed().entries;
+  const sent = (saved: typeof first) => withSavedPaidKey(resumed, saved).paidKey;
+  assert.deepEqual([sent({ ...first!, paidKey: "other" }), sent(first), sent(undefined)], ["other", undefined, undefined]);
+  assert.equal(withSavedPaidKey(updateSpawnDraft(draft, "paidKey", "work"), undefined).paidKey, "work", "a new start keeps its choice");
+});
+
+void test("a paid choice survives the route confirmation, and an offer without it is refused", () => {
+  const errors: Error[] = [];
+  const answer = (paidKey: string | undefined) => {
+    const store = new SpawnStateStore({ onProtocolError: (error) => errors.push(error) });
+    const message = store.prepareRequest(updateSpawnDraft(draft, "paidKey", "work"), "request-1") as AgentSpawnManagedMessage;
+    store.receive({ type: "agent.spawn.placement", requestId: "request-1", status: "confirm", offer: {
+      nodeId: "mac", startId: message.placement.startId, kind: "claude", route: { label: "Cairn gateway", revision: "a".repeat(64) },
+      ...(paidKey === undefined ? {} : { paidKey }) } });
+    return { store, status: store.get("request-1")?.status };
+  };
+  const offered = answer("work");
+  const confirmed = offered.store.prepareRequest(draft, "request-2", "request-1") as AgentSpawnManagedMessage;
+  assert.deepEqual([offered.status, confirmed.paidKey, confirmed.placement.confirmation?.paidKey], ["confirm", "work", "work"]);
+  assert.equal(answer(undefined).status, "unknown");
+  assert.equal(errors.length, 1);
+});
+
+void test("the account field offers the subscriptions and each paid key, and locks a resume on the saved choice", () => {
+  const field = (props: Partial<FieldProps>) => renderToStaticMarkup(createElement(fieldModule.PaidKeyField,
+    { paidKeys: ["work"], chosen: undefined, resuming: false, saved: undefined, disabled: false, onChange: () => undefined, ...props }));
+  assert.match(field({}), /<option value="" selected="">Subscriptions<\/option><option value="work">Paid key: work<\/option>/u);
+  const [first] = listed().entries;
+  const locked = field({ resuming: true, saved: { ...first!, paidKey: "gone" } });
+  assert.match(locked, /<select[^>]* disabled=""/u);
+  assert.match(locked, /<option value="gone" selected="">Paid key: gone<\/option>/u);
+  assert.match(field({ resuming: true }), />Saved choice<\/option>/u);
+  assert.match(field({ resuming: true, saved: { ...first!, paidRecord: "unreadable" } }), />Paid record unreadable<\/option>/u);
 });

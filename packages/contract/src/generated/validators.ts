@@ -1399,6 +1399,7 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
   }).strict(), zod.object({
     "mode": zod.literal("explicit"),
@@ -1413,9 +1414,11 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
     "nodeId": zod.string().min(1),
   }).strict()]),
+  "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
 }).strip();
 export const agentSpawnReleaseSchema = zod.object({
   "type": zod.literal("agent.spawn.release"),
@@ -1496,6 +1499,7 @@ export const agentSpawnPlacementSchema = zod.object({
       "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
       "native": zod.enum(["muse", "gemini"]).optional(),
     }).strip(),
+    "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
   }).strip().optional(),
   "nodeId": zod.string().min(1).optional(),
   "message": zod.string().min(1).optional(),
