@@ -19,7 +19,7 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
@@ -27,7 +27,7 @@ import { dueRequirements, readsDescriptions, ticketsWithRequirements, withRequir
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
-import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
+import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, presentMembers, startedMembers } from "./tracked-work-pr-status.ts";
 import { deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
@@ -1374,12 +1374,31 @@ export class TrackedWorkRefresher {
     return !("latest" in row) || (row.confirmed === null && OPEN_LINKS_REFUSALS.has(row.latest.failure ?? ""));
   }
 
-  /** A pass asks again about its closed pull requests, since one can be reopened. */
+  /** Pull requests of unfinished tickets that no tick reads any more: never answered, or last read as open or absent and old enough that no other project's tick covers them. */
+  #leftOpenPrs(item: TrackedItem, linked: ReadonlyMap<string, unknown>): [string, Readonly<{ ref: ExternalRef }>][] {
+    const unfinished = presentMembers(this.#store.readObservation(item.projectRef, { role: "membership" })).filter(({ category }) => category !== "completed");
+    const left = new Map(unfinished.flatMap(({ issueRef }) => openLinksFor(this.#store, issueRef).map(({ prRef }) => [refKey(prRef), { ref: prRef }] as const)));
+    const never: [string, Readonly<{ ref: ExternalRef }>][] = [];
+    const old = [...left].filter(([key, entry]) => {
+      if (linked.has(key)) return false;
+      const row = this.#store.readObservation(entry.ref, { role: "pr-status" });
+      const confirmed = "latest" in row ? row.confirmed : null;
+      if (confirmed === null) never.push([key, entry]);
+      return confirmed !== null && (confirmed.snapshot?.state ?? "open") === "open" && this.#now().getTime() - Date.parse(confirmed.readAt) > PR_STATUS_MAX_AGE_MS;
+    });
+    // A shared read in flight may be asking for them now, so they wait for the next pass.
+    if (never.length === 0 || this.#statusRead !== undefined) return old;
+    const ticked = this.#linkedPrs(this.#store.listItems().filter((other) => this.#isActive(other)));
+    return [...old, ...never.filter(([key]) => !ticked.has(key))];
+  }
+
+  /** A pass asks again about its closed pull requests, since one can be reopened, and about the open ones that no tick reads. */
   async #readClosedStatuses(item: TrackedItem, signal: AbortSignal, passAt: number): Promise<void> {
     if (this.#merges === undefined || signal.aborted) return;
     const startedAt = this.#now().toISOString();
-    const due = [...this.#linkedPrs([item])].filter(([key, { ref }]) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state === "closed"
-      && (!this.#statusTicks.get(key)?.failures || this.#statusDue(key, passAt)));
+    const linked = this.#linkedPrs([item]);
+    const closed = [...linked].filter(([, { ref }]) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state === "closed");
+    const due = [...closed, ...this.#leftOpenPrs(item, linked)].filter(([key]) => !this.#statusTicks.get(key)?.failures || this.#statusDue(key, passAt));
     if (due.length === 0) return;
     const { reads } = await this.#merges.readPrStatuses(due.map(([, { ref }]) => ref), signal);
     if (signal.aborted) return;

@@ -940,6 +940,41 @@ void test("closed PR failures back off across one-minute membership passes", asy
   await run.refresher.stop();
 });
 
+void test("a pass reads an open pull request again once its ticket left the started and ready ones, until it is merged", async () => {
+  let state = "OPEN";
+  let sends = 0;
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => { sends++; return Promise.resolve(statusReply("SUCCESS", false, undefined, state)); } });
+  const seen = () => stored(run.store.readObservation({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" })).confirmed?.snapshot?.state;
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.fireDue(2);
+  await run.refresher.idle();
+  run.members[0]!.category = "canceled";
+  await run.poll(3);
+  assert.deepEqual([sends, seen()], [1, "open"], "a fresh read is not repeated");
+  state = "MERGED";
+  await run.poll(13);
+  assert.deepEqual([sends, seen()], [2, "merged"]);
+  await run.poll(30);
+  assert.equal(sends, 2, "a merged one is final");
+  await run.refresher.stop();
+});
+
+void test("a pass reads a pull request that was never read when its ticket left the started and ready ones, once", async () => {
+  let sends = 0;
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => { sends++; return Promise.resolve(statusReply("SUCCESS", false, undefined, "MERGED")); } });
+  const row = () => run.store.readObservation({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  assert.deepEqual([sends, row()], [0, { outcome: "unread" }], "the links are known and no tick has come");
+  run.members[0]!.category = "canceled";
+  await run.poll(1);
+  assert.deepEqual([sends, stored(row()).confirmed?.snapshot?.state], [1, "merged"]);
+  await run.poll(30);
+  assert.equal(sends, 1);
+  await run.refresher.stop();
+});
+
 void test("started links and checks follow separate clocks and yield to completion", async () => {
   const replyDelays = [300, 100];
   const run = mergeSetup({ status: (): Promise<Response> => {
