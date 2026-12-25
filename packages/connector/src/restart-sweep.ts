@@ -481,7 +481,6 @@ export class RestartSweep {
     if (held !== undefined) return reason(held);
     if (resumableKind(agentKind) === undefined) return reason("not supported yet");
     if (agentKind === "codex" && record.codexProfileDigest !== undefined) return reason("pinned profile");
-    if (agentKind === "codex" && this.options.platform === "win32") return reason("not started on Windows");
     // The record's own launch terminal means someone started it here; a refused start puts the old one back.
     if (record.attached?.tried === pane.terminalId || record.launchTerminalId === pane.terminalId) return reason("started but not seen");
     const folder = await this.folderReason(record, pane);
@@ -566,8 +565,8 @@ export class RestartSweep {
     if (agentKind === "claude") return (await this.options.liveClaudeSessions())?.has(tuple.value);
     if (agentKind === "gemini") return await this.options.geminiHeld(tuple.value);
     return (await this.options.commandLines())?.some((line) => {
-      const words = line.split(/\s+/u);
-      return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/u.test(word));
+      const words = line.split(/\s+/u).map((word) => word.replace(/^["']|["']$/gu, ""));
+      return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/iu.test(word));
     });
   }
 
