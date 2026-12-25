@@ -14,8 +14,7 @@ import type { InstallRecord } from "./install-shared-types.ts";
 import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
-import { memberGatewayRerunCommand } from "./install-command.ts";
-import { ADD_ACCOUNTS_WITH, CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { ADD_ACCOUNTS_WITH, CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
@@ -91,7 +90,6 @@ type ModelGatewayResourceInputs = Readonly<{
   /** A sign-in that reads ready now counts without a person's saved confirmation. */
   confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
-  onLoginIncomplete?: () => void;
   stdoutIsTerminal?: boolean;
   dashboardSessionTransport?: DashboardSessionTransport;
   dashboardBrowser?: DashboardBrowser;
@@ -420,7 +418,6 @@ export async function installModelGateway(inputs: Readonly<{
   /** A sign-in that reads ready now counts without a person's saved confirmation. */
   confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
-  onLoginIncomplete?: () => void;
   stdoutIsTerminal?: boolean;
   dashboardSessionTransport?: DashboardSessionTransport;
   dashboardBrowser?: DashboardBrowser;
@@ -514,15 +511,15 @@ function printGatewaysRunning(inputs: ModelGatewayResourceInputs, plan: ModelGat
   for (const { name } of stopped) inputs.print(`${name} is stopped. Start it with: ${inputs.adapter.commandPrefix ?? "docker"} container start ${name}`);
   const seen = plan.balancers.every((kind) => preflight.plan.balancers.includes(kind));
   const onlyGemini = plan.balancers.every((kind) => kind === "gemini");
-  inputs.print(`Gateways ${seen ? "running" : "installed"}${ADD_ACCOUNTS_WITH}${loginRetryCommand(inputs)}${onlyGemini ? " gemini" : ""}`);
+  inputs.print(`Gateways ${seen ? "running" : "installed"}${ADD_ACCOUNTS_WITH}${GATEWAY_LOGIN_COMMAND}${onlyGemini ? " gemini" : ""}`);
 }
 
 function printSignInOutcome(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, preflight: ModelGatewayInstallPreflight): void {
   const checked = preflight.plan.balancers;
   if (!checked.includes("codex")) printStartFirst(inputs, plan, preflight.existingContainers);
   const unchecked = (inputs.balancers ?? plan.balancers).filter((kind) => !checked.includes(kind));
-  if (codexSignInOwed(inputs.record)) inputs.print(`${CODEX_SIGN_IN_OWED} Finish it with: ${loginRetryCommand(inputs)}`);
-  else inputs.print(unchecked.length === 0 ? GATEWAY_SIGN_IN_COMPLETE : gatewayPartlyCheckedLine(checked, unchecked, loginRetryCommand(inputs)));
+  if (codexSignInOwed(inputs.record)) inputs.print(`${CODEX_SIGN_IN_OWED} Finish it with: ${GATEWAY_LOGIN_COMMAND}`);
+  else inputs.print(unchecked.length === 0 ? GATEWAY_SIGN_IN_COMPLETE : gatewayPartlyCheckedLine(checked, unchecked, GATEWAY_LOGIN_COMMAND));
 }
 
 /**
@@ -845,23 +842,18 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
   const codexContainer = plan.balancers.includes("codex")
     ? await installWait(inputs, "starting codex-lb", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.codexLb, existingContainers.get(plan.codexLb.name), plan.publicCaPath, endLine)) : undefined;
   if (codexContainer !== undefined && "reason" in codexContainer) return codexContainer.reason;
-  let signInRequired = false;
   const claude: ClaudeSetup = plan.balancers.includes("claude")
-    ? await provisionTeamClaude({ ...inputs, onLoginIncomplete: () => { signInRequired = true; } }, preflight) : {};
+    ? await provisionTeamClaude(inputs, preflight) : {};
   if (claude.problem !== undefined) return claude.problem;
-  // Reported last, so it never hides a failure of another kind.
-  const owedSignIn = (): string | undefined => {
-    if (signInRequired) inputs.onLoginIncomplete?.();
-    return claude.signIn;
-  };
   const codexProblem = codexContainer === undefined ? undefined : await guideCodexLogin(inputs, plan, codexContainer.id);
   if (codexProblem !== undefined) return codexProblem;
   if (codexContainer !== undefined) await recordFinished(inputs, "codex");
-  if (!plan.balancers.includes("gemini")) return owedSignIn();
+  if (!plan.balancers.includes("gemini")) return claude.signIn;
   const geminiProblem = await installWait(inputs, "checking CLIProxyAPI", inputs.clock ?? admissionClock,
     endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine));
   if (geminiProblem === undefined) await recordFinished(inputs, "gemini");
-  return geminiProblem ?? owedSignIn();
+  // Reported last, so it never hides a failure of another kind.
+  return geminiProblem ?? claude.signIn;
 }
 
 async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
@@ -936,7 +928,7 @@ async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight
   const running = account.serves ? await start(account.state) : undefined;
   if (running !== undefined && "reason" in running) {
     const needsAccount = !inputs.askForSignIn && (account.state === "missing" || account.state === "empty");
-    return { problem: needsAccount ? `${running.reason} Sign in with: ${loginRetryCommand(inputs)}` : running.reason };
+    return { problem: needsAccount ? `${running.reason} Sign in with: ${GATEWAY_LOGIN_COMMAND}` : running.reason };
   }
   if (!inputs.askForSignIn) return {};
   const signIn = await signInToTeamClaude(inputs, plan, account.state, running?.id);
@@ -1102,7 +1094,7 @@ function confirmCompanySetup(inputs: ModelGatewayResourceInputs): Promise<boolea
 
 function companyAccountRetry(inputs: ModelGatewayResourceInputs, problem: string): string {
   inputs.print(problem);
-  inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
+  inputs.print(`Retry: ${GATEWAY_LOGIN_COMMAND}`);
   return problem;
 }
 
@@ -1337,7 +1329,7 @@ async function removeTeamClaudeVolumeProbe(adapter: ModelGatewayDockerAdapter, p
 /** Asks first, so the server is not down while the question waits, and starts it again on every way out. */
 async function signInPersonally(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, serverId: string | undefined, confirmed: boolean): Promise<string | undefined> {
   const consent = confirmed || await consentToSignIn(inputs);
-  if (consent !== true) return teamClaudeLoginIncomplete(inputs, consent === false);
+  if (consent !== true) return teamClaudeLoginIncomplete(inputs);
   const interruption = new AbortController();
   const onInterrupt = (): void => { interruption.abort(); };
   // Keep the parent alive long enough to start the server and print the retry after a stop, and end the login and its paste file.
@@ -1372,7 +1364,7 @@ async function stopAndSignIn(inputs: ModelGatewayResourceInputs, plan: ModelGate
     if (stopped === ACCOUNT_USABLE) return undefined;
     if (stopped !== undefined) return companyAccountRetry(inputs, stopped);
     return await withLoginHelper(inputs, plan, helperId => attemptTeamClaudeLogins(inputs, plan, helperId, signal));
-  } catch (error) { return afterLoginError(error, () => teamClaudeLoginIncomplete(inputs, false)); }
+  } catch (error) { return afterLoginError(error, () => teamClaudeLoginIncomplete(inputs)); }
 }
 
 async function attemptTeamClaudeLogins(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, loginContainerId: string, signal: AbortSignal): Promise<string | undefined> {
@@ -1386,16 +1378,15 @@ async function attemptTeamClaudeLogins(inputs: ModelGatewayResourceInputs, plan:
     const account = result?.exitCode === 0 && !signal.aborted
       ? await installWait(waiting, "checking TeamClaude account", clock, () => inspectTeamClaudeAccountState(inputs.adapter, loginContainerId, inputs.clock)) : undefined;
     if (account === "configured" && !signal.aborted) return undefined;
-    if (signal.aborted || !await retryGatewayLogin(inputs, "TeamClaude", attempt, signal)) return teamClaudeLoginIncomplete(inputs, typeof account === "string" && !signal.aborted);
+    if (signal.aborted || !await retryGatewayLogin(inputs, "TeamClaude", attempt, signal)) return teamClaudeLoginIncomplete(inputs);
     if (result?.helperStopped && !await installWait(waiting, "restarting TeamClaude login container", clock, () => restartTeamClaudeLogin(inputs, plan, loginContainerId, signal))) break;
   }
   inputs.print("TeamClaude sign-in did not finish.");
-  return teamClaudeLoginIncomplete(inputs, false);
+  return teamClaudeLoginIncomplete(inputs);
 }
 
-function teamClaudeLoginIncomplete(inputs: ModelGatewayResourceInputs, signInRequired: boolean): string {
-  inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
-  if (signInRequired) inputs.onLoginIncomplete?.();
+function teamClaudeLoginIncomplete(inputs: ModelGatewayResourceInputs): string {
+  inputs.print(`Retry: ${GATEWAY_LOGIN_COMMAND}`);
   return "TeamClaude login incomplete.";
 }
 
@@ -1528,11 +1519,6 @@ async function readHiddenCode(prompt: string, signal: AbortSignal, validateInput
   try { return value.toString("utf8"); } finally { value.fill(0); }
 }
 
-function loginRetryCommand(inputs: Pick<ModelGatewayResourceInputs, "record" | "rerunCommand">): string {
-  // A member retry must also publish its gateway route.
-  return inputs.record.member === undefined ? "cairn model-gateway login" : inputs.rerunCommand;
-}
-
 async function retryGatewayLogin(inputs: ModelGatewayResourceInputs, name: string, attempt: number, signal?: AbortSignal): Promise<boolean> {
   inputs.print(`${name} sign-in did not finish.`);
   return attempt < GATEWAY_LOGIN_ATTEMPTS && confirmLogin("Try again? [Y/n] ", inputs.loginPrompt, signal);
@@ -1567,8 +1553,6 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; codexGatewayImage: string | undefined; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
-  /** A host's gateway is ready without an account; a member's is not (CAI-6887). */
-  withoutAccounts?: true;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1599,7 +1583,7 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     if (settings !== undefined) return settings;
     if (!observed.running || observed.settings.restarting || inputs.record.modelGateway?.unfinished?.includes(inputs.balancer)) return { state: "absent" };
     if (inputs.balancer === "gemini") return await inspectGeminiPool(inputs, adapter, container.name);
-    return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
+    return await (inputs.balancer === "claude" ? inspectTeamClaudeGateway(adapter, plan, observed.settings.id) : inspectCodexGateway(inputs, plan));
   } catch { inputs.signal.throwIfAborted(); return unavailable; }
   finally { inputs.signal.throwIfAborted(); }
 }
@@ -1622,9 +1606,7 @@ async function inspectGeminiPool(inputs: GatewayInspectionInputs, adapter: Model
   } catch (error) {
     inputs.signal.throwIfAborted();
     // Not "absent": setup answers that with an install or a sign-in, which also works on the kinds that are fine.
-    const member = inputs.record.member;
-    const command = loginRetryCommand({ record: inputs.record, rerunCommand: member === undefined ? "" : memberGatewayRerunCommand(member.nodeId) });
-    return { state: "unknown", reason: `${cliproxyDiagnostic(error, "CLIProxyAPI did not answer.")} Check with: ${command}` };
+    return { state: "unknown", reason: `${cliproxyDiagnostic(error, "CLIProxyAPI did not answer.")} Check with: ${GATEWAY_LOGIN_COMMAND}` };
   }
 }
 
@@ -1636,39 +1618,21 @@ async function readGatewayPublicCa(path: string): Promise<string | undefined> {
   }
 }
 
-async function inspectGatewayAccounts(inputs: GatewayInspectionInputs, adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, containerId: string): Promise<import("./setup-types.ts").SetupCheck> {
-  const unavailable = { state: "unknown" as const, reason: "Cannot check the gateway." };
-  if (inputs.balancer === "claude") return inspectTeamClaudeGateway(adapter, plan, containerId, inputs.withoutAccounts === true);
-  const deadline = admissionClock.now() + 5_000;
-  if (inputs.withoutAccounts === true) {
-    const [answer] = await Promise.allSettled([readCodexDashboardAnswer(plan.codexLb.ports[0]!.hostPort, admissionClock, deadline, inputs.dashboardSessionTransport, inputs.signal)]);
-    return { state: answer.status === "fulfilled" ? "done-and-ours" : "absent" };
-  }
-  const account = await readCodexAccountPresence(adapter, containerId, admissionClock, deadline, inputs.signal);
-  if (account === "unavailable") return unavailable;
-  if (account === "missing") return { state: "absent" };
-  const dashboard = await readCodexDashboardSetup(plan.codexLb.ports[0]!.hostPort, admissionClock, deadline, inputs.dashboardSessionTransport, inputs.signal);
-  return { state: dashboard === "configured" ? "done-and-ours" : "absent" };
+/** A gateway is ready without an account; those are added in Settings. */
+async function inspectCodexGateway(inputs: GatewayInspectionInputs, plan: ModelGatewayPlan): Promise<import("./setup-types.ts").SetupCheck> {
+  const [answer] = await Promise.allSettled([readCodexDashboardAnswer(plan.codexLb.ports[0]!.hostPort, admissionClock, admissionClock.now() + 5_000, inputs.dashboardSessionTransport, inputs.signal)]);
+  return { state: answer.status === "fulfilled" ? "done-and-ours" : "absent" };
 }
 
-async function inspectTeamClaudeGateway(adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, containerId: string, withoutAccounts: boolean): Promise<import("./setup-types.ts").SetupCheck> {
+async function inspectTeamClaudeGateway(adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, containerId: string): Promise<import("./setup-types.ts").SetupCheck> {
   const unavailable = { state: "unknown" as const, reason: "Cannot check the gateway." };
   const certificate = await readGatewayPublicCa(plan.publicCaPath);
   if (certificate === undefined) return { state: "absent" };
   if (normalizePublicCertificateBundle(certificate) === undefined) return unavailable;
-  if (!withoutAccounts) {
-    const account = await inspectTeamClaudeAccountState(adapter, containerId);
-    if (typeof account !== "string") return unavailable;
-    if (account !== "configured") return { state: "absent" };
-  }
   const health = await adapter.run(["container", "inspect", "--format", TEAMCLAUDE_HEALTH_INSPECT_FORMAT, containerId], "capture");
   if (health.exitCode !== 0) return unavailable;
   if (!["true|healthy", "true|starting", "true|unhealthy"].includes(health.stdout.trim())) return unavailable;
-  if (health.stdout.trim() !== "true|healthy") return { state: "absent" };
-  if (withoutAccounts) return { state: "done-and-ours" };
-  const serving = await inspectTeamClaudeServing(adapter, containerId);
-  if (typeof serving === "object") return unavailable;
-  return { state: serving === "serving" ? "done-and-ours" : "absent" };
+  return { state: health.stdout.trim() === "true|healthy" ? "done-and-ours" : "absent" };
 }
 
 type GatewayResourceCheckInputs = GatewayPreflightInputs & Pick<ModelGatewayResourceInputs, "stateDirectory" | "balancers" | "planOverride" | "sidecarPort">
@@ -1776,8 +1740,7 @@ async function balancersToProvision(inputs: GatewayPreflightInputs, plan: ModelG
   if (everyKind || unfinished.length === 0 && servers.every(({ installed }) => installed)) {
     return { balancers: plan.balancers.filter((kind) => !kept.has(kind)), starting };
   }
-  // A member's retry command is this install, so an owed Codex sign-in has no other way to finish.
-  const needed = [...starting, ...unfinished, ...signingIn, ...(record.member !== undefined && codexSignInOwed(record) ? ["codex"] : [])];
+  const needed = [...starting, ...unfinished, ...signingIn];
   return { balancers: plan.balancers.filter((kind) => needed.includes(kind) && !kept.has(kind)), starting };
 }
 
@@ -2793,7 +2756,6 @@ async function confirmCodexSignIn(inputs: ModelGatewayResourceInputs, firstPassw
   const confirm = (firstPassword ? inputs.confirmCodexLogin : inputs.confirmExistingCodexLogin)
     ?? (() => confirmLogin("Finished codex-lb sign-in? [Y/n] ", inputs.loginPrompt, signal));
   const readiness = await abortableCodexPrompt(signal, () => confirm(signal)) ? await finishCodexLogin(inputs, dashboardPort, containerId, signal) : "not-ready";
-  if (readiness !== "ready") inputs.onLoginIncomplete?.();
   return readiness;
 }
 
@@ -2829,7 +2791,7 @@ async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGa
     process.removeListener("SIGINT", onInterrupt);
   }
   if (!inputs.askForSignIn) return `codex-lb is not ready. Run again: ${inputs.rerunCommand}`;
-  inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
+  inputs.print(`Retry: ${GATEWAY_LOGIN_COMMAND}`);
   return "codex-lb login incomplete.";
 }
 

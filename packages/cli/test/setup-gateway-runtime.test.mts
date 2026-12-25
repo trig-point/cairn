@@ -2,6 +2,8 @@ import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import assert from "node:assert/strict";
 import { test, mock } from "node:test";
 import * as connector from "@cairn/connector";
+import { resolveFleetStatePath } from "@cairn/contract/config";
+import { gatewayCleanupPaths } from "@cairn/contract/fleet";
 import { buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import * as files from "../src/admission-files.ts";
 import * as records from "../src/host-install-record.ts";
@@ -17,7 +19,13 @@ let reach: connector.GatewayReach = { reachable: true };
 const cancel: () => void = () => undefined;
 let probes = 0;
 mock.module("@cairn/connector", { namedExports: { ...connector, probeRelayStream: () => { probes += 1; cancel(); return Promise.resolve(reach); } } });
-mock.module("../src/admission-files.ts", { namedExports: { ...files, readProtectedText: (path: string) => Promise.resolve(JSON.stringify(path === paths.configPath ? config : { nodeId: "host", secret: "synthetic-machine-secret" })) } });
+const identity = { pid: 41, incarnation: "running" }, KEY = "a".repeat(64);
+const accepted = { available: true, keys: [{ nodeId: "member", fingerprint: KEY, accepted: true }] };
+const pass = { version: 1, ...identity, gatewayNodeId: "member", generation: 7, admitted: ["host", "member"], result: { claude: accepted } as Record<string, unknown> };
+let saved: unknown = pass;
+const keyFiles = gatewayCleanupPaths(resolveFleetStatePath(undefined, environment));
+mock.module("../src/admission-files.ts", { namedExports: { ...files, readAdmissionSnapshot: () => Promise.resolve({ kind: "present", snapshot: { generation: 7 } }),
+  readProtectedText: (path: string) => path === keyFiles.instance ? Promise.resolve(JSON.stringify(identity)) : path === keyFiles.status ? Promise.resolve(saved === undefined ? undefined : JSON.stringify(saved)) : Promise.resolve(JSON.stringify(path === paths.configPath ? config : { nodeId: "host", secret: "synthetic-machine-secret" })) } });
 mock.module("../src/host-install-record.ts", { namedExports: { ...records, readInstallRecord: () => Promise.resolve({ fleetModelGateway: "gateway" }) } });
 mock.module("../src/host-install-readiness.ts", { namedExports: { ...readiness, observeGatewayFeed: () => Promise.resolve({ nodeId: "member", status: "feed-available", actionCapabilities: ["gateway.key.issue"] }) } });
 const { checkSetupGateway } = await import("../src/setup-gateway-runtime.ts");
@@ -47,3 +55,18 @@ for (const [reading, state] of cases) {
     assert.deepEqual(result, state === "unknown" ? { state, reason: "The relay refused this host's credential." } : { state });
   });
 }
+for (const [label, reading, state] of [
+  ["accepted now", pass, "done-and-ours"],
+  ["not looked at yet", undefined, "absent"],
+  ["refused", { ...pass, result: { claude: { ...accepted, keys: [{ nodeId: "member", fingerprint: KEY, accepted: false }] } } }, "absent"],
+  ["another machine's", { ...pass, result: { claude: { ...accepted, keys: [{ nodeId: "host", fingerprint: KEY, accepted: true }] } } }, "absent"],
+  ["accepted by another kind of gateway only", { ...pass, result: { codex: accepted } }, "absent"],
+  ["accepted before the member was admitted again", { ...pass, generation: 6 }, "absent"],
+  ["accepted on the machine that had the gateway before", { ...pass, gatewayNodeId: "old-member", admitted: ["host", "member", "old-member"] }, "absent"],
+  ["accepted before the host's service restarted", { ...pass, incarnation: "earlier" }, "absent"],
+  ["in a file that cannot be read", { version: 2 }, "unknown"],
+] as const) await test(`CAI-6887 the host reads a member's gateway key that is ${label}`, async () => {
+  reach = { reachable: true }; saved = reading;
+  const result = await checkSetupGateway(context, { role: "host", nodeId: "host", overwrite: false }, new AbortController().signal);
+  assert.equal(result.state, state, JSON.stringify(result));
+});

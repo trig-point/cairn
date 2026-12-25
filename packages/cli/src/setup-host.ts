@@ -2,14 +2,12 @@ import { parseArgs } from "node:util";
 import { posix, win32 } from "node:path";
 import type { HostInstallRequest } from "./install-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
-import { SETUP_STEP_CEILING_MS, type SetupContext, type SetupStep } from "./setup-runner.ts";
-import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
+import type { SetupContext, SetupStep } from "./setup-runner.ts";
+import { gatewayCeiling, hasLocalGateway, installCeiling } from "./setup-restart-ceiling.ts";
 import { HERDR_RESTORE_CEILING_MILLISECONDS } from "./member-herdr-restore.ts";
-import { GATEWAY_KEY_WAIT_MILLISECONDS } from "./model-gateway-dashboard.ts";
-import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS } from "./outside-command-limits.ts";
 import { createSetupHostRuntime, HOST_NAME_WAIT_MILLISECONDS } from "./setup-host-runtime.ts";
 import { SetupStepFailed, setupCommandName } from "./setup-types.ts";
-import type { SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
+import { createGatewayRefusals, type SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
 import { HumanStepRequired, type SetupHandoffs } from "./setup-handoffs.ts";
 import { createSetupReadinessSteps, setupReadinessSelection } from "./setup-readiness.ts";
 import { installPhases } from "./install-progress.ts";
@@ -70,11 +68,6 @@ type SetupHostStepOptions = {
   timing?: (line: string) => void;
 } & SetupRuntimeChoice<SetupHostRuntime>;
 
-/** The gateway step reads the gateways before and after the install, and can start a last key check at the end of the wait. */
-const GATEWAY_READINGS_MILLISECONDS = 60_000;
-
-const hasLocalGateway = ({ answers }: SetupContext<SetupAnswers>) => answers.destination.modelGatewayMachine === answers.nodeId;
-
 function hostStepParts(options: SetupHostStepOptions) {
   const runtimes = new WeakMap<SetupContext<SetupAnswers>, SetupHostRuntime>();
   const runtime = (context: SetupContext<SetupAnswers>): SetupHostRuntime => {
@@ -87,12 +80,7 @@ function hostStepParts(options: SetupHostStepOptions) {
     ...setupHostRequest(context.answers, options.withoutCloudflare === true ? undefined : await options.hostInstallArguments(signal)),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
   });
-  // The read-back sees files, services and containers, so it would pass a gateway install that refused.
-  const gatewayFailures = new WeakMap<SetupContext<SetupAnswers>, Error>();
-  const requireNoRefusal = (context: SetupContext<SetupAnswers>): void => {
-    const failure = gatewayFailures.get(context);
-    if (failure !== undefined) throw failure;
-  };
+  const refusals = createGatewayRefusals();
   const install = async (id: string, context: SetupContext<SetupAnswers>, selected: HostInstallRequest, signal: AbortSignal): Promise<void> => {
     signal.throwIfAborted();
     const phases = options.timing === undefined ? undefined : installPhases(`setup ${id}:`, options.timing);
@@ -101,20 +89,16 @@ function hostStepParts(options: SetupHostStepOptions) {
       await runtime(context).install(selected, () => { signal.throwIfAborted(); }, signal, phases);
       exit = "0";
     } catch (error) {
-      const failure = error instanceof Error ? error : new Error("Host install did not finish.", { cause: error });
-      if (hasLocalGateway(context)) gatewayFailures.set(context, failure);
-      throw failure;
+      throw refusals.keep(context, error, "Host install did not finish.");
     } finally { phases?.end(exit); }
   };
-  const ceiling = (context: SetupContext<SetupAnswers>) => (options.restartHerdr === true ? SETUP_RESTART_STEP_CEILING_MS : SETUP_STEP_CEILING_MS)
-    + (hasLocalGateway(context) ? GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS : 0);
-  return { runtime, applies, request, timing: options.timing, install, requireNoRefusal, ceiling };
+  return { runtime, applies, request, timing: options.timing, install, requireNoRefusal: refusals.requireNone, restartsHerdr: options.restartHerdr === true };
 }
 
 function hostInstallStep(id: string, parts: ReturnType<typeof hostStepParts>): SetupStep<SetupAnswers> {
-  const { runtime, applies, request, timing, ceiling } = parts;
+  const { runtime, applies, request, timing } = parts;
   return {
-    id, applies, actionCeilingMs: ceiling,
+    id, applies, actionCeilingMs: (context) => installCeiling(context, parts.restartsHerdr),
     check: async (context, signal) => {
       parts.requireNoRefusal(context);
       const phases = timing === undefined ? undefined : installPhases(`setup ${id}:`, timing);
@@ -186,7 +170,7 @@ export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (ans
       await handoffs.human("Wait for the host tunnel to connect.", () => host.reachable(context.answers, selected, signal));
     },
   }, {
-    id: "host-gateway", actionCeilingMs: (context) => parts.ceiling(context) + GATEWAY_KEY_WAIT_MILLISECONDS + GATEWAY_READINGS_MILLISECONDS, applies: (context) => applies(context) && context.answers.destination.modelGatewayMachine !== null,
+    id: "host-gateway", actionCeilingMs: (context) => gatewayCeiling(context, parts.restartsHerdr), applies: (context) => applies(context) && context.answers.destination.modelGatewayMachine !== null,
     check: async (context, signal) => {
       parts.requireNoRefusal(context);
       const host = runtime(context);

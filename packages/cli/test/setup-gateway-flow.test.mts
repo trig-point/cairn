@@ -10,8 +10,11 @@ import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS } from "../src/outside-command-limi
 import type { GatewayKeyReading } from "../src/model-gateway-dashboard.ts";
 import { SetupStepFailed } from "../src/setup-types.ts";
 import type { KeyVerdict } from "@cairn/connector";
-import { checkHostGatewayKey } from "../src/setup-gateway-runtime.ts";
+import { checkLocalGatewayKey } from "../src/setup-gateway-runtime.ts";
 import { createSetupHostRuntime } from "../src/setup-host-runtime.ts";
+import { createSetupMemberRuntime, type SetupMemberRuntime } from "../src/setup-member-runtime.ts";
+import { setupMemberSteps } from "../src/setup-member.ts";
+import type { InstallOutcome } from "../src/install-types.ts";
 import { runSetupSteps, type SetupCheck } from "../src/setup-runner.ts";
 import { writeInstallRecord } from "../src/host-install-record.ts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
@@ -116,6 +119,34 @@ await test("CAI-6940 a refused install in the gateway step fails setup though th
   assert.deepEqual([refused, result.exitCode, result.reason], [true, 1, "fixture refusal"]);
 });
 
+const gatewayMember: SetupAnswers = { ...answers, role: "member", nodeId: "gateway-member", gatewayKinds: [], destination: { ...answers.destination, modelGatewayMachine: "gateway-member" } };
+/** The member's gateway step with its real wait and stand-ins for the installer, the gateway's reading and the key's probe. */
+async function memberGateway(testContext: TestContext, readings: SetupCheck[], look: (count: number) => GatewayKeyReading, outcome: InstallOutcome = { status: "written", configPath: "/fixture", role: "member", nodeId: "gateway-member" }) {
+  const context = { ...await scratchContext(testContext), answers: gatewayMember }, lines: string[] = [], clock = new SteppedAdmissionClock();
+  let installs = 0, looks = 0;
+  const real = createSetupMemberRuntime(context, false, { clock, gatewayCheck: () => Promise.resolve(readings.length > 1 ? readings.shift()! : readings[0]!), keyCheck: () => Promise.resolve().then(() => look(looks += 1)) });
+  const install: SetupMemberRuntime["install"] = (_request, _signal, print) => { installs += 1; print("Gateways running. Add accounts with: cairn model-gateway login"); return Promise.resolve(outcome); };
+  const steps = setupMemberSteps({ print: (line) => { lines.push(line); }, runtime: () => ({ ...real, install }) }).filter((step) => step.id === "member-gateway");
+  const result = await runSetupSteps(steps, context, { mode: "answers", isTTY: false, print: () => undefined });
+  return { result, lines, installs, looks, waited: clock.now() };
+}
+
+await test("CAI-6887 a member's setup starts its gateways without a person and waits for the key", options, async (testContext) => {
+  const { result, ...run } = await memberGateway(testContext, [{ state: "absent" }, { state: "absent" }, done], (look) => look > 40 ? { accepted: true } : noKey);
+  assert.equal(result.exitCode, 0, result.reason);
+  assert.deepEqual(run, { lines: [], installs: 1, looks: 42, waited: 80_000 });
+});
+
+await test("CAI-6887 a member without a key is not ready, and its setup says what to do", options, async (testContext) => {
+  const { result, installs } = await memberGateway(testContext, [done], () => noKey);
+  assert.deepEqual([result.exitCode, result.reason, installs], [1, "The gateways have no key yet. Rerun cairn setup in a few minutes.", 0]);
+});
+
+await test("CAI-6887 a refused install in the member's gateway step fails setup though the gateways run", options, async (testContext) => {
+  const { result, installs } = await memberGateway(testContext, [{ state: "absent" }, { state: "absent" }, done], () => ({ accepted: true }), { status: "refused", reason: "fixture refusal" });
+  assert.deepEqual([result.exitCode, result.reason, installs], [1, "fixture refusal", 1]);
+});
+
 await test("CAI-6940 a step that installs this host's gateway has time to download its images", options, async (testContext) => {
   const local = await scratchContext(testContext);
   const remote = { ...local, answers: { ...answers, destination: { ...answers.destination, modelGatewayMachine: "gateway-member" } } };
@@ -128,6 +159,8 @@ await test("CAI-6940 a step that installs this host's gateway has time to downlo
   assert.deepEqual(limits(local, false), [600_000 + download, 600_000 + download, 600_000 + download + key + readings]);
   assert.deepEqual(limits(local, true), [900_000 + download, 900_000 + download, 900_000 + download + key + readings]);
   assert.deepEqual(limits(remote, false).slice(0, 2), [600_000, 600_000]);
+  const member = setupMemberSteps({ print: () => undefined, docker: ABSENT_DOCKER }), limit = (id: string) => member.find((step) => step.id === id)!.actionCeilingMs?.({ ...local, answers: gatewayMember });
+  assert.deepEqual([limit("member-install"), limit("member-gateway")], [600_000 + download, 600_000 + download + key + readings]);
 });
 
 for (const { label, readings, message, installs } of [
@@ -139,14 +172,16 @@ for (const { label, readings, message, installs } of [
   assert.equal(host.counts().installs, installs);
 });
 
-for (const { label, key = "fixture-client-key\n", mode = "gateway", codex = "accepted", reason, final } of [
+for (const { label, key = "fixture-client-key\n", mode = "gateway", codex = "accepted", kinds = ["claude", "codex"], reason, final } of [
   { label: "every gateway accepts" },
+  { label: "every gateway of a member accepts", kinds: [] },
+  { label: "one gateway of a member refuses", kinds: [], codex: "rejected", reason: () => "codex-lb does not accept its key yet." },
   { label: "one gateway refuses", codex: "rejected", reason: () => "codex-lb does not accept its key yet." },
   { label: "one gateway does not answer", codex: "unknown", reason: () => "codex-lb did not answer the key check." },
   { label: "is not there yet", key: "", reason: () => "The gateways have no key yet." },
   { label: "cannot be used", key: "two words\n", reason: (path) => `Cannot use the gateway key file ${path}. Delete it.`, final: true },
   { label: "belongs to a machine without its own gateway", mode: "client", reason: () => "The Cairn config does not name every gateway here.", final: true },
-] as { label: string; key?: string; mode?: string; codex?: KeyVerdict; reason?: (keyPath: string) => string; final?: true }[]) await test(`CAI-6940 the key check with a key that ${label}`, options, async (testContext) => {
+] as { label: string; key?: string; mode?: string; codex?: KeyVerdict; kinds?: readonly ("claude" | "codex")[]; reason?: (keyPath: string) => string; final?: true }[]) await test(`CAI-6940 the key check with a key that ${label}`, options, async (testContext) => {
   // The key file's own check depends on the machine the test runs on.
   const context = { ...await scratchContext(testContext), platform: process.platform };
   const keyPath = join(context.repositoryRoot, "client-key"), configPath = resolveHostInstallPaths(context.environment, "host").configPath;
@@ -158,8 +193,8 @@ for (const { label, key = "fixture-client-key\n", mode = "gateway", codex = "acc
     claude: { port: 4001, caCertPath: join(context.repositoryRoot, "ca.pem") }, codex: { port: 4002 } } } }), { mode: 0o600 });
   const asked: unknown[] = [];
   const probe = (kind: string) => (port: number, sent: string) => { asked.push([kind, port, sent]); return Promise.resolve(kind === "codex" ? codex : "accepted" as const); };
-  const selected = { ...context, answers: { ...answers, gatewayKinds: ["claude" as const, "codex" as const] } };
-  assert.deepEqual(await checkHostGatewayKey(selected, signal, { claude: probe("claude"), codex: probe("codex"), gemini: probe("gemini") }),
+  const selected = { ...context, answers: { ...answers, gatewayKinds: [...kinds] as ("claude" | "codex")[] } };
+  assert.deepEqual(await checkLocalGatewayKey(selected, signal, { claude: probe("claude"), codex: probe("codex"), gemini: probe("gemini") }),
     reason === undefined ? { accepted: true } : { accepted: false, reason: reason(keyPath), ...(final === undefined ? {} : { final }) });
   if (final === undefined && key !== "") assert.deepEqual(asked, [["claude", 4001, "fixture-client-key"], ["codex", 4002, "fixture-client-key"]]);
   else assert.deepEqual(asked, []);

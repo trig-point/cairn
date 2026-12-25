@@ -199,6 +199,22 @@ await test("a host setup run prints the join address once, last, or before it wa
   }
 });
 
+await test("CAI-6887 with saved answers the host names the member to finish and exits 3, and a rerun goes on", options, async (testContext) => {
+  const root = await mkdtemp(join(tmpdir(), "setup-host-member-wait-")); testContext.after(() => rm(root, { recursive: true, force: true }));
+  const gatewayMember = { ...answers, gatewayKinds: ["claude"], destination: { ...answers.destination, modelGatewayMachine: "member" }, cloudflare: { ...answers.cloudflare!, relayHostname: "relay.example.test" } } satisfies SetupAnswers;
+  let ready = false, installs = 0;
+  const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(cloud), print: () => undefined, printJoin: () => undefined, runtime: () => ({
+    check: () => Promise.resolve({ state: "done-and-ours" }), install: () => { installs += 1; return Promise.resolve(); }, reachable: () => Promise.resolve({ state: "done-and-ours" }),
+    gateway: { check: () => Promise.resolve({ state: ready ? "done-and-ours" : "absent" }), finish: () => assert.fail("started a gateway here") } }) });
+  const context = { answers: gatewayMember, environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, platform: "darwin" as const, repositoryRoot: root };
+  const run = () => runSetupSteps(steps, context, { mode: "answers", isTTY: false, print: () => undefined });
+  const stopped = await run();
+  assert.deepEqual([stopped.exitCode, stopped.stepId, stopped.reason], [3, "host-gateway", "Finish setup on member."]);
+  ready = true;
+  assert.equal((await run()).exitCode, 0);
+  assert.equal(installs, 0);
+});
+
 await test("a deferred host prints its staged admit command before waiting for a gateway member", options, async () => {
   const gatewayMember = { ...answers, destination: { ...answers.destination, modelGatewayMachine: "member" } };
   for (const [platform, repositoryRoot] of [["win32", "C:\\Cairn's releases\\next"], ["darwin", "/Cairn's releases/next"]] as const) {

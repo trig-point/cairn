@@ -14,7 +14,7 @@ import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
-import { isGatewayPartlyCheckedLine, validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
+import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
 import type { InstallRecord, InstallOutcome } from "../src/install-shared-types.ts";
 import { SteppedAdmissionClock, memberFixture, memberRequest } from "./member-install-fixture.mts";
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
@@ -27,7 +27,7 @@ import { refusePublication } from "./support/publication-refusal.mts";
 import { clientKeyPath } from "../src/fleet-model-gateway.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { memberGatewayRerunCommand } from "../src/install-command.ts";
-import { BACKUP_GITHUB_SSH_HOST, configSchema, DOCKER_DESKTOP_HOST, resolveConfigFilePath, resolveFleetStatePath } from "@cairn/contract/config";
+import { configSchema, DOCKER_DESKTOP_HOST, resolveConfigFilePath, resolveFleetStatePath } from "@cairn/contract/config";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { composeSidecar } from "@cairn/sidecar";
 import { probeAdmission } from "../src/admission-probe.ts";
@@ -45,9 +45,7 @@ import { createWindowsConfigWriteOperations, withSharedPowerShell } from "@cairn
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { readInstallRecord, writeInstallRecord } from "../src/host-install-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
-import { setupMemberSteps } from "../src/setup-member.ts";
-import { checkSetupMember, createSetupMemberRuntime } from "../src/setup-member-runtime.ts";
-import { runSetupSteps } from "../src/setup-runner.ts";
+import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
 import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
@@ -610,7 +608,7 @@ function installModelGateway(inputs: Parameters<typeof installModelGatewayProduc
     ...(inputs.confirmExistingCodexLogin === undefined ? {} : { confirmExistingCodexLogin: confirm(inputs.confirmExistingCodexLogin)! }),
   }).then((problem) => {
     // A run that left a kind alone ends with the line that names it instead.
-    assert.equal(output.filter((line) => line === "Gateway sign-in complete." || isGatewayPartlyCheckedLine(line)).length, problem === undefined ? 1 : 0);
+    assert.equal(output.filter((line) => line === "Gateway sign-in complete." || line.startsWith("Ready: ")).length, problem === undefined ? 1 : 0);
     return problem;
   }, (error: unknown) => {
     assert.equal(output.includes("Gateway sign-in complete."), false);
@@ -1187,10 +1185,8 @@ void test("guided login failure, interruption, skip and empty success never clai
         return result;
       };
       const output: string[] = [];
-      let signInRequired = false;
       const problem = await installModelGateway({
         adapter, clock, progress: { isTerminal: true, write: text => { progress.push(text); } }, stateDirectory: directory, rerunCommand: "unused", platform: "darwin", record: { ...emptyRecord(), agentKinds: ["claude"] },
-        onLoginIncomplete: () => { signInRequired = true; },
         persist: () => Promise.resolve(), print: (line) => output.push(line),
         confirmTeamClaudeLogin: () => scenario === "prompt interruption"
           ? Promise.reject(new Error("fixture interruption")) : Promise.resolve(scenario !== "skip"),
@@ -1201,7 +1197,6 @@ void test("guided login failure, interruption, skip and empty success never clai
         assert.equal(abortObservation.stepped, abortObservation.stopped);
       }
       assert.equal(problem, "TeamClaude login incomplete.", scenario);
-      assert.equal(signInRequired, scenario === "skip" || scenario === "empty success", scenario);
       assert.ok(output.includes("Retry: cairn model-gateway login"), scenario);
       assert.equal(output.includes("TeamClaude is serving."), false, scenario);
       assert.ok(output.includes("TeamClaude is running without a Claude account."), scenario);
@@ -1244,11 +1239,8 @@ void test("empty, missing, malformed and reset bootstrap banners report incomple
       const adapter = ownersCodexLb();
       adapter.bootstrapLog = log;
       const output: string[] = [];
-      let signInRequired = false;
       assert.equal(await installModelGateway({ adapter, record: emptyRecord(), stateDirectory: directory, platform: "darwin", rerunCommand: "unused",
-        clock: new SteppedAdmissionClock(), stdoutIsTerminal: true, persist: () => Promise.resolve(), print: (line) => output.push(line),
-        onLoginIncomplete: () => { signInRequired = true; } }), "codex-lb login incomplete.");
-      assert.equal(signInRequired, false);
+        clock: new SteppedAdmissionClock(), stdoutIsTerminal: true, persist: () => Promise.resolve(), print: (line) => output.push(line) }), "codex-lb login incomplete.");
       assert.equal(output.some((line) => line.startsWith("Bootstrap token:")), false);
       assert.equal(output.at(-1), "Retry: cairn model-gateway login");
     });
@@ -1416,24 +1408,6 @@ void test("CAI-3473 an owned exited server without runtime ports resumes login",
     assert.equal(output.includes("TeamClaude is serving."), false);
     assert.equal(await install(adapter, directory, record, []), undefined);
     assert.equal((await inspect()).state, "done-and-ours");
-  });
-});
-
-void test("CAI-3473 account reads distinguish missing, malformed and configured data", async () => {
-  await withTemporaryDirectory(async (directory) => {
-    const adapter = new FakeDockerAdapter();
-    const record = { ...emptyRecord(), agentKinds: ["claude"] as const };
-    assert.equal(await install(adapter, directory, record, []), undefined);
-    for (const [config, expected] of [[undefined, "absent"], ['{"accounts":[]}', "absent"],
-      ['{"accounts":[{"type":"oauth"}]}', "absent"], ["", "unknown"], ["{bad", "unknown"], ["{}", "unknown"],
-      ['{"accounts":{}}', "unknown"], ['{"accounts":[{}]}', "unknown"], ["x".repeat(1_048_577), "unknown"],
-      [TEAMCLAUDE_CONFIG_FIXTURE, "done-and-ours"], [JSON.stringify({ accounts: [{ type: "apikey", apiKey: SECRET_SENTINEL }] }), "done-and-ours"]] as const) {
-      adapter.accountFileExists = config !== undefined;
-      adapter.accountConfig = config ?? "";
-      const check = await inspectGatewayBalancer({ adapter, record, stateDirectory: directory, balancer: "claude", signal: new AbortController().signal });
-      assert.equal(check.state, expected);
-      assert.equal(JSON.stringify(check).includes(SECRET_SENTINEL), false);
-    }
   });
 });
 
@@ -1960,83 +1934,21 @@ void test("Windows Docker commands run through WSL and export the CA through std
   });
 });
 
-for (const [kind, dashboardFailure] of [["claude", false], ["codex", false], ["codex", true]] as const) {
-  void test(`answers mode ${kind} ${dashboardFailure ? "dashboard failure exits 1" : "declined sign-in exits 3"}`, async () => {
-    const fixture = await memberFixture();
-    try {
-      const adapter = new FakeDockerAdapter();
-      adapter.accountFileExists = false;
-      adapter.codexPresence = { exitCode: 0, stdout: "0\n" };
-      fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: {
-        mode: "gateway", gatewayNodeId: "member-node", relayUrl: `wss://${["relay", "example", "test"].join(".")}`, balancers: [kind],
-      } };
-      let prompts = 0;
-      let installed: InstallOutcome | undefined;
-      const opens: string[] = [];
-      const supplied = { ...fixture.context, stdoutIsTerminal: true, docker: adapter, modelGatewayRuntime: { dashboardBrowser: recordingBrowser(opens, false),
-        dashboardSessionTransport: () => dashboardFailure ? Promise.reject(new Error("fixture private response")) : Promise.resolve(adapter.sessionState),
-      }, member: {
-        ...fixture.context.member, loginPrompt: () => { prompts++; return Promise.resolve("no"); },
-      } };
-      const answers: SetupAnswers = { version: 1, role: "member", nodeId: "member-node", agents: [kind], gatewayKinds: [kind],
-        destination: { hostNodeId: "host", uplinkUrl: memberRequest.uplinkUrl!, reviewResearchHost: "research-node",
-          corpusRepository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/corpus.git`, modelGatewayMachine: "member-node" } };
-      const steps = setupMemberSteps({ print: () => undefined, interactive: false, runtime: () => ({
-        readCorpus: () => assert.fail("No corpus read expected"), legacySnapshots: () => assert.fail("No cleanup expected"), removeLegacySnapshots: () => assert.fail("No cleanup expected"),
-        check: (request, signal) => checkSetupMember(request, supplied, signal),
-        admission: (request, signal) => checkSetupMember(request, supplied, signal, true),
-        install: async (request) => { installed = await runMemberInstall(request, supplied); return installed; },
-      }) }).filter(step => step.id === "member-install");
-      const result = await runSetupSteps(steps, { ...fixture.context, answers }, { mode: "answers", isTTY: false, print: () => undefined });
-      assert.equal(prompts, dashboardFailure ? 0 : 1, kind);
-      assert.equal(opens.length, kind === "codex" && !dashboardFailure ? 1 : 0, kind);
-      assert.equal(result.exitCode, dashboardFailure ? 1 : 3, kind);
-      if (!dashboardFailure) assert.equal(result.reason, "Sign in to the model gateway in a terminal.");
-      assert.equal(installed?.status, "refused");
-      if (installed?.status === "refused") {
-        assert.equal(installed.gatewayKind, dashboardFailure ? undefined : "sign-in-required");
-        assert.equal(installed.reason, kind === "claude" ? "TeamClaude login incomplete." : "codex-lb login incomplete.");
-      }
-    } finally { await fixture.close(); }
-  });
-}
-
-void test("a member's setup reads the accounts itself after an install that left kinds unchecked", async () => {
-  for (const accounts of ["there", "missing", "unreadable"] as const) {
-    const fixture = await memberFixture();
-    try {
-      const { adapter, docker, state } = fakeGemini(fixture.context.platform === "win32" ? "win32" : "darwin");
-      const supplied = { ...fixture.context, docker: adapter };
-      const admit = (balancers: readonly ("claude" | "gemini")[]) => {
-        fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers } };
-      };
-      const request = { ...memberRequest, modelGateway: true };
-      admit(["claude"]);
-      assert.equal((await runMemberInstall(request, supplied)).status, "written");
-      admit(["claude", "gemini"]);
-      docker.accountFileExists = accounts !== "missing";
-      const answers: SetupAnswers = { version: 1, role: "member", nodeId: "member-node", agents: ["claude"], gatewayKinds: [],
-        destination: { hostNodeId: "host", uplinkUrl: memberRequest.uplinkUrl!, reviewResearchHost: "research-node",
-          corpusRepository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/corpus.git`, modelGatewayMachine: "member-node" } };
-      const context = { ...fixture.context, answers };
-      const real = createSetupMemberRuntime({ ...context, docker: adapter }, false);
-      const lines: string[] = [];
-      let installs = 0;
-      const step = setupMemberSteps({ print: (line) => { lines.push(line); }, interactive: true, runtime: () => ({ ...real,
-        check: (_request, signal) => checkSetupMember(request, supplied, signal),
-        install: async (_request, _signal, print) => {
-          installs += 1;
-          const outcome = await runMemberInstall(request, { ...supplied, print, warn: print });
-          if (accounts === "unreadable") state.readsFailFrom = 0;
-          return outcome;
-        },
-      }) }).find((candidate) => candidate.id === "gateway-sign-in")!;
-      const result = await runSetupSteps([step], context, { mode: "answers", isTTY: false, print: () => undefined });
-      assert.ok(lines.some((line) => line.startsWith("Ready: Gemini. Not checked: Claude.")), lines.join("\n"));
-      assert.deepEqual([installs, result.exitCode === 0], [1, accounts === "there"], result.reason);
-      if (accounts === "unreadable") assert.equal(result.reason?.startsWith(`CLIProxyAPI management helper failed. Check with: ${memberGatewayRerunCommand("member-node")}`), true, result.reason);
-    } finally { await fixture.close(); }
-  }
+void test("CAI-6887 a member becomes the gateway machine without a sign-in", async () => {
+  const fixture = await memberFixture();
+  try {
+    const adapter = new FakeDockerAdapter();
+    adapter.accountFileExists = false;
+    adapter.codexPresence = { exitCode: 0, stdout: "0\n" };
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: ["claude", "codex"] } };
+    const opens: string[] = [], lines: string[] = [];
+    const print = (line: string) => { lines.push(line); };
+    const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, print, warn: print, stdoutIsTerminal: true, docker: adapter, modelGatewayRuntime: {
+      loginPrompt: () => assert.fail("asked a person"), dashboardBrowser: recordingBrowser(opens, true), dashboardSessionTransport: () => Promise.resolve(adapter.sessionState) } });
+    assert.equal(outcome.status, "written", JSON.stringify(outcome));
+    assert.deepEqual([["teamclaude", "codex-lb", "teamclaude-login"].map((name) => adapter.containers.get(name)?.running), accountRows(adapter), opens], [[true, true, undefined], [PLACEHOLDER_ROW], []]);
+    assert.ok(lines.includes("Gateways running. Add accounts with: cairn model-gateway login"), lines.join("\n"));
+  } finally { await fixture.close(); }
 });
 
 /** A gateway-machine member installed once, then its config given a saved Docker endpoint before the rerun. */
@@ -2310,8 +2222,7 @@ void test("narrowing retains the old balancer and names its running container", 
 
 const gatewayInspectionCases: readonly [string, "claude" | "codex", (adapter: FakeDockerAdapter, record: InstallRecord) => void, string][] = [
   ["healthy Claude", "claude", () => undefined, "done-and-ours"],
-  ["missing Claude account", "claude", (adapter) => { adapter.accountFileExists = false; }, "absent"],
-  ["rejected Claude refresh token", "claude", (adapter) => { adapter.teamClaudeStatus = TEAMCLAUDE_REJECTED_STATUS; }, "absent"],
+  ["missing Claude account", "claude", (adapter) => { adapter.accountFileExists = false; }, "done-and-ours"],
   ["unhealthy Claude", "claude", (adapter) => { adapter.healthStatus = "unhealthy"; }, "absent"],
   ["malformed health", "claude", (adapter) => { adapter.healthInspectOutput = "true|"; }, "unknown"],
   ["changed certificate path", "claude", (_adapter, record) => { record.modelGateway = { ...record.modelGateway!, publicCaPath: "/private/other.pem" }; }, "conflicting"],
@@ -2323,8 +2234,8 @@ const gatewayInspectionCases: readonly [string, "claude" | "codex", (adapter: Fa
   ["missing image", "claude", (adapter) => { adapter.missingImages.add(fixtureImageId(TEAMCLAUDE_IMAGE)); }, "unknown"],
   ["missing local pin", "claude", (adapter) => { adapter.missingImages.add(TEAMCLAUDE_IMAGE); }, "done-and-ours"],
   ["absent container", "claude", (adapter) => { adapter.containers.delete("teamclaude"); }, "absent"],
-  ["missing Codex account", "codex", (adapter) => { adapter.codexPresence = { exitCode: 0, stdout: "0\n" }; }, "absent"],
-  ["unconfigured dashboard", "codex", (adapter) => { adapter.sessionState = { bootstrapRequired: true, localPasswordConfigured: false }; }, "absent"],
+  ["missing Codex account", "codex", (adapter) => { adapter.codexPresence = { exitCode: 0, stdout: "0\n" }; }, "done-and-ours"],
+  ["unconfigured dashboard", "codex", (adapter) => { adapter.sessionState = { bootstrapRequired: true, localPasswordConfigured: false }; }, "done-and-ours"],
   ["configured Codex", "codex", () => undefined, "done-and-ours"],
   ["configured Codex whose setup is unfinished", "codex", (_adapter, record) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["codex"] }; }, "absent"],
   ["changed identity while setup is unfinished", "codex", (adapter, record) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["codex"] }; adapter.containers.get("codex-lb")!.containerId = "f".repeat(64); }, "conflicting"],
@@ -3045,14 +2956,15 @@ void test("an add that fails after starting a stopped TeamClaude goes on with it
   assert.equal(record.modelGateway?.unfinished, undefined, "the retry left TeamClaude's setup unfinished");
 }));
 
-for (const how of ["the sign-in command", "a member's install"] as const) {
-  void test(`${how} finishes an owed Codex sign-in although Gemini keeps failing`, async () => withTemporaryDirectory(async (directory) => {
+for (const machine of ["a host", "a member"] as const) {
+  void test(`the sign-in command on ${machine} finishes an owed Codex sign-in although Gemini keeps failing`, async () => withTemporaryDirectory(async (directory) => {
     const environment = { HOME: directory, XDG_CONFIG_HOME: join(directory, "config"), XDG_STATE_HOME: join(directory, "state") };
     const paths = resolveHostInstallPaths(environment, "host");
     const { adapter, docker, state, record } = ownedGateway(paths.cairnState);
     docker.caFileExists = true;
     record.modelGateway = { ...record.modelGateway!, balancers: ["claude", "codex", "gemini"], unfinished: ["gemini"] };
     delete (record.modelGateway as { codexOnboarding?: unknown }).codexOnboarding;
+    if (machine === "a member") record.member = { nodeId: "host", reviewResearchHostNodeId: "research-node", uplinkUrl: "ws://fixture", credentialPath: "/fixture", adopted: false };
     await writeInstallRecord(paths.recordPath, record);
     await mkdir(dirname(paths.configPath), { recursive: true });
     const config = buildInstallConfig({ role: "member", nodeId: "host", uplinkUrl: "wss://localhost/connector", environment });
@@ -3061,12 +2973,7 @@ for (const how of ["the sign-in command", "a member's install"] as const) {
     const session = { print: (line: string) => { output.push(line); }, stdoutIsTerminal: true, loginPrompt: (question: string) => Promise.resolve(question.startsWith("Finished codex-lb") ? "yes" : "no"),
       dashboardBrowser: recordingBrowser([], true), dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) };
     const saved = async () => (await readInstallRecord(paths.recordPath, [])).modelGateway;
-    const run = async () => {
-      if (how === "the sign-in command") return await runModelGatewayLoginCommand(["login"], { ...session, adapter, environment, platform: "darwin" }) === 0;
-      const current = { ...await readInstallRecord(paths.recordPath, []), member: { nodeId: "member-node" } } as InstallRecord;
-      return await installModelGatewayProduction({ ...session, adapter, record: current, codexGatewayImage: OWN_CODEX_IMAGE, platform: "darwin", stateDirectory: paths.cairnState,
-        rerunCommand: "unused", clock: new SteppedAdmissionClock(), persist: () => writeInstallRecord(paths.recordPath, { ...current, member: undefined } as unknown as InstallRecord) }) === undefined;
-    };
+    const run = async () => await runModelGatewayLoginCommand(["login"], { ...session, adapter, environment, platform: "darwin" }) === 0;
     state.interrupt = true;
     assert.equal(await run(), false);
     assert.deepEqual((await saved())?.codexOnboarding, { confirmed: true, containerId: fakeContainerId("codex-lb", 2) }, output.join("\n"));
@@ -3074,8 +2981,7 @@ for (const how of ["the sign-in command", "a member's install"] as const) {
     state.interrupt = false;
     assert.equal(await run(), true, output.join("\n"));
     assert.equal((await saved())?.unfinished, undefined);
-    // The member's retry is an install, which leaves the finished kinds alone; the sign-in command works on all of them.
-    assert.equal(output.at(-1), how === "the sign-in command" ? "Gateway sign-in complete." : "Ready: Gemini. Not checked: Claude, Codex. Check with: unused");
+    assert.equal(output.at(-1), "Gateway sign-in complete.");
   }));
 }
 
@@ -4126,22 +4032,22 @@ void test("saved codex-lb logins that are malformed or open to others are refuse
   });
 });
 
-void test("CAI-6940 a host's gateway is ready without an account, and a member's is not", async () => withTemporaryDirectory(async (directory) => {
+void test("CAI-6940 a gateway is ready without an account", async () => withTemporaryDirectory(async (directory) => {
   const adapter = new FakeDockerAdapter();
   const record = emptyRecord();
   assert.equal(await install(adapter, directory, record, []), undefined);
   adapter.accountConfig = JSON.stringify({ accounts: [] });
   adapter.codexPresence = { exitCode: 0, stdout: "0\n" };
-  const read = async (balancer: "claude" | "codex", withoutAccounts?: true) => (await inspectGatewayBalancer({ adapter, record, stateDirectory: directory, balancer, signal: new AbortController().signal,
-    dashboardSessionTransport: () => adapter.sessionState instanceof Error ? Promise.reject(adapter.sessionState) : Promise.resolve(adapter.sessionState), ...(withoutAccounts === undefined ? {} : { withoutAccounts }) })).state;
+  const read = async (balancer: "claude" | "codex") => (await inspectGatewayBalancer({ adapter, record, stateDirectory: directory, balancer, signal: new AbortController().signal,
+    dashboardSessionTransport: () => adapter.sessionState instanceof Error ? Promise.reject(adapter.sessionState) : Promise.resolve(adapter.sessionState) })).state;
   adapter.sessionState = { bootstrapRequired: true, localPasswordConfigured: false };
-  assert.deepEqual([await read("claude", true), await read("codex", true), await read("claude"), await read("codex")], ["done-and-ours", "done-and-ours", "absent", "absent"]);
+  assert.deepEqual([await read("claude"), await read("codex")], ["done-and-ours", "done-and-ours"]);
   adapter.healthInspectOutput = "true|starting";
   adapter.sessionState = new Error("not listening");
-  assert.deepEqual([await read("claude", true), await read("codex", true)], ["absent", "absent"]);
+  assert.deepEqual([await read("claude"), await read("codex")], ["absent", "absent"]);
   adapter.healthInspectOutput = undefined;
   await rm(teamClaudeCaPath(directory));
-  assert.equal(await read("claude", true), "absent");
+  assert.equal(await read("claude"), "absent");
 }));
 
 void test("a stopped codex-lb on its owner's image is started whatever pin its record names", async (t) => withTemporaryDirectory(async (directory) => {
@@ -4208,18 +4114,16 @@ void test("CAI-6884 a declined sign-in leaves a new TeamClaude running without a
   docker.accountFileExists = false;
   const record = emptyRecord();
   const atQuestion: unknown[] = [];
-  let signInRequired = 0;
   const run = () => installModelGatewayProduction({ adapter, record, balancers: ["claude", "codex", "gemini"], platform: "darwin", stateDirectory: directory, rerunCommand: "unused",
-    clock: new SteppedAdmissionClock(), stdoutIsTerminal: true, persist: () => Promise.resolve(), print: () => undefined, onLoginIncomplete: () => { signInRequired += 1; },
+    clock: new SteppedAdmissionClock(), stdoutIsTerminal: true, persist: () => Promise.resolve(), print: () => undefined,
     confirmTeamClaudeCompany: () => Promise.resolve(false), confirmTeamClaudeLogin: async () => {
       atQuestion.push([docker.containers.get("teamclaude")?.running, docker.containers.has("teamclaude-login"), record.modelGateway?.unfinished?.includes("claude") === true,
         await readFile(teamClaudeCaPath(directory), "utf8") === PUBLIC_CA_FIXTURE]);
       return false;
     }, confirmCodexLogin: () => Promise.resolve(true), confirmExistingCodexLogin: () => Promise.resolve(true),
     dashboardSessionTransport: () => Promise.resolve(docker.sessionState), dashboardBrowser: recordingBrowser([], true) });
-  for (const attempt of [1, 2]) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     assert.equal(await run(), "TeamClaude login incomplete.");
-    assert.equal(signInRequired, attempt);
     assert.deepEqual(atQuestion.at(-1), [true, false, false, true]);
     assert.deepEqual(accountRows(docker), [PLACEHOLDER_ROW]);
     assert.ok(accountRows(docker).every(({ name, apiKey }) => !name!.includes(apiKey!)), "Settings blanks a name that contains a stored key");
@@ -4232,7 +4136,7 @@ void test("CAI-6884 a declined sign-in leaves a new TeamClaude running without a
   state.blockedPort = true;
   record.modelGateway = { ...record.modelGateway!, unfinished: ["claude", "gemini"] };
   assert.match(await run() ?? "", /could not start container cliproxyapi/u);
-  assert.deepEqual([atQuestion.length, signInRequired], [3, 2]);
+  assert.equal(atQuestion.length, 3);
 }));
 
 for (const { label, rows, owned, expected, serves } of [

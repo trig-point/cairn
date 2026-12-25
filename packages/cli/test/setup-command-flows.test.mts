@@ -290,7 +290,7 @@ for (const { args, last } of [
   { args: [], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings" },
   { args: ["connect"], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings" },
   { args: ["install"], last: "Gateways installed. Next: cairn setup connect" },
-]) for (const machine of ["host", "gateway-member"]) await test(`CAI-6940 setup ${args[0] ?? "(every part)"} with the gateway on ${machine} ${machine === "host" ? "ends with the next step for accounts" : "says nothing about accounts"}`, async context => {
+]) for (const machine of ["host", "gateway-member"]) await test(`CAI-6940 setup ${args[0] ?? "(every part)"} with the gateway on ${machine} ${machine === "host" || args[0] !== "install" ? "ends with the next step for accounts" : "says nothing about accounts"}`, async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-gateway-last-line-"));
   context.after(() => { stepResult = { exitCode: 0 }; documents.clear(); return rm(root, { recursive: true, force: true }); });
   const base = hostAnswers(), environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: machine === "host" }) };
@@ -303,12 +303,28 @@ for (const { args, last } of [
   const run = () => runSetupCommand([...args, "--answers", file], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, isTTY: false, print: line => lines.push(line) });
   assert.equal(await run(), 0, lines.join("\n"));
   const about = lines.filter(line => line.startsWith("Gateways "));
-  assert.deepEqual(about, machine === "host" ? [last.replace("{browser}", answers.cloudflare!.browserHostname)] : []);
-  if (machine === "host") assert.equal(lines.at(-1), about[0]);
+  assert.deepEqual(about, machine === "host" || args[0] !== "install" ? [last.replace("{browser}", answers.cloudflare!.browserHostname)] : []);
+  if (about.length > 0) assert.equal(lines.at(-1), about[0]);
   lines.length = 0;
   stepResult = { exitCode: 1, stepId: "host-gateway", reason: "The gateways have no key yet." };
   assert.equal(await run(), 1);
   assert.deepEqual(lines.filter(line => line.startsWith("Gateways ")), []);
+});
+
+for (const { machine, address, last } of [
+  { machine: "member", address: `https://${recorded.dns.name}`, last: `Gateways ready. Add accounts in Settings: https://${recorded.dns.name}/settings` },
+  { machine: "member", last: "Gateways ready. Add accounts in Settings on the host." },
+  { machine: "host" },
+]) await test(`CAI-6887 a member's setup with the gateway on ${machine} ${last === undefined ? "says nothing about accounts" : `ends with the next step for accounts, ${address === undefined ? "without" : "with"} the address`}`, async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-member-last-line-"));
+  context.after(() => { documents.clear(); return rm(root, { recursive: true, force: true }); });
+  const base = hostAnswers(), environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: machine === "member" }) };
+  const answers: SetupAnswers = { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: { ...base.destination, modelGatewayMachine: machine, ...(address === undefined ? {} : { browserOrigin: address }) } };
+  const file = join(root, "answers.json"), lines: string[] = [];
+  documents.set(file, { answers, confirmed: true });
+  assert.equal(await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, isTTY: false, print: line => lines.push(line) }), 0, lines.join("\n"));
+  assert.deepEqual(lines.filter(line => line.startsWith("Gateways ")), last === undefined ? [] : [last]);
+  if (last !== undefined) assert.equal(lines.at(-1), last);
 });
 
 function hostAnswers(): SetupAnswers {

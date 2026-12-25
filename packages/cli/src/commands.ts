@@ -11,6 +11,7 @@ import { installModelGateway } from "./model-gateway-install.ts";
 import { receiptSite } from "./install-receipt-writes.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { memberGatewayRerunCommand } from "./install-command.ts";
+import { GATEWAY_LOGIN_COMMAND } from "./model-gateway-record.ts";
 import type { DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import type { DashboardBrowser } from "./dashboard-browser.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
@@ -57,7 +58,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
   const { variant, keyChange, report, retryLine } = command;
   const progress = bindInstallProgress();
   const paths = resolveHostInstallPaths(context.environment, "");
-  const attempt = await tryTakeRunLock(paths.lockPath, "cairn model-gateway login");
+  const attempt = await tryTakeRunLock(paths.lockPath, GATEWAY_LOGIN_COMMAND);
   if (attempt.kind !== "held") {
     switch (attempt.kind) {
       case "busy": context.print("Model gateway is busy."); break;
@@ -76,12 +77,8 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     }
     if (keyChange !== undefined) return await changeInstalledGeminiKey(keyChange, record.modelGateway, context, progress);
     if (variant === "gemini") return await loginGemini(record.modelGateway, context, progress);
-    if (record.member !== undefined) {
-      context.print(`Retry: ${memberGatewayRerunCommand(record.member.nodeId)}`);
-      return 1;
-    }
     if (record.modelGateway === undefined) {
-      context.print("Model gateway install record unavailable.");
+      context.print(record.member === undefined ? "Model gateway install record unavailable." : `Retry: ${memberGatewayRerunCommand(record.member.nodeId)}`);
       return 1;
     }
     const writeOperations = context.writeOperations ?? (context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
@@ -89,7 +86,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
       progress, adapter: context.adapter, stateDirectory: paths.cairnState,
       codexGatewayImage: configuredCodexGatewayImage(context.environment), askForSignIn: true, everyKind: true,
       ...(context.signal === undefined ? {} : { signal: context.signal }),
-      rerunCommand: "cairn model-gateway login", platform: context.platform, record, receipt: receiptSite(context.environment, context.platform, "model-gateway"), writeOperations,
+      rerunCommand: GATEWAY_LOGIN_COMMAND, platform: context.platform, record, receipt: receiptSite(context.environment, context.platform, "model-gateway"), writeOperations,
       persist: () => writeInstallRecord(paths.recordPath, record, writeOperations),
       print: (line) => { if (line !== retryLine) context.print(line); },
       ...(context.confirmTeamClaudeLogin === undefined ? {} : { confirmTeamClaudeLogin: context.confirmTeamClaudeLogin }),

@@ -18,6 +18,7 @@ import { runMemberInstall } from "../src/install-member.ts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import type { SetupMemberRuntime } from "../src/setup-member-runtime.ts";
+import type { SetupHandoffs } from "../src/setup-handoffs.ts";
 import type { SetupCheck, SetupStep, SetupResult } from "../src/setup-runner.ts";
 import { memberHandoffPath } from "../src/member-handoff-guard.ts";
 import { HostLauncherUpdateFailed, SetupStepFailed } from "../src/setup-types.ts";
@@ -32,7 +33,6 @@ import { memberFixture, memberRequest } from "./member-install-fixture.mts";
 
 const { pinnedNodeStep, runSetupSteps } = await import("../src/setup-runner.ts");
 const { runToolProgram } = await import("../src/setup-tool-platform.ts");
-const { createSetupGatewaySignIn } = await import("../src/setup-gateway-sign-in.ts");
 
 const done: SetupCheck = { state: "done-and-ours" };
 const absent: SetupCheck = { state: "absent" };
@@ -131,21 +131,15 @@ await test("installer refusals reach setup output without replaying credentials 
     readCorpus: () => assert.fail("No corpus read expected"), legacySnapshots: () => assert.fail("No cleanup expected"), removeLegacySnapshots: () => assert.fail("No cleanup expected"),
     install: (request) => runMemberInstall(request, { ...setup, docker: ABSENT_DOCKER, runningNodeVersion: process.versions.node,
       environment: { ...setup.environment, AIDB_TEST_OVERRIDE: "private-override-value" }, print: () => assert.fail("must refuse before printing credentials") }) };
-  const install = setupMemberSteps({ runtime: () => member, interactive: false, print: () => assert.fail("must not print credentials") }).find(candidate => candidate.id === "member-install")!;
+  const install = setupMemberSteps({ runtime: () => member, print: () => assert.fail("must not print credentials") }).find(candidate => candidate.id === "member-install")!;
   const host = createSetupHostRuntime({ ...setup, docker: ABSENT_DOCKER }, () => assert.fail("must not print credentials"), { install: () => Promise.resolve(refusal) });
-  const gateway = createSetupGatewaySignIn({ interactive: true, print: () => assert.fail("must not print credentials"), applies: () => true,
-    check: () => Promise.resolve(absent), install: () => Promise.resolve(refusal) });
-  const incomplete = createSetupGatewaySignIn<SetupAnswers>({ interactive: true, print: () => assert.fail("must not print credentials"), applies: () => true,
-    check: () => Promise.resolve(done), install: () => Promise.resolve({ status: "written", role: "member", configPath: "/unused", nodeId: answers.nodeId }) });
-  const candidates: SetupStep<SetupAnswers>[] = [install, { ...install, id: "host-install", action: (_input, _handoffs, signal) => host.install({ role: "host", nodeId: "host", overwrite: false }, () => undefined, signal) },
-    gateway.step, incomplete.step];
+  const candidates: SetupStep<SetupAnswers>[] = [install, { ...install, id: "host-install", action: (_input, _handoffs, signal) => host.install({ role: "host", nodeId: "host", overwrite: false }, () => undefined, signal) }];
   for (const candidate of candidates) {
     const lines: string[] = [];
     const result = await runSetupSteps([candidate], setup, { print: line => lines.push(line) });
-    const reason = candidate === incomplete.step ? "Gateway sign-in incomplete." : refusal.reason;
     assert.equal(result.exitCode, 1, candidate.id);
-    assert.equal(result.reason, reason, candidate.id);
-    assert.deepEqual(lines, [`${candidate.id}: ${reason}`]);
+    assert.equal(result.reason, refusal.reason, candidate.id);
+    assert.deepEqual(lines, [`${candidate.id}: ${refusal.reason}`]);
     assert.doesNotMatch(JSON.stringify({ result, lines }), /private-override-value|Rerun setup|passphrase|cairn admit/u);
   }
 });
@@ -183,7 +177,7 @@ async function memberApproval(context: TestContext, approve: boolean) {
       return result;
     },
   };
-  const install = setupMemberSteps({ runtime: () => member, interactive: false, print: quiet.print }).find(candidate => candidate.id === "member-install")!;
+  const install = setupMemberSteps({ runtime: () => member, print: quiet.print }).find(candidate => candidate.id === "member-install")!;
   const lines: string[] = [];
   const running = runSetupSteps([install], { ...input, answers }, { clock, print: line => lines.push(line) });
   await waiting.promise;
@@ -216,7 +210,7 @@ async function registrySetup(context: TestContext) {
       admission: () => assert.fail("Already admitted"), readCorpus: () => assert.fail("No corpus read expected"),
       legacySnapshots: () => assert.fail("No cleanup expected"), removeLegacySnapshots: () => assert.fail("No cleanup expected"),
     };
-    const install = setupMemberSteps({ runtime: () => member, interactive: false, print: quiet.print }).find(candidate => candidate.id === "member-install")!;
+    const install = setupMemberSteps({ runtime: () => member, print: quiet.print }).find(candidate => candidate.id === "member-install")!;
     const lines: string[] = [];
     const result = await runSetupSteps([install], { ...input.context, answers }, { print: line => lines.push(line) });
     return { ...result, lines };
@@ -271,12 +265,8 @@ await test("member setup checks legacy and skipped records against helper presen
   assert.deepEqual([(await fixture.run()).exitCode, (await fixture.record()).modelRegistry], [0, "installed"]);
   const { input, helper } = fixture;
   await writeFile(helper, "process.exitCode = 6;");
-  const gateway = createSetupGatewaySignIn({
-    interactive: true, print: quiet.print, applies: () => true, check: () => fixture.check(),
-    install: (_setup, signal, print) => runMemberInstall(memberRequest, { ...input.context, print, member: { ...input.context.member, signal, guidedSetup: true } }),
-  });
-  const signedIn = await gateway.run({ ...input.context, answers: {} }, new AbortController().signal);
-  assert.equal(signedIn.status, "written", signedIn.status === "refused" ? signedIn.reason : "");
+  const again = await runMemberInstall(memberRequest, { ...input.context, print: quiet.print, member: { ...input.context.member, guidedSetup: true } });
+  assert.equal(again.status, "written", again.status === "refused" ? again.reason : "");
   assert.equal((await fixture.record()).modelRegistry, "installed");
   await writeInstallRecord(fixture.input.paths.recordPath, { ...skipped, modelRegistry: "pending" });
   await rm(fixture.helper);
@@ -346,9 +336,11 @@ await test("CAI-4909: a cancelled setup still prints that the old Herdr could no
   const reason = "Take-over failed: cancelled. The old Herdr could not be restarted: Bootstrap failed. Rerun with --take-over-herdr.";
   const lines: string[] = [];
   const controller = new AbortController();
-  const gateway = createSetupGatewaySignIn({ interactive: true, print: line => lines.push(line), applies: () => true, check: () => Promise.resolve(absent),
-    install: () => { controller.abort(); return Promise.resolve({ status: "refused", reason }); } });
-  await assert.rejects(gateway.run({ environment: {}, platform: "darwin", repositoryRoot: ".", answers: {} }, controller.signal), { name: "AbortError" });
+  const answers: SetupAnswers = { version: 1, role: "member", nodeId: "member-node", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "host", uplinkUrl: "wss://localhost/connector", reviewResearchHost: "host", corpusRepository: "git@github.com:tester/corpus.git", modelGatewayMachine: null } };
+  const runtime = { check: () => Promise.resolve(absent), install: () => { controller.abort(); return Promise.resolve({ status: "refused", reason }); } } as unknown as SetupMemberRuntime;
+  const install = setupMemberSteps({ print: line => lines.push(line), runtime: () => runtime }).find(step => step.id === "member-install")!;
+  await assert.rejects(install.action({ environment: {}, platform: "darwin", repositoryRoot: ".", answers }, {} as SetupHandoffs, controller.signal), { name: "AbortError" });
   assert.deepEqual(lines, [reason]);
 });
 await test("SIGHUP cancels setup and stops every process in the running tool group", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {

@@ -7,8 +7,7 @@ export type HostReachabilityCheck = SetupCheck | Readonly<{ state: "absent"; clo
 
 export interface SetupHostRuntime {
   gateway?: {
-    /** `withoutKey` reads only whether the gateways run. */
-    check(request: HostInstallRequest, signal: AbortSignal, withoutKey?: boolean): Promise<SetupCheck>;
+    check(request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck>;
     /** Runs `install` when this host's own gateway is not ready, then waits for its client key. */
     finish(request: HostInstallRequest, install: () => Promise<void>, signal: AbortSignal): Promise<void>;
   };

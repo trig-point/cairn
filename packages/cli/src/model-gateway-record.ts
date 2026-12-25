@@ -7,7 +7,9 @@ export const GATEWAY_MOVE_LABEL = "cairn.move";
 /** The old container's name while the new one has its name. */
 export const previousGatewayName = (name: string) => `${name}-previous`;
 export const GATEWAY_MOVE_OPEN = "A TeamClaude update is not finished. Run: cairn model-gateway update";
-/** A member's setup finds this line, and the one of `gatewayPartlyCheckedLine`, in the install's output. */
+/** Signs in on the gateway machine, host or member. */
+export const GATEWAY_LOGIN_COMMAND = "cairn model-gateway login";
+
 export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
 export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
 
@@ -21,10 +23,6 @@ const NOT_CHECKED = ". Not checked: ";
 export function gatewayPartlyCheckedLine(ready: readonly ModelBalancerId[], unchecked: readonly ModelBalancerId[], command: string): string {
   const names = (kinds: readonly ModelBalancerId[]) => kinds.map((kind) => BALANCER_NAMES[kind]).join(", ");
   return `Ready: ${names(ready) || "none"}${NOT_CHECKED}${names(unchecked)}. Check with: ${command}`;
-}
-
-export function isGatewayPartlyCheckedLine(line: string): boolean {
-  return line.startsWith("Ready: ") && line.includes(NOT_CHECKED);
 }
 
 const version = (reference: string) => reference.slice(reference.lastIndexOf(":") + 1);
