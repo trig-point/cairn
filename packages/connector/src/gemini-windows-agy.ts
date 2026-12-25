@@ -1,12 +1,8 @@
 import { nativeLaunchTarget } from "./managed-pane-launch.ts";
+import { isWindowsAgyInstall } from "./windows-agy-install.ts";
 
 /** Where agy is on Windows, as its resolver finds it on PATH; undefined when it finds none. */
 export type WindowsAgyResolver = () => Promise<string | undefined>;
-
-/** The one place agy installs itself, which is also the only one capture recognizes. */
-export function isWindowsAgyInstall(path: string): boolean {
-  return path.replaceAll("\\", "/").toLowerCase().endsWith("/appdata/local/agy/bin/agy.exe");
-}
 
 export async function windowsAgyExecutable(registered: string | undefined, resolve: WindowsAgyResolver | undefined):
   Promise<Readonly<{ executable: string }> | "unavailable" | "elsewhere"> {

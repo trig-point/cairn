@@ -6,7 +6,7 @@
  *
  * Uses no built workspace packages, so the probe can run it without a build.
  */
-import { isWindowsAgyInstall } from "./gemini-windows-agy.ts";
+import { isWindowsAgyInstall } from "./windows-agy-install.ts";
 import { userInfo } from "node:os";
 import { posix } from "node:path";
 import type { ProcessTableRead, ProcessTableRow } from "./process-table.ts";
