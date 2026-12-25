@@ -457,7 +457,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
   - One condition is left, and it may ride along with the next pull request that changes that check. No approach review.
 - [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows
-  - Holds CAI-4745 and CAI-6003. An approach gate first. It starts from the close that exists, because replacing the pane's shell with the agent (exec) would cover macOS only.
+  - Waits for its trigger: stopped and one-shot lanes leave nothing behind any more, only an agent that ends by itself does. An approach gate first when it starts.
 - [ ] 12.22 CAI-4790 SPIKE (no PR): prove on macOS that a lane can start by replacing its pane's shell with the agent
   - Starts only if the approach gate of 12.21 chooses that way. Otherwise it is closed as not needed.
 - [ ] 12.23 CAI-6676 A lane's parent also hears of a second prompt that began while the machine's view was lost (depends on: 12.2)
@@ -549,9 +549,11 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Split from 12.69, whose patch was too large to review.
 - [ ] 12.79 CAI-7028 Cairn knows which conversation a Gemini agent is in, also after /clear or /resume inside agy (depends on: 12.71)
   - The first half of 12.66, split for its size. The approach gate of 12.66 covers it.
-- [ ] 12.80 CAI-7030 The install says "is back" only for agents Cairn restarted itself, not for ones Herdr restores when its config can't be edited (depends on: 12.6)
+- [x] 12.80 CAI-7030 The install says "is back" only for agents Cairn restarted itself, not for ones Herdr restores when its config can't be edited (depends on: 12.6)
 - [ ] 12.81 CAI-7031 After Herdr restarts on Windows, attached Codex agents come back too (depends on: 12.6, 12.32)
   - 12.32 left Windows out because Codex's hook trust could not be read there. New starts can read it since 4.9.
+- [ ] 12.82 CAI-7032 agent-config: herdr-reap keeps the pane of an agent that has not come back after a restart (depends on: 12.6)
+  - Closing that pane would take the agent off the list of 12.33, with its resume command.
 
 ## Keel
 
@@ -740,7 +742,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.18", "ticket": "CAI-5675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
     { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": [], "waitsFor": "More than 20 new empty lane panes on one machine in a week.", "complexity": null, "gate": "none" },
     { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The design check of CAI-5477 picks the macOS way: the agent replaces the shell of its pane.", "complexity": "judgment", "gate": "none" },
     { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "waitsFor": "A parent misses a second prompt after a connection loss, seen once.", "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-6680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -800,7 +802,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.78", "ticket": "CAI-7018", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.79", "ticket": "CAI-7028", "noPr": null, "dependsOn": ["12.71"], "complexity": "judgment", "gate": "none" },
     { "task": "12.80", "ticket": "CAI-7030", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
-    { "task": "12.81", "ticket": "CAI-7031", "noPr": null, "dependsOn": ["12.6", "12.32"], "complexity": "judgment", "gate": "none" }
+    { "task": "12.81", "ticket": "CAI-7031", "noPr": null, "dependsOn": ["12.6", "12.32"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.82", "ticket": "CAI-7032", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

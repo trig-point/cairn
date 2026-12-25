@@ -61,3 +61,5 @@
 - 2026-12-25 | 12.79 | added | split | The first half of 12.66: Cairn follows a Gemini agent's conversation
 - 2026-12-25 | 12.80 | added | bug | The reboot proof of 12.6 found a wrong "is back" line in the install
 - 2026-12-25 | 12.81 | added | missed | With 12.6 nothing reopens Codex agents on Windows, and 12.32 had left them out
+- 2026-12-25 | 12.21 | dependency | other | It waits for a trigger, because few new empty panes appear now
+- 2026-12-25 | 12.82 | added | missed | The cleanup tool would close the pane of an agent that has not come back
