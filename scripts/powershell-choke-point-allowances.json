@@ -768,6 +768,14 @@
       "arguments": "launch",
       "reason": "setupMcpSteps: a parameter reaches mcpSteps; stores a PowerShell value callers can reach"
     },
+    "packages/cli/src/setup-member-gateway-key.ts#memberGatewayKeyAccepted": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "memberGatewayKeyAccepted: a parameter reaches readAdmissionSnapshot"
+    },
     "packages/cli/src/setup-member-runtime.ts#checkSetupMember": {
       "value": [
         ""
@@ -2982,8 +2990,8 @@
       "reason": "captureLoggedToolProcess in plane"
     },
     "packages/cli/src/setup-gateway-runtime.ts": {
-      "count": 2,
-      "reason": "readProtectedText in checkSetupGateway (2)"
+      "count": 3,
+      "reason": "memberGatewayKeyAccepted in checkSetupGateway; readProtectedText in checkSetupGateway (2)"
     },
     "packages/cli/src/setup-handoffs.ts": {
       "count": 2,
@@ -2994,8 +3002,8 @@
       "reason": "inspectCorpusInitialization in check; preflightCorpusBootstrapInputs in action; preflightCorpusBootstrapInputs in check; preflightCorpusBootstrapInputs in verifySetupLegacyCorpus; preflightLegacyCorpus in verifySetupLegacyCorpus; runCorpusCommand in action; verifySetupLegacyCorpus in action; verifySetupLegacyCorpus in check"
     },
     "packages/cli/src/setup-host-runtime.ts": {
-      "count": 43,
-      "reason": "captureLoggedToolProcess in command; checkInstalledHost in checkSetupHost; checkSetupGateway in check; checkSetupHost in check; checkSetupHost in checkSetupHostConfig; checkSetupHostConfig in checkConfig; createSetupCliResolver in commandOptions; createSetupCommandRunner in check; createSetupCommandRunner in checkConfig; createSetupCommandRunner in checkInstalledHost (6); createSetupCommandRunner in checkSetupHost (5); createSetupCommandRunner in checkSetupHostConfig (2); createSetupCommandRunner in commandOptions (3); createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in prepare; createWindowsAgentCliResolver in checkInstalledHost (4); createWindowsTaskServiceManager in checkSetupHost; install in createSetupHostRuntime; prepareHostInstallConfig in prepare; readProtectedText in checkSetupHostConfig; readProtectedText in readConfig; runInstall in install; verifyLegacyHostPlan in checkInstalledHost; windowsUserEnvironment in install (4)"
+      "count": 47,
+      "reason": "captureLoggedToolProcess in command; checkInstalledHost in checkSetupHost; checkSetupGateway in readGateway; checkSetupHost in check; checkSetupHost in checkSetupHostConfig; checkSetupHostConfig in checkConfig; createSetupCliResolver in commandOptions; createSetupCommandRunner in check; createSetupCommandRunner in checkConfig; createSetupCommandRunner in checkInstalledHost (6); createSetupCommandRunner in checkSetupHost (5); createSetupCommandRunner in checkSetupHostConfig (2); createSetupCommandRunner in commandOptions (3); createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in prepare; createWindowsAgentCliResolver in checkInstalledHost (4); createWindowsTaskServiceManager in checkSetupHost; install in createSetupHostRuntime; local in check; local in finish; prepareHostInstallConfig in prepare; readGateway in check; readGateway in read; readProtectedText in checkSetupHostConfig; readProtectedText in readConfig; runInstall in install; verifyLegacyHostPlan in checkInstalledHost; windowsUserEnvironment in install (4)"
     },
     "packages/cli/src/setup-host.ts": {
       "count": 27,
@@ -3005,9 +3013,13 @@
       "count": 53,
       "reason": "apply in registrations; call in apply; call in inspect; call in write (2); captureLoggedToolProcess in execute (2); createSetupCliResolver in execute; desired in apply; desired in inspect (2); earlierMux in matching; execute in apply (2); execute in call; execute in inspect; execute in mcpSteps; execute in repointStaleMcpRegistrations (2); execute in setupMcpSteps (2); execute in write (2); inspect in apply (2); inspect in readBackFailure (3); inspect in registrations; inspect in repointStaleMcpRegistrations (14); matching in inspect (2); mcpSteps in setupMcpSteps; readBackFailure in repointStaleMcpRegistrations; readClaudeCorpusDefinition in desired; readRegistrationRecord in earlierMux; registrations in mcpSteps; registrations in repointStaleMcpRegistrations; runResolvedAgentCli in execute; write in apply"
     },
+    "packages/cli/src/setup-member-gateway-key.ts": {
+      "count": 3,
+      "reason": "readAdmissionSnapshot in memberGatewayKeyAccepted; readProtectedText in memberGatewayKeyAccepted (2)"
+    },
     "packages/cli/src/setup-member-runtime.ts": {
-      "count": 41,
-      "reason": "checkEmptyMember in checkSetupMember; checkSetupGateway in readGatewayAccounts; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; uncancelledRunner in suppliedFor; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime; windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in readCorpus; windowsUserEnvironment in readGatewayAccounts; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
+      "count": 42,
+      "reason": "checkEmptyMember in checkSetupMember; checkSetupGateway in read; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; uncancelledRunner in suppliedFor; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime (2); windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in read; windowsUserEnvironment in readCorpus; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
     },
     "packages/cli/src/setup-member.ts": {
       "count": 2,
