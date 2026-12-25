@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { GITHUB_HOST } from "@cairn/contract/config";
 import type { Page } from "playwright";
 import { decodeTrackedWorkSummary, type PageMember, type ProjectDetail, type RowState, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
@@ -73,11 +74,11 @@ void test("each chip opens its verified target and stays plain without one", () 
 
 void test("a started ticket's row shows one line for each open pull request's last review round", () => {
   const detail = selected(webV1WorstCasePage);
-  const base = { prRef: { connectionId: "github", externalId: "trig-point/cairn#12" }, name: "trig-point/cairn#12", url: "https://example.test/pull/12", draft: false, checks: "none" } as const;
+  const base = { prRef: { connectionId: "github", externalId: "trig-point/cairn#12" }, name: "trig-point/cairn#12", url: `https://${GITHUB_HOST}/trig-point/cairn/pull/12`, draft: false, checks: "none" } as const;
   const pulls = [{ ...base, state: "open", shortName: "#12", reviewRound: "Round 2: SHIP" }, { ...base, state: "merged", prRef: { connectionId: "github", externalId: "trig-point/cairn#13" } }] as const;
   const members = detail.members!.map((member) => (member.identifier === "CAI-2024" ? { ...member, pullRequests: [...pulls] } : member));
   const lines = [...row(render({ ...detail, members }), "CAI-2024").matchAll(/class="tracked-issues__review[^"]*" title="([^"]*)"><a [^>]*href="([^"]*)"/gu)];
-  assert.deepEqual(lines.map(([, text, href]) => [text, href]), [["#12 Round 2: SHIP", "https://example.test/pull/12"]]);
+  assert.deepEqual(lines.map(([, text, href]) => [text, href]), [["#12 Round 2: SHIP", `https://${GITHUB_HOST}/trig-point/cairn/pull/12`]]);
   assert.doesNotMatch(row(render(detail), "CAI-2024"), /tracked-issues__review/u);
 });
 
