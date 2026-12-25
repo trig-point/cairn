@@ -12,7 +12,7 @@ import type { MachineAuthorityRegistry } from "./connector-uplink/machine-author
 import { readSettingsJson, replySettings, verifySettingsOperator } from "./settings-http.ts";
 
 /** Inside the connector's 60 s budget cap, and past a change's read, send and read, at 10 s each. */
-const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 45_000;
+export const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 45_000;
 
 export type ProviderAccountsDispatch = (request: ProviderAccountsRequest, live: () => boolean) => Promise<ProviderAccountsResult | undefined>;
 
@@ -120,7 +120,9 @@ export function createProviderAccountsHandler(
   onDiagnostic: (message: string) => void = () => undefined,
 ) {
   return createOperatorPostHandler(config, {
-    path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema, label: "Provider accounts", dispatch,
+    // "usage" is the host's own read for usage.get; no browser asks for it.
+    path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema.refine((request) => request.op !== "usage"),
+    label: "Provider accounts", dispatch,
     poll: { op: "sign-in-status", ended: providerSignInEnded },
   }, verifier, onDiagnostic);
 }

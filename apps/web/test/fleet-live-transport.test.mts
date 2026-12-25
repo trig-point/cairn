@@ -592,6 +592,67 @@ void test("snapshot and error replies from an earlier wake probe cannot settle t
   assert.equal(fleet.sockets.length, 2);
 });
 
+void test("the Gemini part reaches the page with the Claude and Codex rows", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const harness = createFleetHelloHarness();
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  context.after(usage.activate());
+  const gemini = { status: "not-installed" };
+  const reply = JSON.parse(usageReply(harness, null)) as { snapshot: string };
+  const snapshot = JSON.stringify({ ...JSON.parse(reply.snapshot) as object, gemini });
+  callbacks.onMessage({ data: JSON.stringify({ ...reply, snapshot }) } as MessageEvent);
+  assert.deepEqual(usage.read(), { kind: "ready", providers: noSources, gemini });
+});
+
+void test("old Gemini counts read as stale when no newer reply arrives", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  const harness = createFleetHelloHarness(() => now);
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  context.after(usage.activate());
+  const reply = JSON.parse(usageReply(harness, null)) as { snapshot: string };
+  const list = { status: "read", rows: [], readAt: usageObservedAt, stale: false };
+  const snapshot = JSON.stringify({ ...JSON.parse(reply.snapshot) as object, evaluatedAt: new Date(Date.parse(usageObservedAt) + 179_000).toISOString(),
+    nextFreshnessInMs: null, providers: noSources, gemini: { status: "available", accounts: list, keys: list } });
+  callbacks.onMessage({ data: JSON.stringify({ ...reply, snapshot }) } as MessageEvent);
+  const stale = () => {
+    const current = usage.read();
+    assert.ok(current.kind === "ready" && current.gemini?.status === "available");
+    const { accounts, keys } = current.gemini;
+    return [accounts, keys].map((half) => half.status === "read" && half.stale);
+  };
+  now = 999;
+  context.mock.timers.tick(999);
+  assert.deepEqual(stale(), [false, false]);
+  now = 1_000;
+  context.mock.timers.tick(1);
+  assert.deepEqual(stale(), [true, true]);
+});
+
+void test("counts read as old after the computer slept", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const harness = createFleetHelloHarness();
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  context.after(usage.activate());
+  const reply = JSON.parse(usageReply(harness, 60_000)) as { snapshot: string };
+  const list = { status: "read", rows: [], readAt: usageObservedAt, stale: false };
+  const snapshot = JSON.stringify({ ...JSON.parse(reply.snapshot) as object, gemini: { status: "available", accounts: list, keys: list } });
+  callbacks.onMessage({ data: JSON.stringify({ ...reply, snapshot }) } as MessageEvent);
+  // Sleep moves the wall clock and fires no timer.
+  context.mock.timers.setTime(15 * 60_000);
+  usage.refresh();
+  const current = usage.read();
+  assert.ok(current.kind === "ready" && current.gemini?.status === "available");
+  assert.equal(current.providers.claude.status, "unavailable");
+  assert.deepEqual([current.gemini.accounts, current.gemini.keys].map((half) => half.status === "read" && half.stale), [true, true]);
+});
+
 void test("usage refresh shares the authenticated socket and clears on close", () => {
   const harness = createFleetHelloHarness();
   const { usage, callbacks } = harness.bridge;
