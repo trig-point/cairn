@@ -181,4 +181,10 @@ void test("a linked agy home keeps only Cairn's folder in it, and the rest is st
   assert.ok(linked.remove.includes(connector));
   assert.deepEqual(linked.remove.filter(path => path.includes("cairn-acp")), []);
   assert.deepEqual(linked.kept.filter(kept => kept.path === folder).map(kept => kept.reason), [`symlinked uninstall path ${join(paths.home, ".gemini")}`]);
+  // A link to itself cannot be opened at all; Windows reports it as missing.
+  await rm(join(paths.home, ".gemini"), { recursive: true });
+  await linkDirectory(join(paths.home, ".gemini"), join(paths.home, ".gemini"));
+  const unopened = await plan();
+  assert.ok(unopened.remove.includes(connector));
+  assert.equal(unopened.kept.filter(kept => kept.path === folder).length, process.platform === "win32" ? 0 : 1);
 });

@@ -179,8 +179,8 @@ export async function installedConfigFiles(paths: Paths, includePublisher: boole
 /** Cairn's settings folder inside agy's home, which a person may have linked elsewhere or keep in Git: then it stays, and only it. */
 async function agyFolderEntry(home: string, kept: KeptPath[]): Promise<StateEntry[]> {
   const path = agyAcpFolder(home);
-  if (await entryAt(path) === undefined) return [];
   try {
+    if (await entryAt(path) === undefined) return [];
     await qualifyPath(dirname(path), []);
     return [{ path, kind: "tree" }];
   } catch (error) {
