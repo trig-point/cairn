@@ -50,7 +50,8 @@ export async function settleRestartPair(paths: HerdrSettingPaths, context: Switc
   const written = await restartSwitchWritten(paths.configPath);
   if (written instanceof Error) {
     // Nothing changes: which side the pair is on is unknown.
-    const backup = await herdrRestoreKept(paths).catch(() => false) ? `; the earlier value is in ${join(paths.herdr, HERDR_CONFIG_BACKUP)}` : "";
+    const kept = await herdrRestoreKept(paths).catch((error: unknown) => error as Error);
+    const backup = kept === true ? `; the earlier value is in ${join(paths.herdr, HERDR_CONFIG_BACKUP)}` : kept === false ? "" : `; the kept value could not be read (${kept.name})`;
     context.print?.(`Herdr's restore setting was left as it is: ${paths.configPath} cannot be read (${written.name}). Fix that file, or set resume_agents_on_restore in ${join(paths.herdr, "config.toml")} by hand${backup}.`);
     return;
   }

@@ -831,8 +831,9 @@ void test("an uninstall that keeps the config keeps Herdr's restore off with it"
   await writeFile(herdrConfig, "[session]\nresume_agents_on_restore = true\n");
   await rm(`${herdrConfig}.cairn-member-restore.json`, { force: true });
   assert.equal((await runMemberInstall(rerun, fixture.context)).status, "written");
-  const context = memberUninstallContext(fixture);
-  await runUninstallCommand(["--yes"], { ...context, manager: { ...context.manager!, remove: () => Promise.reject(new Error("busy")) } });
+  // An invalid config is one uninstall keeps.
+  await writeFile(fixture.paths.configPath, "not a config");
+  await runUninstallCommand(["--yes"], memberUninstallContext(fixture));
   await stat(fixture.paths.configPath);
   assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
 }));
