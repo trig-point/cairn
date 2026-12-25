@@ -157,22 +157,26 @@ void test("Windows CLI seat drains the native job and captures output through ad
   assert.deepEqual(rejected.outcome, { status: "unavailable", reason: "17: worker refusal" });
 });
 
-async function unprovenJob(context: TestContext, failure: unknown, record: (pid: number | undefined) => void = () => {}) {
+async function unprovenJob(context: TestContext, failure: unknown, record: (pid: number | undefined) => void = () => {},
+  { offered = true, endedAt = 100 } = {}) {
   const lines: string[] = [];
   context.mock.method(process.stderr, "write", (line: string) => { lines.push(line); return true; });
   const signal = new AbortController().signal;
   const identity = { runId: "fixture", worker: { pid: 42, birth: 1n, cutoff: 600 }, holder: { pid: 43, birth: 2n } };
+  let now = 100;
   const result = await runWindowsReviewJob({
-    command: "fixture-node.exe", args: [], cwd: process.cwd(), env: {}, deadline: 600, now: () => 100, record,
+    command: "fixture-node.exe", args: [], cwd: process.cwd(), env: {}, deadline: 600, now: () => now, record,
     capture: ({ stdout, stderr }) => { stdout.resume(); stderr.resume(); },
   }, signal, options => {
     const stdout = new PassThrough(), stderr = new PassThrough();
     const stdin = new Writable({ write(_bytes, _encoding, callback) { callback(); } });
     const started = Promise.resolve().then(async () => {
+      if (!offered) throw new Error("No worker was offered");
       await options.beforeResume?.(identity, signal);
       return identity;
     });
     const exited = started.catch(() => undefined).then(() => {
+      now = endedAt;
       stdout.end();
       stderr.end();
       return { workerExit: undefined, cleanup: false, receipt: undefined, failure };
@@ -183,31 +187,38 @@ async function unprovenJob(context: TestContext, failure: unknown, record: (pid:
   return { words: result.drained ? undefined : result.unverified, lines };
 }
 
-void test("an unverified Windows job says how it ended and each observation, on stderr too", async context => {
+void test("an unverified Windows job says what was seen, on stderr too", async context => {
   const receipt: AtomicReceiptFacts = { cleanup: false, active: 1, signaled: false, failure: "Cleanup was not confirmed",
-    supervisorSignaled: true, guardianSignaled: true, filesRemoved: false, workerExit: 0, runUntil: "600" };
-  const seen = { guardianExitedClean: true, supervisorSignaled: true, pathAbsentBeforeAck: false,
-    pathAbsentAfterExit: false, streamsDrained: true, terminalAcknowledged: false };
-  const observations = "guardianExitedClean yes, supervisorSignaled yes, pathAbsentBeforeAck no, " +
-    "pathAbsentAfterExit no, streamsDrained yes, terminalAcknowledged no";
-  const ended = (how: "deadline" | "fault" | "worker failed" | "unconfirmed") => new AtomicSessionError(
-    { outcome: "unconfirmed", exitCode: 1, receipt, unproven: { ended: how, seen } },
-    new Error("unknown text --token fixture"));
+    supervisorSignaled: false, guardianSignaled: true, filesRemoved: false, workerExit: 0, runUntil: "600" };
+  const seen = { guardianExitedClean: true, supervisorSignaled: false, pathAbsentBeforeAck: false as boolean | undefined,
+    pathAbsentAfterExit: undefined as boolean | undefined, streamsDrained: true, terminalAcknowledged: false };
+  const error = (unproven: Partial<NonNullable<AtomicSessionError["unproven"]>>) => new AtomicSessionError({ outcome: "unconfirmed",
+    exitCode: 1, receipt, unproven: { ended: "unconfirmed", guardian: "unconfirmed", folderRemoved: true, seen, ...unproven } },
+  new Error("unknown text --token fixture"));
+  const rest = (over: string) => "guardianExitedClean yes, streamsDrained yes, pathAbsentBeforeAck no, " +
+    `pathAbsentAfterExit not checked, terminalAcknowledged no, ownTimeOver ${over}`;
   const rows = [
-    ["deadline", ended("deadline"), `outcome deadline; ${observations}`],
-    ["fault", ended("fault"), `outcome fault; ${observations}`],
-    ["worker failed", ended("worker failed"), `outcome worker failed; ${observations}`],
-    ["unconfirmed", ended("unconfirmed"), `outcome unconfirmed; ${observations}`],
-    ["no receipt", new Error("unknown text --token fixture"), "outcome no receipt"],
+    ["folder not removed", error({ folderRemoved: false }), 100,
+      `outcome unconfirmed; guardian unconfirmed, folderRemoved no, ${rest("no")}`],
+    ["a deadline", error({ ended: "deadline", guardian: "deadline" }), 600,
+      `outcome deadline; guardian deadline, folderRemoved yes, ${rest("yes")}`],
+    ["no answer", error({ guardian: "no answer", folderRemoved: undefined }), 100,
+      `outcome unconfirmed; guardian no answer, folderRemoved not checked, ${rest("no")}`],
+    ["no receipt", new Error("unknown text --token fixture"), 100, "outcome no receipt; ownTimeOver no"],
   ] as const;
-  for (const [name, failure, words] of rows) {
-    assert.deepEqual(await unprovenJob(context, failure), { words, lines: [`Review job exit unverified: ${words}\n`] }, name);
+  for (const [name, failure, endedAt, words] of rows) {
+    assert.deepEqual(await unprovenJob(context, failure, undefined, { endedAt }),
+      { words, lines: [`Review job exit unverified: ${words}\n`] }, name);
   }
+  assert.deepEqual(await unprovenJob(context, undefined, undefined, { offered: false }),
+    { words: undefined, lines: ["Review job exit unverified: outcome no receipt; ownTimeOver no\n"] },
+    "a start that was never recorded still writes its line and stays drained");
 });
 
 void test("a launch record that cannot be written is not reported as a receipt", async context => {
   const result = await unprovenJob(context, undefined, () => { throw new Error("database is locked"); });
-  assert.deepEqual(result, { words: "outcome record failed", lines: ["Review job exit unverified: outcome record failed\n"] });
+  assert.deepEqual(result, { words: "outcome record failed", lines: [
+    "Review job exit unverified: outcome no receipt; ownTimeOver no\n", "Review job exit unverified: outcome record failed\n"] });
 });
 
 // A command that is no executable is refused before any process, so only the record decides what is verified.
@@ -217,15 +228,16 @@ void test("Windows seat and preparation reasons carry why the exit is unverified
   context.mock.method(process.stderr, "write", () => true);
   const gate: SeatProcessGate = start => Promise.resolve(start(() => { throw new Error("database is locked"); }));
   const command = { command: "fixture.cmd", args: [], cwd: process.cwd(), env: process.env };
-  const seat = await runSeatCli({ ...command, windowsDeadline: Date.now() + 15_000 }, context.signal,
+  const told: string[] = [];
+  const unverifiedDrain = (words: string) => { told.push(words); };
+  const seat = await runSeatCli({ ...command, windowsDeadline: Date.now() + 15_000, unverifiedDrain }, context.signal,
     { record() {}, finish: () => assert.fail("An unverified seat was read") }, gate);
-  assert.deepEqual([seat.outcome, seat.unverifiedExit], [{ status: "harness_error",
-    reason: "CLI process termination could not be verified: outcome record failed" }, "outcome record failed"]);
-  let told: string | undefined;
+  assert.deepEqual([seat.outcome, told], [{ status: "harness_error",
+    reason: "CLI process termination could not be verified: outcome record failed" }, ["outcome record failed"]]);
   const preparing = Object.assign(gate, { windowsPreparation: {
-    deadline: Date.now() + 15_000, unverifiedDrain: (words: string) => { told = words; },
+    deadline: Date.now() + 15_000, unverifiedDrain: (words: string) => { told.push(`round ${words}`); },
   } });
-  await assert.rejects(runReviewPreparation({ ...command, limit: 100 }, context.signal, preparing),
+  await assert.rejects(runReviewPreparation({ ...command, limit: 100, unverifiedDrain }, context.signal, preparing),
     { message: "Review preparation exit unverified: outcome record failed" });
-  assert.equal(told, "outcome record failed");
+  assert.deepEqual(told.slice(1), ["round outcome record failed", "outcome record failed"]);
 });

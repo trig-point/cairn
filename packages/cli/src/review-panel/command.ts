@@ -21,7 +21,7 @@ import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, uses
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
-import { roundStop, roundStopReason, stoppedSeatOutcome } from "./round-stop.ts";
+import { roundStop, roundStopReason, seatExit } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
@@ -35,7 +35,7 @@ type Checkout = { readonly repo: string; readonly headSha: string; readonly tree
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
   readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly gitGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
-  readonly gitCommand?: string; readonly unverifiedDrain?: () => void };
+  readonly gitCommand?: string; readonly unverifiedDrain?: (words: string) => void };
 type ApiRoutes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 const maxPromptBytes = 256 * 1024;
 const maxStoredOutput = 1024 * 1024;
@@ -642,7 +642,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
-      const stopUnverified = () => { unverifiedDrain(); abort.abort(roundStop("Seat exit unverified", { seat: seat.id })); };
+      const exit = seatExit(seat.id, abort, unverifiedDrain);
       const preparation = seatGates(seat, calibration || windows, logins.listens, seatPreparation, admitPreparation);
       const startedAt = new Date().toISOString();
       const seatStart = performance.now();
@@ -658,20 +658,19 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
           : gatewayModels && !gatewayModels.has(seat.model)
             ? { timedOut: false, outcome: { status: "unavailable", reason: `Gateway model list has no model ${seat.model}` } }
-            : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, unverifiedDrain: stopUnverified, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
+            : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, unverifiedDrain: exit.stop, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
             options, routes, profile, evidenceDirectory, rules.text, seatLogin);
         if (result.unverifiedDrain) {
           unverified = true;
-          stopUnverified();
-          result = { ...result, outcome: { status: "harness_error",
-            reason: result.unverifiedExit === undefined ? "Seat exit unverified" : `Seat exit unverified: ${result.unverifiedExit}` } };
+          exit.stop();
+          result = { ...result, outcome: { status: "harness_error", reason: exit.reason() } };
         }
       } catch {
         unverified = true;
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
-      const { discarded, ...launched } = { ...result, outcome: stoppedSeatOutcome(result.outcome, signal, seat.id) };
+      const { discarded, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
       const outcome: PanelSeatResult = { seat, route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
         durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }

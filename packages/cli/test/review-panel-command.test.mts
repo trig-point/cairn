@@ -16,9 +16,9 @@ import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCr
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, launchSeat, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { roundStop, roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
+import { roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
@@ -2067,4 +2067,29 @@ void test("the Neon seat runs only when named and does not vote", () => {
   if (full === "help" || named === "help") assert.fail("Expected review options");
   assert.equal(full.seats.some(seat => seat.id === "neon-agy"), false);
   assert.deepEqual(named.seats.map(seat => [seat.id, seat.voteWeight, seat.pool]), [["neon-agy", 0, null]]);
+});
+
+void test("a transport's words reach the seat's reason and the round's", () => {
+  const panel = new AbortController();
+  let drains = 0;
+  const exit = seatExit("glm-gw", panel, () => { drains += 1; });
+  exit.stop("outcome deadline");
+  exit.stop();
+  assert.deepEqual([drains, roundStopReason(panel.signal), exit.stopped({ status: "harness_error", reason: exit.reason() }, panel.signal)],
+    [2, "Seat exit unverified: outcome deadline for seat glm-gw",
+      { status: "harness_error", reason: "Seat exit unverified: outcome deadline" }]);
+});
+
+void test("a record failure through the seat gate keeps its words after the refusal", async () => {
+  const panel = new AbortController();
+  const failure = new Error("database is locked");
+  const admission: Pick<ReviewAdmission, "launch"> = {
+    launch: (_request, _signal, start) => Promise.resolve().then(() => start(() => { throw failure; })),
+  };
+  const gate = panelSeatGate(admission, "fixture", panel.signal, panel, "gemini-4-neon", () => {});
+  await assert.rejects(gate(record => record(42)), error => error === failure);
+  const exit = seatExit("gemini-4-neon", panel, () => {});
+  exit.stop("outcome record failed");
+  assert.deepEqual(exit.stopped({ status: "harness_error", reason: exit.reason() }, panel.signal),
+    { status: "harness_error", reason: "Launch refused for seat gemini-4-neon: outcome record failed" });
 });

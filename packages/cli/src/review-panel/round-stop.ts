@@ -42,14 +42,29 @@ export function roundStopReason(signal: AbortSignal): string | undefined {
   return reason instanceof DOMException && reason.name === "TimeoutError" ? "Review budget expired" : "Review round was cancelled";
 }
 
+/** The first words about one seat's unproven exit, and the reasons built from them. */
+export function seatExit(seat: string, abort: AbortController, unverifiedDrain: () => void) {
+  let said = "";
+  const reason = () => said ? `Seat exit unverified: ${said}` : "Seat exit unverified";
+  return {
+    reason,
+    stop: (words = ""): void => {
+      said ||= words;
+      unverifiedDrain();
+      abort.abort(roundStop(reason(), { seat }));
+    },
+    stopped: (outcome: SeatOutcome, signal: AbortSignal) => stoppedSeatOutcome(outcome, signal, seat, said),
+  };
+}
+
 /** Names the stop on a seat it ended. The status stays, and a seat that ended by itself keeps its outcome. */
-export function stoppedSeatOutcome(outcome: SeatOutcome, signal: AbortSignal, seat: string): SeatOutcome {
+export function stoppedSeatOutcome(outcome: SeatOutcome, signal: AbortSignal, seat: string, words = ""): SeatOutcome {
   const stop = roundStopReason(signal);
   if (stop === undefined || !("reason" in outcome)) return outcome;
   const cause: unknown = signal.reason;
   const own = cause instanceof RoundStop && cause.seat === seat;
   // The seat whose launch was refused says so whatever its harness made of the refusal.
-  if (own && cause.refused) return { ...outcome, reason: stop };
+  if (own && cause.refused) return { ...outcome, reason: words ? `${stop}: ${words}` : stop };
   if (outcome.reason !== stop && !stoppedSeatReasons.has(outcome.reason)) return outcome;
   return { ...outcome, reason: `Round stopped: ${stop}` };
 }

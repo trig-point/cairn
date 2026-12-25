@@ -195,7 +195,7 @@ function requestArguments(endpoint: string, protocol: string, headerFile: string
 }
 
 function sendWindowsSeatRequest(endpoint: string, header: string, check: () => void, body: string, signal: AbortSignal,
-  gate: SeatProcessGate, windows: WindowsTransport, unverifiedDrain?: () => void, activity?: () => void): Promise<Response> {
+  gate: SeatProcessGate, windows: WindowsTransport, unverifiedDrain?: (words: string) => void, activity?: () => void): Promise<Response> {
   return gate(async record => {
     const idle = new AbortController();
     const idleTimer = setTimeout(() => idle.abort(), PROVIDER_IDLE_MS);
@@ -227,7 +227,7 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
           });
         },
       }, AbortSignal.any([requestSignal, answered.signal]), windows.start);
-      if (!job.drained) unverifiedDrain?.();
+      if (!job.drained) unverifiedDrain?.(job.unverified);
       if (checks < 2) {
         throw new SeatRequestNotSent(job.failure instanceof SeatRouteUnavailable ? job.failure.message : "Seat launch was refused");
       }
@@ -253,7 +253,7 @@ export function bindSeatLaunch(record: SeatLaunchRecord, signal: AbortSignal) {
 
 function sendSeatRequest(
   endpoint: string, protocol: string, openHeader: () => number, body: string | undefined, signal: AbortSignal, ownerCeilingMs: number,
-  gate?: SeatProcessGate, unverifiedDrain?: () => void, supervised = false, activity?: () => void,
+  gate?: SeatProcessGate, unverifiedDrain?: (words: string) => void, supervised = false, activity?: () => void,
 ): Promise<Response> {
   const start = (record: SeatLaunchRecord) => new Promise<Response>((resolve, reject) => {
     const idle = new AbortController();
@@ -300,7 +300,7 @@ function sendSeatRequest(
         if (drainTimer !== undefined) return;
         drainTimer = setTimeout(() => {
           removeSocket();
-          unverifiedDrain?.();
+          unverifiedDrain?.("");
           child.stdout?.destroy();
           child.stdin?.destroy();
           child.unref();
@@ -372,7 +372,7 @@ function sendSeatRequest(
 
 /** The gateway's model IDs over the seats' own credential handoff, or the reason the list cannot be read. */
 export async function readGatewayModels(
-  route: CredentialProviderRoute, signal: AbortSignal, gate?: SeatProcessGate, unverifiedDrain?: () => void,
+  route: CredentialProviderRoute, signal: AbortSignal, gate?: SeatProcessGate, unverifiedDrain?: (words: string) => void,
 ): Promise<ReadonlySet<string> | Error> {
   const unreadable = "Gateway model list is unreadable";
   try {
@@ -397,7 +397,7 @@ export function openSeatTransport(
   endpoint: URL,
   signal: AbortSignal,
   gate?: SeatProcessGate,
-  unverifiedDrain?: () => void,
+  unverifiedDrain?: (words: string) => void,
   supervised = false,
   activity?: () => void,
   windows?: WindowsTransport,

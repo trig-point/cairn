@@ -25,6 +25,8 @@ const realDrainClock: SeatDrainClock = {
 export type SeatProcessWindow = Readonly<{ now(): number; executeUntil: number; drainUntil: number; drainDeadline?: () => number; schedule?: (deadline: number, callback: () => void) => () => void }>;
 
 export interface CliSeatCommand {
+  /** Told why when a Windows job's exit could not be verified. */
+  readonly unverifiedDrain?: ((words: string) => void) | undefined;
   command: string;
   args: string[];
   cwd: string;
@@ -71,7 +73,7 @@ export interface ReviewPreparation {
   readonly stderrFallback?: true;
   readonly rejectStderr?: true;
   readonly seatExit?: (code: number | null) => void;
-  readonly unverifiedDrain?: (() => void) | undefined;
+  readonly unverifiedDrain?: ((words: string) => void) | undefined;
   readonly windowsDeadline?: number;
   readonly checkLaunch?: (() => void) | undefined;
 }
@@ -134,8 +136,8 @@ function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, 
       },
     }, signal);
     if (!job.drained) {
-      options.unverifiedDrain?.();
       preparation.unverifiedDrain(job.unverified);
+      options.unverifiedDrain?.(job.unverified);
       throw new Error(`Review preparation exit unverified: ${job.unverified}`, { cause: job.failure });
     }
     if (job.failure !== undefined) {
@@ -183,7 +185,7 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
           signal.removeEventListener("abort", stop);
           clearTimeout(drainPoll);
           cancelEscalation?.();
-          options.unverifiedDrain?.();
+          options.unverifiedDrain?.("");
           for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
           child.unref();
           reject(new Error("Review preparation exit unverified"));
@@ -237,8 +239,6 @@ export interface SignedInReviewResult {
   outcome: SeatOutcome;
   timedOut: boolean;
   unverifiedDrain?: true;
-  /** Why a Windows job's exit could not be verified, in fixed words. */
-  unverifiedExit?: string;
 }
 
 function lineReader(capture: CliSeatCapture) {
@@ -361,7 +361,8 @@ async function runWindowsSeat(options: CliSeatCommand, signal: AbortSignal, capt
     const timedOut = (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError") || Date.now() >= deadline;
     const outcome = windowsSeatOutcome(job, signal.aborted || timedOut, overflow,
       () => capture.finish({ code: job.code, diagnostic, droppedRow: reader.finish() }));
-    return { outcome, canRemoveScratch: job.drained, timedOut, ...(!job.drained && { unverifiedExit: job.unverified }) };
+    if (!job.drained) options.unverifiedDrain?.(job.unverified);
+    return { outcome, canRemoveScratch: job.drained, timedOut };
   });
 }
 
