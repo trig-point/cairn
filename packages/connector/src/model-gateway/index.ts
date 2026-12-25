@@ -477,7 +477,7 @@ async function gatewayLaunchArgs(
 }
 
 export const PAID_ROUTE_REFUSAL = "A paid key runs only on this machine's Claude gateway route.";
-export const PAID_CODEX_ROUTE_REFUSAL = "A paid key runs only on this machine's Codex gateway route.";
+const PAID_CODEX_ROUTE_REFUSAL = "A paid key runs only on this machine's Codex gateway route.";
 function geminiProbeReason(reach: Extract<GatewayReach, { reachable: false }>): GeminiGatewayRefusalReason {
   if ("refusal" in reach && reach.refusal === "unknown-balancer") return "balancer-missing";
   if (reach.detail === GEMINI_NO_UPSTREAM) return "model-not-served";
