@@ -820,6 +820,7 @@ void test("a Google sign-in sends the pasted address once, reads the list before
   const paste = async () => {
     await add.click();
     await page.getByRole("button", { name: "Show link" }).click();
+    assert.equal(await field.getAttribute("placeholder"), "Paste the address");
     await field.fill(`  ${address}  `);
     await page.getByRole("button", { name: "Send address" }).click();
   };
@@ -834,7 +835,7 @@ void test("a Google sign-in sends the pasted address once, reads the list before
   assert.equal(await field.count(), 0);
   assert.deepEqual(sent.filter((request) => request.op === "sign-in-code").map((request) => request.code), [address, address]);
   await page.getByRole("button", { name: "Remove" }).click();
-  await page.getByText("Gemini stops on every machine", { exact: true }).waitFor();
+  await page.getByText("Gemini through the gateway stops on every machine", { exact: true }).waitFor();
   assert.equal(sent.some((request) => request.op === "remove"), false, "asking sends nothing");
   await page.getByRole("button", { name: "Confirm removal" }).click();
   await page.getByText("Removed", { exact: true }).waitFor();

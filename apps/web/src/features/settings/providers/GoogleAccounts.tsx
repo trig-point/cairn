@@ -11,7 +11,7 @@ const queryKey = ["settings", "provider-accounts", "gemini"];
 
 const words: Words = {
   reasons: { ...reasonText, "sign-in-expired": "Link expired", "paste-refused": "Paste the whole address from this link" },
-  link: "Open Google sign-in", field: "Address", send: "Send address",
+  link: "Open Google sign-in", field: "Address", placeholder: "Paste the address", send: "Send address",
   notes: ["Google's last page stays empty", "Copy its address", "The link works for 5 minutes"],
   done: (_request, flow) => flow?.handle === undefined ? "Added" : "Signed in",
 };
@@ -25,7 +25,7 @@ function GoogleRow({ row, account, name, only }: Readonly<{
     <li className="grid justify-items-start gap-2 rounded border border-border p-4">
       <h4 className="m-0 break-words text-step-0 font-semibold">{name}</h4>
       <p className={state === null ? "m-0 text-step--1 text-ink-2" : "m-0 text-step--1 text-caution"}>{state ?? "Running"}</p>
-      {only && open?.handle === account.handle && open.op === "remove" ? <p className="m-0 break-words">Gemini stops on every machine</p> : null}
+      {only && open?.handle === account.handle && open.op === "remove" ? <p className="m-0 break-words">Gemini through the gateway stops on every machine</p> : null}
       <AccountActions balancer="gemini" account={account} name={name} open={open} pending={pending} starting={false}
         onOpen={row.setOpen} onWrite={(request) => void row.change(request)}
         onSignIn={() => void row.send({ balancer: "gemini", op: "sign-in", handle: account.handle }, `Sign in again: ${name}`, account.handle)} />

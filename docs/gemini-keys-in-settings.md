@@ -8,7 +8,7 @@ The Gemini accounts row signs a Google account in to the gateway. Press Add acco
 
 - Sign in again shows for an account that needs a sign-in or whose state is unknown.
 - "Google blocked it" has no sign-in again. You can remove the account.
-- Removing the last account stops Gemini on every machine, unless the gateway holds a key.
+- Removing the last account stops Gemini through the gateway on every machine, unless the gateway holds a key.
 - "Not confirmed, check the list" means the answer was lost. Look at the list before you try again.
 - No key is offered while an account is listed.
 

@@ -14,7 +14,7 @@ type Balancer = Extract<ClaudeAccountsSignIn["balancer"], "claude" | "gemini">;
 
 export type Words = Readonly<{
   reasons: Record<ProviderAccountsUnavailable, string | null>;
-  link: string; field: string; send: string; notes: readonly string[];
+  link: string; field: string; placeholder?: string; send: string; notes: readonly string[];
   done: (request: ClaudeAccountsSignIn, flow: Flow | undefined, result: Extract<ProviderAccountsResult, { status: "done" }>) => string;
 }>;
 
@@ -118,7 +118,7 @@ export function PastedSignIn({ flow, words, pending, onCode, onClose }: Readonly
       <a className="break-all underline" href={flow.url} target="_blank" rel="noreferrer noopener">{words.link}</a>
       {words.notes.map((note) => <p key={note} className="m-0 text-step--1 text-ink-2">{note}</p>)}
       <form className="flex flex-wrap gap-2" onSubmit={submit}>
-        <Input key={flow.url} type="password" name="code" aria-label={words.field} autoComplete="off" maxLength={2048} required />
+        <Input key={flow.url} type="password" name="code" aria-label={words.field} placeholder={words.placeholder} autoComplete="off" maxLength={2048} required />
         <Button type="submit" variant="outline" disabled={pending}>{words.send}</Button>
         <Button type="button" variant="outline" onClick={onClose}>Close</Button>
       </form>
