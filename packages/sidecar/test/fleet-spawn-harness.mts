@@ -174,6 +174,10 @@ export type SpawnHarness = Readonly<{
   observation(overrides?: Partial<RawAgentSnapshot>, occurrenceId?: string): RawRecordObservation;
 }>;
 
+function geminiRouteOption(geminiRouteFor: ConstructorParameters<typeof RemoteSpawnPort>[0]["geminiRouteFor"]) {
+  return geminiRouteFor === undefined ? {} : { geminiRouteFor };
+}
+
 export function spawnHarness(
   nodeId = SPAWN_NODE_ID,
   options: Readonly<{
@@ -186,6 +190,7 @@ export function spawnHarness(
     protocolFor?: (nodeId: string) => number | undefined;
     launchTracking?: ConstructorParameters<typeof RemoteSpawnPort>[0]["launchTracking"];
     managedRouteFor?: NonNullable<ConstructorParameters<typeof RemoteSpawnPort>[0]["managedRouteFor"]>;
+    geminiRouteFor?: NonNullable<ConstructorParameters<typeof RemoteSpawnPort>[0]["geminiRouteFor"]>;
     managedStartRefusal?: NonNullable<ConstructorParameters<typeof MachineAuthorityRegistry>[0]["managedStartRefusal"]>;
     onStartReply?: NonNullable<ConstructorParameters<typeof MachineAuthorityRegistry>[0]["onStartReply"]>;
     /** Derives both capability lists from `offered`, with the fence hiding mutations as the uplink server does. */
@@ -225,6 +230,7 @@ export function spawnHarness(
     ...(options.protocolFor === undefined ? {} : { protocolFor: options.protocolFor }),
     ...(options.launchTracking === undefined ? {} : { launchTracking: options.launchTracking }),
     ...(options.managedRouteFor === undefined ? {} : { managedRouteFor: options.managedRouteFor }),
+    ...geminiRouteOption(options.geminiRouteFor),
     ...(options.readSpawnProfile === undefined ? {} : { readSpawnProfile: options.readSpawnProfile }),
     feedGenerationFor: () => feedGeneration.value,
     callDeadlineMs: options.callDeadlineMs ?? 5_000,

@@ -135,6 +135,7 @@ for (const [kind, spelling, earlyAck] of acceptedKinds) {
     assert.equal(await lane.start(earlyAck ? kind : spelling), 0);
     assert.deepEqual(lane.writes.map(({ tuple }) => tuple), [lane.tuple]);
     assert.match(lane.output.join("\n"), new RegExp(lane.writes[0]!.cairnAgentId, "u"));
+    assert.equal(lane.output.includes("route: own sign-in (direct start)"), kind === "gemini");
   });
 }
 

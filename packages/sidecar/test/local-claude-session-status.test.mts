@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { ClaudeSessionStatusReader, createPaneReaders } from "@cairn/connector";
+import { ClaudeSessionStatusReader, createPaneReaders, StartAttempts } from "@cairn/connector";
 import type {
   DaemonFeedSource,
   FeedEventListener,
@@ -116,4 +119,32 @@ void test("the sidecar's own machine stamps its Claude agents with their launch 
   } finally {
     unsubscribe();
   }
+});
+
+void test("the sidecar's own machine marks its Gemini lane on the gateway, and not one on its own sign-in", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-host-gemini-"));
+  const store = new StartAttempts(root, HOST_NODE_ID);
+  const lanes = (["gateway", "own-login"] as const).map((route) => {
+    const pane = { paneId: `pane-${route}`, terminalId: `terminal-${route}`, workspaceId: "w1" };
+    const marker = { link: "/marker/link", script: "/marker/script", argvDigest: "digest", notBeforeMs: 1, leg: "leg" };
+    assert.ok(store.consumeCreate(route, 1));
+    store.bind(route, 1, pane);
+    assert.ok(store.consumeStart(route, 1, pane.paneId, pane.terminalId, {
+      result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: `session-${route}` },
+      launch: route === "gateway" ? { ...marker, childEnv: {} as never } : marker }));
+    return { terminal_id: pane.terminalId, pane_id: pane.paneId, workspace_id: "w1", agent_status: "idle" as const, agent: "agy",
+      agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id" as const, value: `session-${route}` } };
+  });
+  let publish: FeedEventListener | undefined;
+  const daemon: DaemonFeedSource = { nodeId: HOST_NODE_ID, heartbeatIntervalMs: 2_000,
+    subscribe: (listener, lifecycle) => { publish = listener; lifecycle.open(1); return () => undefined; } };
+  const source = new LocalMetadataFeedSource({ source: daemon, connectorStateRoot: root, diagnostics: () => undefined });
+  let listed: readonly RawAgentSnapshot[] = [];
+  const unsubscribe = source.subscribe((event) => { if (event.event === "agent.list") listed = event.agents; },
+    { open: () => undefined, closed: () => undefined, error: () => undefined });
+  context.after(async () => { unsubscribe(); store.close(); await rm(root, { recursive: true, force: true }); });
+
+  publish?.({ event: "agent.list", agents: lanes });
+
+  assert.deepEqual(listed.map((agent) => agent.gemini_route), ["gateway", undefined]);
 });

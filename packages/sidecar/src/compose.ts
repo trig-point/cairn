@@ -83,6 +83,7 @@ import {
   resolveClaudeHome,
   stampFeedEvent,
   stampLaneTickets,
+  stampGeminiRoute,
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch } from "./provider-accounts.ts";
@@ -122,6 +123,7 @@ import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
 import { fleetReader } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
+import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
@@ -183,6 +185,7 @@ import {
   type PaneSourceProvider,
 } from "./attach/pane-sources.ts";
 import { serveBrowserSocket, startSidecar, type SidecarHandle, type StartSidecarOptions } from "./sidecar.ts";
+import { readGeminiMode } from "./provider-settings.ts";
 import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS, type ShutdownTimer } from "./shutdown.ts";
 import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
 import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
@@ -349,7 +352,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     return {
       // The host runs no start attempts to tell a routed Gemini from an unrouted one.
       unroutedGemini: undefined,
-      identities: { apply: (event) => this.#stamp(event) },
+      identities: { apply: (event) => stampGeminiRoute(this.#stamp(event), this.#laneTickets,
+        (message, error) => this.#diagnostics(error ?? message)) },
       laneTickets: { apply: (event) => this.#stampTickets(event) },
       dispatchRoster: this.#roster ?? {
         apply: (event) => mergeDispatchRoster(event, new Map(), this.nodeId, (message) => this.#diagnostics(message)),
@@ -634,6 +638,20 @@ function composeProfile(config: CairnConfig, options: ComposeSidecarOptions, dia
       : new AgentProfileRoutes(config, store, options.profileSeparation ?? hostProfileSeparation(folder.path)),
     readSpawnProfile: createSpawnProfileReader(reader, diagnose),
   };
+}
+
+function geminiModeUplinkOptions(
+  paths: ComposeSidecarOptions["providerSettingsPaths"], diagnostics: (message: string, error?: unknown) => void,
+): Pick<ConnectorUplinkServerOptions, "geminiModeFor"> {
+  if (paths === undefined) return {};
+  return { geminiModeFor: () => readGeminiMode(paths.settingsPath,
+    (error) => diagnostics("The saved Gemini mode could not be read.", error)) };
+}
+
+function announcedProviderSettings(
+  paths: ComposeSidecarOptions["providerSettingsPaths"], onSaved: () => void,
+): ComposeSidecarOptions["providerSettingsPaths"] {
+  return paths === undefined ? undefined : { ...paths, onSaved };
 }
 
 function agentProfileUplinkOptions(
@@ -1062,6 +1080,7 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
+        ...geminiModeUplinkOptions(options.providerSettingsPaths, diagnostics),
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
         ...agentProfileUplinkOptions(profile.store, admissionGate, machineRegistry),
@@ -1758,7 +1777,8 @@ async function composeStartedSidecar(
   const readLanes = fleetReader(consumer, { hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) }, machineNameFor);
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
-  const trackedWork = await startTrackedWork({ readReviewHistory, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
+  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
         const database = asks.openDatabase();
@@ -1957,14 +1977,15 @@ async function composeStartedSidecar(
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
-      providerSettingsPaths: options.providerSettingsPaths,
+      providerSettingsPaths: announcedProviderSettings(options.providerSettingsPaths, () => uplink?.restateHelloAcks()),
       providerAccounts: {
         dispatch: createProviderAccountsDispatch({
           relay: config.modelRelay,
           usage: config.sidecar.providerUsage?.codex,
           authority: () => machineAuthority,
           uplink: () => uplink,
-          onAccountsAdded: (balancer) => providerUsage.discard(balancer),
+          // The Gemini balancer has no usage reading to drop.
+          onAccountsAdded: (balancer) => { if (balancer !== "gemini") providerUsage.discard(balancer); },
         }),
         onDiagnostic: diagnostics,
       },
@@ -2458,6 +2479,11 @@ function hostReviewReadFor(uplink: ConnectorUplinkServer | undefined, config: Ca
   return (operation) => uplink.readReviewHistory(hostNodeId, operation);
 }
 
+/** Without a host connection no machine can be asked. */
+function buildTokenSourcesFor(uplink: ConnectorUplinkServer | undefined, authority: MachineAuthorityRegistry, sessions: SessionTicketStore): BuildTokenSources | undefined {
+  return uplink === undefined ? undefined : { sessions, ask: sessionTokensAsker({ authority, capabilitiesFor: (nodeId) => uplink.actionCapabilitiesFor(nodeId) }) };
+}
+
 function dailyReviewLineFor(read: HostReviewRead | undefined,
   options: Omit<Parameters<typeof dailyReviewLine>[0], "read">): ReturnType<typeof dailyReviewLine> | undefined {
   return read === undefined ? undefined
@@ -2632,6 +2658,7 @@ function composedSpawnHandler(options: Readonly<{
   };
   const remotePort = new RemoteSpawnPort({
     managedRouteFor: managedRoute,
+    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.gemini,
     launchTracking: { reservations: options.reservations, target: options.launchTarget },
     authority: machineAuthority,
     records: options.consumer,

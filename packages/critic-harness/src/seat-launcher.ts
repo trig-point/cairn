@@ -397,7 +397,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
     try {
       fetchProvider = openSeatTransport(input.route, endpoint, attemptSignal, input.processGate,
         words => { drainVerified = false; input.unverifiedDrain?.(words); }, input.preparationGate !== undefined, () => activity("provider"), windowsTransport,
-        { ownerCeilingMs: input.ownerCeilingMs });
+        { ownerCeilingMs: input.ownerCeilingMs, deadline: deadlineAt });
     } catch (error: unknown) {
       const reason = error instanceof SeatRouteUnavailable ? error.message : "Seat credential is inaccessible";
       return { ...artifacts(null, null), status: "unavailable", reason };

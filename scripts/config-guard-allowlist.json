@@ -1,7 +1,8 @@
 [
+  ["packages/connector/test/google-accounts\u002etest\u002emts", [{"className": "hostname", "values": ["accounts\u002egoogle\u002ecom", "example\u002einvalid", "www\u002egoogleapis\u002ecom"], "reason": "Sign-in addresses the cases check, and a made-up one"}]],
   ["packages/connector/smoke/gateway-keys\u002emts", [{"className": "hostname", "values": ["host\u002edocker\u002einternal"], "reason": "The throwaway container reaches the smoke check's stand-in on its host"}]],
   ["packages/connector/test/uplink-ack\u002etest\u002emts", [{ "className": "hostname", "values": ["host\u002eexample", "10\u002e0\u002e0\u002e2"], "reason": "Made-up uplink addresses a key may or may not cross" }]],
-  ["packages/contract/src/provider-accounts\u002ets", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The vendors' sign-in addresses, the only links Settings may show; they are not settings"}]],
+  ["packages/contract/src/provider-accounts\u002ets", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The vendors' sign-in addresses, the only links Settings may show; they are not settings"}, {"className": "hostname", "values": ["accounts\u002egoogle\u002ecom"], "reason": "Google's own sign-in address, which the contract holds a link to"}]],
   ["packages/connector/test/codex-lb-accounts\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","auth\u002eopenai\u002ecom\u002eexample\u002einvalid"], "reason": "The fake codex-lb returns OpenAI's device link, and one case checks that a look-alike is not shown"}]],
   ["apps/web/test/usage-account-state\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The page cases check the links they show against the vendors' sign-in addresses written by hand"}]],
   ["packages/connector/test/gateway-key-scripts\u002etest\u002emts", [{"className": "hostname", "values": ["claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The fake TeamClaude returns Anthropic's sign-in link"}]],
@@ -1567,7 +1568,10 @@
           "example\u002etest",
           "claude\u002eai",
           "console\u002eanthropic\u002ecom",
-          "claude\u002eexample"
+          "claude\u002eexample",
+          "accounts\u002egoogle\u002ecom",
+          "accounts\u002egoogle\u002eexample",
+          "www\u002egoogleapis\u002ecom"
         ],
         "reason": "The contract test uses an example origin as a validator fixture, and writes Anthropic's sign-in address and a look-alike by hand\u002e"
       }
@@ -2035,5 +2039,7 @@
   ["packages/journeys/support/install-guests\u002emts", [{"className": "home path", "values": ["/\u0055sers/Shared", "C:\\\\\u0055sers\\\\Public"], "reason": "The guest tool uses the shared folders every macOS and Windows guest has, never a person's home"}, {"className": "hostname", "values": ["hw\u002ememsize", "disk\u002eimg", "nvram\u002ebin", "tart\u002eapp"], "reason": "A macOS sysctl name and the disk and app file names of a Tart guest"}]],
   ["packages/journeys/test/install-guests\u002etest\u002emts", [{"className": "home path", "values": ["/\u0055sers/guest", "/\u0055sers/admin", "C:\\\\\u0055sers\\\\person"], "reason": "Placeholder guest users in the guest tool's fixtures"}, {"className": "hostname", "values": ["192\u002e168\u002e64\u002e9", "task\u002ebin", "1\u002e1\u002e0\u002e1"], "reason": "The fixtures use Tart's guest network, a file name and a PowerShell error version"}]],
   ["scripts/deploy-watchdog\u002emts", [{"className": "hostname", "values": ["body\u002estatus", "body\u002eaccessVerification", "Exception\u002eResponse"], "reason": "PowerShell members in the health script that the guard reads as hostnames"}]],
-  ["scripts/deploy-watchdog\u002etest\u002emts", [{"className": "hostname", "values": ["github\u002ecom"], "reason": "The test writes out the public address of the way-back page"}]]
+  ["scripts/deploy-watchdog\u002etest\u002emts", [{"className": "hostname", "values": ["github\u002ecom"], "reason": "The test writes out the public address of the way-back page"}]],
+  ["packages/host-service/src/cliproxy-paid-keys\u002ets", [{"className": "hostname", "values": ["api\u002eopenai\u002ecom"], "reason": "A paid OpenAI key is only ever sent to OpenAI's own API address, which is fixed and not a setting of a machine"}]],
+  ["packages/cli/test/cliproxy-endpoints\u002etest\u002emts", [{"className": "hostname", "values": ["api\u002eopenai\u002ecom"], "reason": "The case writes out OpenAI's API address by hand, so a paid key stored for another address goes red"}]]
 ]

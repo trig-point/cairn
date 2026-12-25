@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { closeSync, openSync, realpathSync, renameSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { paidConversationsPath } from "../src/paid-conversations.ts";
+import { closeSync, openSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -232,6 +233,7 @@ async function world(t: test.TestContext, options: Readonly<{
   admitted?: true;
   gatewayFailureDetail?: string;
   githubLane?: true;
+  causes?: true;
   identities?: "absent";
   codexHookTrust?: AgentIdentityPort["codexHookTrust"];
   relaunch?: typeof relaunchAgentIdentity;
@@ -344,6 +346,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const gateway = route === undefined ? undefined : new GatewayLaunchRoute({
     ports: { codex: route.codex.port, claude: route.claude.port }, claudeCaCertPath, routeDirectory: directory,
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
+    paidConversationsPath: paidConversationsPath(directory),
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
   const { attempts, unrouted } = startRecords(directory, daemon, options, () => nowMs, diagnostics);
@@ -352,13 +355,15 @@ async function world(t: test.TestContext, options: Readonly<{
   const settings = new ClaudeSettingsFiles({ routeDirectory: directory });
   const executor = new ActionExecutor({
     agentProfileStateRoot: directory,
+    paidConversationsPath: paidConversationsPath(directory),
     ownSignIn: () => follower.usesOwnSignIn(),
+    supportsStartRefusalCause: () => options.causes === true,
     corpusMcpFlags: () => options.corpusMcpFlags ?? { accepted: true, flags: [] },
     ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true,
       processTable: shellProcessTable(daemon) }),
-    launchRoute: follower.launchRoute((kind, paneId, wait, cwd, managed, requireGateway) => gateway === undefined ? { accepted: true, flags: [],
+    launchRoute: follower.launchRoute((account, kind, paneId, wait, cwd, managed, requireGateway) => gateway === undefined ? { accepted: true, flags: [],
         ...(kind === "gemini" ? { managedRoute: { label: "Own login", revision: "fixture", native: "gemini" as const } } : {}) }
-      : launchArgsWith(launchTable, {
+      : launchArgsWith(account, launchTable, {
         route: gateway,
         probe: () => Promise.resolve(options.gatewayFailureDetail === undefined ? { reachable: true }
           : { reachable: false, hop: "relay", detail: options.gatewayFailureDetail }),
@@ -419,7 +424,9 @@ async function world(t: test.TestContext, options: Readonly<{
   const passDeadline = () => { nowMs += 600_000; for (const fire of [...timers.keys()]) fire(); };
   const clock = steppedClock(timers, () => nowMs, stepMs => { nowMs += stepMs; });
   const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
-  return { clock, directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
+  const launchedKeys = async (): Promise<unknown[]> => (await readdir(directory)).filter((name) => /^claude-.*\.json$/u.test(name))
+    .map((name) => (JSON.parse(readFileSync(join(directory, name), "utf8")) as { cairnPaidKey?: unknown }).cairnPaidKey);
+  return { clock, directory, launchedKeys, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
     claudeHome, attempts, unrouted, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
 }
 
@@ -2576,4 +2583,98 @@ void test("a gemini upgrade resume starts nothing when the trusted-folder copy c
   });
   await assert.rejects(harness.resume(target, 0), /not-authorized/u);
   assert.equal(harness.daemon.starts.length, 0);
+});
+
+const NEW_SESSION = "00000000-0000-4000-8000-000000000001";
+const paidWorld = async (context: test.TestContext, listed: Readonly<Record<string, string>> = { [SESSION]: "work" },
+  gatewayMember: "configured" | "missing" = "configured") => {
+  const harness = await world(context, { gatewayMember, trustWorkspace: true, causes: true });
+  context.after(() => rm(`${harness.directory}.ran`, { recursive: true, force: true }));
+  harness.daemon.cwd = harness.directory;
+  for (const [sessionId, key] of Object.entries(listed)) {
+    await mkdir(paidConversationsPath(harness.directory), { recursive: true });
+    await writeFile(join(paidConversationsPath(harness.directory), sessionId), key);
+  }
+  return harness;
+};
+const claudeResumeTarget = (cwd: string, sessionId = SESSION) => ({ ...restoreTarget(cwd), kind: "claude" as const, sessionId });
+
+void test("every path that launches a paid conversation bills its key, and a subscription one stays off it", async (context) => {
+  type Row = readonly [string, Readonly<Record<string, unknown>>, Readonly<Record<string, string>>, readonly unknown[]];
+  const rows: readonly Row[] = [
+    ["new start", startPayload("claude", { paidKey: "work" }), {}, ["work"]],
+    ["page resume", resumePayload("claude"), { [SESSION]: "work" }, ["work"]],
+    ["page resume naming the listed key", resumePayload("claude", { paidKey: "work" }), { [SESSION]: "work" }, ["work"]],
+    ["permission switch", resumePayload("claude", { settingsFinal: true, permissionMode: "default" }), { [SESSION]: "work" }, ["work"]],
+    ["old conversation after /clear", resumePayload("claude"), { [SESSION]: "work", [NEW_SESSION]: "work" }, ["work"]],
+    ["new conversation after /clear", resumePayload("claude", { resumeSessionId: NEW_SESSION }), { [SESSION]: "work", [NEW_SESSION]: "work" }, ["work"]],
+    ["relayed resume on the subscriptions", resumePayload("claude", { relayed: true }), {}, [undefined]],
+    ["subscription resume beside a paid one", resumePayload("claude"), { [NEW_SESSION]: "work" }, [undefined]],
+  ];
+  for (const [name, payload, listed, keys] of rows) {
+    const harness = await paidWorld(context, listed);
+    harness.receive(payload);
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", name);
+    assert.deepEqual(await harness.launchedKeys(), keys, name);
+    const records = await readdir(paidConversationsPath(harness.directory)).catch(() => []);
+    assert.deepEqual(records.sort(), Object.keys(listed).sort(), name);
+    const markers = await readdir(`${harness.directory}.ran`).catch(() => []);
+    assert.equal(markers.length, name === "new start" || keys[0] === undefined ? 0 : 1, name);
+  }
+});
+
+void test("a paid conversation is refused rather than billed anywhere else", async (context) => {
+  type Row = readonly [string, Readonly<Record<string, unknown>>, "configured" | "missing", RegExp];
+  const rows: readonly Row[] = [
+    ["another key", resumePayload("claude", { paidKey: "other" }), "configured", /does not run on that paid key/u],
+    ["a subscription conversation given a key", resumePayload("claude", { resumeSessionId: NEW_SESSION, paidKey: "work" }), "configured", /does not run on that paid key/u],
+    ["a relayed resume", resumePayload("claude", { relayed: true }), "configured", /Resume it in Cairn Web/u],
+    ["a relayed new start", startPayload("claude", { paidKey: "work", relayed: true }), "configured", /Launch it in Cairn Web/u],
+    ["no gateway route", resumePayload("claude"), "missing", /gateway/iu],
+    ["no gateway route, new start", startPayload("claude", { paidKey: "work" }), "missing", /gateway/iu],
+  ];
+  for (const [name, payload, gatewayMember, cause] of rows) {
+    const harness = await paidWorld(context, { [SESSION]: "work" }, gatewayMember);
+    harness.receive(payload);
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply().reason), cause, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+  }
+});
+
+void test("the restart sweep's resume and an upgrade restore keep the paid key or say it is why they stay closed", async (context) => {
+  // The first target is the one the connector sends for an agent it brings back by itself after a restart.
+  for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old" }, {}]) {
+    const target = (cwd: string) => ({ ...claudeResumeTarget(cwd), ...own });
+    const harness = await paidWorld(context);
+    await harness.resume(target(harness.directory), 0);
+    assert.deepEqual(await harness.launchedKeys(), ["work"]);
+
+    const subscription = await paidWorld(context, { [NEW_SESSION]: "work" });
+    await subscription.resume(target(subscription.directory), 0);
+    assert.deepEqual(await subscription.launchedKeys(), [undefined], "a subscription conversation stays off the paid key");
+
+    const unrouted = await paidWorld(context, { [SESSION]: "work" }, "missing");
+    await assert.rejects(unrouted.resume(target(unrouted.directory), 0), (error: Error) => {
+      assert.ok(error instanceof LocalResumeRefusal);
+      assert.equal(error.paid, true);
+      return true;
+    });
+    assert.deepEqual(unrouted.daemon.starts, []);
+  }
+});
+
+void test("a paid record that cannot be read refuses the resume instead of billing the subscriptions", async (context) => {
+  for (const [name, damage] of [["no key name", (folder: string) => writeFile(join(folder, SESSION), "Not A Name")],
+    ["unreadable record", async (folder: string) => { await rm(join(folder, SESSION)); await mkdir(join(folder, SESSION)); }]] as const) {
+    const harness = await paidWorld(context);
+    await damage(paidConversationsPath(harness.directory));
+    harness.receive(resumePayload("claude"));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply().reason), /paid record for this conversation cannot be read/u, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+  }
 });

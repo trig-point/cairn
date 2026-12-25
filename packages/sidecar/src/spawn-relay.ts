@@ -43,6 +43,7 @@ const STARTUP_GATE_POLL_MS = 2_000;
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
 function spawnFacts(spawned: AgentSpawnedMessage) {
   return { relay: 1 as const, nodeId: spawned.nodeId, agentId: spawned.cairnAgentId ?? spawned.agentId, paneId: spawned.paneId, occurrenceId: spawned.occurrenceId, ...(spawned.trustSeeded === undefined ? {} : { trustSeeded: spawned.trustSeeded }),
+    ...(spawned.route === undefined ? {} : { route: spawned.route }),
     ...(spawned.groupingStatus === undefined ? {} : { groupingStatus: spawned.groupingStatus }),
     ...(spawned.groupingReason === undefined ? {} : { groupingReason: spawned.groupingReason }),
     ...(spawned.model === undefined ? {} : { model: spawned.model }), ...(spawned.effort === undefined ? {} : { effort: spawned.effort }) };
@@ -375,7 +376,7 @@ export class SpawnRelay {
       type: "agent.spawn", requestId: frame.requestId, nodeId: frame.nodeId, name: frame.name,
       kind: frame.kind, workingDirectory: folder, parentAgentId: null,
     }, {
-      ownerId: `node:${source}`, requestId: frame.requestId, isCurrent: () => !signal.aborted,
+      ownerId: `node:${source}`, requestId: frame.requestId, isCurrent: () => !signal.aborted, fromLane: true,
       profile: null, profileException: "unmanaged", recheckWorkspace: () => checkCanaryFolder(root, folder, false),
       startOnly: { remainingMs, diagnose: async (paneId, budget) => (await this.startupReason(frame.nodeId, paneId, budget)).reasonCode },
     });
@@ -403,6 +404,7 @@ export class SpawnRelay {
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
       oneShot,
+      ...(host === undefined ? { fromLane: true as const } : {}),
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
       onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
@@ -483,6 +485,7 @@ export class SpawnRelay {
         ...requester, admissionClaim: claim,
         profile: identity === null ? null : { harness: frame.kind, identity },
         ...relayProfileException(frame),
+        fromLane: true,
         ...(unmanaged ? { profile: null, profileException: "unmanaged" as const } : {}),
         onPaneCreated: pane => { createdPaneId = pane.paneId; },
         onPaneClosed: () => { createdPaneId = undefined; },

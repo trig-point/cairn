@@ -66,7 +66,7 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
   ["profile-unverified", "pinned profile"],
   ["claude-signed-out", "no login route"],
   ["claude-never-opened", "no login route"],
-  ["session-not-found", "no saved conversation"],
+  ["session-not-found", "no saved conversation for its folder"],
   ["session-live", "another session"],
   ["codex-version-mismatch", "another Codex version"],
   ["codex-signed-out", "no login route"],
@@ -336,6 +336,7 @@ export class RestartSweep {
 
   /** The gate forgets its answer when told of a generation, so it is told of each one only once. */
   private async restoreOff(generation: number): Promise<boolean> {
+    const epoch = this.epoch;
     if (this.gateGeneration !== generation) {
       this.gateGeneration = generation;
       this.gateAskAfter = 0;
@@ -343,6 +344,8 @@ export class RestartSweep {
     }
     if (this.options.now() < this.gateAskAfter) return false;
     const refusal = await this.options.gate.verify();
+    // A reset during the check already forgot the answer.
+    if (epoch !== this.epoch) return false;
     if (refusal !== undefined) {
       this.gateAskAfter = this.options.now() + GATE_RETRY_MS;
       if (refusal !== this.gateRefusal) this.options.log(`restart sweep: nothing restarts: ${refusal}${this.options.gate.detail && ` (${this.options.gate.detail})`}`);
@@ -551,6 +554,7 @@ export class RestartSweep {
       await this.markTried(cairnAgentId, undefined, terminalId);
       return { terminalId, phase: "refused", reason: "waiting for you" };
     }
+    if (error.paid) return { terminalId, phase: "refused", reason: "paid key" };
     if (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code)) {
       const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";
       return { terminalId, phase: "refused", reason };

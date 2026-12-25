@@ -45,6 +45,8 @@ An authenticated operator SHALL be able to add, replace or remove an owner-manag
 
 A paid Anthropic key SHALL be kept in TeamClaude, switched off, and a paid OpenAI key in the Gemini balancer under a model prefix of its own. Settings SHALL never list or return the key itself. A request SHALL reach a paid key only when it names that key: by the account name (Anthropic) or by the model prefix (OpenAI). The balancer's `auto`, which picks any model it serves, SHALL never reach a paid key or an endpoint; Cairn SHALL store an entry that catches it before it stores either. A paid key SHALL never count as an account.
 
+Settings SHALL add, list and remove the paid OpenAI key by its name, only where the gateway has the Gemini balancer. Before the key is written, forced model prefixes and the entry that catches `auto` SHALL be on and read back, and the key SHALL be written only over the settings that were read. Its name SHALL be free among every prefix in the balancer, whatever the capitals. Once the key was sent, no answer SHALL say it was not added. A removal SHALL count only once a fresh list lacks the key.
+
 #### Scenario: Every subscription is used up
 - **WHEN** a request that asks for no paid key arrives while every subscription is full
 - **THEN** it does not reach the paid key, even after a restart or an update of the gateway
@@ -139,7 +141,7 @@ Host setup SHALL initialize policy once per deployment, preserving verified incu
 
 ### Requirement: The gateway stores OpenAI-compatible endpoints in the Gemini balancer
 
-A command on the gateway machine SHALL add, change, turn off, turn on, list and remove endpoints while the balancer runs. An endpoint SHALL have a name, a base URL, a key and at least one model. The name SHALL be lowercase letters, digits and hyphens, unique among endpoints, and none of `gemini`, `claude`, `codex`, `models`, `auto`, a name that starts with `paid-` or a Gemini model name the gateway serves. No model of an endpoint SHALL equal the endpoint's name, because the balancer serves that one without a prefix. The base URL SHALL be an HTTP or HTTPS address without user information, query or fragment. Cairn SHALL refuse an incomplete or duplicate endpoint itself, because the balancer accepts some of them.
+A command on the gateway machine SHALL add, change, turn off, turn on, list and remove endpoints while the balancer runs. An endpoint SHALL have a name, a base URL, a key and at least one model. The name SHALL be lowercase letters, digits and hyphens, unique among endpoints, and none of `gemini`, `claude`, `codex`, `models` or a Gemini model name the gateway serves. A new or renamed endpoint SHALL also not be named `auto`, `cairn-auto-guard` or start with `paid-`; an older endpoint with such a name can still be renamed or removed. The entry that catches `auto` is stored as an endpoint, with every write of an endpoint or paid key, and no list of endpoints SHALL show it. No model of an endpoint SHALL equal the endpoint's name, because the balancer serves that one without a prefix. The base URL SHALL be an HTTP or HTTPS address without user information, query or fragment. Cairn SHALL refuse an incomplete or duplicate endpoint itself, because the balancer accepts some of them.
 
 #### Scenario: An endpoint is added while the gateway runs
 - **WHEN** the operator adds an endpoint with a name, base URL, key and model
@@ -204,7 +206,7 @@ Cairn SHALL turn the balancer's cooldown off for every endpoint. A refused key o
 
 ### Requirement: Removing Gemini names the endpoints it deletes
 
-Taking Gemini out of the gateway deletes the balancer's volume and every endpoint key and paid OpenAI key with it. The line printed before the removal SHALL name the endpoints and the paid keys, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and their keys are deleted. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
+Taking Gemini out of the gateway deletes the balancer's volume and every endpoint key and paid OpenAI key with it. The line printed before the removal SHALL name the endpoints and the paid keys, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and paid OpenAI keys are deleted; a list that can be read is still named. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
 
 #### Scenario: The operator takes Gemini out
 - **WHEN** a host install deselects `gemini` while endpoints are stored

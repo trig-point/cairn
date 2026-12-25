@@ -172,6 +172,8 @@ export interface AgentRow {
   hasWorked?: boolean;
   /** The open pull request of the lane's ticket. */
   reviewPullRequest?: number;
+  /** The lane is closed once its completion report reached its parent. */
+  oneShot?: boolean;
   // The launch the feed named for this row scopes departure and replay rejection while
   // machine plus id remains the terminal identity. Absent on rows the live feed never
   // produced: fixture rows and the synthetic parent stub, which no launch frame can name.
@@ -187,6 +189,8 @@ export interface AgentRow {
   /** Launch-time fallback for restart controls; livePermissionMode supplies the rail label and restart direction. */
   permissionMode?: "bypass";
   livePermissionMode?: AgentStateMessage["livePermissionMode"];
+  /** A Gemini lane on the gateway, which offers no permission switch. */
+  geminiRoute?: AgentStateMessage["geminiRoute"];
   /** Present only on working: the turn ended and Claude Code reports a background shell (CAI-2472). */
   background?: true;
 }

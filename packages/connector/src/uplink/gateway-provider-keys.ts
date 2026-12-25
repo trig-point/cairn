@@ -1,15 +1,18 @@
 import type { ProviderKeysResult, ProviderKeysUnavailable } from "@cairn/contract";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import type { CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import type { createCliproxyPaidKeys } from "@cairn/host-service/cliproxy-paid-keys";
 import { transportDebugEnabled } from "@cairn/host-service";
 
 export type GatewayProviderKeysPort = Readonly<{
   list(signal: AbortSignal): Promise<ProviderKeysResult>;
   /** Only a paid key has a name. */
   add(key: string, signal: AbortSignal, name?: string): Promise<ProviderKeysResult>;
+  /** Only Codex's paid keys are removed here: Claude's are account rows and the Gemini pool has its command. */
+  remove?(name: string, signal: AbortSignal): Promise<ProviderKeysResult>;
 }>;
 /** The key stores this gateway has, by balancer. */
-export type BalancerKeys = Readonly<{ gemini?: GatewayProviderKeysPort; claude?: GatewayProviderKeysPort }>;
+export type BalancerKeys = Readonly<{ gemini?: GatewayProviderKeysPort; claude?: GatewayProviderKeysPort; codex?: GatewayProviderKeysPort }>;
 
 type Open = (signal: AbortSignal, remaining: () => number) => Promise<CliproxyManagement | undefined>;
 
@@ -22,6 +25,7 @@ const unavailable = (reason: ProviderKeysUnavailable): ProviderKeysResult => ({ 
 const balancerCode = async () => ({
   ...await import("@cairn/host-service/cliproxy-gemini-pool"),
   ...await import("@cairn/host-service/cliproxy-management"),
+  ...await import("@cairn/host-service/cliproxy-endpoints"),
 });
 
 /**
@@ -125,3 +129,61 @@ export function createGatewayProviderKeys({ open, onDiagnostic, writeSignal = ()
     }),
   };
 }
+
+/**
+ * The paid OpenAI keys of the balancer this machine's gateway installed, by name. They live in the Gemini balancer. Only
+ * fixed words are logged, and no error leaves here: the balancer can quote what it was sent.
+ */
+export function createGatewayPaidKeys({ open, onDiagnostic }: Readonly<{ open: Open; onDiagnostic: (message: string) => void }>): GatewayProviderKeysPort {
+  let writing = false;
+
+  async function run(label: string, signal: AbortSignal,
+    work: (keys: PaidKeys, sent: () => void) => Promise<ProviderKeysResult>): Promise<ProviderKeysResult> {
+    let result = unavailable("read-failed");
+    let written = false;
+    let failure = "";
+    try {
+      if (transportDebugEnabled()) return result = unavailable("debug-on");
+      const manage = await open(signal, () => signal.aborted ? 0 : 25_000);
+      if (manage === undefined) return result = unavailable("not-configured");
+      const { createCliproxyPaidKeys } = await import("@cairn/host-service/cliproxy-paid-keys");
+      result = await work(createCliproxyPaidKeys(manage, (reason) => { failure = ` (${reason})`; }), () => { written = true; });
+    } catch (error) {
+      const { cliproxyReadFailure, CliproxyEndpointRefusal } = await balancerCode();
+      // A fixed word, so the log can say why without quoting the balancer.
+      failure = ` (${cliproxyReadFailure(error instanceof CliproxyEndpointRefusal ? error.cause ?? error : error)})`;
+      // The removal left, so nothing after it says the key is still there.
+      if (written) result = { status: "unconfirmed" };
+      else if (error instanceof CliproxyEndpointRefusal) {
+        result = unavailable(error.problem === "conflict" || error.problem === "changed" ? "conflict" : "write-refused");
+      } else result = unavailable(cliproxyReadFailure(error) === "container-stopped" ? "container-stopped" : "read-failed");
+    } finally {
+      onDiagnostic(`paid keys: ${label} ended: ${result.status === "unavailable" ? result.reason : result.status}${failure}`);
+    }
+    return result;
+  }
+
+  async function write(label: string, signal: AbortSignal,
+    work: (keys: PaidKeys, sent: () => void) => Promise<ProviderKeysResult>): Promise<ProviderKeysResult> {
+    // One write at a time, so a second click sends nothing.
+    if (writing) return unavailable("busy");
+    writing = true;
+    try {
+      return await run(label, signal, work);
+    } finally {
+      writing = false;
+    }
+  }
+
+  return {
+    list: (signal) => run("list", signal, async (keys) => ({ status: "paid", names: await keys.list(signal) })),
+    add: (key, signal, name) => write("add", signal, async (keys) => {
+      const outcome = await keys.add(name!, key, signal);
+      return outcome === "added" ? { status: "added", fingerprint: machineSecretHash(key) }
+        : outcome === "unconfirmed" ? { status: "unconfirmed" } : unavailable(outcome);
+    }),
+    remove: (name, signal) => write("remove", signal, async (keys, sent) => ({ status: await keys.remove(name, signal, sent) })),
+  };
+}
+
+type PaidKeys = ReturnType<typeof createCliproxyPaidKeys>;

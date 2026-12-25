@@ -99,6 +99,10 @@ function inputUnknownReasonField(
   return unknownReason === undefined ? {} : { inputUnknownReason: unknownReason };
 }
 
+function oneShotField(oneShot: boolean | undefined): Pick<AgentRow, "oneShot"> {
+  return oneShot === true ? { oneShot } : {};
+}
+
 function reviewPullRequestField(reviewPullRequest: number | undefined): Pick<AgentRow, "reviewPullRequest"> {
   return reviewPullRequest === undefined ? {} : { reviewPullRequest };
 }
@@ -127,6 +131,10 @@ function livePermissionModeField(
   livePermissionMode: AgentStateMessage["livePermissionMode"],
 ): Pick<AgentRow, "livePermissionMode"> {
   return livePermissionMode === undefined ? {} : { livePermissionMode };
+}
+
+function geminiRouteField(geminiRoute: AgentStateMessage["geminiRoute"]): Pick<AgentRow, "geminiRoute"> {
+  return geminiRoute === undefined ? {} : { geminiRoute };
 }
 
 function questionFields(
@@ -183,6 +191,7 @@ export function mapAgentStateMessage(
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
     ...reviewPullRequestField(message.reviewPullRequest),
+    ...oneShotField(message.oneShot),
     questionId: message.questionId,
     ...questionFields(message),
     ...FLEET_WIRE_MAPPING.agentState[message.state],
@@ -201,6 +210,7 @@ export function mapAgentStateMessage(
     ...cairnAgentIdStatusField(message.cairnAgentIdStatus),
     ...bypassMarkField(message.permissionMode),
     ...livePermissionModeField(message.livePermissionMode),
+    ...geminiRouteField(message.geminiRoute),
     ...backgroundField(message.background),
     ...activeRunField(message, receivedAtMs),
   };

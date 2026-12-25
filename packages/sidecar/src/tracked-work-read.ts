@@ -1,9 +1,10 @@
 import { performance } from "node:perf_hooks";
 import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
-import { externalRefSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { BUILD_TOKENS_SUBJECT, externalRefSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
+  encodeReviewTokensList,
   encodeTrackedWorkPage,
   encodeTrackedWorkSlice,
   encodeTrackedWorkSummary,
@@ -23,7 +24,9 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 import type { TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, type SliceDraft } from "./tracked-work-page.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, type SliceDraft } from "./tracked-work-page.ts";
+import { buildRowReader } from "./tracked-work-build-tokens.ts";
+import { reviewTokensList } from "./tracked-work-review-tokens.ts";
 import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { HOST_START_MS } from "./tracked-work-status.ts";
@@ -86,6 +89,14 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     keel: store.listObservations("keel", item.projectRef),
   };
 }
+
+const storedPrStatus = (store: TrackedWorkStore) => (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" });
+
+/** How the page's numbers and the refresher look up an unfinished ticket's links and a pull request's status. */
+export const storedPullReads = (store: TrackedWorkStore, ready: ReadonlySet<string>) => ({
+  openTicketReads: (issueRef: ExternalRef) => ({ ready: ready.has(refKey(issueRef)), links: store.readObservation(issueRef, { role: "open-links" }) }),
+  prStatusOf: storedPrStatus(store),
+});
 
 export type RepositorySources = Readonly<{ fleet: () => FleetReading; tracked: () => TrackedWorkAccess | undefined }>;
 
@@ -432,7 +443,6 @@ export function createTrackedWorkDispositions(
     const fleet = reading ?? NO_FLEET;
     const issueOf = ticketIndex(items);
     const asks = readAsks(context, issueOf);
-    const ready = access!.readyTickets?.() ?? new Set<string>();
     return {
       request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
       claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
@@ -443,8 +453,9 @@ export function createTrackedWorkDispositions(
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
         : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
-      openTicketReads: (issueRef: ExternalRef) => ({ ready: ready.has(refKey(issueRef)), links: store.readObservation(issueRef, { role: "open-links" }) }),
-      prStatusOf: (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" }),
+      ...storedPullReads(store, access!.readyTickets?.() ?? new Set()),
+      reviewTokens: store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }),
+      buildTokens: store.readObservation(BUILD_TOKENS_SUBJECT, { role: "build-tokens" }),
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
       reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
@@ -486,12 +497,20 @@ export function createTrackedWorkDispositions(
 
   function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
+      if (request.list === "review-tokens") return readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context));
       const item = store.item(request.project);
       const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
         reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
-        prStatusOf: (prRef) => store.readObservation(prRef, { role: "pr-status" }) });
+        prStatusOf: storedPrStatus(store) });
       return fitSlice(requestId, draft);
     });
+  }
+
+  function readReviewTokensList(requestId: string, input: PageInput): Reply {
+    const encoded = encodeReviewTokensList(reviewTokensList(input.reviewTokens!, mergedInWindow(input), input.evaluatedAt, buildRowReader(input.buildTokens)));
+    if (encoded.ok) return { type: "tracked-work.slice.snapshot", requestId, slice: encoded.value };
+    diagnostics(`Tracked work review tokens could not be sent: ${encoded.detail}`);
+    return refuse(requestId, "internal", "Tracked work read failed");
   }
 
   /**

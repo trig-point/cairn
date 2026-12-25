@@ -1,13 +1,29 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { PROVIDER_SETTINGS_PATH, providerModeChangeSchema, providerModesConfigSchema, type ProviderModeChange, type ProviderModes } from "@cairn/contract";
+import type { FleetGeminiMode } from "@cairn/contract/fleet";
 import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
 import { ConfigPublicationError, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations, protectInstallLock, takePrivateRunLock, withSharedPowerShell } from "@cairn/host-service";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import { readSettingsJson, verifySettingsOperator } from "./settings-http.ts";
 
-export type ProviderSettingsPaths = Readonly<{ settingsPath: string; lockPath: string; writeOperations?: ConfigWriteOperations }>;
+export type ProviderSettingsPaths = Readonly<{
+  settingsPath: string; lockPath: string; writeOperations?: ConfigWriteOperations;
+  /** Runs after every attempt to publish, so an unconfirmed save is restated too. */
+  onSaved?: () => void;
+}>;
+
+/** The saved Gemini mode, read again on every use so no copy of it can be stale. */
+export function readGeminiMode(settingsPath: string, onUnreadable: (error: unknown) => void): FleetGeminiMode {
+  try { return providerModesConfigSchema.parse(JSON.parse(readFileSync(settingsPath, "utf8"))).antigravity; }
+  catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return providerModesConfigSchema.parse(undefined).antigravity;
+    onUnreadable(error);
+    return "unreadable";
+  }
+}
 
 async function readModes(path: string): Promise<ProviderModes> {
   const text = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -70,6 +86,7 @@ async function saveMode(paths: ProviderSettingsPaths, change: ProviderModeChange
       if (!(error instanceof ConfigPublicationError)) throw error;
       return reply(response, 503, { error: error.outcome === "confirmed-refused" ? "Provider settings not saved" : "Provider settings save unconfirmed" });
     }
+    finally { paths.onSaved?.(); }
     reply(response, 200, nextModes);
   } finally {
     attempt.lock.release();

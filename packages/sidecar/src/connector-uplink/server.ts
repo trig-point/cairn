@@ -247,6 +247,7 @@ export type ConnectorUplinkServerOptions = Readonly<{
   saveMachineName?: (nodeId: string, generation: number, name: string, isDefault: boolean) => Promise<void>;
   /** The fleet's gateway choice for every hello acknowledgment, read at each one. */
   modelGatewayFor?: () => ConnectorHelloAckFrame["modelGateway"];
+  geminiModeFor?: () => ConnectorHelloAckFrame["geminiMode"];
   /** This host's corpus.canonicalNodeId, named on every hello acknowledgment so members learn it. */
   canonicalCorpusNodeId?: string | undefined;
   reviewDataHostNodeId?: string | undefined;
@@ -371,6 +372,7 @@ type AdmittedLeg = {
   knowledgeTopicList: boolean;
   knowledgeNameTopic: boolean;
   knowledgeQuiz: boolean;
+  googleSignIn?: boolean;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
   readonly id: string;
@@ -849,6 +851,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly onGatewayCa: ConnectorUplinkServerOptions["onGatewayCa"];
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
+  private readonly geminiModeFor: ConnectorUplinkServerOptions["geminiModeFor"];
   private readonly reviewHistory: ReviewHistoryRouter;
   private readonly canonicalCorpusNodeId: string | undefined;
   private readonly feedSources = new Map<string, MachineFeedSource>();
@@ -922,6 +925,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.onGatewayCa = options.onGatewayCa;
     this.saveMachineName = options.saveMachineName;
     this.modelGatewayFor = options.modelGatewayFor;
+    this.geminiModeFor = options.geminiModeFor;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
     this.reviewHistory = new ReviewHistoryRouter(options.reviewDataHostNodeId, (nodeId) => {
       const leg = this.connections.get(nodeId)?.leg;
@@ -1240,6 +1244,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   public supportsKnowledgeNameTopic(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg?.knowledgeNameTopic === true;
+  }
+
+  public takesGoogleSignIn(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg?.googleSignIn === true;
   }
 
   public supportsKnowledgeQuiz(nodeId: string): boolean {
@@ -1596,6 +1604,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.knowledgeTopicList = frame.knowledgeTopicList === true;
     leg.knowledgeNameTopic = frame.knowledgeNameTopic === true;
     leg.knowledgeQuiz = frame.knowledgeQuiz === true;
+    leg.googleSignIn = frame.googleSignIn === true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
     this.loggedVersionMismatches.delete(leg.nodeId);
@@ -1660,6 +1669,15 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       .catch(error => this.onDiagnostic(`Cannot save machine name for ${leg.nodeId}.`, error));
   }
 
+  public restateHelloAcks(): void {
+    for (const leg of this.legs) if (leg.helloAccepted) this.sendHelloAck(leg);
+  }
+
+  private geminiModeField(): Pick<ConnectorHelloAckFrame, "geminiMode"> {
+    const geminiMode = this.geminiModeFor?.();
+    return geminiMode === undefined ? {} : { geminiMode };
+  }
+
   private sendHelloAck(leg: AdmittedLeg): void {
     const modelGateway = this.modelGatewayFor?.();
     leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
@@ -1690,6 +1708,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       fence: this.authority?.announcedFence(leg.nodeId) ?? 0,
       ...(this.incarnation === undefined ? {} : { incarnation: this.incarnation }),
       ...(modelGateway === undefined ? {} : { modelGateway }),
+      ...this.geminiModeField(),
       ...(this.canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId: this.canonicalCorpusNodeId }),
     });
     if (sent && judgeHistory) leg.judgeHistoryAcknowledged = true;

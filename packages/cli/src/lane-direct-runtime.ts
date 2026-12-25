@@ -169,7 +169,7 @@ export async function openDirectRuntime(options: DirectOptions): Promise<DirectR
       return {
         routeFlags: staticClaude ? [] : route.flags, workspaceEnv, trust,
         settings: async paneId => kind !== "claude" ? geminiSettingsFlags(kind, stateRoot)
-          : staticSettings === undefined ? await launchArgsWith(table, undefined, kind, paneId, 0, files, claudeHome.path)
+          : staticSettings === undefined ? await launchArgsWith(null, table, undefined, kind, paneId, 0, files, claudeHome.path)
           : await files.launch(paneId, { ...staticSettings, tui: "default" }),
         openThread: async cwd => {
           const signal = providerSignal(options);
