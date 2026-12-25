@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -21,6 +21,7 @@ import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
 import { reviewReservationMarginMs } from "../src/review-time-limits.ts";
 import { DRAIN_MS, preparationGroupGone, runReviewPreparation, runSeatCli, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
+import { openSeatTransport } from "../src/seat-transport.ts";
 import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
 void test("regular admission reclaims a stopped calibration after its runner dies during recovery",
   { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
@@ -667,6 +668,66 @@ void test("a panel already waiting is admitted when the connector holding the ma
   await admission.finish("ahead", true);
   await granted;
   assert.equal(fixture.panel("old"), undefined);
+});
+
+for (const recorded of [true, false]) {
+  const outcome = recorded ? "is stopped by the next caller" : "is left alone when its identity is not the recorded one";
+  void test(`a reviewer left by a dead owner ${outcome}`, noLaunchOptions, async context => {
+    const fixture = await paidFixture(context);
+    const connector = paidConnector(context, fixture, { stop: "keep running" });
+    await connector.until(() => existsSync(connector.marker));
+    const orphanPid = connector.childPid();
+    context.after(() => { if (!preparationGroupGone(orphanPid)) process.kill(-orphanPid, "SIGKILL"); });
+    connector.owner.close();
+    await connector.owner.exited;
+    if (!recorded) fixture.database.exec("UPDATE launches SET birth='another'");
+    const admission = await panelAdmission(context, fixture.directory, panelHost());
+    await admission.reserve("panel", "fixture:fixture", context.signal);
+    if (recorded) await connector.until(() => preparationGroupGone(orphanPid));
+    else assert.equal(preparationGroupGone(orphanPid), false);
+  });
+}
+
+void test("a round's reviewer that leads its group is stopped when the round gives up its place", posix, async context => {
+  const { directory } = await paidFixture(context);
+  const owner = await panelAdmission(context, directory, panelHost());
+  const reviewer = spawn(process.execPath, ["-e", 'new (require("node:worker_threads").MessageChannel)().port1.on("message", () => {})'],
+    { detached: true, stdio: "ignore", windowsHide: true });
+  context.after(() => reviewer.kill("SIGKILL"));
+  const exited = once(reviewer, "exit");
+  await once(reviewer, "spawn");
+  await owner.reserve("round", "fixture:fixture", context.signal);
+  await owner.launch("round", context.signal, record => record(reviewer.pid));
+  await owner.finish("round", false);
+  assert.deepEqual(await exited, [null, "SIGKILL"]);
+});
+
+void test("a seat POST gives curl a time limit just past what is left of its budget", posix, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-post-limit-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const server = createHttpServer((request, response) => { request.resume(); response.end("{}"); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => { server.closeAllConnections(); server.close(); });
+  const base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
+  const endpoint = new URL("/v1/chat/completions", base);
+  const route = { kind: "gateway" as const, baseUrl: base.href,
+    credentialHeaderFile: writeOwnerCredential(createCredentialDirectory(root), "gateway", endpoint, "fixture-only") };
+  const launched: string[][] = [];
+  const register = Reflect.getOwnPropertyDescriptor(EventEmitter.prototype, "once")!.value as typeof EventEmitter.prototype.once;
+  const hook = context.mock.method(EventEmitter.prototype, "once", function (
+    this: EventEmitter & ChildProcess, event: string | symbol, listener: (...args: unknown[]) => void,
+  ) {
+    if (this.spawnargs?.includes(endpoint.href) && !launched.includes(this.spawnargs)) launched.push(this.spawnargs);
+    return register.call(this, event, listener);
+  });
+  const budget = 600_000;
+  const send = openSeatTransport(route, endpoint, context.signal, undefined, undefined, false, undefined, undefined,
+    { deadline: Date.now() + budget });
+  await send(endpoint.href, { method: "POST", body: "{}" }).finally(() => hook.mock.restore());
+  const limit = Number(launched[0]?.[launched[0].indexOf("--max-time") + 1]);
+  // The margin is a few seconds; the lower bound allows for the time the request took to start.
+  assert.ok(limit > budget / 2_000 && limit <= budget / 1_000 + 5, String(limit));
 });
 
 /** Puts the retry wait on a stepped clock; the sync is what carries the mock into the module's own import. */

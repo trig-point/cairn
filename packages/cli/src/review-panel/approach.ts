@@ -306,10 +306,11 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const publishedDir = startRun(root, manifest);
     runDir = publishedDir;
     completedReviews = undefined;
+    const deadline = Date.now() + options.timeoutMs;
     const answers = await Promise.all(prepared.entries.map(async entry => {
       const gate = gates.forSeat(entry.seat.id);
       const answer = await launchApproachSeat({ ...entry, cwd: prepared.cwd, prompt, round: options.round,
-        signal, processGate: gate, preparationGate: gate, unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded })
+        signal, processGate: gate, preparationGate: gate, unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline })
         .finally(() => gates.seatStartedOrFailed(entry.seat.id));
       settled += 1;
       return { ...answer, timedOut: timedOut(signal) };

@@ -120,6 +120,8 @@ interface ApproachSeatInput {
   view?: ApproachView | undefined;
   excluded?: readonly string[];
   readProcessRows?: ReviewProcessRows | undefined;
+  /** When the round's budget ends, in wall time. */
+  deadline?: number | undefined;
 }
 
 export interface ApproachAnswer {
@@ -157,7 +159,8 @@ export function approachFailure(outcome: Exclude<SeatOutcome, { status: "reviewe
 async function apiSeat(input: ApproachSeatInput, route: SeatProviderRoute): Promise<ApproachAnswer> {
   const { seat, prompt, signal, processGate, unverifiedDrain, round } = input;
   const endpoint = providerEndpoint(route);
-  const request = openSeatTransport(route, endpoint, signal, processGate, unverifiedDrain, true);
+  const request = openSeatTransport(route, endpoint, signal, processGate, unverifiedDrain, true,
+    undefined, undefined, { deadline: input.deadline });
   const messages: ChatMessage[] = [
     { role: "system", content: seatRole(seat, round) },
     { role: "user", content: prompt },

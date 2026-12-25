@@ -179,3 +179,15 @@ export function signalCalibrationProcess(row: ProcessRow, remainingMs?: () => nu
   try { process.kill(row.pid, "SIGKILL"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
 }
+
+/** SIGKILL to a reviewer that still has its recorded identity, without proving it ended; its group only when it leads it. */
+export function stopRecordedReviewer(pid: number, birth: string): void {
+  try {
+    const row = inspectReviewProcess(pid);
+    if (pid <= 1 || row?.birth !== birth) return;
+    process.kill(row.group === pid ? -pid : pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    process.stderr.write(`Review leftover not stopped, PID ${pid}: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}

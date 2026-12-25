@@ -11,7 +11,7 @@ import { installedAdmissionDirectory } from "./admission-host.ts";
 import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform } from "./platform.ts";
 import type { SeatLaunchRecord } from "../seat-cli-process.ts";
 import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibrationProcesses,
-  retryIncompleteCensus, signalCalibrationProcess,
+  retryIncompleteCensus, signalCalibrationProcess, stopRecordedReviewer,
   type CalibrationLaunch, type ProcessBaseline } from "./calibration-processes.ts";
 import { removeReservationFile, reservationLockHeld, takeReservationLock, type ReservationLock } from "./reservation-lock.ts";
 import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type PaidReviewWindow } from "./paid-admission.ts";
@@ -374,6 +374,20 @@ export class ReviewAdmission {
     lock?.release();
   }
 
+  /** An unreadable identity stores nothing, so nothing is signalled later. */
+  private reviewerIdentity(pid: number): string | null {
+    const identity = (this.host.launchIdentity ?? inspectCalibrationLaunch)(pid);
+    return identity === "unknown" ? null : identity;
+  }
+
+  /** Windows needs no signal: the reviewers' job ends with its owner. A process ID means nothing after a restart. */
+  private stopLeftovers(panel: Panel): void {
+    if (platform.windows || panel.boot !== this.host.boot) return;
+    const launches = this.database.prepare("SELECT pid, birth FROM launches WHERE run=? AND pid>0 AND birth IS NOT NULL")
+      .all(panel.id) as Array<{ pid: number; birth: string }>;
+    for (const { pid, birth } of launches) stopRecordedReviewer(pid, birth);
+  }
+
   /** Inside a store transaction: an accepted request goes with its row. */
   private remove(id: string): void {
     this.database.prepare("DELETE FROM panels WHERE id=?").run(id);
@@ -467,6 +481,8 @@ export class ReviewAdmission {
   private freePlace(id: string, result?: ReviewRequestResult): void {
     const lock = this.locks.get(id);
     if (!lock) return;
+    const own = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
+    if (own?.lock === lock.name) this.stopLeftovers(own);
     const late = transaction(this.database, () => {
       this.authority();
       const panel = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
@@ -542,6 +558,7 @@ export class ReviewAdmission {
   private reconcile<TResult>(operation: (unknown: boolean) => TResult, stopExpired = false,
     { candidates, step, stepEvidence } = this.observe()): TResult {
     const removed: string[] = [];
+    for (const { panel, over } of candidates) if (over) this.stopLeftovers(panel);
     const result = transaction(this.database, () => {
       this.authority();
       let unknown = false;
@@ -944,7 +961,8 @@ export class ReviewAdmission {
         const panel = this.panel(id);
         const firstBurst = role === "seat" && panel.phase === "burst";
         const record = (pid: number | undefined) => {
-          const birth = pid !== undefined && panel.step ? (this.host.launchIdentity ?? this.host.inspect)(pid) : null;
+          const birth = pid === undefined ? null : panel.step ? (this.host.launchIdentity ?? this.host.inspect)(pid)
+            : !platform.windows && role === "seat" ? this.reviewerIdentity(pid) : null;
           transaction(this.database, () => {
             this.authority();
             if (platform.windows) {
