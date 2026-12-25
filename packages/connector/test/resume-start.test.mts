@@ -514,10 +514,10 @@ function restoreTarget(cwd: string) {
 const ATTACHED = { cwd: "/srv/work" } as const;
 
 async function recordLaunch(path: string, kind: "claude" | "codex", paidKey: string | undefined,
-  over: Partial<AgentIdentityRecord> = {}): Promise<void> {
+  over: Readonly<Record<string, unknown>> = {}): Promise<void> {
   await recordAgentIdentity(path, keptIdentity(kind, { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID,
     launchedAtMs: 1, attached: ATTACHED,
-    launchSettings: { permissionMode: "default", ...(paidKey === undefined ? {} : { paidKey }) }, ...over }), []);
+    launchSettings: { permissionMode: "default", ...(paidKey === undefined ? {} : { paidKey }) }, ...over } as Partial<AgentIdentityRecord>), []);
 }
 
 async function savedKey(path: string): Promise<string | undefined> {
