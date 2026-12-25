@@ -1800,6 +1800,11 @@ async function composeStartedSidecar(
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
   const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+    board: { fleet: readLanes, sessions: sessionTickets, starts: reservations, questions: () => {
+      const database = asks.openDatabase();
+      // A host without an uplink keeps no asks store, so no question can be open there.
+      return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
+    } },
     keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
         const database = asks.openDatabase();

@@ -141,7 +141,7 @@ function entryOrDamage(row: Row): BoardEntry | UnreadableEntry {
 const isRead = (entry: BoardEntry | UnreadableEntry): entry is BoardEntry => "answer" in entry;
 
 /** The facts of a stop may differ while it stays the same one; its cause names it. */
-function sameAnswer(left: StoredAnswer, right: StoredAnswer): boolean {
+export function sameAnswer(left: StoredAnswer, right: StoredAnswer): boolean {
   if (left.kind === "step") return right.kind === "step" && left.step === right.step && isDeepStrictEqual(left.target, right.target);
   return right.kind === "stop" && left.type === right.type && left.cause === right.cause;
 }

@@ -983,6 +983,41 @@ After a restart the store SHALL give the entries that have not ended, the stops 
 - **WHEN** only the record was written since the backup and the operator restores it with `--if-unchanged`
 - **THEN** the restore goes ahead and puts back the record of the backup
 
+### Requirement: The host records the next steps of the projects the live setting names
+
+Once a minute, one pass at a time, the host SHALL read the board setting and write down the next step or stop of each ticket in the projects it names. With no project, or a setting that cannot be read, it SHALL work out no answer and load no evidence; when the setting cannot be read, no entry SHALL end. The pass SHALL start, send and merge nothing, and SHALL write nothing once the host has stopped.
+
+A stop SHALL count after five minutes in a row; a step, and a stop that comes back in normal work, on the second pass in a row. Both SHALL keep the time they were first seen. A restart or a missed pass, which is more than two minutes between two passes, SHALL start the count and the project's recorded time again. A project that failed or was not written SHALL start its recorded time again too. A pass over a project whose facts are incomplete counts as recorded time, and the project's own entry names the doubt. A ticket SHALL get its first entry only for an answer other than nothing to do. A project SHALL be judged only after its tickets were read since the host started, and an answer that rests on a review or an approach check only after the first read of the review store since then.
+
+A ticket of several named projects SHALL have one answer, from the first of them in a fixed order that does not follow the setting, and its entry SHALL name each of them. When that project cannot be judged, or its facts are incomplete and give no answer for the ticket, no other SHALL answer in its place. A doubt that covers a whole project SHALL be one entry for the project and none for its tickets. An error or a busy store in one project SHALL leave its entries as they are, and the other projects SHALL go on.
+
+An answer that ends with nothing in its place SHALL end. A ticket SHALL keep its entry while any named project has it or may still have it. A ticket that left the named projects SHALL be ended only after every one of them was read whole, and a finished ticket as soon as its project read that nothing is left on it. An open lane start is something left. A project taken off the setting SHALL end its entries and clear nothing, and a stop that an older version of the rules gave SHALL not be cleared. A stop whose condition goes and comes back before another answer counts stays one entry and gives no "same stop again"; that errs on the safe side.
+
+#### Scenario: A stop is hidden for a while
+
+- **WHEN** a stop counts, a question for the operator becomes the ticket's answer, and the question is answered later
+- **THEN** the stop's entry ends without being cleared, and the entry that follows names it as its first one
+
+#### Scenario: The host restarts in the middle of a stop
+
+- **WHEN** the host restarts four minutes after a stop was first seen
+- **THEN** the stop counts five minutes after the first pass that sees it again
+
+#### Scenario: One of two projects cannot be read
+
+- **WHEN** two named projects hold a ticket, and the read of the first one's tickets fails
+- **THEN** the ticket's entry stays as it is, the first project gets one entry for the failed read, and the second project's other tickets are judged
+
+#### Scenario: The setting changes and the host restarts
+
+- **WHEN** the setting changes to another project that also has the ticket, and the host restarts before that project is read
+- **THEN** the ticket's entry stays, and the same stop from the other project goes on in it
+
+#### Scenario: A project is taken off the setting
+
+- **WHEN** a project with a stop is taken off the setting and put back later
+- **THEN** the stop's entry ends without being cleared, and the stop that comes back names it
+
 ### Requirement: A live setting names the projects for which the board works out next steps
 
 The host SHALL keep one board setting: the projects for which it works out next steps, in order, the highest number of them, and the review round from which every further round goes to the operator. The first values SHALL be no project, a limit of 1 and round 4. The host SHALL read the setting each time it uses it. The setting is never permission to start, send or merge anything: an action needs its own permission, which only the operator can give.
