@@ -33,7 +33,7 @@ import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-bench
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
 import { LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import type { ProcessTableRead } from "./process-table.ts";
-import { readPosixCommandLines } from "./process-table.ts";
+import { readPosixCommandLines } from "./posix-command-lines.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
