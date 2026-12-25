@@ -40,7 +40,7 @@ export type StandardLaunchRoute = Readonly<{ accepted: true; flags: readonly str
       settle?: () => void; verifySettings?: () => void }>;
 
 export type GeminiGatewayLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv: GeminiChildEnvironment;
-  managedRoute: ManagedRoute; gateway?: true; release?: never; settle?: never; verifySettings?: never; resumesRecorded?: never;
+  managedRoute: ManagedRoute; gateway?: true; release?: never; settle?: never; verifySettings?: never; resumesRecorded?: () => void;
   verify: () => Promise<StartRefusalCause | undefined> }>;
 
 export type LaunchRouteOutcome =
