@@ -593,7 +593,6 @@ function leaveMarker(marker: string): void {
   writeFileSync(marker, "");
 }
 
-/** Undefined is a lane on the subscriptions. Throws when the file cannot say which key it bills. */
 function settingsPaidKey(path: string): string | undefined {
   const name = (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)[PAID_KEY_SETTING];
   return name === undefined ? undefined : paidKeyName.parse(name);

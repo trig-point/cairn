@@ -377,7 +377,6 @@ export function launchArgsWith(
   managed?: boolean,
   requireGateway?: boolean,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
-  // A paid launch takes the gateway's own route or none: any other would bill something else.
   if (account !== null && (kind !== "claude" || profileSettings !== undefined || !gateway?.route.covers(kind))) {
     return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: PAID_ROUTE_REFUSAL };
   }

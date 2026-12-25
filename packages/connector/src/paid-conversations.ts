@@ -54,7 +54,6 @@ try {
 }
 `;
 
-/** Beside the folder, where an update of Cairn leaves it in place for the lanes already running. */
 export function writePaidHook(folder: string): string {
   const path = `${folder}-hook.mjs`;
   mkdirSync(dirname(path), { recursive: true });
