@@ -153,10 +153,12 @@ type PortCall =
   | Readonly<{ write: "prompt" | "type"; text: string }>
   | Readonly<{ write: "keys"; keys: readonly string[] }>
   | Readonly<{ write: "start"; payload: AgentStartActionPayload }>
+  | Readonly<{ write: "settings" }>
   | Readonly<{ write: "read" }>;
 
 class FakePort implements RestartPort {
   readonly calls: PortCall[] = [];
+  readSettings: RestartPort["readSettings"];
   screen: string = EMPTY_BOX;
   held: ConversationHeld = "held";
   startStep: RestartStep = { kind: "done" };
@@ -1805,4 +1807,43 @@ void test("each attempt gets what is left of the start wait, and a repeat a mini
   await pending;
   assert.deepEqual(target.port.startLimits,
     [{ leftMs: WAITS.startWaitMs, minimumMs: 0 }, { leftMs: WAITS.startWaitMs - 5_000, minimumMs: RELAUNCH_REPEAT_MIN_MS }]);
+});
+
+void test("a switch reads the saved settings to the end before it types the exit, and relaunches with them as final, auto included", async () => {
+  const target = world();
+  const read = Promise.withResolvers<{ model: string; effortAuto: true }>();
+  target.port.readSettings = () => { target.port.calls.push({ write: "settings" }); return read.promise; };
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "settings"), "the read is asked");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(target.port.writes(), [{ write: "settings" }], "nothing is typed while the read runs");
+
+  read.resolve({ model: "claude-opus-5-6", effortAuto: true });
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  const start = target.port.calls.find((call) => call.write === "start");
+  const payload = start?.write === "start" ? start.payload : assert.fail("no relaunch payload");
+  assert.deepEqual([payload.model, payload.effort, payload.effortAuto, payload.settingsFinal, payload.settingsAreFallback],
+    ["claude-opus-5-6", undefined, true, true, undefined]);
+
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass", state_change_seq: 14 }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+});
+
+void test("a failed settings read relaunches with the recorded values as a fallback", async () => {
+  const target = world();
+  target.port.readSettings = () => Promise.resolve(undefined);
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  const start = target.port.calls.find((call) => call.write === "start");
+  const payload = start?.write === "start" ? start.payload : assert.fail("no relaunch payload");
+  assert.deepEqual([payload.model, payload.effort, payload.settingsFinal, payload.settingsAreFallback],
+    ["claude-sonnet-5-5", "high", undefined, true]);
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass", state_change_seq: 14 }), "occurrence-2");
+  await pending;
 });

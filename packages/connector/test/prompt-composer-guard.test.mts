@@ -1,9 +1,11 @@
+import { ConnectorFence } from "../src/actions/fence.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Duplex } from "node:stream";
 import test from "node:test";
 import { HerdrDaemonClient, type DaemonRequestOptions } from "@cairn/herdr-client";
-import type { ConnectorActionReplyFrame } from "@cairn/contract/fleet";
+import { CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
+import { maxPaneReadLines, type AgentCommandProof, type ConnectorActionReplyFrame } from "@cairn/contract/fleet";
 import {
   ActionExecutor,
   type ActionControlLink,
@@ -11,6 +13,7 @@ import {
   type ActionExecutorOptions,
   type ActionTimer,
 } from "../src/actions/executor.ts";
+import type { CommandProofReader } from "../src/claude-command-proof.ts";
 import { readComposer } from "../src/actions/claude-prompt-input.ts";
 import type { PromptAttachmentPort } from "../src/actions/prompt-attachment-store.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -54,6 +57,7 @@ class GuardDaemon implements ActionDaemonRequestClient {
   /** Replaces the agent record agent.get returns, to model an identity the daemon could not read. */
   public agentRecord: unknown = undefined;
   public agentRecordSet = false;
+  public status: string | undefined;
   public screen: ScreenStep;
   /** Screens the next pane reads return, in order, before falling back to screen. */
   public screens: ScreenStep[] = [];
@@ -110,6 +114,7 @@ class GuardDaemon implements ActionDaemonRequestClient {
       pane_id: PANE_ID,
       terminal_id: "term_fixture",
       agent_session: { agent: this.agentKind, kind: "id", source: `herdr:${this.agentKind}`, value: SESSION_ID },
+      ...(this.status === undefined ? {} : { agent_status: this.status }),
     };
   }
 }
@@ -142,6 +147,7 @@ type SendOptions = Readonly<{
   budgetMs?: number; time?: SteppedTime; resizePane?: ActionExecutorOptions["resizePane"];
   verifySubmission?: true;
   expectedAgent?: { terminalId: string; sessionId: string };
+  commandProof?: CommandProofReader; requireIdleEmpty?: string;
   beforePrompt?: (executor: ActionExecutor, link: ActionControlLink) => Promise<void>; afterPrompt?: () => Promise<void>;
 }>;
 
@@ -156,6 +162,7 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     ...(time === undefined ? {} : { clock: time.clock, timer: time.timer }),
     ...(options.resizePane === undefined ? {} : { resizePane: options.resizePane }),
     client: daemon,
+    ...(options.commandProof === undefined ? {} : { commandProof: options.commandProof }),
     maxBudgetMilliseconds: BUDGET_MILLISECONDS,
     maxOutstandingActions: 4,
     isCurrentLink: (candidate) => candidate === link,
@@ -175,7 +182,8 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     fence: 3,
     daemonGeneration: 7,
     action: "agent.prompt",
-    payload: guarded ? { ...withImages, composerGuard: true } : withImages,
+    payload: { ...(guarded ? { ...withImages, composerGuard: true } : withImages),
+      ...(options.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: options.requireIdleEmpty } }) },
   }, link);
   await options.afterPrompt?.();
   const replyOf = () => frames
@@ -400,6 +408,58 @@ void test("a prompt admitted while the same pane is resizing reads the screen on
   assert.deepEqual(daemon.methods(), ["agent.get", "pane.read", "agent.prompt"]);
 });
 
+void test("a command admitted while its pane is resizing reads the screen only after the resize settles", hang, async () => {
+  const daemon = new GuardDaemon("claude", MID_RESIZE_SCREEN);
+  daemon.status = "idle";
+  let finishResize = (): void => undefined;
+  let readsDuringResize = -1;
+  const reply = await sendPrompt(daemon, false, {
+    commandProof: PROOF, requireIdleEmpty: SESSION_ID, budgetMs: 1998,
+    resizePane: () => new Promise((resolve) => {
+      finishResize = () => resolve({ kind: "applied", geometry: { columns: 109, rows: 20 } });
+    }),
+    beforePrompt: async (executor, link) => {
+      executor.receive({
+        type: "connector.action.request", requestId: "resize-1", nodeId: NODE_ID, budgetMs: 5000, fence: 3, daemonGeneration: 7,
+        action: "pane.resize", payload: { paneId: PANE_ID, columns: 109, rows: 20, occupant: { terminalId: "term_fixture", sessionId: SESSION_ID } },
+      }, link);
+      await settle();
+    },
+    afterPrompt: async () => {
+      await settle();
+      readsDuringResize = daemon.methods().filter((method) => method === "pane.read").length;
+      daemon.screen = IDLE_SCREEN;
+      finishResize();
+    },
+  });
+  assert.equal(readsDuringResize, 0);
+  assert.equal(reply.outcome, "ok");
+});
+
+void test("a fence raised while a command's proof waits neither refuses it nor loses its answer", hang, async () => {
+  const time = new SteppedTime();
+  const frames: string[] = [];
+  const link: ActionControlLink = { send: (text: string) => frames.push(text) };
+  let wrote = false;
+  const executor = new ActionExecutor({ nodeId: NODE_ID, platform: "linux", clock: time.clock, timer: time.timer,
+    client: new GuardDaemon("claude", IDLE_SCREEN), maxBudgetMilliseconds: 60_000, maxOutstandingActions: 4,
+    isCurrentLink: (candidate) => candidate === link,
+    commandProof: { ...PROOF, read: () => Promise.resolve(wrote ? { state: "done", entryId: "entry" } : undefined) } });
+  const fence = new ConnectorFence({ outstanding: executor.fenceOutstandingSet, currentLink: () => link, sendAck: () => true, legId: () => "leg" });
+  executor.setFence(fence);
+  fence.daemonGenerationChanged(7);
+  fence.fenceReceived(link, { type: "connector.fence", nodeId: NODE_ID, fence: 3 });
+  executor.receive({ type: "connector.action.request", requestId: "proof-1", nodeId: NODE_ID, budgetMs: 45_000, fence: 3,
+    daemonGeneration: 7, action: "agent.command.proof",
+    payload: { claudeSessionId: SESSION_ID, command: "reconnect-tools", from: 0 } }, link);
+  await settle();
+  fence.fenceReceived(link, { type: "connector.fence", nodeId: NODE_ID, fence: 4 });
+  wrote = true;
+  while (frames.length === 0 && time.step()) await settle();
+  const reply = JSON.parse(frames[0] ?? "{}") as ConnectorActionReplyFrame;
+  assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { state: "done", entryId: "entry" });
+});
+
 void test("a guard refusal logs one line with the request, the composer reading, the refusal code and the budget, never the prompt", hang, async () => {
   const diagnostics: string[] = [];
   await sendPrompt(new GuardDaemon("claude", NO_COMPOSER_SCREEN), true, { diagnostics });
@@ -536,4 +596,76 @@ void test("a Windows Claude first brief still in the same composer gets only one
   assert.deepEqual(replies.map(reply => reply.outcome), ["unknown", "ok"]);
   assert.deepEqual(late.methods(), ["agent.get", "pane.read", "agent.prompt"]);
 
+});
+
+const PROOF: CommandProofReader = { mark: () => Promise.resolve(42), read: () => Promise.resolve(undefined) };
+
+void test("a prompt that requires an idle empty composer types once over one, and otherwise types nothing", hang, async () => {
+  const typed = new GuardDaemon("claude", IDLE_SCREEN);
+  typed.status = "done";
+  const reply = await sendPrompt(typed, false, { commandProof: PROOF, requireIdleEmpty: SESSION_ID });
+  assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { accepted: true, transcriptMark: 42 });
+  assert.deepEqual(typed.methods(), ["agent.get", "pane.read", "agent.prompt"]);
+  // Dim text is what tells a suggestion from a draft, so the read keeps the colour codes.
+  assert.equal(typed.calls.find((call) => call.method === "pane.read")?.params.format, "ansi");
+  const checked = new GuardDaemon("claude", IDLE_SCREEN);
+  checked.status = "idle";
+  const marked = await sendPrompt(checked, false, { commandProof: PROOF, requireIdleEmpty: SESSION_ID, verifySubmission: true });
+  assert.equal(marked.outcome === "ok" && "transcriptMark" in marked.result ? marked.result.transcriptMark : undefined, 42, "a checked send keeps its mark");
+  for (const [kind, status, screen, session, reader] of [
+    ["codex", "idle", IDLE_SCREEN, SESSION_ID, PROOF],
+    ["claude", "idle", IDLE_SCREEN, "another-session", PROOF],
+    ["claude", "working", IDLE_SCREEN, SESSION_ID, PROOF],
+    ["claude", undefined, IDLE_SCREEN, SESSION_ID, PROOF],
+    ["claude", "idle", fixture("idle-draft-ansi"), SESSION_ID, PROOF],
+    ["claude", "done", fixture("turn-running-ansi"), SESSION_ID, PROOF],
+    ["claude", "idle", IDLE_SCREEN, SESSION_ID, undefined],
+  ] as const) {
+    const daemon = new GuardDaemon(kind, screen);
+    daemon.status = status;
+    const refused = await sendPrompt(daemon, false, { requireIdleEmpty: session, ...(reader === undefined ? {} : { commandProof: reader }) });
+    assert.equal(refusalCode(refused), "prompt-composer-unconfirmed", `${kind} ${String(status)} ${session}`);
+    assert.equal(daemon.typed(), false);
+  }
+  const menu = new GuardDaemon("claude", PERMISSION_SCREEN);
+  menu.status = "idle";
+  assert.equal(refusalCode(await sendPrompt(menu, false, { commandProof: PROOF, requireIdleEmpty: SESSION_ID })), "prompt-menu-open");
+  assert.equal(menu.typed(), false);
+});
+
+void test("an ordinary guarded prompt reads, types and answers as before on a connector that can check for commands", hang, async () => {
+  // Working over a half-typed box: the strict check would refuse both, the ordinary guard refuses neither.
+  const daemon = new GuardDaemon("claude", [RULE, "❯\u00a0half a draft", RULE, "  cwd"].join("\n"));
+  daemon.status = "working";
+  const reply = await sendPrompt(daemon, true, { commandProof: PROOF });
+  assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { accepted: true });
+  assert.deepEqual(daemon.calls, [
+    { method: "agent.get", params: { target: PANE_ID } },
+    { method: "pane.read", params: { pane_id: PANE_ID, source: "visible", lines: maxPaneReadLines("visible"), format: "text" } },
+    { method: "agent.prompt", params: { target: PANE_ID, text: REPORT_TEXT } },
+  ]);
+});
+
+void test("a command's proof is waited for, and none within Claude's start limit is not confirmed", hang, async () => {
+  for (const [answers, result] of [
+    [[undefined, undefined, { state: "done", entryId: "entry" }], { state: "done", entryId: "entry" }],
+    [[], { state: "not-confirmed" }],
+  ] as const) {
+    const time = new SteppedTime();
+    const frames: string[] = [];
+    const link: ActionControlLink = { send: (text: string) => frames.push(text) };
+    const left: unknown[] = [...answers];
+    const executor = new ActionExecutor({ nodeId: NODE_ID, platform: "linux", clock: time.clock, timer: time.timer,
+      client: new GuardDaemon("claude", IDLE_SCREEN), maxBudgetMilliseconds: 60_000, maxOutstandingActions: 4,
+      isCurrentLink: (candidate) => candidate === link,
+      commandProof: { ...PROOF, read: () => Promise.resolve(left.shift() as AgentCommandProof | undefined) } });
+    executor.receive({ type: "connector.action.request", requestId: "proof-1", nodeId: NODE_ID, budgetMs: 45_000, fence: 3,
+      daemonGeneration: 7, action: "agent.command.proof",
+      payload: { claudeSessionId: SESSION_ID, command: "reconnect-tools", from: 0 } }, link);
+    await settle();
+    while (frames.length === 0 && time.step()) await settle();
+    const reply = JSON.parse(frames[0] ?? "{}") as ConnectorActionReplyFrame;
+    assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, result);
+    if (answers.length === 0) assert.ok(time.nowMs >= CLAUDE_MCP_START_TIMEOUT_MILLISECONDS);
+  }
 });
