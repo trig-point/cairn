@@ -239,6 +239,10 @@
     "count": 1,
     "reason": "writeInitialCliproxyConfig: catch without a binding."
   },
+  "packages/host-service/src/cliproxy-gemini-pool.ts": {
+    "count": 1,
+    "reason": "parseJson: catch without a binding."
+  },
   "packages/cli/src/cliproxy-usage-command.ts": {
     "count": 2,
     "reason": "runGeminiUsageCommand: catch without a binding; readUsage: silent rejection handler."
@@ -1642,10 +1646,6 @@
   "packages/host-service/src/cliproxy-client-keys.ts": {
     "count": 3,
     "reason": "mint: catch without a binding; read: silent rejection handler; parseJson: catch without a binding."
-  },
-  "packages/host-service/src/cliproxy-gemini-pool.ts": {
-    "count": 1,
-    "reason": "parseJson: catch without a binding."
   },
   "packages/host-service/src/cliproxy-install.ts": {
     "count": 3,
