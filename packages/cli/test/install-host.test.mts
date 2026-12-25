@@ -41,7 +41,6 @@ import { checkSetupHost } from "../src/setup-host-runtime.ts";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeAttachedRecords } from "./support/attached-records.mts";
 import { HerdrRestoreGate } from "@cairn/connector";
-import { returnHerdrRestoreFor } from "../src/herdr-restart-switch.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
@@ -538,17 +537,6 @@ void test("a host install leaves the switch on and the Gemini gate reads it as g
   const gate = new HerdrRestoreGate(() => restart, path => Promise.resolve({ path }), () => Promise.resolve(true));
   gate.generationChanged(1);
   assert.equal(await gate.verify(), undefined, gate.detail);
-  // The same installed host: a second one would be one more PowerShell start on Windows.
-  const config = join(fixture.paths.herdr, "config.toml");
-  const off = await readFile(config, "utf8");
-  const current = await readFile(fixture.paths.configPath, "utf8");
-  const context = { platform: process.platform, writeOperations: nodeConfigWriteOperations };
-  await returnHerdrRestoreFor(current, fixture.paths.configPath, fixture.paths, context);
-  assert.equal(await readFile(config, "utf8"), off);
-  const before = JSON.parse(current) as { connector: { restartResume?: unknown } };
-  delete before.connector.restartResume;
-  await returnHerdrRestoreFor(JSON.stringify(before), fixture.paths.configPath, fixture.paths, context);
-  await assert.rejects(readFile(config, "utf8"), { code: "ENOENT" });
 }));
 
 void test("a host replacement that rolls back to a config without the switch gives Herdr its restore back", launchdOnly, () => sandbox(async fixture => {
@@ -728,8 +716,9 @@ void test("host services recover a pending Herdr config without a restore handle
 
   assert.ok(pending);
   const { configPath, backupPath, original } = pending;
-  assert.equal(await readFile(configPath, "utf8"), original);
-  await assert.rejects(stat(backupPath), { code: "ENOENT" });
+  // Test contract corrected because: the config carries the switch, so Herdr's restore stays off with it.
+  assert.equal(await readFile(configPath, "utf8"), original.replace("= true", "= false"));
+  assert.partialDeepStrictEqual(JSON.parse(await readFile(backupPath, "utf8")), { original, kept: true });
 }));
 
 /** A saved Claude registration launching the given corpus server, plus a recorder for `cairn mcp` runs triggered by install. */

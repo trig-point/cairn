@@ -7,7 +7,7 @@ import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { parse } from "smol-toml";
 import { herdrConfigWithRestoreOff, herdrRestoreKept, keepHerdrRestoreOff, putHerdrRestoreBack } from "../src/herdr-restore-setting.ts";
 import { recoverMemberHerdrConfig } from "../src/member-herdr-restore.ts";
-import { returnHerdrRestore, returnHerdrRestoreFor, setRestartResume, turnHerdrRestoreOff } from "../src/herdr-restart-switch.ts";
+import { returnHerdrRestore, setRestartResume, settleRestartPair } from "../src/herdr-restart-switch.ts";
 
 /** The parser's tables have no prototype, which a strict comparison tells from a plain object. */
 const plain = (text: string) => JSON.parse(JSON.stringify(parse(text))) as { session?: { resume_agents_on_restore?: boolean }; keys?: object };
@@ -122,14 +122,32 @@ void test("a config that exists keeps its mode through both edits", { skip: proc
 
 const switching = { platform: process.platform, writeOperations: nodeConfigWriteOperations };
 
-void test("the switch names the installed Herdr files and turns the restore off once", async (context) => {
+/** An install's config on disk, with or without the switch. */
+const written = async (path: string, switched: boolean) => {
+  await writeFile(path, JSON.stringify({ connector: switched ? { restartResume: {} } : {} }));
+};
+
+void test("the switch names the installed Herdr files, and is left unwritten where the restore cannot be turned off", async (context) => {
   const made = await machine(context, ON);
   const config = { connector: {} } as Parameters<typeof setRestartResume>[0];
-  setRestartResume(config, made.paths, "/bin/herdr");
+  await setRestartResume(config, made.paths, "/bin/herdr");
   assert.deepEqual(config.connector?.restartResume, { executable: "/bin/herdr", configPath: made.path, installConfigDirectory: made.paths.herdr });
+  const unfit = await machine(context, "session = 3\n");
+  const left = { connector: {} } as Parameters<typeof setRestartResume>[0];
+  await setRestartResume(left, unfit.paths, "/bin/herdr");
+  assert.equal(left.connector?.restartResume, undefined);
+});
+
+void test("Herdr's setting follows the config on disk, both ways", async (context) => {
+  const made = await machine(context, ON);
   const lines: string[] = [];
-  for (let run = 0; run < 2; run += 1) await turnHerdrRestoreOff(made.paths, { ...switching, print: line => lines.push(line) });
+  const saying = { ...switching, print: (line: string) => lines.push(line) };
+  await written(made.paths.configPath, true);
+  for (let run = 0; run < 2; run += 1) await settleRestartPair(made.paths, saying);
   assert.deepEqual([lines, await herdrRestoreKept(made.paths)], [["Turned off Herdr's own agent restore; Cairn restarts agents."], true]);
+  await written(made.paths.configPath, false);
+  await settleRestartPair(made.paths, saying);
+  assert.deepEqual([await made.read(), await herdrRestoreKept(made.paths)], [ON, false]);
 });
 
 void test("only a kept value is put back, so an open upgrade's backup stays for its own recovery", async (context) => {
@@ -142,17 +160,19 @@ void test("only a kept value is put back, so an open upgrade's backup stays for 
   assert.deepEqual([await made.read(), await readFile(backup, "utf8")], [off, open]);
 });
 
-void test("a put-back that fails says why and what to do, and an unreadable earlier config stops nothing", async (context) => {
+void test("a put-back that fails says why and what to do, and an unreadable config changes nothing", async (context) => {
   const made = await machine(context, ON);
   const lines: string[] = [];
   const saying = { ...switching, print: (line: string) => lines.push(line) };
-  await returnHerdrRestoreFor("not a config", made.paths.configPath, made.paths, saying);
-  assert.deepEqual(lines, []);
-  await turnHerdrRestoreOff(made.paths, switching);
+  await written(made.paths.configPath, true);
+  await settleRestartPair(made.paths, switching);
+  const off = await made.read();
+  await writeFile(made.paths.configPath, "not a config");
+  await settleRestartPair(made.paths, saying);
+  assert.deepEqual([await made.read(), lines], [off, []]);
   await writeFile(made.path, "not toml [\n");
-  await returnHerdrRestoreFor("not a config", made.paths.configPath, made.paths, saying);
   await returnHerdrRestore(made.paths, saying);
-  assert.equal(lines.length, 2);
-  assert.match(lines[1] ?? "", /^Herdr's restore setting was not put back: .*TOML.*\. Set resume_agents_on_restore in .*config\.toml by hand; the earlier value is in /u);
-  assert.doesNotMatch(lines[1] ?? "", /Retry|\n/u);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0] ?? "", /^Herdr's restore setting was not put back: .*TOML.*\. Set resume_agents_on_restore in .*config\.toml by hand; the earlier value is in /u);
+  assert.doesNotMatch(lines[0] ?? "", /Retry|\n/u);
 });

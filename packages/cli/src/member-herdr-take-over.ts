@@ -10,7 +10,7 @@ import { markInstallReceipt, openInstallReceipt, receiptSite, recordServicePlan 
 import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
 import { launchdJobRetirement } from "./member-handoff-launchd.ts";
 import { memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
-import { returnHerdrRestore } from "./herdr-restart-switch.ts";
+import { settleRestartPair } from "./herdr-restart-switch.ts";
 import { planMemberConfig, preflightMemberPrograms } from "./member-install-config.ts";
 import { checkMemberReadiness, externalHerdrStopped, externalMemberHerdrRunning, OLD_HERDR_NOT_RESTARTED, memberServiceTarget, planMemberServices } from "./member-install-services.ts";
 import { socketPath } from "./member-install-record.ts";
@@ -174,7 +174,8 @@ export async function recoverInterruptedTakeOver(request: MemberInstallRequest, 
   if (!await old.disabled() && !await externalHerdrStopped(calm.manager, external)) return undefined;
   try {
     // Herdr's own restore setting goes back first, so the old Herdr restores its agents itself.
-    await recoverMemberHerdrConfig(plan.paths, calm.platform, calm.writeOperations, "restore");
+    await recoverMemberHerdrConfig(plan.paths, calm.platform, calm.writeOperations);
+    await settleRestartPair(plan.paths, calm);
     await restartOldHerdr(calm, external, old);
     const unanswered = await memberHerdrRestore(plan, configSchema.parse(plan.config), calm)?.answering();
     if (unanswered !== undefined) throw new Error(unanswered);
@@ -213,7 +214,7 @@ async function putBack(reason: string, { context, external, restore, paths, pid,
   const calm = uncancelled(context);
   const old = retirement(calm, external, pid);
   try {
-    await returnHerdrRestore(paths, calm);
+    await settleRestartPair(paths, calm);
     await restartOldHerdr(calm, external, old);
     // Read after the restart, which waits for a slow exit.
     const stopped = await old.processGone();
@@ -221,6 +222,7 @@ async function putBack(reason: string, { context, external, restore, paths, pid,
     if (!isDeepStrictEqual(now, before)) await writeConfigFileAtomically(recordPath, original, { replaceExisting: now !== undefined }, context.writeOperations);
     // An old Herdr that never exited still holds its agents, so there is nothing to resume.
     if (stopped) resumeIssues.push(...await restore.finish(new AbortController().signal));
+    else restore.release();
   } catch (rollback) {
     resumeIssues.push(...await restore.interrupted("Take-over failed"));
     return refused(`Take-over failed: ${reason}. ${notRestarted(rollback)}`);

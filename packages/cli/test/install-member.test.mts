@@ -1123,8 +1123,8 @@ void test("CAI-4909: a take-over whose new job fails to start puts the old Herdr
   assert.match(await readFile(receipt, "utf8"), /cairn\.herdr/u);
   assert.match(refusalReason(result), /^Take-over failed: .*The old Herdr is running again and the install record is unchanged\./u);
   assert.equal(await record(), before);
-  // The old Herdr restores its own agents, so it has the person's setting again.
-  assert.equal(await readFile(herdrConfig, "utf8"), restoring);
+  // Test contract corrected because: the config keeps the switch, so the old Herdr's restore stays off with it.
+  assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
   assert.ok(fixture.output.includes("worker is back."), fixture.output.join("\n"));
   assert.deepEqual(result.herdrResume?.map(issue => issue.name), ["shell-worker"]);
   assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), fixture.launchctl.loaded.has("cairn.herdr")], [[], true, false]);
@@ -1179,7 +1179,8 @@ void test("CAI-4909: a stopped old Herdr is named by rerun, and the flagged reru
     assert.equal(refusalReason(await runMemberInstall(rerun, install)), interrupted);
     const result = await runMemberInstall(takeOver, install);
     assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
-    assert.deepEqual(settings, [original]);
+    // Test contract corrected because: the installed config carries the switch, so the pair stays Cairn's.
+    assert.deepEqual(settings, [held]);
     assert.ok(fixture.output.includes("Restarted the old Herdr that an interrupted take-over had stopped."));
     assert.equal((JSON.parse(await record()) as InstallRecord).member?.externalHerdr, undefined);
   }
