@@ -132,9 +132,9 @@ export class UnroutedGemini {
       // A released shell can still report the old gateway conversation, which holds nothing back.
       if (!hasAgy && this.options.attempts.releasedGeminiTerminal(target)) return { status: "clear" };
       if (lane === undefined && !hasAgy) return { status: "clear" };
+      if (lane === null && !hasAgy && reported === undefined) return { status: "clear" };
       // A restored plain shell still finds its old lane, and has no agy to refuse.
       if (!hasAgy && await this.shellHasNoAgy(paneId, request, foreground)) return { status: "clear" };
-      if (lane === null && !hasAgy && reported === undefined) return { status: "clear" };
       if (lane === null || deadline.expired()) return { status: UNREAD, terminalId };
       return await this.inspectForeground(target, lane, reported, request, signal, foreground);
     } catch {

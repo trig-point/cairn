@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import type { HeldConversation } from "../src/gemini-lock.ts";
-import { geminiFolderStamp, GeminiSessionSync, savedGeminiConversations, type GeminiForeground } from "../src/gemini-session-sync.ts";
+import { geminiFolderStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations, type GeminiForeground } from "../src/gemini-session-sync.ts";
 
 const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
 const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
@@ -120,6 +120,14 @@ void test("no lock, a failed reading, a changed process and an unrouted agy repo
     const calls = await list();
     assert.equal(calls.some((call) => call.startsWith("report")), false, name);
   }
+});
+
+void test("a route that cannot be recorded without the daemon's identity is an error, so it is tried again", () => {
+  const pane = { paneId: "w1:p1", terminalId: "term-1", workspaceId: "w1", session: FIRST, pid: 11, startedAtMs: 1, info: {} };
+  const attempts = { geminiGatewayLane: () => undefined, recordGeminiGatewayConversation: () => true };
+  assert.throws(() => recordGeminiRoute(attempts, undefined, pane, SECOND), /identity/u);
+  assert.equal(recordGeminiRoute(attempts, "daemon", pane, SECOND), true);
+  assert.equal(recordGeminiRoute(undefined, undefined, pane, SECOND), true);
 });
 
 void test("a report Herdr ignored is sent again on the next list", async () => {

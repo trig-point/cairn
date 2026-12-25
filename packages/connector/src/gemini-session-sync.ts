@@ -1,7 +1,9 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { StartAttempts } from "./actions/start-attempts.ts";
 import { geminiPresenceFolder, type HeldConversation } from "./gemini-lock.ts";
+import { markedProcess } from "./managed-pane-launch.ts";
 
 /** An agent the list shows as agy. */
 export interface GeminiListedAgent {
@@ -49,6 +51,21 @@ interface PaneState {
 }
 
 /** A new conversation adds a lock file; `/resume` to an older one only rewrites agy's last-conversations file. */
+/** False leaves the pane to the unrouted-agy check. Throws where the route cannot be told yet. */
+export function recordGeminiRoute(
+  attempts: Pick<StartAttempts, "geminiGatewayLane" | "recordGeminiGatewayConversation"> | undefined,
+  identity: string | undefined, pane: GeminiForeground & { readonly paneId: string }, conversation: string,
+): boolean {
+  if (attempts === undefined) return true;
+  if (identity === undefined) throw new Error("The daemon's socket identity could not be read.");
+  const lane = attempts.geminiGatewayLane(pane, identity, pane.session);
+  // A lane found by its old conversation alone did not start this agy.
+  if (lane === undefined || lane.terminalId !== pane.terminalId) return true;
+  if (markedProcess(pane.info, lane.marker) !== pane.pid) return false;
+  attempts.recordGeminiGatewayConversation(lane.id, conversation);
+  return true;
+}
+
 export function geminiSummariesStamp(geminiHome: string): string {
   return ["conversation_summaries.db", "conversation_summaries.db-wal"]
     .map((name) => statSync(join(geminiHome, name), { throwIfNoEntry: false })?.mtimeMs ?? 0).join(":");

@@ -10,9 +10,8 @@ import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readHeldConversations } from "./gemini-lock.ts";
-import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, savedGeminiConversations } from "./gemini-session-sync.ts";
+import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
-import { markedProcess } from "./managed-pane-launch.ts";
 import { readProcessTable } from "./process-table.ts";
 import { herdrHookSequence } from "./actions/executor.ts";
 import { geminiSessionOf, UnroutedGemini } from "./actions/unrouted-gemini.ts";
@@ -1847,17 +1846,7 @@ export class FleetConnector {
       },
       readHeld: (pids) => readHeldConversations(pids, { geminiHome, onDiagnostic: this.onDiagnostic }),
       saved: savedGeminiConversations(geminiHome, this.onDiagnostic),
-      record: (pane, conversation) => {
-        const attempts = this.startAttempts;
-        const identity = daemon.readSocketIdentity?.();
-        if (attempts === undefined || identity === undefined) return attempts === undefined;
-        const lane = attempts.geminiGatewayLane(pane, identity, pane.session);
-        // A lane found by its old conversation alone did not start this agy.
-        if (lane === undefined || lane.terminalId !== pane.terminalId) return true;
-        if (markedProcess(pane.info, lane.marker) !== pane.pid) return false;
-        attempts.recordGeminiGatewayConversation(lane.id, conversation);
-        return true;
-      },
+      record: (pane, conversation) => recordGeminiRoute(this.startAttempts, daemon.readSocketIdentity?.(), pane, conversation),
       report: async (paneId, conversation) => {
         await daemon.request(options.credential.nodeId, "pane.report_agent_session", {
           pane_id: paneId,
