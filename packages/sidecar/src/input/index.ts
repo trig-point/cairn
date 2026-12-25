@@ -27,6 +27,7 @@ import {
   keysAcceptedSchema,
   type AgentStateMessage,
   type PromptSender,
+  type ToolsReconnectNotice,
   promptAcceptedSchema,
   promptDeliveredSchema,
   promptPendingSchema,
@@ -175,7 +176,8 @@ export interface DaemonInputPort {
     admission: InputAdmissionValidator,
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
-    options?: Readonly<{ composerGuard?: boolean; requestId?: string }>,
+    options?: Readonly<{ composerGuard?: boolean; requestId?: string;
+      requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> }>,
   ): Promise<void>;
 }
 
@@ -312,6 +314,8 @@ type SessionPromptContext = Readonly<{
   expectedTerminalId?: string;
   onWriteSent?: (() => void) | undefined;
   sender?: PromptSender | undefined;
+  /** An approved slash command from another agent: typed only over an idle, empty composer, and no turn follows. */
+  idleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> | undefined;
 }>;
 
 type OccurrencePromptContext = Readonly<{
@@ -420,11 +424,13 @@ function pendingOutcome(text: PromptTextObservation | undefined): PromptStartOut
 export type PromptSenderRecorder = Readonly<{
   mintDeliveryId(): string;
   recordDelivery(record: DeliveryRecord): DeliveryClaim;
+  /** What the claimed delivery's sender line tells its agent about an agent's command. */
+  toolsNotice?(deliveryId: string): ToolsReconnectNotice | undefined;
   recordImages(deliveryId: string, images: readonly SentImageRow[]): boolean;
   deleteDelivery(deliveryId: string): void;
 }>;
 
-type ClaimedDelivery = Readonly<{ deliveryId: string; sender: PromptSender }>;
+type ClaimedDelivery = Readonly<{ deliveryId: string; sender: PromptSender; notice?: ToolsReconnectNotice | undefined }>;
 
 const isWebOperator = (origin: InputOrigin | undefined, sender: PromptSender): boolean =>
   origin === "operator" && sender.kind === "operator" && sender.via === "web";
@@ -854,6 +860,15 @@ function sendsAtOnce({ origin, occurrenceId, sender }: Readonly<{ origin?: Input
   return (origin === "automation" || sender?.via === "ask") && occurrenceId !== undefined;
 }
 
+/**
+ * What the machine checks before it types. Reports and answers (automation to a named occurrence) are typed at
+ * once like herdr agent prompt, busy or not; a command is typed only over an idle, empty composer.
+ */
+function screenCheck(admission: InputAdmission, requestId: string, idleEmpty: SessionPromptContext["idleEmpty"]) {
+  if (idleEmpty !== undefined) return { requireIdleEmpty: idleEmpty, requestId };
+  return sendsAtOnce(admission) ? { requestId } : { composerGuard: admission.origin !== "operator", requestId };
+}
+
 /** A refusal after earlier dispatches landed says so, so the caller never retypes what arrived. */
 function withPartialDelivery(error: ErrorMessage, writtenBatches: number, totalBatches: number): ErrorMessage {
   if (writtenBatches === 0) {
@@ -988,7 +1003,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     onPromptNotTyped?: (composerBusy: boolean) => void,
-    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender"> & { observeWireSend?: boolean } = {},
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;
     const refusal = sessionDeliveryRefusal(message, deliveryText);
@@ -1416,7 +1431,7 @@ export class SessionInputHandler {
     const claim = promptText === undefined || sender === undefined ? undefined
       : this.#claimDelivery({ ...message, sessionId: startKey, prompt: promptText }, origin, sender);
     if (promptText === undefined || typeof claim !== "object") return { typed: message, typedText: promptText, onNotTyped: () => undefined };
-    const typedText = prependPromptSenderLine(promptText, claim.sender, claim.deliveryId);
+    const typedText = prependPromptSenderLine(promptText, claim.sender, claim.deliveryId, claim.notice);
     return { typed: { ...message, data: `${typedText}\r` }, typedText, onNotTyped: () => { this.#endClaim(claim.deliveryId, false, false); } };
   }
 
@@ -1948,7 +1963,8 @@ export class SessionInputHandler {
       const deliveryId = isWebOperator(origin, effectiveSender) && PROMPT_SENDER_ID_PATTERN.test(message.requestId)
         ? message.requestId : this.#promptSender.mintDeliveryId();
       const claim = this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender });
-      return claim === "recorded" ? { deliveryId, sender: effectiveSender } : claim === "taken" ? claim : undefined;
+      if (claim !== "recorded") return claim === "taken" ? claim : undefined;
+      return { deliveryId, sender: effectiveSender, notice: this.#promptSender.toolsNotice?.(deliveryId) };
     } catch {
       // Best-effort sender recording: deliver the prompt unverified if the store fails.
       return undefined;
@@ -1982,7 +1998,7 @@ export class SessionInputHandler {
     admission: InputAdmission,
     admissionValidator: InputAdmissionValidator,
     baselineCount: number | undefined,
-    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender }: SessionPromptContext,
+    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty }: SessionPromptContext,
     occurrenceId: string | undefined,
     baselineNote?: string,
   ): Promise<ServerMessage> {
@@ -1995,6 +2011,8 @@ export class SessionInputHandler {
       stopFeed: this.#watchPromptTarget(message, watch),
     }, sequence ?? this.#reservePromptSequence());
     const confirmWrite = () => {
+      // A command starts no turn, so no follow-up moves and no earlier prompt's start is given up.
+      if (idleEmpty !== undefined) return;
       if (occurrenceId !== undefined && kickoff !== true) this.#onFollowUpWritten?.(message.nodeId, occurrenceId, watch.started);
       this.#supersedePredecessors(tracked);
     };
@@ -2014,7 +2032,7 @@ export class SessionInputHandler {
         await this.#port.submitPrompt(
           message.nodeId,
           admission.paneId,
-          claim === undefined ? message.prompt : prependPromptSenderLine(message.prompt, claim.sender, claim.deliveryId),
+          claim === undefined ? message.prompt : prependPromptSenderLine(message.prompt, claim.sender, claim.deliveryId, claim.notice),
           admissionValidator,
           () => {
             confirmWrite();
@@ -2028,9 +2046,7 @@ export class SessionInputHandler {
             }));
           },
           message.attachments,
-          // Reports and answers (automation to a named occurrence) are typed at once like herdr agent prompt, busy or not.
-          sendsAtOnce(admission) ? { requestId: message.requestId }
-            : { composerGuard: admission.origin !== "operator", requestId: message.requestId },
+          screenCheck(admission, message.requestId, idleEmpty),
         );
       } catch (failure: unknown) {
         if (provesNothingTyped(failure)) {
@@ -2248,6 +2264,8 @@ export class SessionInputHandler {
 
   async #readSessionBaseline(message: SessionInputMessage | SessionPromptMessage, paneId: string, deliveryText: string,
     origin: InputOrigin, context: SessionPromptContext): Promise<{ count: number | ErrorMessage | undefined; note?: string }> {
+    // The connector's strict read is the only screen check a command takes.
+    if (context.idleEmpty !== undefined) return { count: undefined };
     if (message.type !== "session.prompt") return { count: await this.#readOrdinaryBaseline(message, paneId, deliveryText, "input") };
     // A slash prompt is never matched by text, so only a send-at-once one reads the pane, for the menu check.
     const slash = isSlashPrompt(message.prompt);

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { openReviewHistory } from "../src/index.ts";
+import { dispatchReviewHistoryTool, openReviewHistory, type ReviewToolStore } from "../src/index.ts";
 import { loadSql } from "./support.mts";
 
 type Seat = { id: string; status?: string; reason?: string; vote?: string; start?: string; minutes?: number; usage?: object; model?: string };
@@ -54,7 +54,18 @@ function store(context: TestContext) {
       reader.close();
     }
   };
-  return { writer, add, report };
+  const lastRounds = (...pullRequests: [repository: string, number: number][]) => {
+    const reader = openReviewHistory({ databasePath, environment: {} });
+    try {
+      const store: ReviewToolStore = { ...reader, write: () => assert.fail("a read writes nothing") };
+      const reply = dispatchReviewHistoryTool({ name: "host_reviews", arguments: { pullRequests: pullRequests.map(([repository, number]) => ({ repository, number })) } }, store);
+      const text = reply.outcome === "tool-result" ? reply.result.content[0]?.text : assert.fail(reply.outcome);
+      return JSON.parse(typeof text === "string" ? text : "{}") as { code?: string; pullRequests: { round: unknown }[] };
+    } finally {
+      reader.close();
+    }
+  };
+  return { writer, add, report, lastRounds };
 }
 
 void test("an Eastern day follows the clock change and leaves its end out", (context) => {
@@ -307,4 +318,46 @@ void test("the text lists the biggest rounds after the weeks and each seat's fin
   assert.match(markdown, /\| 21abcdef0 \| paid \| 21 \|/u);
   assert.doesNotMatch(markdown, /01abcdef0/u);
   assert.match(markdown, /\| a \| m1 \| paid \|[^\n]*\| 0 of 0 assessed \|\n\| a \| m1 \| subscription \|[^\n]*\| {2}\|\n\| a \| m2 \| paid \|[^\n]*\| {2}\|/u);
+});
+
+void test("a pull request's last round is found by its recorded number, and a late correction keeps its place", (context) => {
+  const { writer, add, lastRounds } = store(context);
+  const at = (hour: number) => `2026-12-22T${hour}:00:00.000Z`;
+  const panel = (hour: number) => [{ id: "codex", start: at(hour) }];
+  const first = add({ pr: 1, commit: "c1", verdict: "SHIP", seats: panel(10) });
+  add({ pr: 1, commit: "c2", verdict: "HOLD", seats: panel(12), recordedAt: at(13) });
+  add({ pr: 1, commit: "c1", verdict: "HOLD", seats: panel(10), recordedAt: at(20), supersedes: first });
+  add({ label: "pr-2-r1", commit: "c3", verdict: "SHIP", seats: panel(10) });
+  add({ pr: 9, label: "pr-2-r2", verdict: "HOLD", seats: panel(12) });
+  add({ label: "pr-2 and pr-3", verdict: "HOLD", seats: panel(13) });
+  add({ pr: 2, label: "backfill:bot", verdict: "HOLD", seats: panel(14) });
+  add({ pr: 4, commit: "c4", verdict: "SHIP", seats: panel(10) });
+  // Their keys end in 9 and 10, so the later key in text order was stored first.
+  add({ pr: 7, commit: `pr:7@${"a".repeat(40)}`, verdict: "SHIP", seats: panel(10) });
+  add({ pr: 7, commit: "c7", verdict: "HOLD", seats: panel(10) });
+  add({ pr: 8, commit: "c8", verdict: "SHIP", seats: panel(10), recordedAt: at(14) });
+  add({ pr: 8, commit: "c9", verdict: "HOLD", seats: panel(10), recordedAt: at(13) });
+  add({ pr: 4, commit: "c5", seats: panel(12) });
+  add({ pr: 5, commit: "c6", verdict: "SHIP", repo: "repo", seats: panel(10) });
+  // Neither another repository's round nor a sweep round is opened, so text that is not JSON there breaks nothing.
+  for (const key of [add({ repo: "owner/other" }), add({ label: "backfill:other" })]) writer.prepare("UPDATE review_round SET payload_json = 'x' WHERE round_key = ?").run(key);
+  const round = (number: number, result: string, commit: string, hour: number) => ({ number, result, commit, at: at(hour) });
+  const cases: [string, [string, number], unknown][] = [
+    ["a corrected round 1 recorded last stays round 1", ["owner/repo", 1], round(2, "HOLD", "c2", 12)],
+    ["a label counts only without a number, and only when it names one", ["owner/repo", 2], round(1, "SHIP", "c3", 10)],
+    ["a newest round without a result is not answered with the earlier one", ["owner/repo", 4], round(2, "not-recorded", "c5", 12)],
+    ["another spelling of the repository", ["Owner/Repo", 5], round(1, "SHIP", "c6", 10)],
+    ["same start and record time: the round's key decides, and the commit is given without its ref", ["owner/repo", 7], round(2, "SHIP", "a".repeat(40), 10)],
+    ["same start time: the record time decides", ["owner/repo", 8], round(2, "SHIP", "c8", 10)],
+    ["no round", ["owner/repo", 6], null],
+  ];
+  const answer = lastRounds(...cases.map(([, asked]) => asked)).pullRequests;
+  for (const [index, [name, [repository, number], expected]] of cases.entries()) assert.deepEqual(answer[index], { repository, number, round: expected }, name);
+});
+
+void test("a read of 1,000 pull requests is answered and one more is refused by name", (context) => {
+  const { lastRounds } = store(context);
+  const asked = Array.from({ length: 1001 }, (_, index): [string, number] => ["owner/repo", index + 1]);
+  assert.equal(lastRounds(...asked.slice(1)).pullRequests.length, 1000);
+  assert.equal(lastRounds(...asked).code, "TOO_MANY_PULL_REQUESTS");
 });

@@ -126,6 +126,7 @@ import {
   type HarnessReport,
   type HelloBypass,
   type GatewayKeyReport,
+  type HostReviewOperation,
   type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
 import { machineSecretHash, type MachineAdmission, type MachineCredentialVerifier } from "./registry.ts";
@@ -941,7 +942,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         options.minimumActionBudgetMs ?? DEFAULT_UPLINK_MINIMUM_ACTION_BUDGET_MS,
       lateReplyGraceMs: options.lateReplyGraceMs ?? DEFAULT_UPLINK_LATE_REPLY_GRACE_MS,
       maxPendingActions: options.maxPendingActions ?? DEFAULT_UPLINK_MAX_PENDING_ACTIONS,
-      onUnresolvedLimit: (nodeId) => this.authority?.flushUnresolvedMutations(nodeId),
+      onUnresolvedLimit: (nodeId, limit) => this.authority?.flushUnresolvedMutations(nodeId, limit),
       ...(options.maxObservationActions === undefined ? {} : { maxObservationActions: options.maxObservationActions }),
       onDiagnostic: this.onDiagnostic,
     });
@@ -974,9 +975,9 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.corpusReads = router;
   }
 
-  /** The host's own read of one day's review report from the data host. */
-  public readReviewReport(hostNodeId: string, date: string): Promise<ReviewHistoryResult> {
-    return this.reviewHistory.readReport(hostNodeId, date);
+  /** The host's own read of the review store on the data host. */
+  public readReviewHistory(hostNodeId: string, operation: HostReviewOperation): Promise<ReviewHistoryResult> {
+    return this.reviewHistory.readForHost(hostNodeId, operation);
   }
 
   public reviewCredentialsFor(nodeId: string, generation: number | undefined): AdmittedLeg["reviewCredentials"] {
@@ -1605,7 +1606,9 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       leg.capabilities = [...leg.capabilities, "bulk-move.hold"];
     }
     if (frame.managedStartAttempts === true) leg.capabilities = [...leg.capabilities, "agent.start.attempt"];
-    const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"]] as const;
+    const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"],
+      [frame.agentSettingsRead, "agent.settings.read"],
+      [frame.agentCommandProof, "agent.command.proof"]] as const;
     leg.capabilities = [...leg.capabilities, ...flagged.filter(([offered]) => offered === true).map(([, action]) => action)];
     if (frame.corpusPublishApprovalAccess === true && leg.socket.privateTransport === true
       && leg.nodeId === this.localNodeId && leg.nodeId === this.canonicalCorpusNodeId) {

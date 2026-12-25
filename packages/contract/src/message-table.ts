@@ -136,6 +136,9 @@ const rulingWordsFields: FieldTable = {
   session: nonEmptyStringField,
 };
 const rulingScopeField = { kind: "array", items: nonEmptyStringField, minItems: 1 } as const;
+const rulingConfirmedField = { kind: "object", optional: true, fields: {
+  ...rulingWordsFields, card: { kind: "string", pattern: "^[0-9a-f]{16}$" },
+} } as const;
 const rulingEntryField = {
   kind: "object",
   fields: {
@@ -151,9 +154,11 @@ const rulingEntryField = {
     scope: { ...rulingScopeField, optional: true },
     clearedAt: { ...nonEmptyStringField, optional: true },
     clearedReason: { ...nonEmptyStringField, optional: true },
-    confirmed: { kind: "object", optional: true, fields: {
-      ...rulingWordsFields, card: { kind: "string", pattern: "^[0-9a-f]{16}$" },
-    } },
+    confirmed: rulingConfirmedField,
+    earlierScopes: { kind: "array", optional: true, items: { kind: "object", fields: {
+      scope: { ...rulingScopeField, optional: true },
+      confirmed: { ...rulingConfirmedField, optional: false },
+    } } },
     retired: { kind: "object", optional: true, fields: rulingWordsFields },
     legacy: { kind: "literal", value: true, optional: true },
   },
@@ -598,11 +603,14 @@ const actionCapabilitiesField = {
       "agent.ticket.set",
       "agent.sessions.list",
       "agent.restarts",
+      "agent.settings.read",
+      "agent.command.proof",
       "gateway.key.issue",
       "gateway.key.store",
       "gateway.keys.reconcile",
       "balancer.accounts",
       "balancer.gatewayEndpoints",
+      "balancer.providerKeys",
     ],
   },
   optional: true,
@@ -868,7 +876,9 @@ const transcriptItemField = {
     },
     divider: {
       ...transcriptItemBaseFields,
-      reason: { kind: "enum", values: ["compaction", "rewind"] },
+      reason: { kind: "enum", values: ["compaction", "rewind", "tools-reconnected"] },
+      // Set by the host on "tools-reconnected" when an agent's command made the entry.
+      sender: transcriptSenderField,
     },
   },
 } as const;
@@ -1238,7 +1248,7 @@ export const wireMessageTable = {
           clearedReason: { ...nonEmptyStringField, optional: true },
         },
         retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields } },
-        scope: { id: nonEmptyStringField, scope: rulingScopeField },
+        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField },
         import: { entries: { kind: "array", items: rulingEntryField } },
       } },
     },
@@ -1354,7 +1364,6 @@ export const wireMessageTable = {
         director: {
           designation: directorDesignationField,
           directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
-          tracked: { kind: "array", items: nonEmptyStringField },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
           candidates: { kind: "array", items: { kind: "object", fields: {
@@ -1828,6 +1837,20 @@ export const wireMessageTable = {
       requestId: requestIdField,
       nodeId: nodeIdField,
       paneId: requiredIdentifier,
+    },
+  },
+  // One approved slash command for another agent. The host finds the session and writes the text itself.
+  "agent.command.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.command.request" },
+      // A repeat of the same ID answers what the first one did and types nothing.
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      occurrenceId: requiredIdentifier,
+      command: { kind: "enum", values: ["reconnect-tools"] },
+      senderRef: { ...promptSenderRefField, optional: false },
     },
   },
   "agent.restarts.request": {
@@ -2930,6 +2953,16 @@ export const wireMessageTable = {
       text: { kind: "string" },
       truncated: { kind: "boolean" },
       coverage: { kind: "enum", values: PANE_READ_COVERAGES, optional: true },
+    },
+  },
+  "agent.command.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.command.result" },
+      requestId: requestIdField,
+      // "refused" means nothing was typed.
+      outcome: { kind: "enum", values: ["done", "refused", "not-confirmed"] },
+      reason: { ...nonEmptyStringField, optional: true },
     },
   },
   "agent.restarts.result": {

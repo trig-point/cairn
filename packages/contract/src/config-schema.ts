@@ -444,15 +444,16 @@ export const webhookSettingsSchema = zod.object({
 }).strict();
 
 function validateReviewJudges(judges: { subscriptionJudge?: { account?: string | undefined; organization?: string | undefined } | undefined;
-  codexJudge?: unknown }, isDataHost: boolean,
+  codexJudge?: unknown; claudeJudge?: unknown }, isDataHost: boolean,
   context: zod.RefinementCtx): void {
-  const set = (["subscriptionJudge", "codexJudge"] as const).filter((key) => judges[key] !== undefined);
+  const set = (["subscriptionJudge", "codexJudge", "claudeJudge"] as const).filter((key) => judges[key] !== undefined);
   for (const key of isDataHost ? set : []) {
     context.addIssue({ code: "custom", path: ["reviewHistory", key], message: "Subscription judging requires a separate executor" });
   }
-  if (set.length > 1) {
-    const rule = "Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge";
-    context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"], message: rule, params: { rule } });
+  // The two gateway judges may be set together: each round takes the one with more room.
+  if (judges.subscriptionJudge !== undefined && set.length > 1) {
+    const rule = "reviewHistory.subscriptionJudge stands alone: remove it, or remove the other review judge settings";
+    context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge"], message: rule, params: { rule } });
   }
   if (judges.subscriptionJudge?.organization !== undefined && judges.subscriptionJudge.account === undefined) {
     const rule = "reviewHistory.subscriptionJudge.organization needs reviewHistory.subscriptionJudge.account";
@@ -492,6 +493,8 @@ export const configSchemaForHome = (home?: string) => zod
           .refine((crew) => crew.trim().length > 0, { abort: true, params: { rule: "Crew name must not be empty" } })
           .refine((crew) => crew === crew.trim(), { abort: true, params: { rule: "Use one line without leading or trailing whitespace" } })
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
+        // Notices about ready tickets with nobody on them: only in the host's log until set to "send". Read at start.
+        readyTicketNotices: zod.enum(["log", "send"]).optional(),
         // Node IDs of the machines whose sent images the host never keeps.
         sentImages: zod.object({ notKeptOn: zod.array(zod.string().trim().min(1)) }).strict().optional(),
         // Omitted on machines without a web build; HTTP then names the missing configuration.
@@ -947,6 +950,10 @@ export const configSchemaForHome = (home?: string) => zod
         organization: zod.string().trim().toLowerCase().pipe(zod.uuid()).optional(),
       }).optional(),
       codexJudge: zod.strictObject({
+        command: zod.string().refine(isAbsoluteLocalFilePath),
+        registryPath: zod.string().refine(isAbsoluteLocalFilePath),
+      }).optional(),
+      claudeJudge: zod.strictObject({
         command: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
       }).optional(),

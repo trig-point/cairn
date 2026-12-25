@@ -32,3 +32,20 @@
 - 2026-12-24 | 12.62 | added | split | The third rule of CAI-6911.
 - 2026-12-24 | 12.63 | added | split | What 12.57 leaves open, for the day it is seen.
 - 2026-12-24 | 12.64 | added | split | The older ways to send a slash command, once 12.56 is in use.
+- 2026-12-24 | 12.65 | added | operator | A machine had to be emptied by hand before its update.
+- 2026-12-24 | 12.66 | added | split | The Gemini half of 12.32, which can't be tried before a sign-in.
+- 2026-12-24 | 12.6 | dependency | split | It also waits for 12.66, the Gemini half of 12.32.
+- 2026-12-24 | 12.67 | added | split | The setting edit and the read of 12.6, which came to well over 800 lines.
+- 2026-12-24 | 12.68 | added | operator | A lane kept open for its review looks idle, as if someone forgot it.
+- 2026-12-24 | 12.6 | dependency | split | It waits for 12.67, and no longer for Gemini agents on a machine's own sign-in.
+- 2026-12-24 | 12.33 | dependency | other | The list it shows is built, so it can be made beside 12.6.
+- 2026-12-24 | 12.69 | added | operator | Gemini agents go through the gateway on every machine, and no start asked for it.
+- 2026-12-24 | 2.2, 12.66 | dependency | operator | Both need lanes that start through the gateway.
+- 2026-12-24 | 12.21 | dependency | operator | Only one-shot lanes are closed by Cairn, so it starts from the close that exists.
+- 2026-12-24 | 12.70 | added | split | The whole of 12.6 was too large for a reviewer to read in one piece.
+- 2026-12-24 | 12.6 | dependency | split | It waits for its first part.
+- 2026-12-24 | 12.71, 12.72 | added | split | The approach gate of 12.69 asks for the record and the refusals before the switch.
+- 2026-12-24 | 12.69 | dependency | split | The switch comes after its two parts, which wait for CAI-5996 themselves.
+- 2026-12-24 | 2.2 | dependency | other | The saved mode in Providers decides new starts, so it waits for that step (CAI-6985).
+- 2026-12-24 | 12.66 | dependency | split | It needs the record of a gateway lane, not the switch.
+- 2026-12-24 | 12.73 | added | bug | On Dec 24 a permission switch did not find the conversation of an agent in a worktree.

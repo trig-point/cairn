@@ -43,3 +43,19 @@
 - 2026-12-24 | 10.7 | stalled | other | One of the three changes it waited for is in main.
 - 2026-12-24 | 10.11 | added | operator | One machine can use its own logins, and an install must leave it that way
 - 2026-12-24 | 10.12 | added | operator | Setup asks the same question before a machine joins
+- 2026-12-24 | 2.3 | stalled | other | The new watchdog has taken over, so the task is ticked and waits for nothing.
+- 2026-12-24 | 10.11, 10.12 | removed | operator | The operator does not want setup to change for this.
+- 2026-12-24 | 5.14 | added | operator | The operator asked whether deploys caused the crashes
+- 2026-12-24 | 7.21 | added | other | Seen once on a Windows run in CI
+- 2026-12-24 | 10.13 | added | split | 10.7 was larger than one pull request: the installer first, then what setup shows
+- 2026-12-24 | 10.8 | dependency | split | It needs the second half too
+- 2026-12-24 | 10.7 | stalled | operator | It is built and reviewed now and merges after the cutover. The two changes it waited for are in main.
+- 2026-12-24 | 2.17 | added | bug | A refused update left a line in the login profile of a fleet Mac
+- 2026-12-24 | 2.18 | added | bug | The update after a Herdr take-over refuses. It follows 2.17, which changes the same place.
+- 2026-12-24 | 2.19 | added | bug | An update refused on a Mac that got start scripts for Claude and Codex
+- 2026-12-24 | 10.14 | added | split | 10.8 was larger than one pull request: setup without a sign-in first, then the Codex usage settings
+- 2026-12-24 | 2.20 | added | split | Moving to another Herdr version is its own task; 2.18 now only keeps the running one
+- 2026-12-24 | 2.21 | added | bug | On a clean Windows machine the guide and setup did not say how to use Docker in WSL
+- 2026-12-24 | 2.22 | added | operator | One Update button, asked for after a host update left four machines out of date
+- 2026-12-25 | 2.23 | added | split | 2.22 was larger than one pull request: the machine reports its system first, then the button
+- 2026-12-25 | 2.22 | dependency | split | The button needs the machine to report its system first

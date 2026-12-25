@@ -1,3 +1,5 @@
+import { PROVIDER_KEYS_PATH } from "@cairn/contract";
+import { createProviderKeysDispatch, createProviderKeysHandler } from "../src/provider-keys.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, request as send } from "node:http";
@@ -60,7 +62,10 @@ void test("only an Access operator on the exact origin reaches the accounts acti
   assert.equal(await call({}, "POST", paste("made-up")), 403);
   assert.equal(await call({ origin }, "POST", paste("Zq9 vKx")), 400);
   assert.doesNotMatch(JSON.stringify([replies, logged]), /Zq9|vKx/u);
-  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "claude", op: "remove", handle: "a".repeat(43) })), 400);
+  for (const op of ["remove", "rename"] as const) {
+    const change = JSON.stringify({ balancer: "claude", op, handle: "a".repeat(43), ...(op === "rename" ? { label: "Spare" } : {}) });
+    assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", change), 403, op);
+  }
   assert.deepEqual(reached, []);
   assert.equal(await call({ origin }), 200);
   assert.deepEqual(reached, [JSON.parse(body)]);
@@ -190,4 +195,69 @@ void test("an add or sign-in that ends unconfirmed counts as an added account, a
   settlement = { outcome: "ok", result: { status: "unavailable", reason: "paste-refused" } };
   await dispatch(paste, () => true);
   assert.deepEqual(added, ["claude", "codex", "claude"]);
+});
+
+void test("only an Access operator reaches the provider keys action, and no refusal quotes the key", async (context) => {
+  const canary = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
+  const add = JSON.stringify({ balancer: "gemini", op: "add", key: canary });
+  const logged: string[] = [];
+  const { reached, replies, call } = await route(context, operator(), () => ({ status: "added", fingerprint: "a".repeat(64) }), logged,
+    createProviderKeysHandler as never, PROVIDER_KEYS_PATH);
+  assert.equal(await call({}, "POST", add), 403);
+  assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", add), 403);
+  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "gemini", op: "add", key: `${canary} ` })), 400);
+  assert.deepEqual(reached, []);
+  assert.equal(await call({ origin }, "POST", add), 200);
+  assert.deepEqual(reached, [JSON.parse(add)]);
+  assert.equal(`${replies.join()}${logged.join()}`.includes("Zq9vKx"), false);
+});
+
+void test("the host sends a Gemini key only to a gateway that offers it, with debug off, and no reply carries it", async () => {
+  const canary = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
+  const sent: unknown[] = [];
+  let settlement: object = { outcome: "unknown" };
+  const dispatch = (capabilities: readonly string[], debug = false, balancers = ["gemini"]) => createProviderKeysDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers } as never, debugEnabled: () => debug,
+    authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "sent", settled: Promise.resolve({ settlement }) }; } }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
+  });
+  const add = { balancer: "gemini", op: "add", key: canary } as const;
+  const offers = ["balancer.providerKeys"];
+  const reason = (value: string) => ({ status: "unavailable", reason: value });
+  assert.deepEqual(await dispatch(offers, false, ["codex"])(add, () => true), reason("not-configured"));
+  assert.deepEqual(await dispatch(offers, true)(add, () => true), reason("debug-on"));
+  assert.deepEqual(await dispatch(["pane.read"])(add, () => true), reason("unsupported"));
+  assert.deepEqual(await dispatch([])(add, () => true), reason("unreachable"));
+  assert.equal(await dispatch(offers)(add, () => false), undefined);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await dispatch(offers)(add, () => true), { status: "unconfirmed" });
+  settlement = { outcome: "ok", result: { status: "added", fingerprint: canary } };
+  assert.deepEqual(await dispatch(offers)(add, () => true), { status: "unconfirmed" });
+  assert.equal(sent.length, 2);
+});
+
+void test("a session that ends during a key write is not answered as turned away, so the page cannot read Not added", async (context) => {
+  let now = 1_000_000;
+  context.mock.method(Date, "now", () => now);
+  const add = { balancer: "gemini", op: "add", key: ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("") } as const;
+  const { reached, call } = await route(context, operator(now + 60_000), () => { now += 120_000; return { status: "added", fingerprint: "a".repeat(64) }; },
+    undefined, createProviderKeysHandler as never, PROVIDER_KEYS_PATH);
+  const status = await call({ origin }, "POST", JSON.stringify(add));
+  assert.deepEqual(reached, [add]);
+  // The page reads 400 and 403 as "Not added". The key was sent, so the answer is neither.
+  assert.equal(status, 401);
+});
+
+void test("a Gemini key list that reads leaves no log line, and one that fails does", async (context) => {
+  const logged: string[] = [];
+  let answer = (): object => ({ status: "available", fingerprints: [] });
+  const { call } = await route(context, operator(), () => answer(), logged, createProviderKeysHandler as never, PROVIDER_KEYS_PATH);
+  const list = () => call({ origin }, "POST", JSON.stringify({ balancer: "gemini", op: "list" }));
+  assert.equal(await list(), 200);
+  assert.deepEqual(logged, []);
+  answer = () => ({ status: "unavailable", reason: "unreachable" });
+  assert.equal(await list(), 200);
+  answer = () => { throw new Error("made-up failure"); };
+  assert.equal(await list(), 503);
+  assert.deepEqual(logged, ["provider keys: gemini list answered: unreachable", "provider keys: gemini list answered: failed"]);
 });

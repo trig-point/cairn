@@ -2,7 +2,7 @@ export { resolveCodexHome } from "./transcript/codex/app-server.ts";
 export { readComposer } from "./actions/claude-prompt-input.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";
 export { readAgentVersion } from "./launch-models.ts";
-export { CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, type ReviewClaudeRoute, type ReviewCodexRoute } from "./model-gateway/launch-route.ts";
+export { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, type ReviewClaudeRoute, type ReviewCodexRoute } from "./model-gateway/launch-route.ts";
 export { configureDurability, syncDirectory } from "./sqlite-durability.ts";
 export { manageCodexProfile, type CodexProfileOptions } from "./codex-profile.ts";
 export { readVerifiedAgentProfile, type VerifiedAgentProfileRead } from "./agent-profile-store.ts";
@@ -20,6 +20,7 @@ export {
   claudeSessionStatusReaderFor,
 } from "./claude-session-status.ts";
 export { resolveClaudeHome } from "./transcript/claude/mapping.ts";
+export { toolsReconnectedItemId } from "./transcript/indexed-paging.ts";
 export {
   DispatchRosterReader,
   mergeDispatchRoster,
@@ -229,6 +230,9 @@ export { PublicationJobReader } from "./corpus/publication-job.ts";
 
 export { authenticateLocalClient, deriveLaneStartKey } from "./local-socket.ts";
 export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError } from "./local-resume.ts";
+export { herdrUpgradeLockPath } from "./herdr-upgrade-lock.ts";
+export { askAgentRestarts, type LocalAgentRestarts } from "./spawn-relay-client.ts";
+export { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "./model-gateway/herdr-restore-gate.ts";
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
 export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyReply } from "./spawn-relay-client.ts";
 export { requestLaneAttemptPage, requestSpawnReadiness, type SpawnReadiness } from "./spawn-relay-client.ts";

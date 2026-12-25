@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
-import { createCliproxyGeminiPool } from "../src/cliproxy-gemini-pool.ts";
+import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
 import { createCliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import type { DockerCommandResult } from "../src/model-gateway-runtime.ts";
 import type { runDockerProgram, runDockerProgramWithInput } from "../src/model-gateway-install.ts";
@@ -197,6 +197,7 @@ void test("Gemini pool adds, lists, rotates and removes by fingerprint with ever
       { name: "gemini-4-neon" }, { name: "gemini-4-neon-low" }, { name: "gemini-4-neon-medium" },
       { name: "gemini-4-neon-high" }, { name: "gemini-4-neon-xhigh" }, { name: "gemini-3.1-flash-lite-preview" },
       { name: "gemini-4-hydrogen" }, { name: "gemini-3.8-flash" }, { name: "gemini-helium" },
+      { name: "gemini-3.1-flash-lite" },
     ]);
     assert.ok(group);
     assert.equal(group.priority, 0);
@@ -242,7 +243,7 @@ void test("Gemini pool reads an entry with a shorter model list and writes every
   assert.deepEqual(await pool.list(), [fingerprint(first), fingerprint(second)]);
   await pool.change({ action: "add", key: secret() });
   const written = JSON.parse(values(requests.at(-1)!.input, "data-binary")[0]!) as Array<{ models: unknown[] }>;
-  const current = [...earlier, { name: "gemini-helium" }];
+  const current = [...earlier, { name: "gemini-helium" }, { name: "gemini-3.1-flash-lite" }];
   assert.deepEqual(written.map(group => group.models), [current, current, current]);
 });
 

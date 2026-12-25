@@ -348,6 +348,25 @@ The page SHALL show the event on waiting and in-flight tasks and never on done o
 - **THEN** the task is in flight and still shows the event
 - **AND** once the ticket is completed or canceled the task is done and shows no event
 
+### Requirement: A keel block can name the tasks that go first
+
+The keel block MAY carry `next` beside `tasks`, a list of task numbers that go first. Cairn SHALL read a missing field, null and an empty list as an empty list. It SHALL reject the whole keel for a list that names a task twice (`repeated-next`) or a task the plan does not have (`unknown-next`), naming the task, and as `invalid-block` for any other value; a ticked task MAY be in the list. The list SHALL NOT change the plan, its waves or its ready tasks, and the board SHALL NOT store or use it. The keel log check SHALL ask for an `order` line when the order of the open tasks in the list changed, comparing both lists without ticked and removed tasks and reading old task numbers under their new ones.
+
+#### Scenario: The list changes
+
+- **WHEN** a change puts the open tasks of `next` in another order, adds one to the list or takes one out, and the log gains no `order` line
+- **THEN** the check asks for an `order` line naming the first task where the old and new lists differ
+
+#### Scenario: A listed task is finished, removed or renumbered
+
+- **WHEN** a task in `next` is ticked, leaves the plan or gets a new number, and the order of the others is the same
+- **THEN** the check asks for no `order` line
+
+#### Scenario: The list names an unknown task
+
+- **WHEN** `next` names a task that is not in the plan
+- **THEN** the whole keel is rejected as `unknown-next` with that task
+
 ### Requirement: The board names the blocking links that a plan does not have
 
 A plan SHALL be the one owner of the dependencies between its tasks. The page SHALL list a Linear blocking link between two tickets of the plan only when both tickets are open and the plan does not have that dependency, directly or through other tasks, and SHALL say whether the plan has no order between the two or the reverse one. A task without a ticket SHALL count as a step between two tasks. A dependency that only the plan has, and a link to a ticket outside the plan, SHALL give no line. The newest read that knows the blocker SHALL decide whether it is open: the project's own read of the ticket, the read that holds the link, or a later read that shows it finished. Tickets SHALL be matched by the plan's rows, even when another tracked project holds one of them, and links without a current read SHALL give no line. While the plan or the project's own membership has no current read, the page SHALL say the check was skipped and SHALL NOT show an empty list. Cairn SHALL NOT change the plan or the link: the crew that owns the project puts the dependency into the plan or removes the link.
@@ -387,7 +406,7 @@ Everything that asks which orchestrator a project has SHALL use the stored name 
 | Unknown | The fleet could not be read, or no agent has the name while a connected machine has no current roster. |
 | Not running | No agent has the name otherwise, an offline machine's agents included. |
 
-A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown, and go to the director when it cannot be reached, naming it and the reason. It cannot be reached when it is not running or ambiguous, or when two rounds that could judge it found it without a session; a round that could not judge it counts for neither side, and a refused message proves nothing. The director SHALL also get one copy of a ticket a day after the project's orchestrator was told of it, if the ticket is still outside the plan. When the orchestrator cannot be reached, the notice SHALL name only tickets no orchestrator was told of and those told a day ago or more. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
+A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown, and go to the director when it cannot be reached, naming it and the reason. It cannot be reached when it is not running or ambiguous, or when two rounds that could judge it found it without a session; a round that could not judge it counts for neither side, and a refused message proves nothing. The director SHALL also get one copy of a ticket a day after the project's orchestrator was told of it, if the ticket is still outside the plan, or still ready with nobody on it. When the orchestrator cannot be reached, the notice SHALL name only tickets no orchestrator was told of and those told a day ago or more. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
 
 The name SHALL stay until the operator or the named director clears it or the project is removed. An initiative sync that drops a project forgets its name; the project has none if it returns.
 
@@ -401,6 +420,17 @@ The name SHALL stay until the operator or the named director clears it or the pr
 
 - **WHEN** the running orchestrator of a directed crew was told of a ticket a day ago and the ticket is still outside the plan
 - **THEN** the director gets one copy that names the ticket, and no other copy while the ticket waits
+
+#### Scenario: Nobody starts a ready ticket
+
+- **WHEN** a ticket was ready with no lane and no open pull request for 6 hours, no open question names it, none of its pull requests is merged, and the setting is "send"
+- **THEN** the project's one notice of the hour names it beside the tickets outside the plan, to the crew twice, a day apart, and to the director once
+- **AND** a ticket that gets a lane or a pull request, is blocked or finishes, and later waits again, is told as new after 6 hours
+
+#### Scenario: The ready ticket notices are only logged
+
+- **WHEN** the setting is "log" (the default)
+- **THEN** the host's log records once per notice what would be sent and to whom, and nothing about ready tickets is sent or stored as told
 
 #### Scenario: The operator clears the name
 
@@ -421,6 +451,15 @@ The name SHALL stay until the operator or the named director clears it or the pr
 
 - **WHEN** no agent has the stored name and a connected machine's roster is stale
 - **THEN** the state is unknown and a notice waits
+
+### Requirement: An unconfirmed lane start keeps its ticket
+
+The host SHALL save a lane start's ticket before it sends the start to a machine. For a ticket, it SHALL list the starts that are still being sent and those that are not confirmed, and count the open starts whose ticket was not recorded. Only proof about the same start ends it.
+
+#### Scenario: The host restarts before a start is confirmed
+
+- **WHEN** a lane start for a ticket gets no answer and the host restarts
+- **THEN** the ticket still has an open start, with its machine, its time and the reason once there is one, until that start is confirmed or proved ended
 
 ### Requirement: Linear receives the project mirror
 
@@ -489,9 +528,35 @@ Item input updates SHALL compare the caller's item version with the stored versi
 - **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
 - **THEN** the update is rejected and the stored item is unchanged
 
+### Requirement: The host keeps each open pull request's last review round
+
+While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged and its time, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+
+#### Scenario: The newest round has no stored result
+
+- **WHEN** a pull request's newest round was stored without a result
+- **THEN** the answer gives that round's number and commit with "result not recorded", never an earlier round's result
+
+#### Scenario: An earlier round is corrected late
+
+- **WHEN** a corrected record of round 1 is stored after round 2
+- **THEN** round 2 stays the last round
+
+#### Scenario: The review store cannot be read
+
+- **WHEN** a read fails after a good one
+- **THEN** the last good answer stays with its age, and the failure is recorded
+- **AND** a pull request that the last good read did not ask for reads "not read yet"
+
+#### Scenario: A new commit arrives after the round
+
+- **WHEN** the confirmed head commit is not the commit the last round judged
+- **THEN** the round reads as judged on another commit, with no extra read of the review store
+- **AND** without a confirmed head commit it reads that the current commit is unknown
+
 ### Requirement: Agent delivery uses the store-first channel
 
-The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan, SHALL be typed into the recipient's pane instead.
+The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.
 
 #### Scenario: The recipient reads later
 

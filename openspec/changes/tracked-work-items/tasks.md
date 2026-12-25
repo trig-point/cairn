@@ -92,7 +92,7 @@ For 3.1, the operator check opens the page on the operator's Cairn web install w
 ## 4. Director report and status rule
 
 - [ ] 4.1 The director report is built from tracked work and delivered through the store-first message channel at the operator's chosen time
-- [ ] 4.2 A ready ticket that nobody starts is reported to the project's orchestrator and a day later to the director (CAI-5281)
+- [x] 4.2 A ready ticket that nobody starts is reported to the project's orchestrator and a day later to the director (CAI-5281) (merged: #746)
   Split after its approach review of Dec 24, 2026: 4.4 and 4.5 tell of tickets outside the plan, this task adds the ready ones, 4.7 reports a plan that cannot be read, 4.8 is the switch from the old program, 4.6 removes that program. The same message and rules as 4.4 and 4.5, from the times of 6.39. A ticket with an open question or a merged pull request is left out. A setting writes to the log only until the switch. Tests: ready after 6 hours and not before; both kinds in one message; an open question and its answer; from the log to sending.
 - [x] 4.3 AGENTS.md names Cairn's tracked-item state and the one-way Linear mirror in the status rule (merged: agent-config #697)
 - [x] 4.4 A crew hears of a ticket outside the plan twice, a day apart, and only a notice that was really typed counts as told (CAI-6840) (merged: #716)
@@ -101,7 +101,7 @@ For 3.1, the operator check opens the page on the operator's Cairn web install w
   Only for a crew the director directs. When the orchestrator is not running, only tickets it never heard of or was told about a day ago are named. Tests: one copy and no more; not running and back again; two agents with one name; a crew the director does not direct; an unknown state waits.
 - [ ] 4.6 agent-config: the program on one Mac that reports ready tickets is removed once the host reports them (CAI-6842)
   After 7 good days of 4.8. What the config sync uses from it moves to a file of its own first.
-- [ ] 4.7 The director hears once when a project's plan could not be read for a day (CAI-6921)
+- [x] 4.7 The director hears once when a project's plan could not be read for a day (CAI-6921) (merged: #759)
   A plan nobody can read stops every notice of its project. One message for each failure, also after a restart; a project without a plan is no failure, and a whole connection that is down is one message. Tests: a day and not before; once and not after a restart; good again and failed again.
 - [ ] 4.8 OPS (no PR): the host sends the ready tickets, and the program on one Mac stops (CAI-6922)
   One day of the log compared with the old program, then the old program off, then the host on "send". Done when one message with a ready ticket was seen in a crew's pane.
@@ -197,7 +197,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Counted with a script from Git, Linear and GitHub. A reason that no record gives is "not recorded". The report has at most five proposals, each with its number.
 - [x] 6.46 Every keel keeps a log beside it, and `cairn keel check` refuses a change without its reason (CAI-6798) (merged: #558)
   What happened is computed, only the reason is written. The fixed list of reasons comes from the audit. Tests: an added task or a changed dependency without a line is refused; a tick passes; an old keel without a log passes until it changes.
-- [ ] 6.47 SPIKE (no PR): a design for the board doing an orchestrator's routine work, with judgment calls going to one director (CAI-6800)
+- [x] 6.47 SPIKE (no PR): a design for the board doing an orchestrator's routine work, with judgment calls going to one director (CAI-6800) (done: the operator approved its first stage, section 9)
   First the written order: the plan says which ready task comes first, the board shows it as next, and a start that passes over it needs a reason. Then five questions: which step first, how many judgment calls a day, what happens when the script does not know, what it saves, and which project tries it. Nothing is built before the operator says yes.
 - [x] 6.48 The board lists only the dependencies on which the plan and Linear really disagree, so the crew that owns the project can settle them (CAI-6802)
   The plan is the one owner of its dependencies. The approach review of Dec 24, 2026 dropped the command that copies them into Linear, because the plan can be read wherever the order matters. Tests: a dependency only the plan has gives no line; a link only Linear has gives one; the reverse gives the second kind; a finished ticket at either end gives none.
@@ -251,6 +251,39 @@ Sections 1 to 5 hold no task for the Linear connection settings, the webhook or 
 - [x] 8.5 The tracked-work-items keel matches Linear: every dependency edge has a blocks relation, every relation has an edge, and task titles match ticket titles (CAI-5828) (merged: #2893)
 
 Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy read in CAI-5275 as the one it replaces, so 8.1 to 8.3 may be canceled once release tags exist. 8.4 waits on release tags, which no ticket delivers yet.
+
+## 9. The board says what it would do next
+
+- [x] 9.1 agent-config: the plan reader accepts a `next` list (CAI-6963) (merged: agent-config #771)
+  It ships in trig-point/agent-config, like `waitsFor` in 6.24. 9.1 and 9.2 may land in either order; no plan uses the list before both run on every machine.
+- [x] 9.2 A plan can hold a `next` list, and changing it needs a line in the plan's log (CAI-6964) (merged: #805)
+  The list only overrides the order the board works out in 9.3. Tests: a task twice or a task not in the plan is refused; a changed order without a line is refused; a tick needs none.
+- [ ] 9.3 The board works out which ready ticket comes next (CAI-6965)
+  First the list, then the ticket with the longest chain of unfinished tasks waiting behind it, then the larger class, then the plan's own order. It does not wait for a whole wave to finish. The chain is counted in tasks: with measured durations, counting hours gave the same result. Tests: a ticket that waits for an earlier task is never next; an unreadable plan names no ticket.
+- [ ] 9.4 The check before a lane start also says when another ticket comes first (CAI-6966)
+  The answer stays "ready". It uses the function from 9.3.
+- [ ] 9.5 agent-config: a lane start that passes over the next ticket is noted and goes on (CAI-6967)
+  Nothing is refused for the order in this section.
+- [ ] 9.6 The host reads each pull request's last review round and keeps the answer (CAI-6968)
+  Round, result and the commit it judged, from the records reviews write today, for the host only and without review text. Tests: a corrected round 1 recorded after round 2 is not the last round; "could not be read" stays apart from "no review yet"; an existing store keeps its data.
+- [ ] 9.7 One function names the next step or the stop for each ticket on the board (CAI-6969)
+  One next step or one stop of a fixed type, from stored facts only. A judgment ticket with no recorded approach check gets that check as its next step; a check that did not approve is a stop. What the list does not cover is a stop of its own type. Approved with an approach check on Dec 24, which moved two of its inputs to 9.13 and 9.14; until they land, the function reads them as "not recorded". Tests: one for each rule, and a replay of twelve tickets of Dec 24.
+- [ ] 9.8 The host records the board's next steps for the projects a live setting names (CAI-6970)
+  The setting holds the project names, the highest number of them, and the review round from which the operator is always asked. A change counts without a restart. Tests: no project by default; one record per change, not per poll.
+- [ ] 9.9 The page, the command and a director tool show the board's next steps and how often they matched (CAI-6971)
+  Stops are counted by type for seven days. Each step is compared with what then happened to the ticket.
+- [ ] 9.10 The result of an approach check is stored with its ticket, where the board can read it (CAI-6973)
+  Split from 9.6: today the result stays in a folder on the machine where the check ran. It takes the route that review rounds take and builds on the read of 9.6. Approved with an approach check on Dec 24. Tests: a missing seat is not an approval; a result that could not be stored is an error.
+- [ ] 9.11 The board shows each pull request's last review round (CAI-6978)
+  Split from 9.6: the page and the command, and the old empty field goes. Tests: a result for an older commit says so; "not read yet", "no review yet" and "could not be read" are three texts.
+- [ ] 9.12 agent-config: an approach check sends its result to Cairn (CAI-6979)
+  Split from 9.10: the skill that runs the checks never calls Cairn today, so the table would stay empty.
+- [x] 9.13 A lane start that nobody confirmed can be found by its ticket (CAI-6986) (merged: #830)
+  Split from 9.7: the host keeps the start but not its ticket, so the board could start a second lane. Tests: a start without an answer is found after a restart; a late confirmation lifts it; an old row reads "ticket not recorded".
+- [ ] 9.14 The host reads whether a ticket holds the requirements of its approach check (CAI-6987)
+  Split from 9.7: a heading in the ticket names the check, and the host stores only whether it is there. Tests: another check's heading, an empty list and a failed read are three different answers.
+
+The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
 ## Keel
 
@@ -380,7 +413,21 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "8.2", "ticket": "CAI-5364", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "mutation" },
     { "task": "8.3", "ticket": "CAI-5365", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "mutation" },
     { "task": "8.4", "ticket": "CAI-5451", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 has shipped and Cairn makes release tags.", "complexity": "judgment", "gate": "mutation" },
-    { "task": "8.5", "ticket": "CAI-5828", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" }
+    { "task": "8.5", "ticket": "CAI-5828", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
+    { "task": "9.1", "ticket": "CAI-6963", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.2", "ticket": "CAI-6964", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.3", "ticket": "CAI-6965", "noPr": null, "dependsOn": ["9.2"], "complexity": "standard", "gate": "none" },
+    { "task": "9.4", "ticket": "CAI-6966", "noPr": null, "dependsOn": ["9.3"], "complexity": "standard", "gate": "none" },
+    { "task": "9.5", "ticket": "CAI-6967", "noPr": null, "dependsOn": ["9.4"], "complexity": "standard", "gate": "none" },
+    { "task": "9.6", "ticket": "CAI-6968", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.7", "ticket": "CAI-6969", "noPr": null, "dependsOn": ["9.3", "9.6", "9.10"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7", "9.12", "9.13", "9.14"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.9", "ticket": "CAI-6971", "noPr": null, "dependsOn": ["9.4", "9.8"], "complexity": "standard", "gate": "none" },
+    { "task": "9.10", "ticket": "CAI-6973", "noPr": null, "dependsOn": ["9.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.11", "ticket": "CAI-6978", "noPr": null, "dependsOn": ["9.6"], "complexity": "standard", "gate": "none" },
+    { "task": "9.12", "ticket": "CAI-6979", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" },
+    { "task": "9.13", "ticket": "CAI-6986", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.14", "ticket": "CAI-6987", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

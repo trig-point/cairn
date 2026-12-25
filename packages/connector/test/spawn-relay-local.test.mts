@@ -10,7 +10,7 @@ import { HerdrDaemonClientError } from "@cairn/herdr-client";
 import { startAttemptsPath, StartAttempts } from "../src/actions/start-attempts.ts";
 import { authenticateLocalClient, deriveLaneStartKey, readLocalLine } from "../src/local-socket.ts";
 import { startSpawnRelayListener, requestSpawnRelay } from "../src/spawn-relay.ts";
-import { requestSpawnReadiness } from "../src/spawn-relay-client.ts";
+import { askAgentRestarts, requestSpawnReadiness } from "../src/spawn-relay-client.ts";
 import { FleetConnector } from "../src/connector.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -285,4 +285,45 @@ void test("a lost reply after a request reports uncertainty without resending", 
     assert.deepEqual(await requestSpawnRelay(path, deriveLaneStartKey(secret), request), { relay: 1, outcome: "delivery-unconfirmed" });
     assert.equal(calls, 1);
   } finally { await listener.close(); await rm(root, { recursive: true }); }
+});
+
+// On Windows this request needs the PowerShell-backed private pipe, which would add a start to this file.
+void test("the local not-back request answers with the list and its reasons", { ...options, skip: process.platform === "win32" }, async ({ signal }) => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "c6878-"));
+  const path = socketFixtureAddress(process.platform, `${randomUUID().slice(0, 8)}.sock`, root).socketPath;
+  const key = deriveLaneStartKey(secret);
+  const listed = { state: "listed" as const, since: "2026-12-24T12:00:00.000Z", entries: [{
+    cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-000000000001", name: "lane-1", kind: "claude" as const, paneId: "w1:p1", reason: "start refused", working: false,
+  }] };
+  const listener = await startSpawnRelayListener({ socketPath: path, key,
+    relay: () => Promise.reject(new Error("no relay")), agentRestarts: () => Promise.resolve(listed) });
+  try { assert.deepEqual(await askAgentRestarts(path, key, signal), { state: "answered", result: listed }); }
+  finally { await listener.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+void test("an installer can tell an answer, still waiting and no answer apart", { ...options, skip: process.platform === "win32" }, async ({ signal }) => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "c6961-"));
+  const path = socketFixtureAddress(process.platform, `${randomUUID().slice(0, 8)}.sock`, root).socketPath;
+  const key = deriveLaneStartKey(secret);
+  const off = { state: "off" as const };
+  try {
+    for (const [agentRestarts, expected] of [
+      [() => Promise.resolve(off), { state: "answered", result: off }],
+      [() => Promise.resolve({ state: "waiting" as const }), { state: "waiting" }],
+      [undefined, { state: "no-answer" }],
+      [() => Promise.reject(new Error("store unread")), { state: "no-answer" }],
+    ] as const) {
+      const listener = await startSpawnRelayListener({ socketPath: path, key, relay: () => Promise.reject(new Error("no relay")),
+        ...(agentRestarts === undefined ? {} : { agentRestarts }) });
+      try {
+        const answer = await askAgentRestarts(path, key, signal);
+        assert.deepEqual(answer.state === "no-answer" ? { state: answer.state } : answer, expected);
+      } finally { await listener.close(); }
+    }
+    assert.equal((await askAgentRestarts(path, key, signal)).state, "no-answer");
+    const unread = await startSpawnRelayListener({ socketPath: path, key, relay: () => Promise.reject(new Error("no relay")),
+      agentRestarts: () => Promise.reject(new Error("store unread")) });
+    try { assert.match(JSON.stringify(await askAgentRestarts(path, key, signal)), /not-back list unread.*store unread/u); }
+    finally { await unread.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

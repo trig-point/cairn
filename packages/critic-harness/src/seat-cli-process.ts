@@ -4,6 +4,7 @@ import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { reviewProcessBaseline } from "./seat-process-ownership.ts";
 import { inspectReviewProcess, retryIncompleteCensus, reviewProcessCensus, signalCalibrationProcess, type ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { runWindowsReviewJob } from "./review-job-windows.ts";
+import type { SeatLaunchRecord } from "./review-admission/job-holder.ts";
 
 const ROW_LIMIT = 1024 * 1024;
 const STREAM_LIMIT = 128 * ROW_LIMIT;
@@ -25,6 +26,8 @@ const realDrainClock: SeatDrainClock = {
 export type SeatProcessWindow = Readonly<{ now(): number; executeUntil: number; drainUntil: number; drainDeadline?: () => number; schedule?: (deadline: number, callback: () => void) => () => void }>;
 
 export interface CliSeatCommand {
+  /** Told why when a Windows job's exit could not be verified. */
+  readonly unverifiedDrain?: ((words: string) => void) | undefined;
   command: string;
   args: string[];
   cwd: string;
@@ -48,13 +51,13 @@ export interface CliSeatCapture {
   readonly buffers?: { readonly limit: number; stdout: (chunk: Buffer) => void; stderr: (chunk: Buffer) => void };
 }
 
-export type SeatLaunchRecord = ((pid: number | undefined, birth?: string | null) => void) & { readonly paid?: true };
+export type { SeatLaunchRecord };
 
 export type SeatProcessGate = (<TResult>(
   start: (record: SeatLaunchRecord) => TResult,
   role?: "preparation" | "seat",
 ) => Promise<Awaited<TResult>>) & {
-  readonly windowsPreparation?: { readonly deadline: number; unverifiedDrain(): void };
+  readonly windowsPreparation?: { readonly deadline: number; unverifiedDrain(words: string): void };
 };
 
 export function reviewPreparation(gate: SeatProcessGate | undefined, signal: AbortSignal) {
@@ -71,7 +74,7 @@ export interface ReviewPreparation {
   readonly stderrFallback?: true;
   readonly rejectStderr?: true;
   readonly seatExit?: (code: number | null) => void;
-  readonly unverifiedDrain?: (() => void) | undefined;
+  readonly unverifiedDrain?: ((words: string) => void) | undefined;
   readonly windowsDeadline?: number;
   readonly checkLaunch?: (() => void) | undefined;
 }
@@ -134,9 +137,9 @@ function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, 
       },
     }, signal);
     if (!job.drained) {
-      options.unverifiedDrain?.();
-      preparation.unverifiedDrain();
-      throw new Error("Review preparation exit unverified", { cause: job.failure });
+      preparation.unverifiedDrain(job.unverified);
+      options.unverifiedDrain?.(job.unverified);
+      throw new Error(`Review preparation exit unverified: ${job.unverified}`, { cause: job.failure });
     }
     if (job.failure !== undefined) {
       throw job.failure instanceof Error ? job.failure : new Error("Review preparation failed", { cause: job.failure });
@@ -183,7 +186,7 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
           signal.removeEventListener("abort", stop);
           clearTimeout(drainPoll);
           cancelEscalation?.();
-          options.unverifiedDrain?.();
+          options.unverifiedDrain?.("");
           for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
           child.unref();
           reject(new Error("Review preparation exit unverified"));
@@ -359,13 +362,14 @@ async function runWindowsSeat(options: CliSeatCommand, signal: AbortSignal, capt
     const timedOut = (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError") || Date.now() >= deadline;
     const outcome = windowsSeatOutcome(job, signal.aborted || timedOut, overflow,
       () => capture.finish({ code: job.code, diagnostic, droppedRow: reader.finish() }));
+    if (!job.drained) options.unverifiedDrain?.(job.unverified);
     return { outcome, canRemoveScratch: job.drained, timedOut };
   });
 }
 
 function windowsSeatOutcome(job: Awaited<ReturnType<typeof runWindowsReviewJob>>, stopped: boolean, overflow: boolean,
   finish: () => SeatOutcome): SeatOutcome {
-  if (!job.drained) return { status: "harness_error", reason: "CLI process termination could not be verified" };
+  if (!job.drained) return { status: "harness_error", reason: `CLI process termination could not be verified: ${job.unverified}` };
   if (stopped) return { status: "no_output", reason: "CLI seat stopped", usage: null };
   if (!job.started) return { status: "unavailable", reason: "Windows CLI could not start" };
   if (overflow) return { status: "truncated", reason: "CLI output exceeded the stream limit", usage: null };

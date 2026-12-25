@@ -6,6 +6,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CliSeatCommand } from "./seat-cli-process.ts";
+import { cliCheckLimitMs } from "./review-time-limits.ts";
 import { readRegularFile, within } from "./seat-repo-tools.ts";
 import type { ToolSchema } from "./core/tool-schema.ts";
 import { externalToolPath, repositoryTools, seatToolList, type SeatToolDiscovery } from "./seat-tools.ts";
@@ -64,7 +65,7 @@ export function reviewCliQualification(binary: Exclude<Binary, "muse">, version:
 }
 
 // The pool's placeholder token and the machine's own login report different methods; neither passes for the other.
-function qualifyingLogin(binary: Binary, output: string, pooled = false): Qualification["login"] {
+export function qualifyingLogin(binary: Binary, output: string, pooled = false): Qualification["login"] {
   if (binary === "codex") return output.split(/\r?\n/u).includes("Logged in using ChatGPT") ? "signed-in" : "unqualified";
   if (binary !== "claude") return "unknown";
   try {
@@ -444,7 +445,7 @@ export function museVersionText(command: string, platform: NodeJS.Platform = pro
 }
 
 async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortSignal, gate?: SeatProcessGate,
-  unverifiedDrain?: () => void, checkLaunch?: () => void): Promise<void> {
+  unverifiedDrain?: (words: string) => void, checkLaunch?: () => void): Promise<void> {
   const expected = museVersionText(profile.command);
   let probed = "version";
   const preparation: SeatProcessGate | undefined = gate && (start => gate(start, "preparation").catch(error => {
@@ -452,11 +453,11 @@ async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortS
     throw new SeatQualificationError(`Muse ${probed} probe could not be admitted`);
   }));
   async function inspect(args: string[], capture: CliSeatCapture): Promise<boolean> {
-    const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
-    const probe = await runSeatCli({ ...profile, args,
+    const timeout = Math.max(1, Math.min(cliCheckLimitMs, deadline - Date.now()));
+    const probe = await runSeatCli({ ...profile, args, unverifiedDrain,
       ...(process.platform === "win32" && { windowsDeadline: Math.min(deadline, Date.now() + timeout) }) },
     AbortSignal.any([signal, AbortSignal.timeout(timeout)]), capture, preparation, checkLaunch);
-    if (!probe.canRemoveScratch) unverifiedDrain?.();
+    if (!probe.canRemoveScratch) unverifiedDrain?.("");
     if (probe.outcome.status === "harness_error") throw new SeatQualificationError(probe.outcome.reason);
     return probe.outcome.status === "reviewed";
   }
@@ -498,7 +499,7 @@ export function strippedCodexCatalog(output: string, model: string): string | un
 }
 
 export async function qualifyCli(profile: CliProfile, model: string, deadline: number, signal: AbortSignal,
-  gate?: SeatProcessGate, unverifiedDrain?: () => void, checkLaunch?: () => void,
+  gate?: SeatProcessGate, unverifiedDrain?: (words: string) => void, checkLaunch?: () => void,
   observe?: (reading: Qualification) => void): Promise<void> {
   if (profile.binary === "muse") return qualifyMuse(profile, deadline, signal, gate, unverifiedDrain, checkLaunch);
   let drainUnverified = false;
@@ -507,15 +508,15 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
   if (pooled && !gate) throw new SeatUnavailable("Claude pool qualification requires review admission");
   async function inspect(args: string[], loginStatus = false): Promise<string> {
     signal.throwIfAborted();
-    const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
+    const timeout = Math.max(1, Math.min(cliCheckLimitMs, deadline - Date.now()));
     if (gate) {
       let loginExit: number | null = 0;
       const output = (await runReviewPreparation({ command: profile.command, args, cwd: profile.cwd, env: profile.env,
         ...(gate.windowsPreparation && { windowsDeadline: Math.min(deadline, Date.now() + timeout), checkLaunch,
           ...(loginStatus && { seatExit: (code: number | null) => { loginExit = code; } }) }),
-        limit: 2 * 1024 * 1024, stderrFallback: true, unverifiedDrain: unverifiedDrain && (() => {
+        limit: 2 * 1024 * 1024, stderrFallback: true, unverifiedDrain: unverifiedDrain && ((words: string) => {
           drainUnverified = true;
-          unverifiedDrain();
+          unverifiedDrain(words);
         }) }, AbortSignal.any([signal, AbortSignal.timeout(timeout)]), gate)).toString("utf8").trim();
       if (loginExit === 0 || loginExit === 1 && qualifyingLogin(profile.binary, output, pooled) === "unqualified") return output;
       throw new Error("CLI preflight failed");

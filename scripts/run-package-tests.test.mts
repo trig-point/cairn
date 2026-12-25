@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
@@ -99,6 +99,8 @@ void test("a shard runs only its share of the package's files, and a shard with 
   };
   const first = runShard("1/2");
   assert.deepEqual([first.exit, first.ran], [0, ["first"]]);
+  const plans = join(root, "runner", "test-file-plan");
+  assert.deepEqual((JSON.parse(readFileSync(join(plans, readdirSync(plans)[0]!), "utf8")) as string[]).map((file) => basename(file)), ["first.test.mts"]);
   const second = runShard("2/2");
   assert.deepEqual([second.exit, second.ran], [0, ["second"]]);
   const empty = runShard("3/3");

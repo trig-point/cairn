@@ -17,6 +17,7 @@ const OFFSET_TIMESTAMP_PATTERN =
 
 export type RulingKind = "temporary" | "standing" | "work-bound";
 type WordsRecord = { words: string; at: string; session: string };
+type Confirmation = WordsRecord & { card: string };
 
 export type OverrideEntry = {
   id: string;
@@ -31,12 +32,13 @@ export type OverrideEntry = {
   scope?: string[] | undefined;
   clearedAt?: string | undefined;
   clearedReason?: string | undefined;
-  confirmed?: (WordsRecord & { card: string }) | undefined;
+  confirmed?: Confirmation | undefined;
+  earlierScopes?: Array<{ scope?: string[] | undefined; confirmed: Confirmation }> | undefined;
   retired?: WordsRecord | undefined;
   legacy?: true | undefined;
 };
 
-export type LegacyEntry = Omit<OverrideEntry, "kind" | "rule" | "raw" | "until" | "work" | "confirmed" | "retired" | "legacy"> & {
+export type LegacyEntry = Omit<OverrideEntry, "kind" | "rule" | "raw" | "until" | "work" | "confirmed" | "earlierScopes" | "retired" | "legacy"> & {
   text: string;
   until: string;
 };
@@ -133,13 +135,36 @@ function rulingKindProblem(entry: Record<string, unknown>, kind: RulingKind): st
 function rulingRecordsProblem(entry: Record<string, unknown>, kind: RulingKind, legacy: boolean): string | undefined {
   if (entry.confirmed === undefined && !legacy) return "has no confirmed record";
   const card = (entry.confirmed as Record<string, unknown> | undefined)?.card;
-  if (entry.confirmed !== undefined && (wordsRecordProblem(entry.confirmed) || typeof card !== "string" || !/^[0-9a-f]{16}$/.test(card))) {
-    return "has an invalid confirmed record";
-  }
+  if (entry.confirmed !== undefined && confirmationProblem(entry.confirmed)) return "has an invalid confirmed record";
   if (entry.retired !== undefined && kind !== "standing") return `has retired on a ${kind} entry`;
   if (entry.retired !== undefined && wordsRecordProblem(entry.retired)) return "has an invalid retired record";
   if (!legacy && !cardMatches(entry as unknown as OverrideEntry, card as string)) return "has a card that does not match its fields";
+  if (entry.earlierScopes !== undefined && (legacy || earlierScopesProblem(entry))) return "has an invalid earlier scope list";
   return undefined;
+}
+
+function confirmationProblem(value: unknown): boolean {
+  if (wordsRecordProblem(value)) return true;
+  const card = (value as Record<string, unknown>).card;
+  return typeof card !== "string" || !/^[0-9a-f]{16}$/.test(card);
+}
+
+// Each earlier card must still match, so an imported list cannot claim a scope nobody confirmed.
+function earlierScopesProblem(entry: Record<string, unknown>): boolean {
+  const list = entry.earlierScopes;
+  if (!Array.isArray(list)) return true;
+  return !list.every((item: unknown) => {
+    if (!item || typeof item !== "object") return false;
+    const { scope, confirmed } = item as Record<string, unknown>;
+    if ((scope !== undefined && !isScope(scope)) || confirmationProblem(confirmed)) return false;
+    return cardMatches({ ...(entry as unknown as OverrideEntry), scope: scope as string[] | undefined }, (confirmed as Confirmation).card);
+  });
+}
+
+function isScope(scope: unknown): boolean {
+  const validCrew = (crew: unknown) => typeof crew === "string" && NAME_PATTERN.test(crew) && crew.length <= MAX_NAME_CHARS;
+  if (!Array.isArray(scope) || scope.length === 0 || !scope.every(validCrew)) return false;
+  return scope.length === 1 || !scope.includes(GLOBAL_SCOPE);
 }
 
 function untilProblem(entry: Record<string, unknown>): string | undefined {
@@ -168,14 +193,7 @@ function sharedProblem(entry: Record<string, unknown>): string | undefined {
       return "has an invalid unavailable list";
     }
   }
-  if (entry.scope !== undefined) {
-    const scope = entry.scope;
-    const validCrew = (crew: unknown) => typeof crew === "string" && NAME_PATTERN.test(crew) && crew.length <= MAX_NAME_CHARS;
-    const mixed = Array.isArray(scope) && scope.includes(GLOBAL_SCOPE) && scope.length > 1;
-    if (!Array.isArray(scope) || scope.length === 0 || !scope.every(validCrew) || mixed) {
-      return "has an invalid scope";
-    }
-  }
+  if (entry.scope !== undefined && !isScope(entry.scope)) return "has an invalid scope";
   return undefined;
 }
 

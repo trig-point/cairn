@@ -44,13 +44,23 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 
 When a project has a plan, Cairn tells its orchestrator about open tickets that the plan does not name. The message is typed into the orchestrator's pane, starts with "Automated notice:", and is sent as one message per project (`dueTickets`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
 
-- **When.** After a ticket has been outside the plan for 6 hours, and once more a day later. A project gets at most one message an hour; the crew's message and the director's copy of the same round count as one.
+- **When.** After a ticket has been outside the plan for 6 hours, and once more a day later. A project gets at most one message an hour, ready tickets included; the crew's message and the director's copy of the same round count as one.
 - **What it names.** Up to 40 tickets, the first 10 with their titles. "and 5 more" counts the rest, which come in the next message. Tickets in triage are not named.
 - **What counts as told.** Only a typed message. When Cairn cannot tell whether it was typed, it sends the message again a day later. A refused or expired message is tried again after the next refresh.
 - **A new orchestrator.** When you name another orchestrator for the project, the new one is told of every ticket again.
 - **The director.** The director hears of a ticket once, a day after the crew was told, if it is still outside the plan. This holds only for a project of a crew the director directs.
 - **No orchestrator to reach.** The director hears in the next round, without the 6 hours, of the tickets no crew was told of and of those told a day ago or more. The message says that the orchestrator "could not be reached" and why: it is not running, more than one agent has its name, or it had no session in two rounds. While Cairn cannot tell, the message waits. An orchestrator that comes back still gets every ticket it never heard of.
 - **How to end it.** Add the ticket to the plan, close it or move it to another project.
+
+## A plan that cannot be read
+
+While Cairn cannot read a project's plan, it sends no notice about the project's tickets. After a day it tells the director, with the project, the plan's repository and file when known, and the reason (`tellUnreadable`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
+
+- **When.** A read of the project, of the plan, of its link or of the tickets has failed or found nothing, a day or more after the last good one. For a plan or plan link never read well, the day counts from the newest good read of any plan of the project, else from when it was tracked; for the project or ticket read, from when it was tracked. The host must also have seen it fail for an hour, and starts that hour again after a restart. An old read alone is no failure, so a host that was asleep reads again first.
+- **Once.** The director hears once for each failure, also after a restart. After a good read the next failure is new. When Cairn cannot tell whether the message was typed, it sends it again a day later.
+- **One message.** Projects that are due together share one message, grouped by reason, at most one message an hour. It names up to 10 projects; the rest come later.
+- **Who.** Only projects of a crew the director directs, and not while the host has just started.
+- **Not a failure.** A project that a good read shows without a plan, a plan that is not merged yet, or an abandoned project.
 
 ## Ready tickets with nobody on them
 
@@ -78,6 +88,18 @@ A ready ticket waits when no lane and no open pull request is on it. The host st
 | pull requests not up to date | Wait for the next read. If it stays, check the source indicators. |
 
 A started ticket gets no time. Its task shows Stalled, with "No lane or PR", only when a machine reports its lanes and no connected machine's list is missing or old (`lanesKnown`, `packages/sidecar/src/tracked-work-page.ts`).
+
+### The notice about ready tickets
+
+The message about tickets outside the plan also names the ready tickets that wait, under the same rules: the crew hears twice, a day apart, and the director once. These points differ:
+
+- **Off at first.** `sidecar.readyTicketNotices` in the host's config is `log` until you change it. With `log`, the host's log records once per notice what would be sent and to whom, and nothing about ready tickets is sent. Set it to `send` and restart the host; the waiting tickets are then told as new. After a change back to `log` and to `send` again, what was told stays told.
+- **When.** After 6 hours of the time that the page shows. The director waits these 6 hours too when no orchestrator can be reached.
+- **An open question.** A ticket named by an open ask (`--ticket`) is left out. After the answer, a notice that is still due waits 6 hours more. Retrying the delivery of the answer starts these 6 hours again. When the asks cannot be read, the ready tickets wait for the next round and the host's log says so.
+- **The names.** Both kinds share the 40 names of a message, and tickets outside the plan come first.
+- **A merged pull request.** A ticket with one is left out of the notice, and stays on the page.
+- **Two plans.** A ticket that waits in the plans of two projects is told once, by the project that holds it, or else by the one tracked first.
+- **How to end it.** Start a lane, open a pull request, block the ticket in the plan, or close it. A blocker set only in Linear does not end the wait. If it waits again later, that is a new wait, told as new.
 
 ## Whether a lane may start
 

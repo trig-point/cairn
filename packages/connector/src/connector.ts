@@ -1,5 +1,7 @@
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
+import type { GatewayProviderKeysPort } from "./uplink/gateway-provider-keys.ts";
+import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
 import { UnroutedGemini } from "./actions/unrouted-gemini.ts";
@@ -32,6 +34,7 @@ import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-bench
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
 import { LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import type { ProcessTableRead } from "./process-table.ts";
+import { readPosixCommandLines } from "./posix-command-lines.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
@@ -42,7 +45,7 @@ import type { SessionSettingsReader } from "./session-settings.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
-import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes } from "@cairn/contract";
+import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
 import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
 import {
   DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
@@ -93,9 +96,12 @@ import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
+import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
+import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { HerdrRun } from "./herdr-run.ts";
 import { RestartSweep } from "./restart-sweep.ts";
+import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
   TranscriptReaderRegistry,
@@ -156,6 +162,7 @@ import {
  */
 const DEFAULT_CLOSE_GRACE_MS = 2_000;
 const PANE_SHELL_TABLE_TIMEOUT_MS = 10_000;
+const COMMAND_LINES_MAX_BYTES = 8 * 1024 * 1024;
 
 // Deliberately not unref'd: while the sidecar is down, the reconnect delay is the only thing
 // holding the connector process open, and a process that exits during an outage never reconnects.
@@ -308,8 +315,8 @@ export type FleetConnectorOptions = Readonly<{
   reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
   corpusReader?: CorpusReaderPort;
   reviewHistory?: ReviewHistoryRoute | undefined;
-  subscriptionJudge?: ReturnType<typeof import("./subscription-judge.ts").createSubscriptionJudge>;
-  /** Lets a machine with no judge check that an earlier judge's reservation has ended. */
+  subscriptionJudge?: import("./subscription-judge.ts").SubscriptionScorer;
+  /** Says whether an earlier judge's reservation has ended, with or without a judge on this machine. */
   judgeReservationSettled?: (judgeRunId: string) => Promise<boolean>;
   paidJudge?: import("./paid-judge.ts").PaidJudge;
   corpusWriteResults?: RoutedWriteResults;
@@ -342,6 +349,7 @@ export type FleetConnectorOptions = Readonly<{
    */
   agentIdentities?: ConnectorAgentIdentities;
   sessionSettings?: SessionSettingsReader;
+  commandProof?: CommandProofReader;
   rosterMutation?: ActionRosterMutation;
   /** Absent leaves every spawned Claude pane to meet the workspace trust dialog itself. */
   seedTrust?: ActionExecutorOptions["seedTrust"];
@@ -353,6 +361,8 @@ export type FleetConnectorOptions = Readonly<{
   allowBypass?: boolean;
   /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
   restartResume?: HerdrConfigBinding | undefined;
+  /** The state root that holds the install's upgrade lock; no agent is started without it. */
+  herdrUpgradeStateRoot?: string;
   processTable?: ActionExecutorOptions["processTable"];
   maxObservationActions?: number;
   corpusMcpFlags?: ActionExecutorOptions["corpusMcpFlags"];
@@ -387,6 +397,7 @@ export type FleetConnectorOptions = Readonly<{
   gatewayKeys?: GatewayKeyActions;
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
+  providerKeys?: GatewayProviderKeysPort;
   laneCredentials?: LaneCredentialReadings;
   sampleGatewayHealth?: ((routes: Readonly<NonNullable<GatewayHealth["routes"]>>, publish: (reading: GatewayHealth) => void) => Promise<GatewayHealth>) | undefined;
   gatewayHealthRoutes?: () => Readonly<NonNullable<GatewayHealth["routes"]>>;
@@ -486,11 +497,13 @@ function processTableOptions(
   };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints"> {
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
     ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
+    // A key travels only where it cannot be read on the way.
+    ...(options.providerKeys === undefined || !isSecretSafeLink(options.uplinkUrl) ? {} : { providerKeys: options.providerKeys }),
   };
 }
 
@@ -800,6 +813,7 @@ export class FleetConnector {
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
+          commandProof: options.commandProof,
           ...processTableOptions(options),
           ...launchOptions(options),
           ...transcriptOptions(options),
@@ -1039,16 +1053,18 @@ export class FleetConnector {
   private launchProofLink: OwnedSocket | undefined;
   private offeredLaunchProofLink: OwnedSocket | undefined;
   private offeredGeminiKindLink: OwnedSocket | undefined;
+  private offeredProviderKeysLink: unknown;
 
 
   private placementAck: { link: OwnedSocket | undefined; version: number | undefined } | undefined;
 
   private createRestartSweep(): RestartSweep | undefined {
-    const { restartResume: binding, agentIdentities: identities, daemonClient, agentProfileStateRoot } = this.options;
-    if (binding === undefined || identities === undefined || daemonClient === undefined) return undefined;
+    const { restartResume: binding, herdrUpgradeStateRoot: lockRoot, agentIdentities: identities, daemonClient, agentProfileStateRoot } = this.options;
+    if (binding === undefined || lockRoot === undefined || identities === undefined || daemonClient === undefined) return undefined;
     const nodeId = this.options.credential.nodeId;
     return new RestartSweep({
-      gate: new HerdrRestoreGate(() => binding),
+      gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)),
+      takeUpgradeLock: async () => await takeHerdrUpgradeLock(lockRoot),
       herdrSession: identities.port.herdrSession,
       read: async () => await identities.port.read(),
       write: (decision) => identities.hintWriter.write([decision]),
@@ -1059,6 +1075,11 @@ export class FleetConnector {
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
+      liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
+        ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
+      // The sweep starts no Codex on Windows, so nothing there asks.
+      commandLines: async () => process.platform === "win32" ? undefined
+        : await readPosixCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES),
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
       },
@@ -1082,6 +1103,14 @@ export class FleetConnector {
     if (port === undefined) return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
     if (port.read !== undefined) return await port.read(PANE_SHELL_TABLE_TIMEOUT_MS);
     return await readWindowsProcessTable(PANE_SHELL_TABLE_TIMEOUT_MS, port.maxBufferBytes, this.localReviewStop.signal);
+  }
+
+  /**
+   * The not-back list for a caller on this machine. After a dropped host link it is the last one known;
+   * a connector that has not reached the host since it started has none and answers waiting.
+   */
+  public async agentRestarts(): Promise<AgentRestartsResult> {
+    return await this.restartSweep?.lastAnswer() ?? { state: "off" };
   }
 
   public resumeReady(): boolean {
@@ -1176,11 +1205,9 @@ export class FleetConnector {
     const unavailable = { kind: "unavailable" } as const;
     const abort = () => finish(unavailable, "timeout");
     const link = this.controlLink;
-    const uplink = URL.parse(this.options.uplinkUrl);
-    const local = uplink !== null && ["127.0.0.1", "[::1]"].includes(uplink.hostname);
     if (signal.aborted) abort();
     else if (link === undefined || this.receiptAdmittedLink !== link || this.feedServingLink !== link
-      || (uplink?.protocol !== "wss:" && !(local && uplink?.protocol === "ws:"))) finish(unavailable, "not-sent");
+      || !isSecretSafeLink(this.options.uplinkUrl)) finish(unavailable, "not-sent");
     else {
       signal.addEventListener("abort", abort, { once: true });
       this.githubTokenRequests.set(requestId, { link, resolve: finish });
@@ -1342,9 +1369,9 @@ export class FleetConnector {
         const recovered = await recoverSubscriptionJudgeRound(request.arguments, callHistory, {
           ...options,
           onJudge: identity => { tier = subscriptionJudgeTier(identity); },
+          ...(this.options.judgeReservationSettled === undefined ? {} : { settled: this.options.judgeReservationSettled }),
           ...(scorer === undefined || !window.tagged ? {
             refuseUnclaimed: () => { throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine"); },
-            ...(this.options.judgeReservationSettled === undefined ? {} : { settled: this.options.judgeReservationSettled }),
           } : { admission: scorer(signal, window.budget) }),
         });
         return recovered === undefined || tier === undefined ? recovered : { ...recovered, tier };
@@ -1630,6 +1657,7 @@ export class FleetConnector {
       this.offeredKnowledgeTopicListLink = hello.type === "connector.hello" && hello.knowledgeTopicList === true ? link : undefined;
       this.offeredKnowledgeNameTopicLink = hello.type === "connector.hello" && hello.knowledgeNameTopic === true ? link : undefined;
       this.offeredKnowledgeQuizLink = hello.type === "connector.hello" && hello.knowledgeQuiz === true ? link : undefined;
+      this.offeredProviderKeysLink = hello.type === "connector.hello" && hello.capabilities?.includes("balancer.providerKeys") === true ? link : undefined;
       this.offeredGeminiKindLink = hello.type === "connector.hello" && hello.geminiKind === true ? link : undefined;
       this.offeredLaunchProofLink = hello.type === "connector.hello" && hello.startLaunchProof === true ? link : undefined;
       link.send(serializeFrame(hello));
@@ -1983,7 +2011,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -2000,6 +2028,7 @@ export class FleetConnector {
       ...agentParentSet,
       ...this.ticketHello(),
       ...this.restartsHello(),
+      ...this.commandProofHello(),
       ...bypass,
       ...resume,
       ...launchModels,
@@ -2061,7 +2090,7 @@ export class FleetConnector {
     this.latestAgentList = undefined;
     this.listedPanes = undefined;
     this.goneCounts = { since: new Map() };
-    this.restartSweep?.reset();
+    this.restartSweep?.linkLost();
     this.slashCommandsUnsubscribe = undefined;
     this.options.agentIdentities?.processes?.reader.resetFeed();
     try {
@@ -2109,8 +2138,13 @@ export class FleetConnector {
     };
   }
 
-  private restartsHello(): Readonly<{ agentRestarts?: true }> {
-    return this.options.daemonClient === undefined ? {} : { agentRestarts: true };
+  private restartsHello(): Readonly<{ agentRestarts?: true; agentSettingsRead?: true }> {
+    return this.options.daemonClient === undefined ? {}
+      : { agentRestarts: true, ...(this.options.sessionSettings === undefined ? {} : { agentSettingsRead: true }) };
+  }
+
+  private commandProofHello(): Readonly<{ agentCommandProof?: true }> {
+    return this.options.daemonClient === undefined || this.options.commandProof === undefined ? {} : { agentCommandProof: true };
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {
@@ -2379,6 +2413,20 @@ export class FleetConnector {
     this.directorRoleLink = frame.directorRole === true ? link : undefined;
   }
 
+  private receiveAction(frame: Extract<SidecarToConnectorFrame, { type: "connector.action.request" }>, link: OwnedSocket): void {
+    const actionExecutor = this.actionExecutor;
+    if (actionExecutor === undefined) {
+      this.onDiagnostic("connector received an action request without an action executor");
+      return;
+    }
+    // A key is taken only from the link whose hello offered to take it.
+    if (frame.action === "balancer.providerKeys" && link !== this.offeredProviderKeysLink) {
+      this.onDiagnostic("connector ignored a key request on a link that did not offer the action");
+      return;
+    }
+    actionExecutor.receive(frame, link);
+  }
+
   private handleControlMessage(text: string, originatingLink: OwnedSocket): void {
     let frame: SidecarToConnectorFrame;
     try {
@@ -2445,12 +2493,7 @@ export class FleetConnector {
       return;
     }
     if (frame.type === "connector.action.request") {
-      const actionExecutor = this.actionExecutor;
-      if (actionExecutor === undefined) {
-        this.onDiagnostic("connector received an action request without an action executor");
-        return;
-      }
-      actionExecutor.receive(frame, originatingLink);
+      this.receiveAction(frame, originatingLink);
       return;
     }
     switch (frame.type) {

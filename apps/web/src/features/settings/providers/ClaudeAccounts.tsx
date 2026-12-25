@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
-import { claudeSignInCode, requestProviderAccounts, type ClaudeAccountsSignIn, type ProviderAccountsResult, type UsageProviderState } from "@cairn/contract";
+import { claudeSignInCode, requestProviderAccounts, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsWrite, type UsageProviderState } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { AccountRow } from "../../usage/index.tsx";
-import { labels, reasonText, shown, useListAfterChange, UsageRows, type Shown } from "./CodexAccounts.tsx";
+import { AccountActions, labels, reasonText, shown, useListAfterChange, UsageRows, writeNotice, type Open, type Shown } from "./CodexAccounts.tsx";
 
 const queryKey = ["settings", "provider-accounts", "claude"];
 
-type Flow = Readonly<{ attemptId: string; url: string; title: string }>;
+type Flow = Readonly<{ attemptId: string; url: string; title: string; handle?: string }>;
 
 /** Outcome of a sign-in step. A lost reply reads as not confirmed. */
 function notice(request: ClaudeAccountsSignIn, result: ProviderAccountsResult | undefined): string | null {
@@ -73,7 +73,7 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   });
   const { unread, readAgain } = useListAfterChange(queryKey, live);
   // Sent without React Query, which would keep a pasted code among its variables.
-  const send = async (request: ClaudeAccountsSignIn, title: string) => {
+  const send = async (request: ClaudeAccountsSignIn, title: string, handle?: string) => {
     if (sending.current) return;
     sending.current = true;
     setPending(true);
@@ -85,12 +85,33 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
       // A lost or unreadable reply leaves the result unset, which reads "Not confirmed".
       if (!(error instanceof Error)) throw error;
     }
-    if (result?.status === "link") setFlow({ attemptId: result.attemptId, url: result.url, title });
+    if (result?.status === "link") setFlow({ attemptId: result.attemptId, url: result.url, title, ...(handle === undefined ? {} : { handle }) });
     else if (ended(request, result)) setFlow(undefined);
     // Before the outcome shows, so it never stands beside the older list.
     if (request.op === "sign-in-code") void readAgain();
     setTold(notice(request, result));
     setAdding(false);
+    setPending(false);
+    sending.current = false;
+  };
+  const [open, setOpen] = useState<Open>();
+  const change = async (request: ProviderAccountsWrite) => {
+    if (sending.current) return;
+    sending.current = true;
+    setPending(true);
+    setTold(null);
+    let result: ProviderAccountsResult | undefined;
+    try {
+      result = await requestProviderAccounts(request);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+    }
+    // The connector may have ended this account's sign-in, whatever it answered.
+    setFlow((held) => held?.handle === request.handle ? undefined : held);
+    setTold(writeNotice(request, result));
+    // The list is read again whatever the change came to.
+    await readAgain();
+    setOpen(undefined);
     setPending(false);
     sending.current = false;
   };
@@ -101,7 +122,7 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   const reason = read?.status === "unavailable" ? reasonText[read.reason] : live.isError ? "request refused" : null;
   const sendCode = (held: Flow, code: string) => {
     if (!claudeSignInCode.safeParse(code).success) return setTold(reasonText["paste-refused"] ?? null);
-    void send({ balancer: "claude", op: "sign-in-code", attemptId: held.attemptId, code }, held.title);
+    void send({ balancer: "claude", op: "sign-in-code", attemptId: held.attemptId, code }, held.title, held.handle);
   };
   // The form keeps one place among its siblings, so a failed list read leaves a pasted code in it.
   return (
@@ -119,10 +140,9 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
                 provider: "claude", observedAt: available.observedAt, accountState: account.accountState, displayLabel: names[index] ?? null,
                 fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
               }}>
-                {account.accountState !== "sign-in-required" ? null : (
-                  <Button type="button" variant="outline" className="w-fit" disabled={pending}
-                    onClick={() => void send({ balancer: "claude", op: "sign-in", handle: account.handle }, `Sign in again: ${names[index] ?? ""}`)}>Sign in again</Button>
-                )}
+                <AccountActions balancer="claude" account={account} name={names[index] ?? ""} open={open} pending={pending} starting={false}
+                  onOpen={setOpen} onWrite={(request) => void change(request)}
+                  onSignIn={() => void send({ balancer: "claude", op: "sign-in", handle: account.handle }, `Sign in again: ${names[index] ?? ""}`, account.handle)} />
               </AccountRow>
             ))}
           </ul>

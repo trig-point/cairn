@@ -69,13 +69,18 @@ reply goes back to the agent's pane.
   **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
-  `Director · <label> · <node> · <state>`, where the state is `Live`, `Gone`,
+  `Director · <name> · <node> · <state>`, where the name is the agent's current one (the name it had
+  when chosen, if its row is gone) and the state is `Live`, `Gone`,
   `Machine unavailable`, `Not set` or `Pane unavailable` (the director has no pane to reply to). The fleet rail
-  groups orchestrators under it. The panel also lists orchestrators, each with a **Directed** tick. A
-  listed name that no orchestrator has reads **Not found**; clear its tick to remove it. Until you
+  groups orchestrators under it. The panel also lists the orchestrators open now on any machine, without
+  the director, each with a **Directed** tick. A closed one keeps its tick and shows it again when an
+  orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
+  answer; **No orchestrators open** means the list is complete and empty. Until you
   change a tick, the list is `sidecar.directorCopyCrews`; after that the setting is not read. The
   director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
   for their projects: a day after the crew was told, or at once when no orchestrator can take it.
+  With `sidecar.readyTicketNotices` set to `send`, that notice also names
+  [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets).
   Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
@@ -159,7 +164,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   puts the old one back if the new one fails. Run it again if it was stopped partway.
 - The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
   lanes keep their machine's own login. Setup doesn't ask about it:
-  [add or remove Gemini](install/reference.md#gemini-on-the-gateway).
+  [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
+  operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
 
 ## Keel wave map
 
@@ -188,6 +194,8 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 - A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
+- The keel block can carry an optional `next` list beside `tasks`: the task numbers that go first,
+  such as `"next": ["6.2", "6.1"]`. The board does not use it yet.
 - In Issues, a ready ticket that nobody works on says since when. See
   [Tracked work states](tracked-work-states.md#ready-tickets-with-nobody-on-them).
 
@@ -206,14 +214,15 @@ line: date, tasks, what, reason and words.
 
 - Separate several tasks with `, `. The words are one line of 1 to 200 characters, without `|`.
 - What: `added`, `removed`, `renumbered`, `dependency`, `out-of-order`, `stalled` (work on a task
-  stopped).
-- Reason: `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
+  stopped), `order` (the open tasks in `next` changed order).
+- Reason: `urgent` (it cannot wait for its turn), `shared-files` (it touches the same files as running
+  work), `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
   project's keel), `other`.
 - Headings and prose are fine. A list line in any other form is refused with its line number.
 
 `cairn keel check <tasks.md> --base main` compares the keel with its version at the point your branch
-left `main`. When a task was added, removed or renumbered, a dependency changed, or a task is ticked
-while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
+left `main`. When a task was added, removed or renumbered, a dependency changed, the order of the open
+tasks in `next` changed, or a task is ticked while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
 An `out-of-order` line also covers that task's dependency change. Ticking a task in order, editing
 words and moving rows need no line; write `stalled` lines yourself. The command works in any
 repository, and a repository can run it in its own CI.
