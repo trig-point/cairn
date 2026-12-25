@@ -280,8 +280,6 @@ void test("a finished ticket outside the plan stays listed while a session of it
   run.merged("CAI-4", 4, "merged");
   run.see(fleetOf([laneOn("laptop", "CAI-4", "waiting")], {}, ["box", "laptop"]));
   assert.equal(nameOf(run.facts("CAI-4")), "clean-up");
-  run.now += 2 * MINUTE;
-  run.merged("CAI-4", 4, "merged");
   run.fleet = fleetOf([], { laptop: "offline" });
   assert.equal(nameOf(run.facts("CAI-4")), "lane-not-visible");
   run.fleet = fleetOf([], { laptop: "roster-stale" });
@@ -368,7 +366,7 @@ void test("a read from before a lane's last work on the ticket is unknown until 
     for (const read of Object.values(reads)) read(run);
     assert.equal(nameOf(run.facts()), "clear-to-merge");
   });
-  const ready = (inner: TestContext) => { const run = host(inner, { "CAI-1": "started", "CAI-4": "completed" }); for (const read of Object.values(reads)) read(run); return run; };
+  const ready = (inner: TestContext) => { const run = host(inner, { "CAI-1": "started" }); for (const read of Object.values(reads)) read(run); return run; };
   await context.test("a host that just started takes each lane as just changed", (inner) => {
     const run = ready(inner);
     run.see(idle(at(run.now)));
@@ -402,14 +400,19 @@ void test("a read from before a lane's last work on the ticket is unknown until 
     run.links("CAI-1", 7);
     assert.equal(nameOf(run.facts()), "start-build", "a merge is final");
   });
-  await context.test("a finished ticket", (inner) => {
-    const run = ready(inner);
+  await context.test("a finished ticket is unknown only when that read found no merge", (inner) => {
+    const run = host(inner, { "CAI-3": "completed", "CAI-4": "completed" }, ["CAI-3", "CAI-4"]);
+    run.merged("CAI-3", 3, "open");
     run.merged("CAI-4", 4, "merged");
-    run.see(fleetOf([laneOn("box", "CAI-4", "waiting", "one", at(run.now + MINUTE))]));
-    assert.deepEqual([nameOf(run.facts("CAI-4")), run.facts("CAI-4").delivery], ["merge-not-read", { doubt: "older-than-work" }]);
+    run.now += MINUTE;
+    const answers = () => ["CAI-3", "CAI-4"].map((key) => nameOf(run.facts(key)));
+    run.see(fleetOf(["CAI-3", "CAI-4"].map((key) => laneOn("box", key, "waiting", key, at(run.now)))));
+    assert.deepEqual([answers(), run.facts("CAI-3").delivery], [["merge-not-read", "clean-up"], { doubt: "older-than-work" }]);
+    run.see(fleetOf());
+    assert.deepEqual(answers(), ["merge-not-read", "nothing-to-do"]);
     run.now += 2 * MINUTE;
-    run.merged("CAI-4", 4, "merged");
-    assert.equal(nameOf(run.facts("CAI-4")), "clean-up");
+    run.merged("CAI-3", 3, "open");
+    assert.deepEqual(answers(), ["open-after-finish", "nothing-to-do"]);
   });
 });
 

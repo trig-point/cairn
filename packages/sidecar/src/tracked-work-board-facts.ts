@@ -57,7 +57,7 @@ export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: s
 /**
  * What `boardStep` needs for each ticket of one project's plan, each open member, and each finished one with something
  * left. After a failed newest read the last good answer does not count, except a ticket's requirements while the ticket
- * is unchanged. Nor does a read from before the last work on the ticket. It writes and sends nothing.
+ * is unchanged. Nor does a read from before the last work on the ticket, unless it found the merge of a finished one. It writes and sends nothing.
  */
 export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardFacts {
   const { store, fleet, questions, now, startedAt } = sources;
@@ -229,8 +229,10 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
       const read = deliveries.get(found.entry) ?? deliveryOf(found.entry.evidence);
       deliveries.set(found.entry, read);
       const delivery = read(found.member);
+      // A lane nearly always works a little after its merge, and a merge is final, so only a read without one needs a later read.
+      const isDoubtful = "value" in delivery && delivery.value.merged === null && delivery.readAt !== null && isOlder(delivery.readAt);
       return { pullRequests: { open: [], closed: null, doubt: null, readAt: null }, mergedMs: -Infinity,
-        delivery: "value" in delivery && delivery.readAt !== null && isOlder(delivery.readAt) ? { doubt: "older-than-work" } : delivery };
+        delivery: isDoubtful ? { doubt: "older-than-work" } : delivery };
     }
     const reads = ticketPrReads(store, issueRef, statusOf);
     const readAt = reads.confirmed?.readAt ?? null;

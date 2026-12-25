@@ -778,7 +778,7 @@ The host SHALL read after a membership read and after the read of review rounds 
 
 For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used. The host SHALL gather the facts from its own stored reads, the current agent lists, its table of sessions and tickets, and its record of open lane starts, and SHALL hand over a fact that is missing, old or could not be read as exactly that, also when an earlier read of it succeeded.
 
-A read that is older than the last work on the ticket SHALL count as unknown, and the answer SHALL name which read is missing. An open ticket that was last read before one of its pull requests merged SHALL be unknown until its next good read, which decides, also when someone opened the ticket again; a merge without a recorded time SHALL count as late as the read that saw it. "No pull request" SHALL need a read of the ticket's links after a lane's last work on it, and a step on a pull request SHALL need its commit, checks and review read after that work. A lane's last work is the time its state last changed, or the end of its session when the lane is gone; a lane whose time is not known SHALL leave these reads unknown. A merge is final and needs no later read. Two open pull requests SHALL count as two only when both reads are current.
+A read that is older than the last work on the ticket SHALL count as unknown, and the answer SHALL name which read is missing. An open ticket that was last read before one of its pull requests merged SHALL be unknown until its next good read, which decides, also when someone opened the ticket again; a merge without a recorded time SHALL count as late as the read that saw it. "No pull request" SHALL need a read of the ticket's links after a lane's last work on it, and a step on a pull request SHALL need its commit, checks and review read after that work. A lane's last work is the time its state last changed, or the end of its session when the lane is gone; a lane whose time is not known SHALL leave these reads unknown. A merge is final and needs no later read, so a finished ticket whose pull request is known to be merged SHALL keep that answer when a lane worked after the read; one whose read found no merge SHALL be unknown until a read after that work. Two open pull requests SHALL count as two only when both reads are current.
 
 A lane start that is still being sent SHALL count as work on the ticket, with its own mark in the answer, and SHALL be told apart from a start that nobody confirmed, which is a stop. A finished ticket whose pull requests are in doubt and will not be read again, because it was cancelled or is in no tracked project, SHALL be named apart from one that a later read will answer. The cause of a stop SHALL name the ticket by its issue reference and pull requests in a fixed order, so that a new ticket key or another order of the links gives the same cause.
 
@@ -820,8 +820,13 @@ When a machine that is not connected last had a lane of the ticket that was not 
 
 #### Scenario: A lane worked after the last read
 
-- **WHEN** a lane went idle or ended after the last read of the ticket's links, or of its pull request's status or review
+- **WHEN** a lane went idle or ended after the last read of an open ticket's links, or of its pull request's status or review
 - **THEN** the answer is a stop that names the read that is missing, until that read comes in after the lane's last work
+
+#### Scenario: A lane worked a little after its merge
+
+- **WHEN** a finished ticket's pull request is known to be merged, and its lane went idle after that read
+- **THEN** the answer is clean up, not "merge not read"
 
 #### Scenario: One of two open pull requests was read too early
 
