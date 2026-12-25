@@ -16,3 +16,6 @@
 - 2026-12-24 | 4.7, 4.8 | added | split | 4.2 held two pull requests and a switch on live machines.
 - 2026-12-24 | 4.6 | dependency | split | The old program goes after the switch, which is 4.8 now.
 - 2026-12-24 | 4.9 | added | review | A question asked under a ticket's old key is lost after a move; it is rare, so it waits for its trigger.
+- 2026-12-24 | 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9 | added | operator | The owner approved the first stage of the design from 6.47.
+- 2026-12-24 | 9.10 | added | split | An approach check leaves no record the host can read, so 9.6 held two pull requests.
+- 2026-12-24 | 9.7 | dependency | split | It uses the record of 9.10.
