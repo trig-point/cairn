@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
-import { externalRefSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { BUILD_TOKENS_SUBJECT, externalRefSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
@@ -25,6 +25,7 @@ import type { TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, type SliceDraft } from "./tracked-work-page.ts";
+import { buildRowReader } from "./tracked-work-build-tokens.ts";
 import { reviewTokensList } from "./tracked-work-review-tokens.ts";
 import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
@@ -454,6 +455,7 @@ export function createTrackedWorkDispositions(
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
       ...storedPullReads(store, access!.readyTickets?.() ?? new Set()),
       reviewTokens: store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }),
+      buildTokens: store.readObservation(BUILD_TOKENS_SUBJECT, { role: "build-tokens" }),
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
       reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
@@ -505,7 +507,7 @@ export function createTrackedWorkDispositions(
   }
 
   function readReviewTokensList(requestId: string, input: PageInput): Reply {
-    const encoded = encodeReviewTokensList(reviewTokensList(input.reviewTokens!, mergedInWindow(input), input.evaluatedAt));
+    const encoded = encodeReviewTokensList(reviewTokensList(input.reviewTokens!, mergedInWindow(input), input.evaluatedAt, buildRowReader(input.buildTokens)));
     if (encoded.ok) return { type: "tracked-work.slice.snapshot", requestId, slice: encoded.value };
     diagnostics(`Tracked work review tokens could not be sent: ${encoded.detail}`);
     return refuse(requestId, "internal", "Tracked work read failed");

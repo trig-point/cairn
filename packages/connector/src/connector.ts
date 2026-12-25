@@ -97,6 +97,7 @@ import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
+import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
@@ -393,8 +394,10 @@ export type FleetConnectorOptions = Readonly<{
   reviewCredentials?: () => import("@cairn/contract/fleet").ReviewCredentials | undefined;
   reviewCapacity?: ReviewCapacityPublisher | undefined;
   providerUsage?: ProviderUsageOptions;
+  paidConversationsPath?: string;
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
+  geminiMode?: ActionExecutorOptions["geminiMode"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
@@ -407,7 +410,7 @@ export type FleetConnectorOptions = Readonly<{
   /** Read at every hello on the gateway machine: the TeamClaude public CA the host hands to clients. */
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
-  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
+  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"], geminiMode: ConnectorHelloAckFrame["geminiMode"]) => void;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
   /** The ANTHROPIC_API_KEY baseline and its probe, started and stopped with the connector. */
   environmentProbe?: Readonly<{
@@ -475,7 +478,8 @@ function promptAttachmentOptions(
 
 function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "startAttempts"> {
   const root = options.startAttemptStateRoot;
-  return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId) };
+  return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId, undefined,
+    (message, error) => options.onDiagnostic?.(message, error)) };
 }
 
 function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "agentCliPresence" | "probeAgentCliPresence" | "probeAgentSignedOut" | "probeClaudeNeverOpened"> {
@@ -536,12 +540,14 @@ function transcriptOptions(
 function launchOptions(
   options: FleetConnectorOptions,
 ): Pick<ActionExecutorOptions,
-  "corpusMcpFlags" | "launchRoute" | "ownSignIn" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
+  "corpusMcpFlags" | "launchRoute" | "paidConversationsPath" | "ownSignIn" | "geminiMode" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
 > {
   return {
     ...(options.corpusMcpFlags === undefined ? {} : { corpusMcpFlags: options.corpusMcpFlags }),
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    ...(options.paidConversationsPath === undefined ? {} : { paidConversationsPath: options.paidConversationsPath }),
     ...(options.ownSignIn === undefined ? {} : { ownSignIn: options.ownSignIn }),
+    ...(options.geminiMode === undefined ? {} : { geminiMode: options.geminiMode }),
     ...(options.workspaceEnvironment === undefined ? {} : { workspaceEnvironment: options.workspaceEnvironment }),
     ...(options.verifySpawnProfile === undefined ? {} : { verifySpawnProfile: options.verifySpawnProfile }),
     ...(options.claudeResume === undefined ? {} : { claudeResume: options.claudeResume }),
@@ -2197,7 +2203,7 @@ export class FleetConnector {
     return stampAgentReadings(event, {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
-      identities: { apply: (list) => this.stampIdentities(list, panes) },
+      identities: { apply: (list) => stampGeminiRoute(this.stampIdentities(list, panes), this.startAttempts, this.onDiagnostic) },
       laneTickets: tickets === undefined ? undefined
         : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
       dispatchRoster: this.dispatchRoster,
@@ -2366,8 +2372,8 @@ export class FleetConnector {
     }
   }
 
-  private applyFleetModelGateway(fleet: ConnectorHelloAckFrame["modelGateway"], link: OwnedSocket): void {
-    try { this.options.onFleetModelGateway?.(fleet); }
+  private applyFleetModelGateway({ modelGateway: fleet, geminiMode }: ConnectorHelloAckFrame, link: OwnedSocket): void {
+    try { this.options.onFleetModelGateway?.(fleet, geminiMode); }
     catch (error: unknown) { this.onDiagnostic("the hello acknowledgement's gateway choice was not applied", error); }
     this.gatewayAck = this.receiptAdmittedLink === link && fleet?.mode === "gateway"
       ? { link, binding: gatewayHealthBinding(fleet), gemini: fleet.balancers?.includes("gemini") === true } : undefined;
@@ -2483,7 +2489,7 @@ export class FleetConnector {
       this.placementAck = { link: this.receiptAdmittedLink, version: frame.managedPlacement };
 
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
-      this.applyFleetModelGateway(frame.modelGateway, originatingLink);
+      this.applyFleetModelGateway(frame, originatingLink);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
       this.startAdmittedFeed(originatingLink);

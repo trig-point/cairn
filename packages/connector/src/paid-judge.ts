@@ -28,9 +28,10 @@ export function createPaidJudge(stateRoot: string, service: ReviewAdmissionServi
     // Async so a round too large to plan rejects into the runner's named failure instead of throwing past it.
     admit: (signal, budget, route) => async (judgeRunId, findings, run) => {
       const window = budget.plan(findings);
+      const deadline = Date.now() + Math.max(0, window.executeUntil - window.now());
       return ReviewAdmission.runPaid(service, judgeRunId, `judge-paid:${route.kind}`, window, signal, (permit, admitted) =>
         permit.supervise((gate, unverifiedDrain, supervised, executionFinished) =>
-          run({ signal: AbortSignal.any([admitted, supervised]), gate, unverifiedDrain, route }).finally(executionFinished)));
+          run({ signal: AbortSignal.any([admitted, supervised]), gate, unverifiedDrain, route, deadline }).finally(executionFinished)));
     },
   };
 }

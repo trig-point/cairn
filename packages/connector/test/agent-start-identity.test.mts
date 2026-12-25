@@ -321,7 +321,7 @@ void test("Claude: the record is written before agent.start, which launches with
 
 void test("Codex: thread, guard list, record and reap all happen before the launch, which resumes the thread first", async (t) => {
   const harness = await world(t, {
-    launchRoute: (kind) => new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } }).launchArgs(kind),
+    launchRoute: (_account, kind) => new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } }).launchArgs(kind),
     corpusMcpFlags: true,
   });
   harness.receive(codexPayload({ args: ["--sandbox", "workspace-write"], model: "gpt-6-luna", effort: "low" }));
@@ -354,11 +354,11 @@ void test("Codex on a gateway member: the thread is created under the provider i
     platform: "darwin",
     readKey: () => ({ kind: "read", key: "stand-in", identity: "stand-in" }),
   });
-  const harness = await world(t, { launchRoute: async (kind, paneId) => await gateway.launchArgs(kind as "codex", paneId) });
+  const harness = await world(t, { launchRoute: async (_account, kind, paneId) => await gateway.launchArgs(null, kind as "codex", paneId) });
   harness.receive(codexPayload());
   await harness.replied();
 
-  const route = await gateway.launchArgs("codex", "w1:p1");
+  const route = await gateway.launchArgs(null, "codex", "w1:p1");
   const routeFlags = route.accepted ? route.flags : [];
   assert.ok(routeFlags.includes("model_provider='cairn-gateway'"));
   assert.deepEqual((harness.daemon.starts[0]?.args as readonly string[]).slice(0, 2 + routeFlags.length), ["resume", THREAD_ID, ...routeFlags]);

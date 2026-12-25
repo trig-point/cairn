@@ -745,20 +745,6 @@ void test("matches a stepped reservation model for caps and start spacing", posi
   await assert.rejects(waiting, { name: "AbortError" });
 });
 
-void test("reclaims a dead reservation and retains an unresolved launch", posix, async context => {
-  const directory = await admissionFixture(context);
-  let identity = "holder";
-  const admission = await ReviewAdmission.open(directory, fixtureHost(undefined, () => identity));
-  context.after(() => admission.close());
-  const signal = new AbortController().signal;
-  await admission.reserve("before-spawn", "unknown", signal);
-  identity = "successor";
-  await admission.reserve("after-reclaim", "unknown", signal);
-  await admission.launch("after-reclaim", signal, () => {});
-  identity = "another-successor";
-  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /^Error: Review held by run after-reclaim \(process \d+\); restart this machine to clear it$/u);
-});
-
 void test("retains calibration exclusivity through stop and recovery", posix, async context => {
   const directory = await admissionFixture(context);
   let now = 100;
@@ -948,16 +934,16 @@ void test("a granted panel whose start is refused is released and never queued a
   assert.deepEqual(phases(), { first: "running" });
 });
 
-void test("an unaccounted run stops new starts and leaves a panel under way", posix, async context => {
+void test("an unaccounted calibration member stops new starts and leaves a panel under way", posix, async context => {
   const { clock, admission, database, signal, launch, run, phases } = await slotFixture(context, 4);
   await run("under-way", "seats-one");
   clock.now += 30_000;
   await admission.reserve("granted", "seats-two", signal);
-  database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='under-way'");
+  database.exec("INSERT INTO panels (id,boot,pid,birth,profile,step,phase) SELECT 'uncertain',boot,pid,birth,profile,'measured','unresolved' FROM panels WHERE id='under-way'");
   await launch("under-way");
-  await assert.rejects(launch("granted"), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
+  await assert.rejects(launch("granted"), { message: "Review ownership unknown" });
   admission.enqueue("new", "seats-three");
-  await assert.rejects(admission.grant("new", signal), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
+  await assert.rejects(admission.grant("new", signal), { message: "Review ownership unknown" });
   assert.deepEqual(phases(), { "under-way": "running", granted: "reserved", uncertain: "unresolved" });
 });
 
@@ -1475,18 +1461,19 @@ void test("keeps calibration runs and sidecars out of production history", posix
 
 void test("finalizes a dead holder's accepted request and replays it to the waiter", posix, async context => {
   const directory = await admissionFixture(context);
-  let identity = "holder";
-  const admission = await ReviewAdmission.open(directory, fixtureHost(undefined, () => identity));
-  context.after(() => admission.close());
+  const admission = await ReviewAdmission.open(directory, fixtureHost());
+  const waiter = await ReviewAdmission.open(directory, fixtureHost());
+  context.after(() => waiter.close());
   assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), { kind: "queued" });
   await admission.grant("held-request", new AbortController().signal);
   assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), { kind: "wait" });
   assert.throws(() => admission.admit("held-request", "unknown", "print-b"), /different review/u);
-  assert.deepEqual(admission.lookup("held-request", "print-a"), { kind: "wait" });
-  identity = "successor";
+  assert.deepEqual(waiter.lookup("held-request", "print-a"), { kind: "wait" });
+  // Closing gives up the lock, as the holder's end does.
+  admission.close();
   const ended = { kind: "finished", result: { exitCode: 2, stdout: "", stderr: "Review run held-request ended without a result" } };
-  assert.deepEqual(admission.lookup("held-request", "print-a"), ended);
-  assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), ended);
+  assert.deepEqual(waiter.lookup("held-request", "print-a"), ended);
+  assert.deepEqual(waiter.admit("held-request", "unknown", "print-a"), ended);
 });
 
 void test("activates only when no review run outside admission is still running", posix, async context => {
@@ -1535,29 +1522,24 @@ void test("capacity snapshot reads committed WAL and leaves dead reservations fo
   const zero = { activity: { activePanelCount: 0, observedAt: 100 }, calibration: null };
   assert.equal(existsSync(path + "-wal"), false);
   assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()), zero);
-  const writer = await ReviewAdmission.open(directory, fixtureHost());
+  // A judge reads the real clock, so the round beside it must be written on it.
+  const host = () => fixtureHost(() => Number(process.hrtime.bigint() / 1_000_000n));
+  const writer = await ReviewAdmission.open(directory, host());
   const pending = new DatabaseSync(path);
   const signal = new AbortController().signal;
   try {
     await writer.reserve("reserved", "profile", signal);
     assert.ok(statSync(path + "-wal").size > 32);
-    pending.exec("BEGIN IMMEDIATE; UPDATE panels SET phase='unresolved'");
-    assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost())).activity?.activePanelCount, 1);
+    pending.exec("BEGIN IMMEDIATE; UPDATE panels SET phase='queued'");
+    assert.equal((await ReviewAdmission.readCapacity(service, host())).activity?.activePanelCount, 1);
     pending.exec("ROLLBACK");
-    const judgeBirth = process.platform === "darwin" ? "darwin:1:0" : "linux:1";
-    pending.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('@paid:judge',?,1,?,'judge','running')")
-      .run(reviewBootIdentity(), judgeBirth);
-    const withJudge = { ...fixtureHost(), inspect: (pid: number) => pid === 1 ? judgeBirth : fixtureBirth };
-    assert.equal((await ReviewAdmission.readCapacity(service, withJudge)).activity?.activePanelCount, 1);
-    pending.exec("DELETE FROM panels WHERE id='@paid:judge'");
-    assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "dead")), zero);
+    const window = { now: () => 0, executeUntil: 60_000, drainUntil: 120_000 };
+    await ReviewAdmission.runPaid(service, "judge", "judge", window, signal, async () => {
+      assert.equal((await ReviewAdmission.readCapacity(service, host())).activity?.activePanelCount, 1);
+    });
+    pending.exec("UPDATE panels SET lock='review-gone.lock'");
+    assert.deepEqual(await ReviewAdmission.readCapacity(service, host()), zero);
     assert.equal(pending.prepare("SELECT phase FROM panels").get()?.phase, "reserved");
-    assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "unknown"))).activity, null);
-    const raced = await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => {
-      pending.exec("UPDATE panels SET phase='burst'; INSERT INTO launches (run, pid) VALUES ('reserved', 123)");
-      return "dead";
-    }));
-    assert.equal(raced.activity, null);
   } finally { pending.close(); writer.close(); }
 });
 
@@ -2030,13 +2012,12 @@ void test("a seat launch that cannot be recorded stops the round", posix, async 
   assertStopped(round, stop, { "qwen3.8-gw": stop });
 });
 
-void test("a launch refused by a held machine stops the round with the holding run", posix, async context => {
-  const held = "Review held by run approach-1234 (process 4242); restart this machine to clear it";
+void test("a launch refused by a round past its end stops the round with that reason", posix, async context => {
   const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
     seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal,
-      () => action(() => { throw new Error(held); }), role, seat),
+      () => action(() => { throw new Error("Review ran past its end time"); }), role, seat),
   });
-  const stop = `Launch refused for seat qwen3.8-gw: ${held}`;
+  const stop = "Launch refused for seat qwen3.8-gw: Review ran past its end time";
   assertStopped(round, stop, { "qwen3.8-gw": stop });
 });
 

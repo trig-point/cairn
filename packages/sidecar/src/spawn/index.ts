@@ -1,5 +1,5 @@
 import { Deadline } from "@cairn/herdr-client";
-import { sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
@@ -91,6 +91,7 @@ export type StartedAgent = Readonly<{
   groupingReason?: string;
   /** Absent means the target machine reported nothing, which the browser reads as not-reported. */
   trustSeeded?: TrustSeedOutcome;
+  route?: AgentSpawnedMessage["route"];
   /** What a resume really launched with, when its connector says. */
   model?: string;
   effort?: AgentEffortLevel;
@@ -102,6 +103,7 @@ export type StartedAgent = Readonly<{
 }>;
 
 export type StartAgentOptions = Readonly<{
+  relayed?: true;
   name: string;
   kind: string;
   args: readonly string[];
@@ -154,6 +156,7 @@ export type SpawnRequester = Readonly<{
   profile?: Readonly<{ harness: string; identity: AgentProfileIdentity }> | null;
   /** "unmanaged" covers a fresh direct Codex start or a fresh profile-less Claude or Codex relay start. */
   profileException?: "setup" | "resume" | "relay-resume" | "muse" | "gemini" | "unmanaged";
+  fromLane?: true;
   claudeResume?: ClaudeResumeSelection;
   codexResumeSessionId?: string;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
@@ -627,6 +630,22 @@ function cairnAgentIdentity(
     cairnAgentIdStatus: source.cairnAgentIdStatus,
     ...(source.cairnAgentIdReason === undefined ? {} : { cairnAgentIdReason: source.cairnAgentIdReason }),
   };
+}
+
+function routeReasonText(kind: string, reason: string): string {
+  return kind === "gemini" && Object.hasOwn(GEMINI_GATEWAY_REFUSALS, reason)
+    ? GEMINI_GATEWAY_REFUSALS[reason as keyof typeof GEMINI_GATEWAY_REFUSALS] : reason;
+}
+
+function routeFact(route: StartedAgent["route"]): Pick<StartedAgent, "route"> {
+  return route === undefined ? {} : { route };
+}
+
+/** A caller that names no route leaves a gateway machine to apply the saved mode itself. */
+function needsOwnGeminiKey(route: LaunchRoute | undefined, expected: SpawnRequester["expectedRoute"]): boolean {
+  if (route?.route !== "configured") return false;
+  if (expected === undefined) return route.label !== "Gemini gateway";
+  return !isGeminiGatewayRoute(expected.route) || route.label !== expected.route.label;
 }
 
 function isGeminiGatewayRoute(route: ManagedRoute | undefined): boolean {
@@ -1275,6 +1294,11 @@ export class SpawnHandler {
     };
   }
 
+  private startTimeoutText(message: AgentSpawnMessage, paneId: string, dispatch: string): string {
+    if (message.kind === "gemini" && dispatch !== NOT_DISPATCHED) return "Gemini start is unconfirmed";
+    return `Starting agent ${message.name} on machine ${message.nodeId} timed out within the ${this.#startTimeoutMs}ms spawn budget; start still pending, so pane ${paneId} was left open.`;
+  }
+
   private async handleStartOutcome(
     message: AgentSpawnMessage,
     createdPane: CreatedPane,
@@ -1302,6 +1326,7 @@ export class SpawnHandler {
         paneId: rawReportRecord?.paneId,
         parentAgentId: message.parentAgentId,
         trustSeeded: rawReportRecord?.trustSeeded,
+        route: rawReportRecord?.route,
         occurrenceId: rawReportRecord?.occurrenceId,
         cairnAgentId: rawReportRecord?.cairnAgentId,
         cairnAgentIdStatus: rawReportRecord?.cairnAgentIdStatus,
@@ -1327,6 +1352,7 @@ export class SpawnHandler {
               ...(parsedResult.data.trustSeeded === undefined
                 ? {}
                 : { trustSeeded: parsedResult.data.trustSeeded }),
+              ...routeFact(parsedResult.data.route),
               ...launchedWith(rawReportRecord ?? {}),
               ...cairnAgentIdentity(parsedResult.data),
               ...grouping,
@@ -1346,7 +1372,7 @@ export class SpawnHandler {
       return this.errorMessage(
         message,
         "spawn-failed",
-        withDispatchDetail(`Starting agent ${message.name} on machine ${message.nodeId} timed out within the ${this.#startTimeoutMs}ms spawn budget; start still pending, so pane ${createdPane.paneId} was left open.`, startOutcome.dispatch),
+        withDispatchDetail(this.startTimeoutText(message, createdPane.paneId, startOutcome.dispatch), startOutcome.dispatch),
         startOutcome.dispatch,
       );
     }
@@ -1514,8 +1540,7 @@ export class SpawnHandler {
     if (message.kind === "muse" && route?.route === "configured") {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Muse requires its own login") };
     }
-    if (message.kind === "gemini" && route?.route === "configured" &&
-      (!isGeminiGatewayRoute(requester.expectedRoute?.route) || route.label !== requester.expectedRoute?.route.label)) {
+    if (message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute)) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
     }
     const routeRefusal = this.routeRefusal(message, route);
@@ -1555,8 +1580,9 @@ export class SpawnHandler {
   }
 
   private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
-    return route?.route === "unusable"
-      ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`
+    // A recorded Gemini conversation keeps its own route, so what a new start does says nothing about it.
+    return route?.route === "unusable" && !(message.kind === "gemini" && message.resumeSessionId !== undefined)
+      ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${routeReasonText(message.kind, route.reason)}`
       : this.#accountRefusalFor(message.nodeId, message.kind);
   }
 
@@ -1620,6 +1646,7 @@ export class SpawnHandler {
       workingDirectory: resolvedWorkingDirectory,
       ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
       ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
+      ...(requester.fromLane === true ? { relayed: true as const } : {}),
       ...(delivery === undefined ? {} : { onDelivered: delivery.markDelivered }),
       onSent: (requestId) => { dispatch = `request=${requestId}`; },
     }, requester);
@@ -2098,6 +2125,7 @@ export class SpawnHandler {
       parentAgentId: ungrouped ? null : fields.parentAgentId,
       ...(ungrouped || parentRef === undefined ? {} : { parentRef }),
       ...(identity.trustSeeded === undefined ? {} : { trustSeeded: identity.trustSeeded }),
+      ...routeFact(identity.route),
       ...launchedWith(identity),
       ...cairnAgentIdentity(identity),
       ...(identity.groupingStatus === "grouped" ? { groupingStatus: "grouped" as const } : {}),

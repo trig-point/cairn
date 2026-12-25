@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { type ConnectorHelloAckFrame } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, type LaunchRoutes } from "@cairn/contract/fleet";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import type { LaunchRouteOutcome } from "../src/actions/launch-flags.ts";
@@ -37,10 +38,10 @@ const accepted: LaunchRouteOutcome = { accepted: true, flags: [] };
 const launcher = (follower: FleetGatewayFollower) => {
   const calls: string[] = [];
   const directories: Array<string | undefined> = [];
-  const launch = follower.launchRoute((kind, _paneId, _waitMs, workingDirectory) => {
+  const launch = follower.launchRoute((_account, kind, _paneId, _waitMs, workingDirectory) => {
     calls.push(kind); directories.push(workingDirectory); return accepted;
   });
-  return { calls, directories, launch: async (kind = "claude", workingDirectory?: string) => await launch(kind, "pane-1", 1_000, workingDirectory) };
+  return { calls, directories, launch: async (kind = "claude", workingDirectory?: string) => await launch(null, kind, "pane-1", 1_000, workingDirectory) };
 };
 const refusalOf = (outcome: LaunchRouteOutcome) => outcome.accepted ? undefined : { code: outcome.code, reason: outcome.reason };
 
@@ -59,7 +60,7 @@ void test("a Gemini fleet refuses a gateway start on a member with no Gemini rou
   const follower = follow(directory, memberRoute, { now });
   follower.acknowledged(fleet);
   const { launch, calls } = launcher(follower);
-  assert.deepEqual(refusalOf(await follower.launchRoute(() => accepted)("gemini", "pane-1", 1_000, undefined, false, true)),
+  assert.deepEqual(refusalOf(await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000, undefined, false, true)),
     // Test contract corrected because: a Gemini gateway refusal is one short sentence from one table.
     { code: "gateway-unreachable", reason: "Gateway route missing." });
   assert.deepEqual(await launch("gemini"), accepted);
@@ -97,7 +98,7 @@ void test("each fleet reason for refusing a Gemini gateway start has its own cau
   const cause = async (member: Route | undefined, fleet: Fleet) => {
     const follower = follow(directory, member);
     follower.acknowledged(fleet);
-    const outcome = await follower.launchRoute(() => accepted)("gemini", "pane-1", 1_000, undefined, false, true);
+    const outcome = await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000, undefined, false, true);
     return outcome.accepted ? "accepted" : outcome.startCause;
   };
   await writeRecord(recordPath, gatewayFleet("gateway-a"));
@@ -373,4 +374,31 @@ void test("a client's gateway attribution guards Codex too, including changed ac
   assert.deepEqual(await launch("codex"), accepted);
   follower.acknowledged(gatewayFleet("gateway-b"));
   assert.equal((await launch("codex")).accepted, false);
+}));
+
+void test("the reported Gemini route is what a new start does under the saved mode", () => scratch(async directory => {
+  const route = { ...clientRoute(join(directory, "ca.pem")), gemini: { port: 18317 } };
+  writeGatewayCaFile(join(directory, "ca.pem"), { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+  await writeRecord(fleetModeRecordPath(directory), gatewayFleet("gateway-a"));
+  const table = { claude: { route: "none" }, gemini: { route: "configured", label: "gemini key" } } as const;
+  const gateway = { route: "configured", label: "Gemini gateway" } as const;
+  const reported = (mode: "cli" | "api" | "unreadable" | undefined, member: Route | undefined, platform: NodeJS.Platform = "linux") => {
+    const follower = follow(directory, member, { now: () => CA_A_EXPIRED - 2_000 });
+    follower.acknowledged({ ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] }, mode);
+    return follower.launchRoutes(table, () => gateway, platform);
+  };
+  // The wire takes a code; a sentence there drops the whole entry.
+  const unusable = (reason: string) => {
+    const gemini = { route: "unusable", reason } as const;
+    const frame = parseConnectorFrame(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+      forkCommit: "8504e5cf", daemonProtocolVersion: 20, geminiKind: true, launchRoutes: { gemini } }));
+    assert.deepEqual((frame as { launchRoutes?: LaunchRoutes }).launchRoutes?.gemini, gemini, reason);
+    return { ...table, gemini };
+  };
+  assert.deepEqual(reported(undefined, route), table);
+  assert.deepEqual(reported("cli", route), { ...table, gemini: { route: "none" } });
+  assert.deepEqual(reported("api", route), { ...table, gemini: gateway });
+  assert.deepEqual(reported("api", undefined), unusable("route-missing"));
+  assert.deepEqual(reported("api", route, "win32"), unusable("gemini-marked-platform-unsupported"));
+  assert.deepEqual(reported("unreadable", route), unusable("mode-unreadable"));
 }));

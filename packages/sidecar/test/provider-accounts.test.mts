@@ -301,6 +301,21 @@ void test("the host sends neither balancer a key of another provider", async () 
     { status: "unavailable", reason: "not-anthropic-key" });
 });
 
+void test("Codex's paid key goes to the gateway machine only where it has the Gemini balancer", async () => {
+  const sent: unknown[] = [];
+  const dispatch = (balancers: readonly string[]) => createProviderKeysDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers } as never, debugEnabled: () => false,
+    authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "sent", settled: Promise.resolve({ settlement: { outcome: "unknown" } }) }; } }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.providerKeys"] as never }),
+  });
+  const list = { balancer: "codex", op: "list" } as const;
+  assert.deepEqual(await dispatch(["codex"])(list, () => true), { status: "unavailable", reason: "not-configured" });
+  assert.deepEqual(sent, []);
+  await dispatch(["gemini"])(list, () => true);
+  assert.deepEqual(await dispatch(["gemini"])({ balancer: "codex", op: "remove", name: "work" }, () => true), { status: "unconfirmed" });
+  assert.equal(sent.length, 2);
+});
+
 void test("the host sends a Google sign-in only to a connector that can take it, with debug off, and still lists and removes", async () => {
   const steps = [{ balancer: "gemini", op: "add" }, { balancer: "gemini", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up-pasted-address" }] as const;
   for (const [debug, takes] of [[true, true], [false, false]] as const) {

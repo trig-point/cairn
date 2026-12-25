@@ -281,7 +281,7 @@ void test("profile-less Muse, Gemini and resume relay starts keep their own prof
   for (const [launch, exception] of [[{ ...frame, kind: "muse", profile: null }, "muse"], [{ ...frame, kind: "gemini", profile: null }, "gemini"],
     [{ ...frame, kind: "claude", resumeSessionId }, "relay-resume"], [{ ...frame, resumeSessionId }, "resume"]] as const) {
     assert.equal((await relay.relay("source", launch, new AbortController().signal)).outcome, "started", exception);
-    assert.deepEqual([requesters.at(-1)?.profile, requesters.at(-1)?.profileException], [null, exception]);
+    assert.deepEqual([requesters.at(-1)?.profile, requesters.at(-1)?.profileException, requesters.at(-1)?.fromLane], [null, exception, true]);
   }
 });
 
@@ -1418,6 +1418,7 @@ void test("the host's own start carries its claim, repository and published prof
   const [own, relayed] = requesters;
   assert.partialDeepStrictEqual(own, host);
   assert.deepEqual([relayed?.expectedRepository, relayed?.onboarding], [undefined, undefined]);
+  assert.deepEqual([own?.fromLane, relayed?.fromLane], [undefined, true]);
   assert.deepEqual([await own?.readApprovedProfile?.(), await relayed?.readApprovedProfile?.()], [approvedProfile, "unavailable"]);
   assert.doesNotThrow(() => parseConnectorFrame(JSON.stringify(managed)));
   for (const field of ["expectedRepository", "onboarding"] as const) {

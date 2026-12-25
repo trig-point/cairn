@@ -7,10 +7,12 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { format, inspect } from "node:util";
 import type { CairnConfig } from "@cairn/contract/config";
-import { REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { BUILD_TOKENS_SUBJECT, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { CredentialVault } from "../src/credential-vault.ts";
 import type { OwnerAccess } from "../src/github-access.ts";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
+import { SessionTicketStore } from "../src/session-ticket-store.ts";
+import type { AskSessionTokens, BuildTokenSources } from "../src/tracked-work-build-tokens.ts";
 import { deriveAttention } from "../src/tracked-work-attention.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
 import type { OutsideReads, OutsideTicketReader } from "../src/tracked-work-outside-tickets.ts";
@@ -541,10 +543,11 @@ const MINUTE = 60_000;
 const READY: OwnerAccess = { kind: "ready", token: "fixture-credential", generation: "g1" };
 
 /** One PR as GitHub's GraphQL answers it for each state; a missing PR is a null `pullRequest`. */
+const MERGED_AT = "2026-12-04T00:00:00Z";
 function pullRequestOf(number: number, state: PrState) {
   const merged = state === "merged";
   return state === "missing" ? null : { number, title: `PR ${number}`, state: merged ? "MERGED" : state === "open" ? "OPEN" : "CLOSED", merged,
-    mergedAt: merged ? "2026-12-04T00:00:00Z" : null, closedAt: state === "closed" ? "2026-12-04T00:00:00Z" : null, mergeCommit: merged ? { oid: "a".repeat(40) } : null };
+    mergedAt: merged ? MERGED_AT : null, closedAt: state === "closed" ? "2026-12-04T00:00:00Z" : null, mergeCommit: merged ? { oid: "a".repeat(40) } : null };
 }
 
 /** GitHub's reply for the aliases asked: each PR as `states` says, open when unlisted, with a missing PR's NOT_FOUND error. */
@@ -584,7 +587,7 @@ const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...cl
   blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead } = {}) {
+function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -661,7 +664,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -838,6 +841,41 @@ void test("the read of the open pull requests goes on while the read of the revi
   const rounds = stored(run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }));
   assert.deepEqual([rounds.latest.outcome, rounds.latest.readAt], ["read", new Date(NOW.getTime() + 15 * MINUTE).toISOString()]);
   assert.equal(stored(run.store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" })).latest.failure, "data-host-unavailable");
+  await run.refresher.stop();
+});
+
+void test("the build sessions of a merged pull request are asked on their own timer, also under the ticket's old key, and the other reads go on while a machine gives no answer", async (context) => {
+  const sessions = new SessionTicketStore({ path: storePath() });
+  context.after(() => sessions.close());
+  const lane = (key: string, minute: number) => sessions.record({ roster: [{ nodeId: "box", message: { agentId: "pane", sessionId: "s1", agentKind: "claude", ticket: { status: "known", key } } } as unknown as FleetReading["roster"][number]],
+    stamping: new Set(["box"]), notReporting: new Map() }, Date.parse(MERGED_AT) + minute * MINUTE);
+  for (const [key, minute] of [["OLD-1", -30], ["OLD-1", -20], ["CAI-1", -19], ["CAI-1", 5]] as const) lane(key, minute);
+  const asked: number[] = [];
+  let answer: AskSessionTokens = () => Promise.resolve("off");
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read, buildTokens: { sessions, ask: (nodeId, queries) => { asked.push(...queries.map(({ spans }) => spans.length)); return answer(nodeId, queries); } } });
+  assert.equal(run.store.saveOutsideTickets("linear-work", new Map([["OLD-1", { failure: null, answer: { readAt: NOW.toISOString(), ticket: { issueId: "1", key: "CAI-1", url: "https://localhost/issue/1", statusName: "Done", category: "completed" } } }]])).kind, "saved");
+  run.link("1", [cairnPr(2)]);
+  run.link("2", [cairnPr(1)]);
+  run.states.set(cairnPr(2), "merged");
+  await run.refresher.start();
+  const fire = async (minutes: number) => { run.fireDue(minutes); for (let turn = 0; turn < 5; turn += 1) await nextTick(); };
+  const row = () => stored(run.store.readObservation(BUILD_TOKENS_SUBJECT, { role: "build-tokens" }));
+  const session = () => { const [found] = row().confirmed!.snapshot!.pullRequests[0]!.sessions; return [found?.counts?.output, found?.gap]; };
+  await fire(5);
+  assert.deepEqual([asked, session()], [[2], [undefined, "machine-off"]]);
+  answer = () => Promise.resolve([{ state: "counted", newInput: 1, cachedInput: 2, output: 3, lastWrittenAt: MERGED_AT, partial: true }]);
+  await fire(10);
+  assert.deepEqual([asked, session()], [[2, 2], [3, "partial"]], "the machine is back");
+  const { sequence } = row().latest;
+  await fire(15);
+  assert.deepEqual([asked.length, row().latest.sequence], [2, sequence], "nothing is due and nothing changed, so nothing is written");
+  answer = () => new Promise(() => {});
+  await fire(75);
+  const before = reviews.tokens.asked.length + reviews.asked.length;
+  await reviews.answer(reviews.rounds(1));
+  await fire(80);
+  assert.deepEqual([asked.length, session(), reviews.tokens.asked.length + reviews.asked.length > before], [3, [3, "partial"], true]);
   await run.refresher.stop();
 });
 
