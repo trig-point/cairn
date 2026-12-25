@@ -175,8 +175,6 @@ export const BOOTSTRAP_WRITES: Readonly<Record<string, BootstrapWrite>> = {
   "bootstrap-tools.mts mkdirSync(runtime.tools)": { kind: "removed", planted: { darwin: ["H/.local/share/cairn/tools/"], win32: ["L/Cairn/tools/"] } },
   "bootstrap-tools.mts mkdirSync(dirname(bootstrapLog))": { kind: "removed", planted: { darwin: ["H/.local/share/cairn/logs/"], win32: ["L/Cairn/logs/"] } },
   "bootstrap-tools.mts writeFileSync(bootstrapLog)": { kind: "removed", planted: { darwin: ["H/.local/share/cairn/logs/bootstrap-fixture.log"], win32: ["L/Cairn/logs/bootstrap-fixture.log"] } },
-  "bootstrap-tools.mts writeFileSync(path)": { kind: "removed", planted: { darwin: ["H/.local/share/cairn/git-credential-helpers.json", "H/.local/share/cairn/bootstrap-installs.json"],
-    win32: ["L/Cairn/git-credential-helpers.json", "L/Cairn/bootstrap-installs.json"] } },
 };
 
 /** The names in `actual` that `table` does not classify. */

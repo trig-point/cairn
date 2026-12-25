@@ -2076,8 +2076,8 @@
     "reason": "readPrivateSecret: catch without a binding (x2)."
   },
   "scripts/bootstrap-checkout.mts": {
-    "count": 3,
-    "reason": "downloadsBase: catch without a binding; checkPrivateRelease: catch without a binding; printPartialInstallHint: silent rejection handler."
+    "count": 2,
+    "reason": "downloadsBase: catch without a binding; printPartialInstallHint: silent rejection handler."
   },
   "scripts/bootstrap-tools.mts": {
     "count": 3,

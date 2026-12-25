@@ -78,7 +78,7 @@ Local source edits and the source checkout's current commit do not restrict `--r
 
 On Windows, use a newer release if the installer says the selected release cannot defer host launcher updates. To join as a member on an older release, pass `--join` without `--answers` and answer the prompts. Setup uses `--join` to keep the role set to member.
 
-Without `--ref`, a downloaded bundle uses its own commit. A source checkout uses its HEAD, but has no public download default: pass `--downloads` or it stops with `Source checkout: pass --downloads <url> or --ref <sha>.` Passing `--ref` alone, even from a downloaded bundle, selects the private GitHub release and requires GitHub access and the GitHub CLI. Give both flags to stay on the public route. See [Upgrade](day-two.md#upgrade).
+Without `--ref`, a downloaded bundle uses its own commit. A source checkout uses its HEAD, but has no public download default: pass `--downloads` or it stops with `Source checkout: pass --downloads <url> or --ref <sha>.` With `--ref` alone, a bundle downloads that build from its own base, and a source checkout downloads it from Cairn's GitHub Releases. Neither needs the GitHub CLI or a sign-in. See [Upgrade](day-two.md#upgrade).
 
 ## Install flags
 
