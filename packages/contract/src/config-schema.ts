@@ -288,10 +288,11 @@ const modelRelayReviewSchema = zod
     providerNodeId: zod.string().min(1),
     clientNodeIds: zod.array(zod.string().min(1)).min(1).refine((ids) => new Set(ids).size === ids.length, "clientNodeIds must be unique"),
     idleTarget: zod.number().int().min(1).max(64).default(8),
-    maxPoolSockets: zod.number().int().min(1).max(256).default(16),
-    maxPairedStreams: zod.number().int().min(1).max(256).default(8),
-    maxStreamsPerClient: zod.number().int().min(1).max(256).default(8),
-    maxPendingHandshakes: zod.number().int().min(1).max(256).default(8),
+    // Five machines x five reviewers = 25, plus model lists: 32 paired or pending; pool = 8 idle + 32; one machine, two reviews: 16.
+    maxPoolSockets: zod.number().int().min(1).max(256).default(40),
+    maxPairedStreams: zod.number().int().min(1).max(256).default(32),
+    maxStreamsPerClient: zod.number().int().min(1).max(256).default(16),
+    maxPendingHandshakes: zod.number().int().min(1).max(256).default(32),
   })
   .strict()
   .superRefine((review, context) => {

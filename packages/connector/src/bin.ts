@@ -849,6 +849,7 @@ export async function buildConnector(
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
+      geminiHome: connectorConfig.transcript.geminiHome,
     },
     sessionTokens: createSessionTokensReader({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
