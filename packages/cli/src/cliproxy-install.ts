@@ -68,7 +68,7 @@ export function createCliGeminiPool(manage: CliproxyManagement) {
 }
 
 const SAFE_DIAGNOSTIC = /^(?:Invalid CLIProxyAPI management (?:credential|ETag|body|response)|Invalid Gemini (?:API key|key fingerprint|key pool response)|Gemini API key is already in the pool|Gemini key pool response has no ETag|Duplicate key in Gemini key pool|Gemini key pool entry differs from the managed configuration|CLIProxyAPI install record or container identity is unavailable|CLIProxyAPI container identity could not be verified|CLIProxyAPI management requires Docker stdin|CLIProxyAPI management response exceeded its size limit|CLIProxyAPI initial config could not be written|CLIProxyAPI management helper image is unavailable|CLIProxyAPI did not confirm the Gemini key pool update|CLIProxyAPI refused the Gemini key pool (?:read|update) \(HTTP [2-5][0-9]{2}\))\.$/u;
-const GOOGLE_DIAGNOSTIC = /^(?:Invalid (?:Google account list|CLIProxyAPI OAuth config) response|CLIProxyAPI did not confirm the Google model names|CLIProxyAPI refused the (?:account list read|Google model names) \(HTTP [2-5][0-9]{2}\))\.$/u;
+const GOOGLE_DIAGNOSTIC = /^(?:Invalid (?:Google account list|CLIProxyAPI OAuth config) response|CLIProxyAPI did not confirm the Google model names|CLIProxyAPI refused the (?:account list read|OAuth config read|Google model names) \(HTTP [2-5][0-9]{2}\))\.$/u;
 
 export function cliproxyDiagnostic(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : "";

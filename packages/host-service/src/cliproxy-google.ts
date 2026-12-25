@@ -52,22 +52,26 @@ export const GOOGLE_MODEL_NAMES = [
 
 /** Writes the four names and turns paid credits off, only when something differs. Every other entry is kept. */
 export async function applyGoogleModelNames(manage: CliproxyManagement, signal?: AbortSignal): Promise<void> {
+  let unanswered: unknown;
   for (let attempt = 1; ; attempt += 1) {
     // The section and its tag come from one read, and a conflict or a lost reply is read again before any write.
     const read = await manage({ method: "GET", path: CLIPROXY_OAUTH_CONFIG_PATH }, signal);
-    if (read.status !== 200 || read.etag === undefined) throw new CliproxyReadError(BAD_CONFIG, "malformed-response");
+    if (read.status !== 200) throw new CliproxyReadError(`CLIProxyAPI refused the OAuth config read (HTTP ${read.status}).`, cliproxyHttpReadFailure(read.status));
+    if (read.etag === undefined) throw new CliproxyReadError(BAD_CONFIG, "malformed-response");
     const oauth = object(parsed(read.body, BAD_CONFIG), BAD_CONFIG);
     const next = withGoogleNames(oauth);
     if (next === undefined) return;
-    if (attempt > 2) throw new Error("CLIProxyAPI did not confirm the Google model names.");
+    if (attempt > 2) throw new Error("CLIProxyAPI did not confirm the Google model names.", { cause: unanswered });
+    let status: number | undefined;
     try {
-      const written = await manage({ method: "PUT", path: CLIPROXY_OAUTH_CONFIG_PATH, ifMatch: read.etag, body: next }, signal);
-      if (written.status !== 200 && written.status !== 409 && written.status !== 412) {
-        throw new CliproxyReadError(`CLIProxyAPI refused the Google model names (HTTP ${written.status}).`, cliproxyHttpReadFailure(written.status));
-      }
+      ({ status } = await manage({ method: "PUT", path: CLIPROXY_OAUTH_CONFIG_PATH, ifMatch: read.etag, body: next }, signal));
     } catch (error) {
-      if (error instanceof CliproxyReadError) throw error;
+      // A reply that was lost or cannot be read may follow a write that is in, so the section is read again.
+      unanswered = error;
       signal?.throwIfAborted();
+    }
+    if (status !== undefined && status !== 200 && status !== 409 && status !== 412) {
+      throw new CliproxyReadError(`CLIProxyAPI refused the Google model names (HTTP ${status}).`, cliproxyHttpReadFailure(status));
     }
   }
 }
@@ -88,7 +92,7 @@ function withGoogleNames(oauth: Record<string, unknown>): Record<string, unknown
   const ours = new Set<unknown>(GOOGLE_MODEL_NAMES.map(([alias]) => alias));
   return {
     ...oauth,
-    "model-alias": { ...aliases, antigravity: [...entries.filter((entry) => !ours.has(entry.alias)), ...GOOGLE_MODEL_NAMES.map(([alias, name]) => ({ name, alias, fork: true }))] },
+    "model-alias": { ...aliases, antigravity: [...entries.filter((entry) => !ours.has(entry.alias)), ...GOOGLE_MODEL_NAMES.map(([alias, name]) => ({ ...entries.find((entry) => entry.alias === alias), name, alias, fork: true }))] },
     providers: { ...providers, antigravity: { ...antigravity, "antigravity-credits": false } },
   };
 }
