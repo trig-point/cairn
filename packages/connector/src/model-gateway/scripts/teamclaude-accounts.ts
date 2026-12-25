@@ -6,12 +6,14 @@
  * printed; the names and identities go only to the connector's private pipe, which shows a name
  * only after its label rule.
  *
- * "remove" and "rename" answer nothing about what they did: the connector reads the accounts again.
+ * "remove", "rename" and "remove-key" answer nothing about what they did: the connector reads the accounts again.
+ * "add-key" answers the new row's id and whether TeamClaude acknowledged the reload, never the key.
  *
  * `INPUT.op` "start" and "finish" drive TeamClaude's own sign-in. Its error texts hold email addresses,
  * so a finish answers with a fixed word, plus the saved account's name for the private pipe or, for another account, the new link.
  */
 export const TEAMCLAUDE_ACCOUNTS_SCRIPT = String.raw`
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 async function run() {
@@ -56,6 +58,45 @@ async function run() {
   const { account: held, accountId, org, name: renamed } = INPUT;
   const control = (path, body) => fetch(new URL(path, INPUT.statusUrl), { method: "POST",
     headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(INPUT.timeoutMs) });
+  // How TeamClaude finds the account a request names: without capitals, by the part before " (", or by an account or organisation id.
+  const taken = (rows, wanted, self) => rows.some((row) => row !== self
+    && [row.name, String(row.name ?? "").split(" (")[0], row.id, row.accountUuid, row.orgUuid]
+      .some((value) => typeof value === "string" && value.trim().toLowerCase() === wanted.toLowerCase()));
+  if (INPUT.op === "add-key") {
+    const { paidName, paidKey } = INPUT;
+    let refused, id;
+    try {
+      // One write, switched off, so rotation can never pick the row in between.
+      await config.atomicConfigUpdate((disk) => {
+        if (disk.accounts.some((row) => [row.apiKey, row.accessToken, row.refreshToken].includes(paidKey))) refused = "already-added";
+        else if (taken(disk.accounts, paidName)) refused = "name-taken";
+        else {
+          id = randomUUID();
+          disk.accounts.push({ id, name: paidName, type: "apikey", apiKey: paidKey, disabled: true, priority: 100 });
+        }
+      });
+      if (refused) return { refused };
+      const reply = await control("reload", {});
+      return { id, reloaded: reply.ok && (await reply.json()).ok === true };
+    } catch {
+      return id ? { id, reloaded: false } : {};
+    }
+  }
+  if (INPUT.op === "remove-key") {
+    try {
+      // The last row gives way to the placeholder in the same write, so the file is never left without one.
+      await config.atomicConfigUpdate((disk) => {
+        const at = disk.accounts.findIndex((row) => row.id === accountId && row.name === held && row.type === "apikey");
+        if (at < 0) throw new Error("changed");
+        disk.accounts.splice(at, 1);
+        if (disk.accounts.length === 0) disk.accounts.push(INPUT.placeholder);
+      });
+      await control("reload", {});
+      return {};
+    } catch {
+      return {};
+    }
+  }
   if (INPUT.op === "remove") {
     try {
       const reply = await control("account-remove", { account: held, ...(org ? { org } : {}) });
@@ -69,10 +110,14 @@ async function run() {
     try {
       // TeamClaude has no rename route, so the file is changed as its command line does it, then reloaded.
       const { renameAccount } = await import(INPUT.configOpsModule);
+      let refused = false;
       await config.atomicConfigUpdate((disk) => {
-        if (!disk.accounts.some((account) => account.id === accountId && account.name === held)) throw new Error("changed");
-        renameAccount(disk, held, renamed);
+        const self = disk.accounts.find((account) => account.id === accountId && account.name === held);
+        if (!self) throw new Error("changed");
+        refused = taken(disk.accounts, renamed, self);
+        if (!refused) renameAccount(disk, held, renamed);
       });
+      if (refused) return { refused: "write-refused" };
       // The file is saved, so whatever the reload answers, the read decides.
       await control("reload", {});
       return {};
@@ -105,7 +150,7 @@ async function run() {
     })),
     // Only what teamClaudeAccountRow reads: a balancer's own error text never leaves.
     rows: (status.accounts ?? []).filter(anthropic).map((row) => ({
-      name: safe(row.name), status: row.status, disabled: row.disabled, cordoned: row.cordoned,
+      name: safe(row.name), type: row.type, status: row.status, disabled: row.disabled, cordoned: row.cordoned,
       errorReason: row.errorReason ? { code: row.errorReason.code } : null,
       credentialRejectedUntil: row.credentialRejectedUntil, entitlementDeniedUntil: row.entitlementDeniedUntil,
       billingRejectedUntil: row.billingRejectedUntil,

@@ -5,8 +5,11 @@ import { transportDebugEnabled } from "@cairn/host-service";
 
 export type GatewayProviderKeysPort = Readonly<{
   list(signal: AbortSignal): Promise<ProviderKeysResult>;
-  add(key: string, signal: AbortSignal): Promise<ProviderKeysResult>;
+  /** Only a paid key has a name. */
+  add(key: string, signal: AbortSignal, name?: string): Promise<ProviderKeysResult>;
 }>;
+/** The key stores this gateway has, by balancer. */
+export type BalancerKeys = Readonly<{ gemini?: GatewayProviderKeysPort; claude?: GatewayProviderKeysPort }>;
 
 type Open = (signal: AbortSignal, remaining: () => number) => Promise<CliproxyManagement | undefined>;
 

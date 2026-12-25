@@ -12,13 +12,17 @@ export const providerKey = z.string().regex(/^[!-~]{16,1024}$/u);
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);
 const reason = z.enum([
   "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
-  "conflict", "write-refused",
+  "conflict", "write-refused", "name-taken", "name-hidden",
 ]);
 
-const balancer = z.literal("gemini");
-export const providerKeysRequestSchema = z.discriminatedUnion("op", [
-  z.strictObject({ balancer, op: z.literal("list") }),
-  z.strictObject({ balancer, op: z.literal("add"), key: providerKey }),
+/** A paid key's row in TeamClaude is this and the operator's name for it, so no account row can pass as one. */
+export const PAID_KEY_PREFIX = "paid-";
+export const paidKeyName = z.string().regex(/^[a-z0-9-]{1,32}$/u);
+
+export const providerKeysRequestSchema = z.union([
+  z.strictObject({ balancer: z.enum(["gemini", "claude"]), op: z.literal("list") }),
+  z.strictObject({ balancer: z.literal("gemini"), op: z.literal("add"), key: providerKey }),
+  z.strictObject({ balancer: z.literal("claude"), op: z.literal("add"), name: paidKeyName, key: providerKey }),
 ]);
 export const providerKeysResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("available"), fingerprints: z.array(fingerprint).max(200) }),
@@ -43,6 +47,8 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
   busy: "Busy",
   conflict: "Not added, try again",
   "write-refused": "Not added",
+  "name-taken": "Name already used",
+  "name-hidden": "Choose another name",
 };
 
 /** Sends no Authorization header: the route takes only a Cloudflare Access operator. */

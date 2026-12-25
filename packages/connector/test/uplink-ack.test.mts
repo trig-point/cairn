@@ -592,7 +592,7 @@ for (const kind of ["claude", "codex"] as const) void test(`FleetConnector re-pr
 void test("a Gemini key action is offered only over TLS or loopback and with transport debug off", async (context) => {
   const before = process.env.NODE_DEBUG;
   context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
-  const providerKeys = { list: () => Promise.reject(new Error("unused")), add: () => Promise.reject(new Error("unused")) };
+  const providerKeys = { gemini: { list: () => Promise.reject(new Error("unused")), add: () => Promise.reject(new Error("unused")) } };
   for (const [uplinkUrl, debug, offered] of [
     ["wss://host.example/connector", "", true], ["ws://127.0.0.1:1/connector", "", true], ["ws://host.example/connector", "", false],
     ["ws://10.0.0.2:1/connector", "", false], ["wss://host.example/connector", "stream", false],
@@ -615,8 +615,8 @@ void test("after a reconnect that no longer offers the key action, a key request
   const before = process.env.NODE_DEBUG;
   context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
   let listed = 0;
-  const providerKeys = { list: () => { listed += 1; return Promise.resolve({ status: "available" as const, fingerprints: [] }); },
-    add: () => Promise.reject(new Error("unused")) };
+  const providerKeys = { gemini: { list: () => { listed += 1; return Promise.resolve({ status: "available" as const, fingerprints: [] }); },
+    add: () => Promise.reject(new Error("unused")) } };
   const first = fakeSocket();
   const second = fakeSocket();
   const sockets = [first, second];

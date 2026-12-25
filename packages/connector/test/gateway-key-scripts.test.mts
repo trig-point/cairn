@@ -13,6 +13,7 @@ import { GATEWAY_KEY_PLACEHOLDER_PREFIX, gatewayKeyName, managedGatewayKeyOwner 
 import { CODEX_LB_KEYS_SCRIPT } from "../src/model-gateway/scripts/codex-lb-keys.ts";
 import { TEAMCLAUDE_KEYS_SCRIPT } from "../src/model-gateway/scripts/teamclaude-keys.ts";
 import { createClaudeAccounts } from "../src/uplink/claude-accounts.ts";
+import { isPlaceholderAccount, normalizeTeamClaudeUsage } from "../src/uplink/teamclaude-usage.ts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
@@ -513,7 +514,7 @@ async function signInRig(context: test.TestContext, accounts: Stored[]) {
       if (request.url === "/teamclaude/account-remove" || request.url === "/teamclaude/reload") {
         return fakeControl({ url: request.url, body, changes, read, write, response });
       }
-      if (request.url === "/teamclaude/status") return reply(200, { accounts: (changes.stale ? accounts : read()).filter((entry) => !left.includes(entry.name)).map((entry) => ({ name: entry.name, provider: "anthropic",
+      if (request.url === "/teamclaude/status") return reply(200, { accounts: (changes.stale ? accounts : read()).filter((entry) => !left.includes(entry.name)).map((entry) => ({ name: entry.name, provider: "anthropic", type: entry.type, disabled: entry.disabled === true,
         status: entry.revoked ? "error" : "active", errorReason: entry.revoked ? { code: "refresh_rejected", detail: "made-up@example.invalid" } : null })) });
       const input = JSON.parse(body) as { account?: string; code?: string };
       if (request.url === "/teamclaude/login/start") {
@@ -887,4 +888,75 @@ void test("a rename to another row's name in other capitals is refused", options
   assert.deepEqual(rig.changes.sent, []);
   rig.changes.stale = false;
   assert.deepEqual(await rig.rename(first, "FIRST"), { status: "done" });
+});
+
+// Put together from parts, so that the secret scan has nothing to match.
+const PAID_KEY = ["sk-ant", "made-up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
+type Rig = Awaited<ReturnType<typeof signInRig>>;
+const addPaid = async (rig: Rig, name: string, key = PAID_KEY) =>
+  await rig.port.keys.add(key, AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS), name);
+const reasonOf = (result: { status: string; reason?: string }) => result.reason ?? result.status;
+
+void test("a paid key is stored switched off in one write, listed as paid, and printed nowhere", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First")]);
+  const added = await addPaid(rig, "work");
+  assert.equal(added.status, "added");
+  const stored: Record<string, unknown> = { ...rig.read()[1]! };
+  assert.deepEqual({ ...stored, id: typeof stored.id }, { id: "string", name: "paid-work", type: "apikey", apiKey: PAID_KEY, disabled: true, priority: 100 });
+  const listed = await rig.rows();
+  assert.deepEqual(listed.map((row) => [row.displayLabel, row.paidKey]), [["First", undefined], ["paid-work", { switchedOn: false }]]);
+  assert.equal([JSON.stringify([added, listed]), rig.logged.join(), rig.stdout.join()].join().includes("Zq9vKx"), false);
+});
+
+void test("a paid key is refused for a name TeamClaude would take for another row, or a key already held", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "PAID-Team (Org)"), person("b", "Other", { id: "paid-ident" })]);
+  const before = rig.read();
+  assert.equal(reasonOf(await addPaid(rig, "team")), "name-taken");
+  // A name equal to another row's ID is one the list would hide.
+  assert.equal(reasonOf(await addPaid(rig, "ident")), "name-hidden");
+  assert.equal(reasonOf(await addPaid(rig, "fresh", "token-a-000000")), "already-added");
+  assert.deepEqual(rig.read(), before);
+  assert.deepEqual(rig.changes.sent, []);
+});
+
+void test("a paid key whose reload is not acknowledged reads not confirmed", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First")]);
+  rig.changes.stale = true;
+  assert.deepEqual(await addPaid(rig, "work"), { status: "unconfirmed" });
+});
+
+void test("removing a paid key that is the last row leaves the placeholder in its place", options, async (context) => {
+  const rig = await signInRig(context, [PLACEHOLDER]);
+  rig.write([]);
+  assert.equal((await addPaid(rig, "work")).status, "added");
+  assert.deepEqual(await rig.remove(await rig.handle("paid-work")), { status: "done" });
+  const [left, ...rest] = rig.read() as unknown as Record<string, unknown>[];
+  assert.deepEqual(rest, []);
+  assert.ok(left !== undefined && isPlaceholderAccount(left));
+  assert.ok(typeof left.apiKey === "string" && left.apiKey.length > 32);
+});
+
+void test("the last subscription goes when a paid key is left, and neither can be renamed into or out of a paid key", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First")]);
+  assert.equal((await addPaid(rig, "work")).status, "added");
+  assert.equal(reasonOf(await rig.rename(await rig.handle("First"), "paid-first")), "write-refused");
+  assert.equal(reasonOf(await rig.rename(await rig.handle("paid-work"), "Plain")), "write-refused");
+  assert.deepEqual(await rig.remove(await rig.handle("First")), { status: "done" });
+  assert.deepEqual(rig.read().map((entry) => entry.name), ["paid-work"]);
+});
+
+void test("a sign-in leaves a paid key's row as it was", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First", { revoked: true })]);
+  assert.equal((await addPaid(rig, "work")).status, "added");
+  const paid = rig.read()[1];
+  assert.equal((await rig.paste(await rig.start(), "new")).status, "done");
+  assert.deepEqual(rig.read().find((entry) => entry.name === "paid-work"), paid);
+});
+
+void test("the usage reading leaves out a paid key, switched on or off, and keeps a switched-off account", () => {
+  const rows = [["Company", "apikey", true], ["paid-off", "apikey", true], ["paid-on", "apikey", false], ["paid-person", "oauth", false]]
+    .map(([name, type, disabled]) => ({ name, type, disabled, provider: "anthropic", status: "active" }));
+  const usage = normalizeTeamClaudeUsage({ accounts: rows }, Date.now());
+  assert.ok(usage.status === "available");
+  assert.deepEqual(usage.accounts.map((entry) => entry.displayLabel), ["Company", "paid-person"]);
 });

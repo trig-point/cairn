@@ -1,15 +1,19 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { claudeSignInUrl, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable, type ProviderAccountsWrite } from "@cairn/contract";
+import { claudeSignInUrl, PAID_KEY_PREFIX, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable, type ProviderAccountsWrite, type ProviderKeysResult, type ProviderKeysUnavailable } from "@cairn/contract";
+import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { MAX_PROVIDER_USAGE_ACCOUNTS, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { DockerRunner } from "../model-gateway/docker-exec.ts";
 import { TEAMCLAUDE_ACCOUNTS_SCRIPT } from "../model-gateway/scripts/teamclaude-accounts.ts";
 import type { ProviderAccountsPort } from "./codex-lb-accounts.ts";
-import { isPlaceholderAccount, teamClaudeAccountRow } from "./teamclaude-usage.ts";
+import type { GatewayProviderKeysPort } from "./gateway-provider-keys.ts";
+import { isPaidKeyAccount, isPlaceholderAccount, placeholderAccountRow, teamClaudeAccountRow } from "./teamclaude-usage.ts";
 import { record, sortByDisplayLabel, usageDisplayLabel } from "./usage-source.ts";
 
 type ClaudeAccountsPort = Pick<ProviderAccountsPort, "list" | "write"> & Readonly<{
   signIn(request: ClaudeAccountsSignIn, signal: AbortSignal): Promise<ProviderAccountsResult>;
+  /** Paid keys: added here, listed and removed with the accounts. */
+  keys?: GatewayProviderKeysPort;
 }>;
 /** The accounts this gateway serves, by balancer. */
 export type BalancerAccounts = Readonly<{ claude?: ClaudeAccountsPort; codex?: ProviderAccountsPort }>;
@@ -28,6 +32,14 @@ const SCRIPT_INPUT = {
 
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
 
+const noKey = (reason: ProviderKeysUnavailable): ProviderKeysResult => ({ status: "unavailable", reason });
+
+/** What stopped a read of the accounts, in the key action's words. */
+function keysFailure(result: ProviderAccountsResult): ProviderKeysResult {
+  const reason = result.status === "unavailable" ? result.reason : undefined;
+  return noKey(reason === "not-teamclaude" ? "not-configured" : reason === "unsupported" ? "unsupported" : "read-failed");
+}
+
 function parsed(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -37,8 +49,8 @@ function parsed(text: string): unknown {
   }
 }
 
-type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean; sole: boolean; identified: boolean; org: unknown; loadable: boolean }>;
-type Inventory = Readonly<{ container: string; entries: readonly Entry[]; names: readonly unknown[]; ids: readonly unknown[]; running: readonly unknown[]; identities: readonly unknown[]; rows: Extract<ProviderAccountsResult, { status: "available" }> }>;
+type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean; paid: boolean; sole: boolean; identified: boolean; org: unknown; loadable: boolean }>;
+type Inventory = Readonly<{ container: string; entries: readonly Entry[]; names: readonly unknown[]; ids: readonly unknown[]; running: readonly unknown[]; live: readonly (Record<string, unknown> | undefined)[]; identities: readonly unknown[]; rows: Extract<ProviderAccountsResult, { status: "available" }> }>;
 type Attempt = Readonly<{ id: string; loginId: string; container: string; target: Readonly<{ id: unknown; name: string }> | undefined }>;
 
 const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
@@ -46,7 +58,10 @@ const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
 /** Why a change is not sent at all, judged on the read just before it. */
 function refusal(request: ProviderAccountsWrite, target: Entry, before: Inventory): ProviderAccountsUnavailable | undefined {
   if (!target.sole) return "write-refused";
+  // A paid key can always be removed, the last row too, and is never renamed.
+  if (target.paid) return request.op === "remove" ? undefined : "write-refused";
   if (request.op === "rename") {
+    if (request.label.toLowerCase().startsWith(PAID_KEY_PREFIX)) return "write-refused";
     // TeamClaude's reload matches a row without both identity ids by name, so a rename would drop the running account.
     if (!target.identified) return "write-refused";
     if (usageDisplayLabel(request.label, before.identities, []) === null) return "name-hidden";
@@ -79,7 +94,7 @@ function shows(after: Inventory, before: Inventory, target: Entry, renamed: stri
  */
 export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clock = () => performance.now() }: Readonly<{
   docker: DockerRunner; onDiagnostic: (message: string) => void; now?: () => number; clock?: () => number;
-}>): ClaudeAccountsPort {
+}>): ClaudeAccountsPort & Readonly<{ keys: GatewayProviderKeysPort }> {
   const handleKey = randomBytes(32);
   let attempt: Attempt | undefined;
   let working = false;
@@ -137,15 +152,17 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
       // A change is sent by name, so the name and the stored id it is checked by must each belong to this entry alone.
       const sole = unique && account.name === String(account.name).trim() && typeof account.id === "string" && account.id !== ""
         && stored.filter((other) => other.id === account.id).length === 1;
-      entries.push({ id: account.id, handle, sole, identified: account.identified === true, org: account.org, loadable: account.loadable === true, name: String(account.name),
+      const paid = isPaidKeyAccount(account);
+      entries.push({ id: account.id, handle, paid, sole, identified: account.identified === true, org: account.org, loadable: account.loadable === true, name: String(account.name),
         needsSignIn: state.accountState === "sign-in-required",
         signedIn: state.accountState !== "sign-in-required" && state.accountState !== "unknown",
         eligible: sole && account.type === "oauth" && account.identified === true && account.delegated !== true });
-      return [{ handle, displayLabel: usageDisplayLabel(account.name, Array.isArray(account.identities) ? account.identities : [], []), ...state }];
+      const displayLabel = usageDisplayLabel(account.name, Array.isArray(account.identities) ? account.identities : [], []);
+      return [{ handle, displayLabel, ...state, ...(paid ? { paidKey: { switchedOn: account.disabled !== true } } : {}) }];
     });
     sortByDisplayLabel(listed);
     const identities = stored.flatMap((account) => Array.isArray(account.identities) ? account.identities as unknown[] : []);
-    return { container: id, entries, names, ids, running: rows.map((row) => record(row)?.name), identities, rows: { status: "available", observedAt: new Date(observedAt).toISOString(), accounts: listed } };
+    return { container: id, entries, names, ids, running: rows.map((row) => record(row)?.name), live: rows.map(record), identities, rows: { status: "available", observedAt: new Date(observedAt).toISOString(), accounts: listed } };
   }
 
   async function start(request: Exclude<ClaudeAccountsSignIn, { op: "sign-in-code" }>, signal: AbortSignal): Promise<ProviderAccountsResult> {
@@ -184,10 +201,11 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
       return ours && after.entries.find((entry) => entry.id === id)?.signedIn === true ? { status: "done" } : unconfirmed;
     }
     const had = before.entries.map((entry) => entry.id);
-    const added = after.entries.filter((entry) => !had.includes(entry.id));
+    // A paid key is never what a sign-in added or refreshed.
+    const added = after.entries.filter((entry) => !entry.paid && !had.includes(entry.id));
     if (!had.every((id) => after.entries.some((entry) => entry.id === id))) return unconfirmed;
     if (ok && reply.action === "updated") {
-      const named = after.entries.filter((entry) => entry.name !== "" && entry.name === reply.name);
+      const named = after.entries.filter((entry) => !entry.paid && entry.name !== "" && entry.name === reply.name);
       return added.length === 0 && named.length === 1 && named[0]!.signedIn ? { status: "done" } : unconfirmed;
     }
     return added.length === 1 && added[0]!.signedIn ? { status: "done", handle: added[0]!.handle } : unconfirmed;
@@ -242,13 +260,61 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     if (timeoutMs <= 0) return unavailable("read-failed");
     // An open sign-in for this account ends here, so its code can land on no other.
     if (attempt?.target?.id === target.id) attempt = undefined;
-    const reply = await script(before.container, { op: request.op, account: target.name, accountId: target.id, org, name: renamed, timeoutMs },
+    const sent = target.paid ? { op: "remove-key", placeholder: placeholderAccountRow() } : { op: request.op };
+    const reply = await script(before.container, { ...sent, account: target.name, accountId: target.id, org, name: renamed, timeoutMs },
       timeoutMs + EXIT_MARGIN_MILLISECONDS, signal);
     if (reply?.refused === "write-refused" || reply?.refused === "name-hidden") return unavailable(reply.refused);
     const after = await read(signal, deadline);
     if (!("entries" in after)) return unconfirmed;
     return shows(after, before, target, renamed) ? { status: "done" } : unconfirmed;
   }
+
+  /** "Added" only when the reload was acknowledged and a read of the same container shows one switched-off row by that name. */
+  async function addKey(paidName: string, paidKey: string, signal: AbortSignal): Promise<ProviderKeysResult> {
+    const deadline = clock() + STEP_BUDGET_MILLISECONDS;
+    const before = await read(signal, deadline);
+    if (!("entries" in before)) return keysFailure(before);
+    if (usageDisplayLabel(paidName, before.identities, [paidKey]) === null) return noKey("name-hidden");
+    const timeoutMs = Math.floor(Math.min(DOCKER_CAP_MILLISECONDS, deadline - clock() - READ_RESERVE_MILLISECONDS - EXIT_MARGIN_MILLISECONDS));
+    if (timeoutMs <= 0) return noKey("read-failed");
+    const reply = await script(before.container, { op: "add-key", paidName, paidKey, timeoutMs }, timeoutMs + EXIT_MARGIN_MILLISECONDS, signal);
+    if (reply?.refused === "already-added" || reply?.refused === "name-taken") return noKey(reply.refused);
+    const after = await read(signal, deadline);
+    if (reply?.reloaded !== true || !("entries" in after) || after.container !== before.container || !after.ids.includes(reply.id)) return { status: "unconfirmed" };
+    const live = after.live.filter((row) => row?.name === paidName);
+    return live.length === 1 && live[0]!.type === "apikey" && live[0]!.disabled === true
+      ? { status: "added", fingerprint: machineSecretHash(paidKey) } : { status: "unconfirmed" };
+  }
+
+  async function loggedKey(label: string, work: () => Promise<ProviderKeysResult>): Promise<ProviderKeysResult> {
+    if (transportDebugEnabled()) return noKey("debug-on");
+    let outcome = "failed";
+    try {
+      const result = await work();
+      outcome = result.status === "unavailable" ? result.reason : result.status;
+      return result;
+    } finally {
+      onDiagnostic(`provider keys: claude ${label} ended: ${outcome}`);
+    }
+  }
+
+  const keys: GatewayProviderKeysPort = {
+    // No fingerprints: the accounts list shows the rows. This says only that a key may be sent.
+    list: (signal) => loggedKey("list", async () => {
+      const id = await container(signal, Infinity);
+      return typeof id === "string" ? { status: "available", fingerprints: [] } : keysFailure(id);
+    }),
+    add: (key, signal, name) => loggedKey("add", async () => {
+      if (name === undefined) return noKey("write-refused");
+      if (working) return noKey("busy");
+      working = true;
+      try {
+        return await addKey(`${PAID_KEY_PREFIX}${name}`, key, signal);
+      } finally {
+        working = false;
+      }
+    }),
+  };
 
   /** One change or sign-in step at a time, so a second click sends nothing. */
   async function alone(work: () => Promise<ProviderAccountsResult>): Promise<ProviderAccountsResult> {
@@ -273,6 +339,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
   }
 
   return {
+    keys,
     list: (signal) => logged("list", async () => {
       const inventory = await read(signal);
       return "entries" in inventory ? inventory.rows : inventory;
