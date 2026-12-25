@@ -348,6 +348,25 @@ The page SHALL show the event on waiting and in-flight tasks and never on done o
 - **THEN** the task is in flight and still shows the event
 - **AND** once the ticket is completed or canceled the task is done and shows no event
 
+### Requirement: A keel block can name the tasks that go first
+
+The keel block MAY carry `next` beside `tasks`, a list of task numbers that go first. Cairn SHALL read a missing field, null and an empty list as an empty list. It SHALL reject the whole keel for a list that names a task twice (`repeated-next`) or a task the plan does not have (`unknown-next`), naming the task, and as `invalid-block` for any other value; a ticked task MAY be in the list. The list SHALL NOT change the plan, its waves or its ready tasks, and the board SHALL NOT store or use it. The keel log check SHALL ask for an `order` line when the order of the open tasks in the list changed, comparing both lists without ticked and removed tasks and reading old task numbers under their new ones.
+
+#### Scenario: The list changes
+
+- **WHEN** a change puts the open tasks of `next` in another order, adds one to the list or takes one out, and the log gains no `order` line
+- **THEN** the check asks for an `order` line naming the first task where the old and new lists differ
+
+#### Scenario: A listed task is finished, removed or renumbered
+
+- **WHEN** a task in `next` is ticked, leaves the plan or gets a new number, and the order of the others is the same
+- **THEN** the check asks for no `order` line
+
+#### Scenario: The list names an unknown task
+
+- **WHEN** `next` names a task that is not in the plan
+- **THEN** the whole keel is rejected as `unknown-next` with that task
+
 ### Requirement: The board names the blocking links that a plan does not have
 
 A plan SHALL be the one owner of the dependencies between its tasks. The page SHALL list a Linear blocking link between two tickets of the plan only when both tickets are open and the plan does not have that dependency, directly or through other tasks, and SHALL say whether the plan has no order between the two or the reverse one. A task without a ticket SHALL count as a step between two tasks. A dependency that only the plan has, and a link to a ticket outside the plan, SHALL give no line. The newest read that knows the blocker SHALL decide whether it is open: the project's own read of the ticket, the read that holds the link, or a later read that shows it finished. Tickets SHALL be matched by the plan's rows, even when another tracked project holds one of them, and links without a current read SHALL give no line. While the plan or the project's own membership has no current read, the page SHALL say the check was skipped and SHALL NOT show an empty list. Cairn SHALL NOT change the plan or the link: the crew that owns the project puts the dependency into the plan or removes the link.

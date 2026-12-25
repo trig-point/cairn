@@ -193,6 +193,8 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 - A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
+- The keel block can carry an optional `next` list beside `tasks`: the task numbers that go first,
+  such as `"next": ["6.2", "6.1"]`. The board does not use it yet.
 - In Issues, a ready ticket that nobody works on says since when. See
   [Tracked work states](tracked-work-states.md#ready-tickets-with-nobody-on-them).
 
@@ -211,14 +213,15 @@ line: date, tasks, what, reason and words.
 
 - Separate several tasks with `, `. The words are one line of 1 to 200 characters, without `|`.
 - What: `added`, `removed`, `renumbered`, `dependency`, `out-of-order`, `stalled` (work on a task
-  stopped).
-- Reason: `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
+  stopped), `order` (the open tasks in `next` changed order).
+- Reason: `urgent` (it cannot wait for its turn), `shared-files` (it touches the same files as running
+  work), `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
   project's keel), `other`.
 - Headings and prose are fine. A list line in any other form is refused with its line number.
 
 `cairn keel check <tasks.md> --base main` compares the keel with its version at the point your branch
-left `main`. When a task was added, removed or renumbered, a dependency changed, or a task is ticked
-while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
+left `main`. When a task was added, removed or renumbered, a dependency changed, the order of the open
+tasks in `next` changed, or a task is ticked while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
 An `out-of-order` line also covers that task's dependency change. Ticking a task in order, editing
 words and moving rows need no line; write `stalled` lines yourself. The command works in any
 repository, and a repository can run it in its own CI.
