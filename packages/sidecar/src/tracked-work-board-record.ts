@@ -1,11 +1,10 @@
 import type { StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { externalRefSchema, type ExternalRef } from "@cairn/contract/tracked-work";
-import type { BoardAnswer } from "./tracked-work-board-step.ts";
 
 export const BOARD_RECORD_KEEP_MS = 90 * 24 * 60 * 60_000;
 
-/** A migration step of the tracked work store, so an edit here never reaches a store that already took it. */
+/** A migration step of the tracked work store, so an edit here never reaches a store that already applied it. */
 export const BOARD_RECORD_TABLES = `
   CREATE TABLE board_entries (
     entry_id INTEGER PRIMARY KEY, kind TEXT NOT NULL, connection_id TEXT NOT NULL, external_id TEXT NOT NULL, ticket_key TEXT,
@@ -20,17 +19,22 @@ export const BOARD_RECORD_TABLES = `
   ) STRICT;
 `;
 
+type AnswerFields = Readonly<Record<string, unknown>>;
+/** A `BoardAnswer` as stored. The names are plain text, because an old entry may hold a type that a later version no longer has. */
+type StoredAnswer = Readonly<{ notJudged: readonly string[]; oldestReadMs: number | null }> & (
+  | Readonly<{ kind: "step"; step: string; target: AnswerFields }>
+  | Readonly<{ kind: "stop"; type: string; group: string; action: string; facts: AnswerFields; cause: string }>);
 /** What an answer is about: a ticket by its issue, or a whole project that could not be judged. */
 export type BoardSubject = Readonly<{ kind: "ticket" | "project"; ref: ExternalRef }>;
 /** `ticketKey` is null for a project. `projects` are the tracked projects that hold the ticket, or the project itself. */
-export type BoardFinding = Readonly<{ subject: BoardSubject; ticketKey: string | null; projects: readonly ExternalRef[]; answer: BoardAnswer; firstSeenMs: number }>;
+export type BoardFinding = Readonly<{ subject: BoardSubject; ticketKey: string | null; projects: readonly ExternalRef[]; answer: StoredAnswer; firstSeenMs: number }>;
 /**
  * One pass, written whole or not at all. `answers` holds only answers that count by now; one that is already the
  * subject's open entry adds nothing. A subject in neither list keeps its entry, and `cleared` names causes.
  */
 export type BoardPass = Readonly<{
   atMs: number;
-  /** The project looked at, and whether this pass goes on from its last one. Null when no project was, which records no time. */
+  /** The project looked at, and whether this pass goes on from its last one. Null when no project was looked at, which records no time. */
   recorded: Readonly<{ project: ExternalRef; continues: boolean }> | null;
   rulesVersion: number;
   setting: number;
@@ -39,9 +43,9 @@ export type BoardPass = Readonly<{
   cleared: readonly string[];
 }>;
 /** `firstEntryId` names the first entry of a stop that came back without having been cleared; that one may be deleted by now. */
-export type BoardEntry = BoardFinding & Readonly<{ entryId: number; rulesVersion: number; setting: number; endedMs: number | null; clearedMs: number | null; firstEntryId: number | null }>;
+type BoardEntry = BoardFinding & Readonly<{ entryId: number; rulesVersion: number; setting: number; endedMs: number | null; clearedMs: number | null; firstEntryId: number | null }>;
 /** The columns as stored, so a damaged entry can still be found and ended. */
-export type UnreadableEntry = Readonly<{ entryId: number; kind: string; ref: ExternalRef; ticketKey: string | null; ended: boolean; reason: string }>;
+type UnreadableEntry = Readonly<{ entryId: number; kind: string; ref: ExternalRef; ticketKey: string | null; ended: boolean; reason: string }>;
 /** `uncleared` are the stops that ended and were not cleared. A cause can be in both, when its stop came back after it was cleared. */
 export type BoardRecord = Readonly<{ open: readonly BoardEntry[]; uncleared: readonly BoardEntry[]; clearedCauses: ReadonlySet<string>; unreadable: readonly UnreadableEntry[] }>;
 
@@ -67,8 +71,7 @@ function checkedSubject(value: unknown): BoardSubject {
   return { kind: kind === "ticket" || kind === "project" ? kind : refuse("subject kind"), ref: checkedRef(ref, "subject") };
 }
 
-/** Checks the shape only: an entry whose type a later version no longer has must still be readable. */
-function checkedAnswer(value: unknown): BoardAnswer {
+function checkedAnswer(value: unknown): StoredAnswer {
   const answer = fields(value, "answer");
   list(answer.notJudged, "not judged").forEach((name) => text(name, "not judged"));
   if (answer.oldestReadMs !== null && !Number.isFinite(answer.oldestReadMs)) refuse("oldest read");
@@ -80,7 +83,7 @@ function checkedAnswer(value: unknown): BoardAnswer {
     fields(answer.target, "target");
     if (answer.cause !== undefined) refuse("cause of a step");
   } else refuse("answer kind");
-  return answer as BoardAnswer;
+  return answer as StoredAnswer;
 }
 
 function checkedFinding(value: unknown): BoardFinding {
@@ -136,7 +139,7 @@ function entryOrDamage(row: Row): BoardEntry | UnreadableEntry {
 const isRead = (entry: BoardEntry | UnreadableEntry): entry is BoardEntry => "answer" in entry;
 
 /** The facts of a stop may differ while it stays the same one; its cause names it. */
-function sameAnswer(left: BoardAnswer, right: BoardAnswer): boolean {
+function sameAnswer(left: StoredAnswer, right: StoredAnswer): boolean {
   if (left.kind === "step") return right.kind === "step" && left.step === right.step && isDeepStrictEqual(left.target, right.target);
   return right.kind === "stop" && left.type === right.type && left.cause === right.cause;
 }

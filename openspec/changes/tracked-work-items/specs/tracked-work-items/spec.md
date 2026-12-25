@@ -816,7 +816,7 @@ An entry SHALL end when it is no longer the answer. A stop SHALL be cleared only
 
 One pass SHALL be one write of the ended, cleared and new entries and the recorded time. A busy store or a bad value SHALL write nothing. The recorded time SHALL be kept for each project as intervals, so a gap is never taken for a time in which nothing happened.
 
-After a restart the store SHALL give the entries that have not ended, the stops that ended without being cleared, and the causes that were cleared. An entry that cannot be read SHALL be named, SHALL never count as cleared and SHALL hide no other entry. Ended entries and old intervals SHALL be deleted after 90 days by the next pass, also by one over no project; an entry that has not ended SHALL stay. Removing a project from the board SHALL delete no entry. A backup SHALL hold the record, and a restore that refuses changed stores SHALL leave the record out of that comparison.
+After a restart the store SHALL give the entries that have not ended, the stops that ended without being cleared, and the causes that were cleared. An entry that cannot be read SHALL be named, SHALL never count as cleared and SHALL hide no other entry. Ended entries and old intervals SHALL be deleted after 90 days by the next pass, including one over no project; an entry that has not ended SHALL stay. Removing a project from the board SHALL delete no entry. A backup SHALL hold the record, and a restore that refuses changed stores SHALL leave the record out of that comparison.
 
 #### Scenario: A stop goes away and comes back
 
