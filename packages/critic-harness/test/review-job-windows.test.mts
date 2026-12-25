@@ -20,10 +20,13 @@ void test("Windows review job distinguishes a rejected permit, a clean exit and 
     const records: Array<number | undefined> = [];
     let checked = 0;
     let resumed = false;
+    const holders: Array<string | null | undefined> = [];
+    let ends = 0;
     const signal = new AbortController().signal;
     const result = await runWindowsReviewJob({
       command: "fixture-node.exe", args: ["--version"], cwd: process.cwd(), env: {}, deadline: 600, now: () => 100,
-      record: pid => records.push(pid),
+      record: Object.assign((pid: number | undefined, holder?: string | null) => { records.push(pid); holders.push(holder); },
+        { ended: () => { ends += 1; } }),
       checkLaunch: () => {
         checked += 1;
         if (checked === 2 && scenario.reject) throw new Error("Launcher changed");
@@ -51,6 +54,8 @@ void test("Windows review job distinguishes a rejected permit, a clean exit and 
     assert.deepEqual(records, scenario.records, scenario.name);
     assert.equal(resumed, scenario.offer && !scenario.reject, scenario.name);
     assert.equal(result.drained, scenario.drained, scenario.name);
+    assert.deepEqual(holders, [scenario.offer ? "win32job:43" : undefined], scenario.name);
+    assert.equal(ends, scenario.cleanup ? 1 : 0, scenario.name);
     assert.equal(result.code, scenario.offer && !scenario.reject && scenario.acknowledge ? 0 : null, scenario.name);
   }
 });

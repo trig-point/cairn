@@ -51,7 +51,7 @@ export interface CliSeatCapture {
 export type SeatLaunchRecord = ((pid: number | undefined, birth?: string | null) => void) & {
   readonly paid?: true;
   /** The launch's job reported that all its processes are gone. */
-  readonly ended?: () => void;
+  readonly ended?: (() => void) | undefined;
 };
 
 export type SeatProcessGate = (<TResult>(
