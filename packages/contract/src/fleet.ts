@@ -151,6 +151,8 @@ export {
   type AgentCommandProof,
   type AgentSessionsListActionResult,
   type AgentSessionsTokensActionResult,
+  MAX_SESSION_TOKENS_SESSIONS,
+  MAX_SESSION_TOKENS_SPANS,
   type SessionTokens,
   type SessionTokensQuery,
   CONVERSATION_CHECKS,

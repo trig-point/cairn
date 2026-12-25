@@ -327,6 +327,30 @@ void test("API approach seats read the repository view through the harness and n
     assert.match(bodies[0]!, /"name":"read_file"/u);
   });
 
+  await context.test("a view seat's first call and follow-up are limited to what is left of the round", async () => {
+    replies = [stream({ content: "No verdict yet." }, "stop"), stream({ content: "APPROVE" }, "stop")];
+    const limits: number[] = [];
+    const seen = new Set<string[]>();
+    const register = Reflect.getOwnPropertyDescriptor(EventEmitter.prototype, "once")!.value as typeof EventEmitter.prototype.once;
+    const hook = context.mock.method(EventEmitter.prototype, "once", function (
+      this: EventEmitter & { spawnargs?: string[] }, event: string | symbol, listener: (...args: unknown[]) => void,
+    ) {
+      const args = this.spawnargs;
+      if (args?.includes("--max-time") && !seen.has(args)) {
+        seen.add(args);
+        limits.push(Number(args[args.indexOf("--max-time") + 1]));
+      }
+      return register.call(this, event, listener);
+    });
+    const budgetMs = 120_000;
+    try {
+      await launchApproachSeat({ seat, round: "R1", route: gatewayRoute, prompt: brief, signal: context.signal, processGate: gate,
+        preparationGate: gate, unverifiedDrain: neverDrain, launcher: null, cwd: scratch, view, deadline: Date.now() + budgetMs });
+    } finally { hook.mock.restore(); }
+    // The margin past the budget is a few seconds.
+    assert.ok(limits.length === 2 && limits.every(limit => limit <= budgetMs / 1_000 + 5), String(limits));
+  });
+
   await context.test("a gateway seat without a view sends the same prompt-only request as before", async () => {
     bodies.length = 0;
     replies = [stream({ content: "APPROVE" }, "stop")];

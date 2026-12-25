@@ -1233,3 +1233,51 @@ void test("the review tokens are the medians of the merged pull requests with kn
     assert.equal(reviewTokensList(read(all(1)), missing, T0).mergesNotRead, expected, name);
   }
 });
+
+void test("the build tokens count a merged pull request that is the only one of its only ticket, and name why another is left out", () => {
+  type Pull = StoredSnapshot<"build-tokens">["pullRequests"][number];
+  const session = (change: Partial<Pull["sessions"][number]> = {}): Pull["sessions"][number] =>
+    ({ nodeId: "box", agentKind: "claude", sessionId: "s1", spans: [[0, 1]], counts: { newInput: 100, cachedInput: 10, output: 1 }, gap: null, unknownTime: false, final: true, askedAt: iso(0), ...change });
+  const stored = (many: number, last: Pull["sessions"] = [session()]) => row<"build-tokens">({ role: "build-tokens" }, { pullRequests: Array.from({ length: many }, (_slot, index): Pull =>
+    ({ repository: "Trig-Point/cairn", number: index + 1, sessions: index === many - 1 ? last : [session()] })) });
+  /** A project whose one ticket, done at minute -200, links these pull requests, each with its merge read's state; null for one never read. */
+  const ticketWith = (id: string, states: Readonly<Record<number, "merged" | "open" | "closed-unmerged" | "superseded-unmerged" | null>>, readMinute = 0) => {
+    const completion = { sourceChangedAt: iso(-200), sequence: 1, startedAt: iso(-200) };
+    const prs = Object.keys(states).map((number) => `trig-point/cairn#${number}`);
+    const rows = evidence([{ ...member(id, "done"), sourceChangedAt: iso(-200), completedAt: iso(-200), completion }], [[id, prs]]);
+    const scope = { role: "merge", memberRef: ref(id), completion, linkGeneration: 1 } as const;
+    const merges = Object.entries(states).flatMap(([number, state]) => {
+      if (state === null) return [];
+      const read = row<"merge">(scope, state === "merged" ? { repositoryRef: cairnRepo, state, deliveredRevision: "r1" } : { repositoryRef: cairnRepo, state });
+      return [{ subject: ref(`trig-point/cairn#${number}`, "github"), rows: [{ ...read, confirmed: { ...read.confirmed!, sourceChangedAt: iso(-60) } }] }];
+    });
+    return { item: item(id), evidence: { ...rows, merges, links: rows.links.map((link) => ({ ...link, rows: link.rows.map((read) => aged(read, readMinute, { at: readMinute })) })) } };
+  };
+  const ten = delivered("a", pulls(10));
+  const medians = (atLeast = false) => ({ state: "measured", newInput: { median: 100, atLeast }, cachedInput: { median: 10, atLeast }, output: { median: 1, atLeast } });
+  const left = (gap: string) => ({ ...medians(), measured: 10, total: 11, leftOut: [{ gap, pullRequests: 1 }] });
+  const cases: readonly [string, PageInput["items"], StoredObservation<"build-tokens">, object][] = [
+    ["ten counted, two of them beside one closed without a merge", [delivered("a", pulls(8)), ticketWith("b", { 9: "merged", 50: "closed-unmerged" }), ticketWith("c", { 10: "merged", 51: "superseded-unmerged" })], stored(10), { ...medians(), measured: 10, total: 10, leftOut: [], sessions: 10, inFull: 10, notInFull: [], incomplete: false }],
+    ["two merged ones of one ticket", [delivered("a", pulls(10)), ticketWith("b", { 11: "merged", 12: "merged" })], stored(12), { ...medians(), total: 12, leftOut: [{ gap: "several-pull-requests", pullRequests: 2 }] }],
+    ["one beside an open one", [ten, ticketWith("b", { 11: "merged", 50: "open" })], stored(11), left("several-pull-requests")],
+    ["one beside an unread one", [ten, ticketWith("b", { 11: "merged", 50: null })], stored(11), left("links-not-read")],
+    ["one of two tickets", [ten, ticketWith("b", { 11: "merged" }), ticketWith("c", { 11: "merged" })], stored(11), left("several-tickets")],
+    ["one that a second ticket links, with no state stored for it", [ten, ticketWith("b", { 11: "merged" }), ticketWith("c", { 11: null })], stored(11), left("links-not-read")],
+    ["links read too long ago", [ten, ticketWith("b", { 11: "merged" }, -100)], stored(11), left("links-not-read")],
+    ["a session without a count", [ten], stored(10, [session(), session({ sessionId: "s2", counts: null, gap: "no-reader" })]), { ...medians(true), sessions: 11, inFull: 10, notInFull: [{ gap: "no-reader", sessions: 1 }] }],
+    ["only a session without a count", [delivered("a", pulls(11))], stored(11, [session({ counts: null, gap: "machine-off" })]), left("no-counts")],
+    ["a moved session", [ten], stored(10, [session({ counts: { newInput: 60, cachedInput: 6, output: 1 } }), session({ nodeId: "lab", counts: { newInput: 40, cachedInput: 4, output: 0 } })]), { ...medians(), sessions: 10, inFull: 10 }],
+    ["time on an unknown ticket", [ten], stored(10, [session({ unknownTime: true })]), { ...medians(true), notInFull: [{ gap: "ticket-unknown", sessions: 1 }] }],
+    ["no session", [delivered("a", pulls(11))], stored(11, []), left("no-session")],
+    ["one that was never asked about", [delivered("a", pulls(11))], stored(10), { ...left("not-read"), incomplete: true }],
+    ["under ten", [delivered("a", pulls(9))], stored(9), { state: "too-few", measured: 9, total: 9 }],
+    ["read more than two hours ago", [ten], aged(stored(10), -121, { at: -121 }), { ...medians(), incomplete: true, readAt: iso(-121) }],
+  ];
+  const input = { request: ALL, evaluatedAt: T0, policyFor: () => ({ ...policy, staleAfterMs: 10 * 60_000 }), neglectWindowMs: new Map(), claims: [], mergeReader: true };
+  for (const [name, items, buildTokens, expected] of cases) {
+    const built = buildTrackedWorkSummary({ ...input, items, buildTokens });
+    assert.partialDeepStrictEqual(built.numbers?.buildTokens, expected, name);
+    assert.equal(encodeTrackedWorkSummary(built).ok, true, name);
+  }
+  assert.equal(buildTrackedWorkSummary({ ...input, items: [ten] }).numbers?.buildTokens, undefined, "no machine was ever asked");
+});

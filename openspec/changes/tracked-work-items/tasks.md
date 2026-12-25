@@ -300,7 +300,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.18; the host's side is 9.24. Tests, with captured session files: a message written on three lines; a sub-agent; a session with two spans; an empty file.
 - [x] 9.23 The host gathers the facts that the board's rule function needs for each ticket of a project (CAI-7016)
   Split from 9.7, which keeps the function. Tests: a silent machine; an unread review row; a lane start that nobody confirmed; each stored row is read once.
-- [ ] 9.24 The tokens line also counts the build lanes of each merged pull request (CAI-7021)
+- [x] 9.24 The tokens line also counts the build lanes of each merged pull request (CAI-7021)
   Split from 9.22, which keeps the machine's side. Tests: a session with two tickets; a session that goes on after the merge; a machine that is off and comes back.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.

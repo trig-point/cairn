@@ -81,6 +81,7 @@ import { codexConfigurationPath } from "../src/trust/codex-trust.ts";
 import { fakeThreadServers, standardReply } from "./support/fake-app-server.mts";
 import { readWindowsProcessTable } from "../src/windows-process-end.ts";
 import { seedClaudePolicyTrust } from "../src/claude-profile-policy.ts";
+import { paidConversationsPath } from "../src/paid-conversations.ts";
 import { canonicalClaudeDirectory, claudeTrustStorageKey, resolvePinnedClaudeTrustKey } from "../src/trust/claude-trust.ts";
 
 const vector = JSON.parse(readFileSync(new URL("../../contract/test/fixtures/review-round-receipt.json", import.meta.url), "utf8")) as {
@@ -317,6 +318,7 @@ function actionWorld(
     githubLane?: Pick<ActionExecutorOptions, "githubLaneCommands" | "githubLaneReady" | "processTable" | "supportsStartRefusalCause"> | undefined;
     verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
     claudeResume?: ActionExecutorOptions["claudeResume"];
+    records?: Pick<ActionExecutorOptions, "paidConversationsPath">;
     workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust">;
     authorizeSpawnProfile?: ActionExecutorOptions["authorizeSpawnProfile"];
     codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
@@ -349,6 +351,7 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
+    ...options.records,
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,
     maxOutstandingActions: options.maxOutstandingActions ?? MAX_OUTSTANDING_ACTIONS,
@@ -2105,8 +2108,17 @@ async function seedClaudeIdentity(identitiesPath: string, githubRepo: string, se
   assert.equal(outcome.kind, "recorded");
 }
 
+function seedPaidRecord(stateRoot: string, sessionId: string, paidKey: string | undefined): string {
+  const records = paidConversationsPath(stateRoot);
+  if (paidKey !== undefined) {
+    mkdirSync(records);
+    writeFileSync(join(records, sessionId), paidKey);
+  }
+  return records;
+}
+
 async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
-  launch: Readonly<{ model?: string; effort?: "high" }> = {}) {
+  launch: Readonly<{ model?: string; effort?: "high" }> = {}, paidKey?: string) {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-claude-windows-path-"));
   context.after(() => rmSync(cwd, { recursive: true, force: true }));
   const laneBin = savedRepo === undefined ? "C:\\fixture\\lane-bin\\launcher" : join(cwd, "bin", "launcher");
@@ -2114,6 +2126,7 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
   const sessionId = "11111111-1111-4111-8111-111111111111";
   const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
   const identitiesPath = resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json"));
+  const records = seedPaidRecord(cwd, sessionId, paidKey);
   if (savedRepo !== undefined) {
     await gitHubFixture(cwd, context.signal);
     mkdirSync(laneBin, { recursive: true });
@@ -2137,7 +2150,7 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
   const diagnostics: string[] = [];
   const paths: Array<string | undefined> = [];
   const placements: Array<readonly (string | undefined)[]> = [];
-  const world = actionWorld(client, { platform: "win32", diagnostics, githubLane: { githubLaneCommands: laneBin,
+  const world = actionWorld(client, { platform: "win32", diagnostics, records: { paidConversationsPath: records }, githubLane: { githubLaneCommands: laneBin,
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4 * 1024 * 1024,
       read: () => Promise.resolve({ kind: "ok", durationMs: 0, rows: [
         { kind: "valid", pid: shell.shell_pid, parentPid: 100, basename: "powershell.exe", startedAtMs: 1, state: undefined },
@@ -2169,6 +2182,11 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
     args: [], workingDirectory: cwd, resumeSessionId: sessionId, agentRole: "director", ...launch,
   }, "resume"), world.link);
   await until(() => replies(world.link).length === 2);
+  if (paidKey !== undefined) {
+    assert.equal(replies(world.link)[1]?.outcome, "refused");
+    assert.deepEqual(paths, [], "the profile's own login was never launched");
+    return;
+  }
   assert.equal(replies(world.link)[1]?.outcome, "ok", diagnostics.join("\n"));
   assert.deepEqual(paths, [`${laneBin};${nativePath}`]);
   assert.deepEqual(placements, [["director", undefined]]);
@@ -2184,6 +2202,10 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
 void test("a pinned Claude resume replies with the model and effort it starts with", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, context => provePinnedClaudeStart(context, undefined, { model: "opus", effort: "high" }));
+
+void test("a resume held for a pinned profile refuses a conversation on a paid key", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, context => provePinnedClaudeStart(context, undefined, {}, "work"));
 
 void test("a pinned Claude resume reports its recorded repository", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
@@ -3953,7 +3975,7 @@ void test("the occupant check writes only what still matches the pane", async (t
 
 const CLAUDE_ROUTE_FILE = "/srv/routes/teamclaude-settings.json";
 
-function claudeRoute(kind: string): ReturnType<NonNullable<ActionExecutorOptions["launchRoute"]>> {
+function claudeRoute(_account: string | null, kind: string): ReturnType<NonNullable<ActionExecutorOptions["launchRoute"]>> {
   return kind === "claude"
     ? { accepted: true, flags: ["--settings", CLAUDE_ROUTE_FILE] }
     : { accepted: true, flags: ["-c", "model_provider='codex-lb'"] };
@@ -4023,9 +4045,9 @@ void test("a claude launch route passes its settings file and nothing else is ad
     result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } },
   });
   let routedDirectory: string | undefined;
-  const world = actionWorld(client, { launchRoute: (kind, _paneId, _waitMs, workingDirectory) => {
+  const world = actionWorld(client, { launchRoute: (account, kind, _paneId, _waitMs, workingDirectory) => {
     routedDirectory = workingDirectory;
-    return claudeRoute(kind);
+    return claudeRoute(account, kind);
   } });
 
   world.executor.receive(
@@ -4083,7 +4105,7 @@ void test("a launch whose daemon call fails before the line is written releases 
   });
   const released: string[] = [];
   const world = actionWorld(client, {
-    launchRoute: (_kind, paneId) => ({ accepted: true, flags: ["--settings", `/state/${paneId}.json`], release: () => released.push(paneId) }),
+    launchRoute: (_account, _kind, paneId) => ({ accepted: true, flags: ["--settings", `/state/${paneId}.json`], release: () => released.push(paneId) }),
   });
 
   world.executor.receive(
@@ -4117,7 +4139,7 @@ void test("a start the daemon refuses with no effect releases the route; a start
   const diagnostics: string[] = [];
   const world = actionWorld(client, {
     diagnostics,
-    launchRoute: (_kind, paneId) => ({
+    launchRoute: (_account, _kind, paneId) => ({
       accepted: true,
       flags: ["--settings", `/state/${paneId}.json`],
       release: () => outcomes.push(`released ${paneId}`),
@@ -4147,7 +4169,7 @@ void test("a second start refused on an occupied pane leaves the running Claude 
     const client = new FakeDaemonClient();
     client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } } });
     client.enqueue("agent.start", { error: new HerdrDaemonResponseError("agent_pane_busy", "pane busy") });
-    const world = actionWorld(client, { launchRoute: async (kind, paneId) => await route.launchArgs(kind as "claude", paneId) });
+    const world = actionWorld(client, { launchRoute: async (_account, kind, paneId) => await route.launchArgs(null, kind as "claude", paneId) });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "first", kind: "claude", args: [] }, "first"), world.link);
     await until(() => replies(world.link).some((reply) => reply.requestId === "first"));
     assert.equal(replies(world.link).find((reply) => reply.requestId === "first")?.outcome, "ok");
@@ -4238,7 +4260,7 @@ void test("with a short budget and a relay that never answers, agent.start refus
     const table = new LaunchRouteTable({});
     const client = new FakeDaemonClient();
     const world = actionWorld(client, {
-      launchRoute: (kind, paneId, waitMs) => launchArgsWith(table, gateway, kind, paneId, waitMs, gateway.route),
+      launchRoute: (account, kind, paneId, waitMs) => launchArgsWith(account, table, gateway, kind, paneId, waitMs, gateway.route),
     });
 
     world.executor.receive(
@@ -4928,7 +4950,7 @@ void test("a Gemini resume refuses a rotated gateway key before lookup or the da
   await gateway.startGeminiIngress();
   for (const phase of ["write", "lookup"] as const) {
     writeFileSync(clientKeyPath, "before-key", { mode: 0o600 });
-    const route = await gateway.launchArgs("gemini", target.paneId);
+    const route = await gateway.launchArgs(null, "gemini", target.paneId);
     assert.ok(route.accepted && route.childEnv !== undefined);
     const rotate = () => {
       writeFileSync(clientKeyPath, "after-key");
@@ -5914,7 +5936,7 @@ void test("the saved Gemini mode picks a new start's route and leaves a conversa
     const world = actionWorld(client, {
       geminiMode: () => row.mode,
       startAttempts: { geminiConversationRoute: () => "own-login", geminiFolderDecides: () => false, hasGeminiGatewayLane: () => false } as unknown as StartAttempts,
-      launchRoute: (_kind, _paneId, _waitMs, _folder, _managed, requireGateway) => {
+      launchRoute: (_account, _kind, _paneId, _waitMs, _folder, _managed, requireGateway) => {
         gatewayAsked.push(requireGateway);
         return { accepted: false, reason: "route stop" };
       },

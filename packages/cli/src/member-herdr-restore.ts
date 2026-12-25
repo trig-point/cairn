@@ -2,7 +2,7 @@ import { chmod, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isValidAgentName, RESTART_UNFINISHED_REASONS, supportedAgentKindFor } from "@cairn/contract";
-import { parseExistingConfig, resolveDispatchRosterPath, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
+import { HERDR_DEFAULT_SESSION_LABEL, parseExistingConfig, resolveDispatchRosterPath, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { AgentNotBack, RawAgentSnapshot } from "@cairn/contract/fleet";
 import { askAgentRestarts, HERDR_CONFIG_BACKUP, herdrUpgradeLockPath, isKeptHerdrBackup, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, readAgentIdentities, resolveAgentIdentitiesPath, type AgentIdentityRecord } from "@cairn/connector";
@@ -193,7 +193,7 @@ function isRecorded(agent: RawAgentSnapshot, records: readonly AgentIdentityReco
 
 function isListed(expected: Expected, agents: readonly RawAgentSnapshot[]): boolean {
   return agents.some(agent => supportedAgentKindFor(agent.agent ?? undefined) === expected.kind
-    && (agent.agent_session?.value === undefined ? agent.name === expected.name : agent.agent_session.value === expected.sessionId));
+    && (agent.agent_session?.value === undefined ? expected.name !== undefined && agent.name === expected.name : agent.agent_session.value === expected.sessionId));
 }
 
 function readAnswer(answer: Awaited<ReturnType<typeof askAgentRestarts>>) {
@@ -204,6 +204,23 @@ function readAnswer(answer: Awaited<ReturnType<typeof askAgentRestarts>>) {
   if (result?.state === "off") fixed = "this connector restarts nothing";
   else if (result?.refused?.startsWith("herdr-native-restore-unverified") === true) fixed = `the connector refuses to restart agents: ${result.refused}`;
   return { result, entries, cause, fixed };
+}
+
+/** What the install knows about an agent that is not back. */
+type NotBack =
+  | Readonly<{ kind: "entry"; reason: string; command: string | undefined }>
+  | Readonly<{ kind: "nothing-restarts" | "working" | "not-started"; reason: string }>;
+
+/** What the end of the wait knows about an agent still pending. */
+function lateFate({ entry, fixed, cause, silent, cancelled, keyRead }: Readonly<{ entry: AgentNotBack | undefined; fixed: string | undefined;
+  cause: string | undefined; silent: boolean; cancelled: boolean; keyRead: boolean }>): NotBack {
+  if (fixed !== undefined) {
+    if (entry !== undefined) return { kind: "entry", reason: fixed, command: entry.command };
+    // An unread key says nothing about the connector.
+    return { kind: keyRead ? "nothing-restarts" : "not-started", reason: fixed };
+  }
+  if (cancelled) return { kind: "working", reason: UPGRADE_INTERRUPTED };
+  return { kind: silent ? "not-started" : "working", reason: entry?.reason ?? cause ?? `not back in ${String(HERDR_RESTORE_CEILING_MILLISECONDS / 1_000)} s` };
 }
 
 export function memberHerdrRestore(plan: { priorText?: string | undefined; paths: RestorePaths }, config: CairnConfig, context: RestoreContext) {
@@ -235,11 +252,12 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     return installWait({ phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: over, heartbeat: true },
       label, clock, endLine => operation(clock, over ?? new AbortController().signal, endLine));
   };
-  const issue = ({ paneId, label }: Expected, reason: string, status: "unconfirmed" | "rerun" = "unconfirmed"): HerdrResumeIssue =>
+  const issue = ({ paneId, label }: Expected, reason: string, status: HerdrResumeIssue["status"] = "unconfirmed"): HerdrResumeIssue =>
     ({ status, paneId, name: label, reason });
   /** The command that resumes one agent by hand, with the terminal its pane has now where Herdr says. */
   const printResume = async (agent: Expected): Promise<void> => {
-    if (agent.name === undefined || !isValidAgentName(agent.name)) return;
+    // A record that never had a pane has no terminal to resume into.
+    if (agent.name === undefined || !isValidAgentName(agent.name) || agent.paneId === `agent ${agent.cairnAgentId}`) return;
     const panes = await read("pane.list").then(reply => reply.panes, () => undefined);
     const pane = Array.isArray(panes) ? (panes as readonly Readonly<{ pane_id?: string; terminal_id?: string }>[]).find(found => found.pane_id === agent.paneId) : undefined;
     context.print?.(shellCommandLine(context.platform, ["cairn", "lane", "resume", agent.name, "--kind", agent.kind, "--pane", agent.paneId,
@@ -264,7 +282,9 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     for (const agent of say ? listed : []) {
       if (!isRecorded(agent, stored.records)) context.print?.(`${agent.name ?? agent.agent ?? "agent"} in ${agent.pane_id} comes back as a shell${agent.agent_session?.value === undefined ? "" : ` (session ${agent.agent_session.value})`}.`);
     }
-    return stored.records.filter(record => record.attached !== undefined).map(record => expectedFrom(record, listed));
+    // The connector restarts only its own session's agents.
+    const session = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
+    return stored.records.filter(record => record.herdrSession === session && record.attached !== undefined).map(record => expectedFrom(record, listed));
   };
   const preflight = async (running: boolean): Promise<string | undefined> => {
     if (!running) return;
@@ -273,8 +293,30 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     return await listAgents().then(() => undefined, () => "Herdr agent list unreadable.");
   };
   const unfit = (error: unknown) => `Cannot tell which agents Cairn restarts: ${error instanceof Error ? error.message : String(error)}. Herdr restart refused.`;
+  // Read here: importing the switch module would close an import cycle.
+  const switchOnDisk = async () => (await readOptionalBytes(plan.paths.configPath).catch((error: unknown) => String(error)))?.includes('"restartResume"') === true;
+  /** The one place that says what becomes of an agent that is not back. */
+  const notBack = async (agent: Expected, fate: NotBack): Promise<HerdrResumeIssue> => {
+    // The connector withholds its command for a cause, so none of our own goes beside an entry.
+    if (fate.kind === "entry") {
+      if (fate.command !== undefined) context.print?.(fate.command);
+      return issue(agent, fate.reason);
+    }
+    // Without the switch on disk, no connector restarts anything.
+    if (fate.kind === "nothing-restarts" || !await switchOnDisk()) {
+      await printResume(agent);
+      return issue(agent, fate.reason);
+    }
+    if (fate.kind === "not-started") return issue(agent, `${fate.reason}; run the same install again`, "rerun");
+    return issue(agent, `${fate.reason}; Cairn is still bringing it back`, "restarting");
+  };
   /** Waits until the connector has each agent back or says why it will not; a cause that cannot change ends it at once. */
   const waitForReturn = async (clock: AdmissionClock, signal: AbortSignal): Promise<HerdrResumeIssue[]> => {
+    // Without the switch on disk Herdr restores by itself, and its list also names an agent that is not running.
+    if (!await switchOnDisk()) {
+      context.print?.(`Herdr restarts these itself: ${expected.map(agent => agent.label).join(", ")}. Check them.`);
+      return [];
+    }
     const socketPath = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
     const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
     const cutoff = clock.now() + HERDR_RESTORE_CEILING_MILLISECONDS;
@@ -282,12 +324,7 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     let pending = expected;
     let entries: readonly AgentNotBack[] = [];
     let cause: string | undefined;
-    const giveUp = async (agent: Expected, reason: string, command?: string) => {
-      issues.push(issue(agent, reason));
-      // The connector withholds its command for a cause.
-      if (command !== undefined) context.print?.(command);
-      else if (entryFor(agent) === undefined) await printResume(agent);
-    };
+    let silent = false;
     const entryFor = (agent: Expected) => entries.find(entry => entry.cairnAgentId === agent.cairnAgentId);
     let fixed = typeof key === "string" ? `the connector's key could not be read (${key})` : undefined;
     try {
@@ -296,24 +333,21 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
         const answer = await askAgentRestarts(socketPath, key, AbortSignal.any([signal, AbortSignal.timeout(HERDR_READ_MILLISECONDS)]));
         const read = readAnswer(answer);
         ({ entries, cause, fixed } = read);
+        silent = answer.state === "no-answer" && !signal.aborted;
         const { result } = read;
         const still: Expected[] = [];
         for (const agent of pending) {
           const entry = entryFor(agent);
           // Herdr's list can be left from before the restart, so the connector must also have dropped the agent.
           if (result?.state === "listed" && entry === undefined && isListed(agent, agents)) context.print?.(`${agent.label} is back.`);
-          else if (entry !== undefined && !STILL_GOING.has(entry.reason)) await giveUp(agent, entry.reason, entry.command);
+          else if (entry !== undefined && !STILL_GOING.has(entry.reason)) issues.push(await notBack(agent, { kind: "entry", reason: entry.reason, command: entry.command }));
           else still.push(agent);
         }
         pending = still;
         if (pending.length > 0 && fixed === undefined) await clock.wait(RETURN_POLL_MILLISECONDS, signal);
       }
     } finally { if (typeof key !== "string") key.fill(0); }
-    for (const agent of pending) {
-      // Still going on when the wait was cancelled: the connector runs, and the same install waits again.
-      if (signal.aborted) issues.push(issue(agent, `${UPGRADE_INTERRUPTED}; run the same install again`, "rerun"));
-      else await giveUp(agent, fixed ?? entryFor(agent)?.reason ?? cause ?? `not back in ${String(HERDR_RESTORE_CEILING_MILLISECONDS / 1_000)} s`, entryFor(agent)?.command);
-    }
+    for (const agent of pending) issues.push(await notBack(agent, lateFate({ entry: entryFor(agent), fixed, cause, silent, cancelled: signal.aborted, keyRead: typeof key !== "string" })));
     return issues;
   };
   return {
@@ -347,7 +381,8 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       if (expected.length === 0) return [];
       const issues = await duringRestore("waiting for agents to come back", async (clock, signal, endLine) => {
         const problem = await waitForRestore(clock, signal);
-        const found = problem === undefined ? await waitForReturn(clock, signal) : expected.map(agent => issue(agent, problem));
+        const found = problem === undefined ? await waitForReturn(clock, signal)
+          : await Promise.all(expected.map(agent => notBack(agent, { kind: "working", reason: problem })));
         endLine();
         return found;
       }, over);
@@ -360,11 +395,9 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       const left = expected;
       expected = [];
       if (left.length === 0) return [];
-      const saved = await readOptionalBytes(plan.paths.configPath).catch((error: unknown) => String(error));
-      if (saved?.includes('"restartResume"') === true) return left.map(agent => issue(agent, `${reason}; run the same install again`, "rerun"));
-      // Rolled back to a config without the switch: nothing restarts these.
-      for (const agent of left) await printResume(agent);
-      return left.map(agent => issue(agent, `${reason}; resume it by hand`));
+      const issues: HerdrResumeIssue[] = [];
+      for (const agent of left) issues.push(await notBack(agent, { kind: "not-started", reason }));
+      return issues;
     },
     /** The agents a restart would bring back now, by name. */
     async attached(): Promise<string[]> {

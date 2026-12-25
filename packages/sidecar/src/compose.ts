@@ -83,6 +83,7 @@ import {
   resolveClaudeHome,
   stampFeedEvent,
   stampLaneTickets,
+  stampGeminiRoute,
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch } from "./provider-accounts.ts";
@@ -122,6 +123,7 @@ import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
 import { fleetReader } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
+import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
@@ -350,7 +352,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     return {
       // The host runs no start attempts to tell a routed Gemini from an unrouted one.
       unroutedGemini: undefined,
-      identities: { apply: (event) => this.#stamp(event) },
+      identities: { apply: (event) => stampGeminiRoute(this.#stamp(event), this.#laneTickets,
+        (message, error) => this.#diagnostics(error ?? message)) },
       laneTickets: { apply: (event) => this.#stampTickets(event) },
       dispatchRoster: this.#roster ?? {
         apply: (event) => mergeDispatchRoster(event, new Map(), this.nodeId, (message) => this.#diagnostics(message)),
@@ -1774,7 +1777,8 @@ async function composeStartedSidecar(
   const readLanes = fleetReader(consumer, { hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) }, machineNameFor);
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
-  const trackedWork = await startTrackedWork({ readReviewHistory, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
+  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
         const database = asks.openDatabase();
@@ -2473,6 +2477,11 @@ function composeLaneReservations(options: Readonly<{
 function hostReviewReadFor(uplink: ConnectorUplinkServer | undefined, config: CairnConfig, hostNodeId: string): HostReviewRead | undefined {
   if (uplink === undefined || config.reviewHistory?.dataHostNodeId === undefined) return undefined;
   return (operation) => uplink.readReviewHistory(hostNodeId, operation);
+}
+
+/** Without a host connection no machine can be asked. */
+function buildTokenSourcesFor(uplink: ConnectorUplinkServer | undefined, authority: MachineAuthorityRegistry, sessions: SessionTicketStore): BuildTokenSources | undefined {
+  return uplink === undefined ? undefined : { sessions, ask: sessionTokensAsker({ authority, capabilitiesFor: (nodeId) => uplink.actionCapabilitiesFor(nodeId) }) };
 }
 
 function dailyReviewLineFor(read: HostReviewRead | undefined,
