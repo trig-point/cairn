@@ -1451,7 +1451,7 @@ const WINDOWS_PANE = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" 
 const WINDOWS_TABLE = tableOk([row(5, 1, "herdr.exe"), row(10, 5, "pwsh.exe"), row(11, 10, "agy.exe")]);
 
 /** One Gemini capture by a connector that knows only what is on disk. */
-async function captureOnWindows(attempts: StartAttempts, argv: readonly string[],
+function captureOnWindows(attempts: StartAttempts, argv: readonly string[],
   options: Readonly<{ clock?: StepClock; duringCheck?: () => void }> = {}) {
   const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy.exe", argv }] };
   const reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
@@ -1501,7 +1501,7 @@ void test("a Windows Gemini proof has five seconds, and never more than the acti
   const recover = async (checkMs: number) => {
     const clock = new StepClock();
     let spent = false;
-    const { executor, link } = await captureOnWindows(attempts, argv, { clock,
+    const { executor, link } = captureOnWindows(attempts, argv, { clock,
       duringCheck: () => { if (!spent) clock.advance(checkMs); spent = true; } });
     executor["managedLaunchLegs"].set(link, "leg");
     return await executor.readLaunchProof(WINDOWS_PANE) !== undefined;
@@ -1511,7 +1511,7 @@ void test("a Windows Gemini proof has five seconds, and never more than the acti
   const capture = async (checkMs: number, budgetMs: number) => {
     const clock = new StepClock();
     let spent = false;
-    const { run } = await captureOnWindows(attempts, argv, { clock,
+    const { run } = captureOnWindows(attempts, argv, { clock,
       duringCheck: () => { if (!spent) clock.advance(checkMs); spent = true; } });
     return await run(budgetMs);
   };
@@ -1534,7 +1534,7 @@ void test("only Windows leaves a marker folder in place when its process has exi
     const settled = await executor["reportReadyStart"]({ link: { send: () => {} } } as never, {
       verifiedSample: () => ({ marker, process: { pid: 2_147_483_600, startedAtMs: 1 } }),
       readyProof: () => ({ pid: 2_147_483_600 }),
-    } as never, "attempt", { paneId: "p", terminalId: "t", workspaceId: "w" } as never, 7);
+    } as never, "attempt", { paneId: "p", terminalId: "t", workspaceId: "w" }, 7);
     assert.deepEqual(settled, { kind: "ready", attemptId: "attempt", process: "exited" });
     return folder;
   };
@@ -1584,7 +1584,7 @@ for (const gone of GONE_AFTER) {
     attempts.close();
     attempts = new StartAttempts(root, NODE_ID);
     const argv = [process.execPath, "-e", ""];
-    const { run } = await captureOnWindows(attempts, argv);
+    const { run } = captureOnWindows(attempts, argv);
     // Must not: count a process as proven without a record that names it.
     assert.equal(await run(2_000), "unknown");
     // Must not: write again for an attempt of the old connection.
