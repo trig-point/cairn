@@ -193,7 +193,7 @@ function isRecorded(agent: RawAgentSnapshot, records: readonly AgentIdentityReco
 
 function isListed(expected: Expected, agents: readonly RawAgentSnapshot[]): boolean {
   return agents.some(agent => supportedAgentKindFor(agent.agent ?? undefined) === expected.kind
-    && (agent.agent_session?.value === undefined ? agent.name === expected.name : agent.agent_session.value === expected.sessionId));
+    && (agent.agent_session?.value === undefined ? expected.name !== undefined && agent.name === expected.name : agent.agent_session.value === expected.sessionId));
 }
 
 function readAnswer(answer: Awaited<ReturnType<typeof askAgentRestarts>>) {
@@ -256,7 +256,8 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     ({ status, paneId, name: label, reason });
   /** The command that resumes one agent by hand, with the terminal its pane has now where Herdr says. */
   const printResume = async (agent: Expected): Promise<void> => {
-    if (agent.name === undefined || !isValidAgentName(agent.name)) return;
+    // A record that never had a pane has no terminal to resume into.
+    if (agent.name === undefined || !isValidAgentName(agent.name) || agent.paneId === `agent ${agent.cairnAgentId}`) return;
     const panes = await read("pane.list").then(reply => reply.panes, () => undefined);
     const pane = Array.isArray(panes) ? (panes as readonly Readonly<{ pane_id?: string; terminal_id?: string }>[]).find(found => found.pane_id === agent.paneId) : undefined;
     context.print?.(shellCommandLine(context.platform, ["cairn", "lane", "resume", agent.name, "--kind", agent.kind, "--pane", agent.paneId,
@@ -320,10 +321,21 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     let cause: string | undefined;
     let silent = false;
     const entryFor = (agent: Expected) => entries.find(entry => entry.cairnAgentId === agent.cairnAgentId);
-    let fixed = typeof key === "string" ? `the connector's key could not be read (${key})` : undefined;
+    // Without the switch on disk, Herdr restores its agents itself and its own list says who is back.
+    const switched = await switchOnDisk();
+    let fixed = switched && typeof key === "string" ? `the connector's key could not be read (${key})` : undefined;
     try {
-      while (fixed === undefined && typeof key !== "string" && pending.length > 0 && !signal.aborted && clock.now() < cutoff) {
+      while (fixed === undefined && pending.length > 0 && !signal.aborted && clock.now() < cutoff) {
         const agents = await listAgents().catch(() => []);
+        if (!switched || typeof key === "string") {
+          pending = pending.filter(agent => {
+            if (!isListed(agent, agents)) return true;
+            context.print?.(`${agent.label} is back.`);
+            return false;
+          });
+          if (pending.length > 0) await clock.wait(RETURN_POLL_MILLISECONDS, signal);
+          continue;
+        }
         const answer = await askAgentRestarts(socketPath, key, AbortSignal.any([signal, AbortSignal.timeout(HERDR_READ_MILLISECONDS)]));
         const read = readAnswer(answer);
         ({ entries, cause, fixed } = read);

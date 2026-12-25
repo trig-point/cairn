@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -141,13 +141,30 @@ void test("the switch names the installed Herdr files, and is left unwritten whe
   assert.equal(left.connector?.restartResume, undefined);
 });
 
+void test("a config that can no longer be edited keeps an earlier switch, and says which side restores", { skip: process.platform === "win32" }, async (context) => {
+  const made = await machine(context);
+  const real = join(made.paths.home, "real.toml");
+  await writeFile(real, ON.replace("= true", "= false"));
+  await symlink(real, made.path);
+  await written(made.paths.configPath, true);
+  const lines: string[] = [];
+  const config = { connector: {} } as Parameters<typeof setRestartResume>[0];
+  await setRestartResume(config, made.paths, "/bin/herdr", line => lines.push(line));
+  assert.equal(config.connector?.restartResume?.executable, "/bin/herdr");
+  await settleRestartPair(made.paths, { ...switching, print: (line: string) => lines.push(line) });
+  assert.match(lines.join("\n"), /^Herdr's config was not edited: [^\n]+ Its restore is off, so Cairn keeps restarting agents\.$/u);
+  await writeFile(real, ON);
+  await setRestartResume(config, made.paths, "/bin/herdr", line => lines.push(line));
+  assert.match(lines.at(-1) ?? "", /^Herdr keeps restoring agents itself: /u);
+});
+
 void test("Herdr's setting follows the config on disk, both ways", async (context) => {
   const made = await machine(context, ON);
   const lines: string[] = [];
   const saying = { ...switching, print: (line: string) => lines.push(line) };
   await written(made.paths.configPath, true);
   for (let run = 0; run < 2; run += 1) await settleRestartPair(made.paths, saying);
-  assert.deepEqual([lines, await herdrRestoreKept(made.paths)], [["Turned off Herdr's own agent restore; Cairn restarts agents."], true]);
+  assert.deepEqual([lines, await herdrRestoreKept(made.paths)], [["Turned off Herdr's own agent restore. Cairn restarts the agents it started; others come back as a shell."], true]);
   await written(made.paths.configPath, false);
   await settleRestartPair(made.paths, saying);
   assert.deepEqual([await made.read(), await herdrRestoreKept(made.paths)], [ON, false]);
