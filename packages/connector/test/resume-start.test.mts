@@ -215,6 +215,10 @@ function steppedClock(timers: Map<() => void, number>, now: () => number, move: 
   };
 }
 
+function hookTrustPort(codexHookTrust: AgentIdentityPort["codexHookTrust"]) {
+  return codexHookTrust === undefined ? {} : { codexHookTrust };
+}
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -228,6 +232,7 @@ async function world(t: test.TestContext, options: Readonly<{
   gatewayFailureDetail?: string;
   githubLane?: true;
   identities?: "absent";
+  codexHookTrust?: AgentIdentityPort["codexHookTrust"];
   relaunch?: typeof relaunchAgentIdentity;
   forget?: typeof deleteAgentIdentity;
   allowBypass?: boolean;
@@ -263,6 +268,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const finds: Array<Readonly<{ kind: string; sessionId: string; resolvedDirectory: string; aliases: readonly string[] }>> = [];
   const identities: AgentIdentityPort = {
     herdrSession: "default",
+    ...hookTrustPort(options.codexHookTrust),
     read: async () => await readAgentIdentities(path),
     record: async (record, listed) => {
       log.push("record");
@@ -2357,6 +2363,25 @@ void test("a start for a pane whose refused start is still being undone waits fo
   assert.deepEqual([harness.reply(3).requestId, harness.reply(3).outcome], ["resume-2", "ok"], harness.diagnostics.join("\n"));
   const records = await harness.records();
   assert.deepEqual(records.map((record) => record.launchPaneId), ["w1:p1"], "the saved record is the second start's");
+});
+
+const SWITCH_OFF = ["-c", "hooks.state={}"];
+for (const [name, verdict, started] of [
+  ["starts a Codex that has nothing to ask, without the trust bypass", { flags: SWITCH_OFF, message: "none", reviewNotNeeded: true as const }, 1],
+  ["starts nothing for a Codex that would ask about hooks", { flags: ["--dangerously-bypass-hook-trust"], message: "home hook" }, 0],
+] as const) void test(`the restart sweep ${name}`, async context => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, codexHookTrust: () => Promise.resolve(verdict) });
+  harness.daemon.cwd = harness.directory;
+  // The fake pane answers no command lookup, so the lookup's answer is given here.
+  context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+    Promise.resolve({ executable: "/opt/codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } }));
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  const resume = harness.resume({ ...restoreTarget(harness.directory), unasked: true }, 0);
+  if (started === 1) await resume;
+  else await assert.rejects(resume, (error: unknown) => error instanceof LocalResumeRefusal && error.asks && error.unwritten);
+  assert.equal(harness.daemon.starts.length, started, harness.diagnostics.join("\n"));
+  const args = (harness.daemon.starts[0]?.args ?? []) as string[];
+  assert.deepEqual([args.includes("--dangerously-bypass-hook-trust"), args.includes("hooks.state={}")], [false, started === 1]);
 });
 
 void test("a start whose settings are final launches them as sent and reads no session", async context => {

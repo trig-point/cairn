@@ -64,10 +64,13 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
   ["claude-never-opened", "no login route"],
   ["session-not-found", "no saved conversation"],
   ["session-live", "another session"],
+  ["codex-version-mismatch", "another Codex version"],
 ]);
 
 /** The reasons for which `cairn lane resume` is not refused by the checks behind them. */
-const BY_HAND: ReadonlySet<RestartReason> = new Set(["not supported yet", "started but not seen", "no name or settings recorded"]);
+const BY_HAND: ReadonlySet<RestartReason> = new Set([
+  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you", "not started on Windows",
+]);
 
 /** What this connection of Herdr has done about one record, in the terminal it was done in. */
 type Attempt = Readonly<{ terminalId: string }> & (
@@ -440,7 +443,10 @@ export class RestartSweep {
     if (pane === undefined) return reason("no pane");
     const held = heldElsewhere(record, records, pane, lists, this.options.run);
     if (held !== undefined) return reason(held);
-    if (record.agentKind !== "claude") return reason("not supported yet");
+    const { agentKind } = record;
+    if (agentKind !== "claude" && agentKind !== "codex") return reason("not supported yet");
+    if (agentKind === "codex" && record.codexProfileDigest !== undefined) return reason("pinned profile");
+    if (agentKind === "codex" && this.options.platform === "win32") return reason("not started on Windows");
     // The record's own launch terminal means someone started it here; a refused start puts the old one back.
     if (record.attached?.tried === pane.terminalId || record.launchTerminalId === pane.terminalId) return reason("started but not seen");
     if (!await this.options.folderExists(record.attached!.cwd)) return reason("folder gone");
@@ -451,7 +457,7 @@ export class RestartSweep {
       return reason("no name or settings recorded");
     }
     if (record.launchSettings.permissionMode === "bypass" && !this.options.allowBypass) return reason("bypass not allowed");
-    try { await this.options.checkProfile(record.tuple.value); }
+    try { if (agentKind === "claude") await this.options.checkProfile(record.tuple.value); }
     catch (error) {
       this.logOnce(`restart sweep: pane ${pane.paneId}: pinned Claude profile`, error);
       return reason("pinned profile");
@@ -500,7 +506,7 @@ export class RestartSweep {
           await this.markTried(cairnAgentId, undefined, terminalId);
           return;
         }
-        await this.options.resume({ type: "session.resume", kind: "claude", name: record.lastName!, paneId, terminalId,
+        await this.options.resume({ type: "session.resume", kind: record.agentKind === "codex" ? "codex" : "claude", unasked: true, name: record.lastName!, paneId, terminalId,
           cwd: record.attached!.cwd, sessionId: record.tuple.value });
         next = { terminalId, phase: "started" };
       }
@@ -516,6 +522,11 @@ export class RestartSweep {
     this.refusedIds.add(cairnAgentId);
     // Anything that may have reached the pane is looked at, never started again.
     if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return { terminalId, phase: "started" };
+    if (error.asks) {
+      // Nothing was started, so a later connection may try this terminal again.
+      await this.markTried(cairnAgentId, undefined, terminalId);
+      return { terminalId, phase: "refused", reason: "waiting for you" };
+    }
     if (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code)) {
       const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";
       return { terminalId, phase: "refused", reason };
