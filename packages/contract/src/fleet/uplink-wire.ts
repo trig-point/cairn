@@ -1883,6 +1883,8 @@ export type ConnectorHelloFrame = Readonly<{
   knowledgeTopicList?: true;
   knowledgeNameTopic?: true;
   knowledgeQuiz?: true;
+  /** This gateway machine can take a Google sign-in's paste without it being read on the way. */
+  googleSignIn?: true;
   reviewRoundWrite?: true;
   reviewRoundCheckpoint?: typeof REVIEW_ROUND_CHECKPOINT_VERSION;
   reviewRoundReceiptLookup?: typeof REVIEW_ROUND_RECEIPT_LOOKUP_VERSION;
@@ -5521,7 +5523,7 @@ function managedPlacementFlags(record: Record<string, unknown>): Pick<ConnectorH
   };
 }
 
-function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeNameTopic" | "knowledgeQuiz" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
+function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeNameTopic" | "knowledgeQuiz" | "googleSignIn" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
   return {
     ...(record.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION ? { reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } : {}),
     ...(record.reviewRoundReceiptLookup === REVIEW_ROUND_RECEIPT_LOOKUP_VERSION ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } : {}),
@@ -5532,6 +5534,7 @@ function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloF
     ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
     ...(record.knowledgeNameTopic === true ? { knowledgeNameTopic: true as const } : {}),
     ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
+    ...(record.googleSignIn === true ? { googleSignIn: true as const } : {}),
     ...(record.corpusPublishApprovalAccess === true ? { corpusPublishApprovalAccess: true as const } : {}),
   };
 }

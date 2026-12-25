@@ -372,6 +372,7 @@ type AdmittedLeg = {
   knowledgeTopicList: boolean;
   knowledgeNameTopic: boolean;
   knowledgeQuiz: boolean;
+  googleSignIn?: boolean;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
   readonly id: string;
@@ -1245,6 +1246,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg?.knowledgeNameTopic === true;
   }
 
+  public takesGoogleSignIn(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg?.googleSignIn === true;
+  }
+
   public supportsKnowledgeQuiz(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg?.knowledgeQuiz === true;
   }
@@ -1599,6 +1604,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.knowledgeTopicList = frame.knowledgeTopicList === true;
     leg.knowledgeNameTopic = frame.knowledgeNameTopic === true;
     leg.knowledgeQuiz = frame.knowledgeQuiz === true;
+    leg.googleSignIn = frame.googleSignIn === true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
     this.loggedVersionMismatches.delete(leg.nodeId);

@@ -15,7 +15,7 @@ type Flow = Readonly<{ attemptId: string; url: string; title: string; handle?: s
 function notice(request: ClaudeAccountsSignIn, result: ProviderAccountsResult | undefined): string | null {
   if (result?.status === "link") return result.wrongAccount ? "Wrong account" : null;
   if (result?.status === "done") return request.op === "sign-in-code" && result.handle !== undefined ? "Added" : "Signed in";
-  return result?.status === "unavailable" ? reasonText[result.reason] ?? "Not set up" : "Not confirmed";
+  return result?.status === "unavailable" ? reasonText[result.reason] ?? "Not set up" : "Not confirmed, check the list";
 }
 
 /** Whether a step's answer means the connector no longer holds the sign-in. */
