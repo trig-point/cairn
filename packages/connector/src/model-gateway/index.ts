@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_START_CAUSES, isNativeGeminiRoute, isNativeMuseRoute, MODEL_BALANCER_IDS, type ManagedRoutes } from "@cairn/contract/fleet";
+import { isNativeGeminiRoute, isNativeMuseRoute, MODEL_BALANCER_IDS, type GeminiGatewayRefusalReason, type ManagedRoutes } from "@cairn/contract/fleet";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +28,8 @@ import { GatewayStreamPool } from "./gateway-pool.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import { gatewayRouteDirectories, GatewayLaunchRoute, removeClaudePortFile } from "./launch-route.ts";
 import type { AgyProblem } from "../gemini-launch-env.ts";
-import { GEMINI_NO_UPSTREAM, probeBalancerPort, probeGeminiCatalog, probeRelayStream, type GatewayReach } from "./probe.ts";
+import { geminiRefusal } from "../gemini-refusal.ts";
+import { GEMINI_KEY_REJECTED, GEMINI_NO_UPSTREAM, probeBalancerPort, probeGeminiCatalog, probeRelayStream, type GatewayReach } from "./probe.ts";
 import type { GatewayHealth } from "@cairn/contract/fleet";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 
@@ -374,10 +375,8 @@ export function launchArgsWith(
   requireGateway?: boolean,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
   if (kind === "gemini" && requireGateway === true) {
-    if (!gateway?.route.covers(kind)) return { accepted: false, code: "gateway-unreachable",
-      reason: "Gateway route missing.", startCause: "Gateway route missing.", gatewayFailure: "configuration", geminiGateway: true };
-    return geminiGatewayLaunchArgs(gateway, paneId, waitMs, workingDirectory, profileSettings, managed)
-      .then(route => route.accepted ? route : { ...route, geminiGateway: true });
+    if (!gateway?.route.covers(kind)) return geminiRefusal("route-missing");
+    return geminiGatewayLaunchArgs(gateway, paneId, waitMs, workingDirectory, profileSettings, managed);
   }
   if (managed === true && (gateway === undefined || kind === "muse" || kind === "gemini")) {
     return launchManagedStatic(table, kind, paneId, settingsFiles, () =>
@@ -416,8 +415,9 @@ async function geminiGatewayLaunchArgs(
   profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
 ): Promise<LaunchRouteOutcome> {
   const startedAt = systemClock.now();
-  await gateway.waitForGeminiPort?.(waitMs);
-  const local = await gateway.route.geminiLocalRefusal();
+  const local = await gateway.route.geminiLocalRefusal(async () => {
+    await gateway.waitForGeminiPort?.(waitMs - (systemClock.now() - startedAt));
+  });
   if (local !== undefined) return local;
   return await gatewayLaunchArgs(gateway, "gemini", paneId, waitMs - (systemClock.now() - startedAt),
     workingDirectory, profileSettings, managed);
@@ -430,10 +430,7 @@ async function gatewayLaunchArgs(
 ): Promise<LaunchRouteOutcome> {
   const reach = waitMs > 0 ? await gateway.probe(kind, waitMs) : { reachable: false, hop: "relay", detail: "no time left to probe" } as const;
   if (!reach.reachable) {
-    if (kind === "gemini" && (("refusal" in reach && reach.refusal === "unknown-balancer") || reach.detail === GEMINI_NO_UPSTREAM)) {
-      return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration",
-        reason: GEMINI_GATEWAY_START_CAUSES.modelNotServed, startCause: GEMINI_GATEWAY_START_CAUSES.modelNotServed };
-    }
+    if (kind === "gemini") return gateway.route.refuseGemini(geminiProbeReason(reach), `${reach.hop}: ${reach.detail}`);
     if ("refusal" in reach && reach.refusal === "unknown-balancer") {
       return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: missingGatewayBalancer(kind) };
     }
@@ -442,6 +439,12 @@ async function gatewayLaunchArgs(
   }
   const route = await gateway.route.launchArgs(kind, paneId, workingDirectory, profileSettings, managed);
   return route.accepted ? { ...route, gateway: true } : { ...route, code: "gateway-unreachable", gatewayFailure: "configuration" };
+}
+
+function geminiProbeReason(reach: Extract<GatewayReach, { reachable: false }>): GeminiGatewayRefusalReason {
+  if ("refusal" in reach && reach.refusal === "unknown-balancer") return "balancer-missing";
+  if (reach.detail === GEMINI_NO_UPSTREAM) return "model-not-served";
+  return reach.detail === GEMINI_KEY_REJECTED ? "key-rejected" : "gateway-unreachable";
 }
 
 export function missingGatewayBalancer(kind: string): string {

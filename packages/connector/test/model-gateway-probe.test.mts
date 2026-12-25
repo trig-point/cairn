@@ -1,4 +1,3 @@
-import type { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -646,11 +645,12 @@ void test("Gemini spawn reports that the gateway needs reinstall when the pool h
   try {
     pool.start();
     await until(() => harness.relay.counts().idlePool === 2);
-    // Test contract corrected because: the local port is checked before the probe, and an unserved model has its own cause.
+    // Test contract corrected because: the local port is checked before the probe.
     await member.route.startGeminiIngress();
     assert.deepEqual(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true),
       { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", geminiGateway: true,
-        reason: "Gemini is not served by the gateway.", startCause: "Gemini is not served by the gateway." });
+        reason: "Gateway lacks gemini; rerun the gateway install with gemini.",
+        startCause: "Gateway lacks gemini; rerun the gateway install with gemini." });
   } finally {
     await pool.stop();
     await harness.close();

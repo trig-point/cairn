@@ -64,7 +64,7 @@ import {
 import { agentFeedStatusSchema } from "../generated/validators.ts";
 import {
   LAUNCH_ROUTE_LABEL_PATTERN,
-  LAUNCH_ROUTE_UNUSABLE_REASONS,
+  LAUNCH_ROUTE_UNUSABLE_REASONS, type LaunchRouteUnusableReason,
   isAgentPermissionMode,
   isResumeSessionId,
   type AgentPermissionMode,
@@ -502,34 +502,56 @@ export const EXPECTED_REPOSITORY_REFUSALS = {
   unreadable: "Git could not read this folder.",
 } as const;
 
-/** Why a Gemini start through the gateway was not made. The host shows each one as it is. */
-export const GEMINI_GATEWAY_START_CAUSES = Object.freeze({
-  noRoute: "Gateway route missing.",
-  routeMismatch: "Gateway route does not match fleet mode.",
-  recordPending: "Fleet mode change pending.",
-  recordUnreadable: "Fleet mode record unreadable.",
-  portNotReady: "Gemini gateway port not ready.",
-  noKey: "Gateway key missing.",
-  herdrRestores: "Herdr still restores agents itself.",
-  windows: "Gemini gateway does not support Windows yet.",
-  modelNotServed: "Gemini is not served by the gateway.",
-  agyUnregistered: "agy path is not registered.",
-  keyRefused: "Gateway refused the Gemini start.",
-} as const);
+const GEMINI_UNEXPLAINED_REFUSAL = "Gemini gateway start refused.";
+
+/** Every reason a Gemini gateway start or resume can be refused for, as the one sentence a person reads. */
+export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
+  "route-missing": "Gateway route missing.",
+  "route-mismatch": "Gateway route does not match fleet mode.",
+  "record-pending": "Fleet mode change pending.",
+  "record-unreadable": "Fleet mode record unreadable.",
+  "gateway-unreachable": "Model gateway unreachable.",
+  "port-not-ready": "Gemini gateway port not ready.",
+  "balancer-missing": "Gateway lacks gemini; rerun the gateway install with gemini.",
+  "model-not-served": "Gemini is not served by the gateway.",
+  "key-rejected": "Gateway rejected this machine's key.",
+  "start-refused": "Gateway refused the Gemini start.",
+  "agy-unregistered": "agy path is not registered.",
+  "agy-never-opened": "agy was never opened on this machine.",
+  "gateway-key-missing": "Gateway key missing.",
+  "gateway-key-unsafe": "Gateway key file is not private.",
+  "herdr-native-restore-unverified": "Herdr still restores agents itself.",
+  "herdr-config-unverified": "Herdr's restore setting could not be checked.",
+  "gemini-marked-platform-unsupported": "Gemini gateway does not support Windows yet.",
+  "missing-route-key": "Gateway route missing.",
+  "unknown-route-key": GEMINI_UNEXPLAINED_REFUSAL,
+  "bad-label": GEMINI_UNEXPLAINED_REFUSAL,
+  "bad-provider-name": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-not-absolute": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-missing": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-not-file": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-unreadable": GEMINI_UNEXPLAINED_REFUSAL,
+  "route-target-invalid": GEMINI_UNEXPLAINED_REFUSAL,
+  // Connectors on #2988 still send this cause, and the sidecar parses the list strictly.
+  "resume-unavailable": "Gemini gateway resume unavailable",
+  "acp-unavailable": "Gemini gateway ACP unavailable",
+  "route-changed": "Gemini gateway route changed",
+  "attempt-required": GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
+  "receipt-unavailable": "Gemini gateway launch receipt unavailable",
+  "marked-launch-unavailable": "Gemini gateway marked launch unavailable",
+  "agy-unavailable": "Gemini gateway agy executable unavailable",
+  "agy-script": "Gemini gateway agy resolved to a script",
+  "conversation-on-gateway": "Conversation runs on the gateway.",
+  "conversation-on-own-sign-in": "Conversation runs on its own sign-in.",
+  "conversation-unrecorded": "Gateway conversation was not recorded.",
+  "conversations-unreadable": "Conversation records cannot be read.",
+} as const satisfies Readonly<Record<LaunchRouteUnusableReason, string>> & Readonly<Record<string, string>>);
+
+export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 export const START_REFUSAL_CAUSES = Object.freeze([
-  // Connectors on #2988 still send this cause, and the sidecar parses the list strictly.
-  "Gemini gateway resume unavailable",
-  "Gemini gateway ACP unavailable",
-  "Gemini gateway route changed",
-  GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
-  "Gemini gateway launch receipt unavailable",
-  "Gemini gateway marked launch unavailable",
-  "Gemini gateway agy executable unavailable",
-  "Gemini gateway agy resolved to a script",
-  // The first two entries are already listed below.
-  ...Object.values(GEMINI_GATEWAY_START_CAUSES).slice(2),
+  ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
   "Managed launch process clock unavailable",
@@ -558,13 +580,6 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Invalid Claude settings filename",
   "Launch route cannot be confirmed",
   "Herdr refused the launch.",
-  "Model gateway unreachable.",
-  "Gateway route missing.",
-  "Gateway route does not match fleet mode.",
-  "Conversation runs on the gateway.",
-  "Conversation runs on its own sign-in.",
-  "Gateway conversation was not recorded.",
-  "Conversation records cannot be read.",
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
 ] as const);
 

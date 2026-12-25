@@ -44,7 +44,7 @@ import type {
   SpawnStartupReason,
   TrustSeedOutcome,
 } from "@cairn/contract/fleet";
-import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 import { isNoAccountRefusal } from "../gateway-accounts.ts";
@@ -1859,6 +1859,9 @@ export class SpawnHandler {
       // The code says nothing is left behind, so a pane that did not close never carries it.
       return closeOutcome.kind === "closed" ? { ...reply, daemonCode: failure.code } : reply;
     }
+    if (failure.code === GEMINI_REFUSED_FAILURE) {
+      return await this.geminiRefused(message, createdPane, requester, failure.message, dispatch);
+    }
     if (failure.code === "gateway_unreachable") {
       return await this.gatewayUnreachable(message, createdPane, requester, dispatch);
     }
@@ -2130,6 +2133,17 @@ export class SpawnHandler {
       }),
       ...(message.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}),
     };
+  }
+
+  private async geminiRefused(message: AgentSpawnMessage, createdPane: CreatedPane, requester: SpawnRequester,
+    failure: string, dispatch: string): Promise<ErrorMessage> {
+    // The adapter appends the dispatch to every message, and it has its own field.
+    const sentence = failure.replace(` (${dispatch})`, "");
+    const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
+    this.#onDiagnostic(`Gemini start refused on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
+    return this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
+      ? sentence : `${sentence} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
+      dispatch, undefined, { action: "agent.start", close: closeOutcome });
   }
 
   /** The connector refused before its daemon write, so the pane is empty and the form gets one line. */

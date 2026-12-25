@@ -116,6 +116,7 @@ export async function probeBalancerPort(balancer: ModelBalancerId, port: number,
 const MAX_GEMINI_CATALOG_BYTES = 1024 * 1024;
 const GEMINI_CATALOG_NAMES = new Set<string>(GEMINI_GATEWAY_MODELS.map(model => `models/${model}`));
 
+export const GEMINI_KEY_REJECTED = "Gemini client key rejected";
 export const GEMINI_NO_UPSTREAM = "Gemini has no upstream credential";
 
 function geminiCatalogReading(body: string): GatewayReach {
@@ -149,7 +150,7 @@ export async function probeGeminiCatalog(port: number, key: string, clock: Relay
       headers: { authorization: `Bearer ${key}` },
     }, response => {
       response.on("error", () => settle(geminiProbeFailure("Gemini is unreachable")));
-      if (response.statusCode === 401) return settle(geminiProbeFailure("Gemini client key rejected"));
+      if (response.statusCode === 401) return settle(geminiProbeFailure(GEMINI_KEY_REJECTED));
       if (response.statusCode !== 200) return settle(geminiProbeFailure("Gemini catalog request failed"));
       const chunks: Buffer[] = [];
       let bytes = 0;

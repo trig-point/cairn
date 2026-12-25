@@ -60,7 +60,8 @@ void test("a Gemini fleet refuses a gateway start on a member with no Gemini rou
   follower.acknowledged(fleet);
   const { launch, calls } = launcher(follower);
   assert.deepEqual(refusalOf(await follower.launchRoute(() => accepted)("gemini", "pane-1", 1_000, undefined, false, true)),
-    { code: "gateway-unreachable", reason: "model gateway unreachable: no gateway route on this machine; rerun its install" });
+    // Test contract corrected because: a Gemini gateway refusal is one short sentence from one table.
+    { code: "gateway-unreachable", reason: "Gateway route missing." });
   assert.deepEqual(await launch("gemini"), accepted);
   calls.length = 0;
   assert.equal(follower.laneQualification("gemini"), "unavailable");

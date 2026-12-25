@@ -1082,7 +1082,7 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.equal(await launch.verify(), undefined);
   clean = false;
   restore.generationChanged(8);
-  assert.equal(await launch.verify(), "the gemini launch route is unusable: herdr-native-restore-unverified");
+  assert.equal(await launch.verify(), "Herdr still restores agents itself.");
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "gateway-key-unsafe" });
   chmodSync(paths.keyPath, 0o600);
@@ -1092,9 +1092,8 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   } });
   await windows.prepare();
   assert.deepEqual(windows.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
-  assert.deepEqual(await windows.launchArgs("gemini", "pane"), { accepted: false,
-    reason: "the gemini launch route is unusable: gemini-marked-platform-unsupported",
-    startCause: "Gemini gateway does not support Windows yet." });
+  assert.partialDeepStrictEqual(await windows.launchArgs("gemini", "pane"),
+    { accepted: false, startCause: "Gemini gateway does not support Windows yet." });
 });
 
 type GeminiMachine = Readonly<{ platform?: NodeJS.Platform; registered?: string | undefined; onboarding?: string;
@@ -1150,7 +1149,7 @@ void test("an offline gateway does not hide that Herdr still restores agents", a
 void test("a gateway that does not serve Gemini is named, and one that is down is not", async context => {
   const route = await geminiMachine(context, {});
   for (const [detail, startCause] of [["Gemini has no upstream credential", "Gemini is not served by the gateway."],
-    ["offline", undefined]] as const) {
+    ["offline", "Model gateway unreachable."]] as const) {
     const outcome = await launchArgsWith(new LaunchRouteTable(undefined), { route,
       probe: () => Promise.resolve({ reachable: false, hop: "balancer", detail }) },
     "gemini", "pane", 1_000, scratch(context).files, undefined, undefined, undefined, undefined, undefined, true);

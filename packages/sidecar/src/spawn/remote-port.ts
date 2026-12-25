@@ -1,10 +1,10 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
-import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_START_CAUSES, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
-import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Deadline } from "@cairn/herdr-client";
 import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
@@ -620,7 +620,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const outcome = proof?.outcome;
     const untyped = proof?.isCurrent?.() === true && (outcome?.kind === "revoked" || outcome?.kind === "bound"
       && (outcome.settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true));
-    return untyped ? new SpawnAdapterFailure("Gemini start was not sent", { agentPresent: false, dispatch })
+    return untyped
+      ? new SpawnAdapterFailure("Gemini start was not sent.", { code: GEMINI_REFUSED_FAILURE, agentPresent: false, dispatch })
       : new SpawnAdapterFailure("Gemini start is unconfirmed", { dispatch });
   }
 
@@ -1269,8 +1270,7 @@ function throwCanaryCreateRefusal(requester: SpawnRequester, settlement: Dispatc
 
 function geminiGatewayCause(reason: unknown): string | undefined {
   const cause = typeof reason === "object" && reason !== null && "cause" in reason ? reason.cause : undefined;
-  if (typeof cause === "string" && cause.startsWith("the gemini launch route is unusable: ")) return cause;
-  return Object.values(GEMINI_GATEWAY_START_CAUSES).find(candidate => candidate === cause);
+  return Object.values(GEMINI_GATEWAY_REFUSALS).find(candidate => candidate === cause);
 }
 
 function failureCodeField(settlement: Readonly<{ cause: string }> & object): { code: string } {
@@ -1463,10 +1463,11 @@ function startFailure(settlement: Readonly<{
 }>, pinnedClaude: boolean, machine: string, gemini = false): SpawnAdapterFailure {
   const reason = settlement.reason;
   const refusalCode = actionRefusalCode(reason);
-  const gatewayCause = gemini ? geminiGatewayCause(reason) : undefined;
+  // A never-opened agy has its own line, which names the machine.
+  const gatewayCause = gemini && refusalCode !== "gemini-never-opened" ? geminiGatewayCause(reason) : undefined;
   // Its own line, since a gateway refusal otherwise reads only as unreachable.
   if (gatewayCause !== undefined) {
-    return new SpawnAdapterFailure(gatewayCause.replace(/\.$/u, ""), { agentPresent: false, dispatch: settlement.dispatch });
+    return new SpawnAdapterFailure(gatewayCause, { code: GEMINI_REFUSED_FAILURE, agentPresent: false, dispatch: settlement.dispatch });
   }
   if (refusalCode === "mcp-list-unavailable") return mcpListStartFailure(reason, settlement.dispatch);
   const codexVersion = codexVersionStartFailure(reason, settlement.dispatch);

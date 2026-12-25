@@ -1,8 +1,9 @@
 import { missingGatewayBalancer } from "./model-gateway/index.ts";
 import { readFileSync } from "node:fs";
 import type { CairnConfig } from "@cairn/contract/config";
-import { GEMINI_GATEWAY_START_CAUSES, MODEL_BALANCER_IDS, type ConnectorHelloAckFrame, type ModelBalancerId } from "@cairn/contract/fleet";
+import { MODEL_BALANCER_IDS, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
+import { geminiRefusal } from "./gemini-refusal.ts";
 import type { DurableWrite } from "./durable-write.ts";
 import { readFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
 import {
@@ -71,10 +72,13 @@ export class FleetGatewayFollower {
   public launchRoute(inner: LaunchRouteFunction): LaunchRouteFunction {
     return (kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
       const model = kind === "claude" || kind === "codex";
-      const gemini = kind === "gemini" && requireGateway === true ? this.#geminiRefusal() : undefined;
-      if (gemini !== undefined) return gemini;
+      if (kind === "gemini" && requireGateway === true) {
+        const reason = this.#geminiRefusalReason();
+        if (reason === undefined) return inner(kind, paneId, waitMs, workingDirectory, managed, requireGateway);
+        this.#options.onDiagnostic(`Gemini gateway start refused: ${reason}`);
+        return geminiRefusal(reason);
+      }
       if (model && this.#gatewayRouteMissing(requireGateway)) return refusal(NO_ROUTE, gatewayRouteRequired(kind));
-      if (kind === "gemini" && requireGateway === true && this.#options.route?.gemini === undefined) return refusal(NO_ROUTE);
       const problem = this.#spawnProblem(kind, requireGateway === true);
       return problem === undefined
         ? inner(kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)
@@ -82,16 +86,16 @@ export class FleetGatewayFollower {
     };
   }
 
-  /** The reasons a Gemini gateway start names apart from the ones every route shares. */
-  #geminiRefusal(): LaunchRouteOutcome | undefined {
+  #geminiRefusalReason(): GeminiGatewayRefusalReason | undefined {
+    if (this.#options.route?.gemini === undefined) return "route-missing";
     const reading = this.#readRecord();
+    if (reading.kind === "invalid") return "record-unreadable";
+    if (reading.kind === "record" && reading.record.mode === "pending") return "record-pending";
     const fleet = this.#acknowledgedGateway;
-    const cause = reading.kind === "invalid" ? GEMINI_GATEWAY_START_CAUSES.recordUnreadable
-      : reading.kind === "record" && reading.record.mode === "pending" ? GEMINI_GATEWAY_START_CAUSES.recordPending
-        : fleet?.mode === "gateway" && fleet.balancers !== undefined && !fleet.balancers.includes("gemini")
-          ? GEMINI_GATEWAY_START_CAUSES.modelNotServed : undefined;
-    return cause === undefined ? undefined
-      : { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: cause, startCause: cause };
+    if (fleet?.mode === "gateway" && fleet.balancers !== undefined && !fleet.balancers.includes("gemini")) return "model-not-served";
+    const problem = this.#spawnProblem("gemini", true);
+    if (problem === undefined) return undefined;
+    return problem === ROUTE_MISMATCH ? "route-mismatch" : "route-missing";
   }
 
   /** True only on a machine known to use its own logins; pending, gateway or unread state never is. */

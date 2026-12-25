@@ -1,3 +1,4 @@
+import { GEMINI_GATEWAY_REFUSALS, type StartRefusalCause } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1354,25 +1355,27 @@ void test("a bound Node version refusal reaches the spawn caller without an orph
   assert.deepEqual(harness.authority.inspect(SPAWN_NODE_ID).provenPaneIds, []);
 });
 
-void test("a gateway Gemini refusal reaches the spawn caller as its own line", async () => {
-  for (const [cause, line] of [
-    ["Gemini gateway port not ready.", "Gemini gateway port not ready"],
-    ["the gemini launch route is unusable: gateway-key-unsafe", "the gemini launch route is unusable: gateway-key-unsafe"],
-  ] as const) {
+void test("every Gemini gateway refusal reaches the spawn caller as its sentence alone", async () => {
+  for (const [reason, sentence] of Object.entries(GEMINI_GATEWAY_REFUSALS)) {
     const harness = spawnHarness();
-    harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "gateway-unreachable", cause } });
-    const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, SPAWN_REQUESTER);
-    await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [] },
-      SPAWN_REQUESTER), { message: new RegExp(`^${line} \\(`, "u"), agentPresent: false }, cause);
+    harness.dispatcher.queue("agent.start", { outcome: "refused",
+      reason: { code: "gateway-unreachable", cause: sentence as StartRefusalCause } });
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+      directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+    const response = await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null },
+      { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
+    assert.equal(response.type === "error" ? response.message : response.type, sentence, reason);
+    assert.equal(harness.dispatcher.actions.at(-1), "pane.close", reason);
   }
 });
 
 void test("a gateway Gemini start with a lost answer is read back and never resent", async () => {
   const pane = { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" };
   for (const [name, settlement, start, line] of [
-    ["revoked before typing", undefined, "revoked", "Gemini start was not sent"],
-    ["no write", { kind: "no-write", attemptId: "attempt-agy" }, "consumed", "Gemini start was not sent"],
+    ["revoked before typing", undefined, "revoked", "Gemini start was not sent\\."],
+    ["no write", { kind: "no-write", attemptId: "attempt-agy" }, "consumed", "Gemini start was not sent\\."],
     ["typed", undefined, "consumed", "Gemini start is unconfirmed"],
+    ["no attempt to read", undefined, "unread", "Gemini start is unconfirmed"],
   ] as const) {
     const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
       managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }) });
@@ -1383,8 +1386,8 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
       canClose: () => false, closed: () => undefined, finish: () => undefined, failure: () => undefined,
     };
     const route = { label: "Gemini gateway", revision: "fixture" } as const;
-    const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini", reservation,
-      expectedRoute: { kind: "gemini", route } };
+    const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
+      ...(start === "unread" ? {} : { reservation }), expectedRoute: { kind: "gemini", route } };
     const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
     harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "reply" } as never);
     harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: {
@@ -1394,6 +1397,8 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [] },
       requester), { message: new RegExp(`^${line} `, "u") }, name);
     assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1, name);
+    const readAt = harness.dispatcher.actions.indexOf("agent.start.attempt");
+    assert.deepEqual(harness.dispatcher.payloads[readAt], start === "unread" ? undefined : { attemptId: "attempt-agy", revoke: true }, name);
   }
 });
 

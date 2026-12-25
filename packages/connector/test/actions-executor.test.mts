@@ -1,3 +1,5 @@
+import { geminiRefusal } from "../src/gemini-refusal.ts";
+import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn/contract/fleet";
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
@@ -4510,8 +4512,8 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
     { label: "win32", result: current, payload: { attempt }, platform: "win32" as const, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
     { label: "script", result: current, payload: { attempt }, executable: script, cause: "Gemini gateway agy resolved to a script" },
-    { label: "restore changed", result: { ...current, verify: () => Promise.resolve("the gemini launch route is unusable: herdr-native-restore-unverified" as const) },
-      payload: { attempt }, executable: process.execPath, cause: "the gemini launch route is unusable: herdr-native-restore-unverified" },
+    { label: "restore changed", result: { ...current, verify: () => Promise.resolve("Herdr still restores agents itself." as const) },
+      payload: { attempt }, executable: process.execPath, cause: "Herdr still restores agents itself." },
   ];
   for (const [index, row] of cases.entries()) {
     if (process.platform === "win32" && row.admitted !== false) continue;
@@ -4561,7 +4563,7 @@ void test("a local Gemini gateway resume verifies the marked child and checks th
   const settings = join(root, "agy-gateway-settings.json");
   const childEnv = geminiChildEnvironment("http://127.0.0.1:18470");
   const pane = { pane_id: target.paneId, terminal_id: target.terminalId, workspace_id: "work-a", cwd: root };
-  const cause = "the gemini launch route is unusable: herdr-native-restore-unverified" as const;
+  const cause = "Herdr still restores agents itself." as const;
   for (const changed of ["neither", "route", "pane", "before lookup"] as const) {
     let connected = false;
     let readEnvironment = false;
@@ -4747,6 +4749,22 @@ void test("a marked gateway launch saves the pane's folder", {
     workingDirectory: cwd, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-marked"), world.link);
   await until(() => saved !== undefined || replies(world.link).length > 0);
   assert.equal(saved, paneFolder, JSON.stringify(replies(world.link)));
+});
+
+void test("every Gemini gateway refusal reads as its own sentence to a new start and to a resume", async context => {
+  const { target, options, queue, cwd } = geminiResumeFixture(context);
+  for (const reason of Object.keys(GEMINI_GATEWAY_REFUSALS) as GeminiGatewayRefusalReason[]) {
+    const sentence = GEMINI_GATEWAY_REFUSALS[reason];
+    const client = new FakeDaemonClient();
+    queue(client, 8);
+    const world = actionWorld(client, { ...options, githubLane: { supportsStartRefusalCause: () => true },
+      launchRoute: () => geminiRefusal(reason) });
+    world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: target.paneId, args: [],
+      workingDirectory: cwd, expectedRoute: { label: "Gemini gateway", revision: "fixture" } }, `start-${reason}`), world.link);
+    await until(() => replies(world.link).length > 0);
+    assert.partialDeepStrictEqual(refusalReason(world.link), { cause: sentence }, reason);
+    await assert.rejects(world.executor.resumeInPane(target, 0), { message: sentence }, reason);
+  }
 });
 
 function geminiResumeFixture(context: TestContext) {
