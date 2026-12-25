@@ -30,6 +30,7 @@ export class FakeGuardian implements AtomicClientTransport {
   public readonly present = new Set<string>();
   public readonly killed: string[] = [];
   public readonly guardianExit: Promise<number | null>;
+  public readonly guardianExited: Promise<void>;
   public readonly path: string;
   public clock = 1_000;
   /** What the next armed reply says, when a test wants it to be wrong. */
@@ -55,6 +56,7 @@ export class FakeGuardian implements AtomicClientTransport {
     this.options = options;
     this.path = options.staged ?? "C:\\sessions\\atomic\\run";
     this.guardianExit = new Promise((resolve) => { this.exitResolve = resolve; });
+    this.guardianExited = this.guardianExit.then(() => undefined);
     this.stdout.on("end", () => this.events.push("stdout-end"));
     this.stderr.on("end", () => this.events.push("stderr-end"));
   }

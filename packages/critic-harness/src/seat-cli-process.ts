@@ -359,8 +359,9 @@ async function runWindowsSeat(options: CliSeatCommand, signal: AbortSignal, capt
         }, value => { diagnostic = value; });
       },
     }, signal);
-    const timedOut = (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError") || Date.now() >= deadline;
-    const outcome = windowsSeatOutcome(job, signal.aborted || timedOut, overflow,
+    const { aborted, late } = job.ended ?? { aborted: signal.aborted, late: Date.now() >= deadline };
+    const timedOut = (aborted && signal.reason instanceof DOMException && signal.reason.name === "TimeoutError") || late;
+    const outcome = windowsSeatOutcome(job, aborted || timedOut, overflow,
       () => capture.finish({ code: job.code, diagnostic, droppedRow: reader.finish() }));
     if (!job.drained) options.unverifiedDrain?.(job.unverified);
     return { outcome, canRemoveScratch: job.drained, timedOut };
