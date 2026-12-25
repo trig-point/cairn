@@ -4984,7 +4984,8 @@ export class ActionExecutor {
   private async requireIdleWindowsGeminiShell(entry: PendingAction, info: unknown): Promise<WindowsPaneShell> {
     const record = asOptionalRecord(info);
     const shell = windowsPaneShell(record);
-    if (shell === undefined && record !== undefined && hasNonShellForeground(record)) {
+    const front = record?.foreground_processes;
+    if (shell === undefined && Array.isArray(front) && front.some(item => asOptionalRecord(item)?.pid !== record?.shell_pid)) {
       throw new ActionRefusalError("busy", "Pane is running a program.");
     }
     if (shell === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"]);
