@@ -194,6 +194,7 @@ void test("a row is on disk before a route is recorded, and outlives Herdr's con
   await list();
   assert.deepEqual(state.rowAtRecord, [`pending ${SECOND}`]);
   assert.equal(state.listed, SECOND);
+  assert.deepEqual([...rows], [["agent-1", `pending ${SECOND}`]], "Herdr confirming it ends nothing");
   // The record's own write is late, or fails: the row stays.
   cleared();
   await list();
