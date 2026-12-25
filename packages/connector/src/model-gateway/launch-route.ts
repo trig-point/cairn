@@ -1,11 +1,13 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { request } from "node:http";
 import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
-import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type GeminiGatewayRefusalReason, type ManagedRoute } from "@cairn/contract/fleet";
+import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason,
+  type ManagedRoute } from "@cairn/contract/fleet";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PAID_KEY_PREFIX, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
+import { PAID_KEY_PREFIX, paidModel, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
@@ -160,9 +162,32 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return key.kind === "read" ? this.routeRevision(kind, key.key) : undefined;
   }
 
-  private routeRevision(kind: SupportedAgentKind, credential: string): ManagedRoute {
-    return { label: kind === "gemini" ? "Gemini gateway" : GATEWAY_ROUTE_LABEL,
-      revision: createHmac("sha256", this.revisionKey).update(JSON.stringify([kind, credential])).digest("hex") };
+  /** A paid Codex key is part of its route, so a start cannot take another account's. */
+  private routeRevision(kind: SupportedAgentKind, credential: string, account: LaunchAccount = null): ManagedRoute {
+    const paid = kind === "codex" ? account ?? undefined : undefined;
+    const gateway = kind === "gemini" ? "Gemini gateway" : GATEWAY_ROUTE_LABEL;
+    return { label: paid === undefined ? gateway : `${PAID_KEY_PREFIX}${paid}`,
+      revision: createHmac("sha256", this.revisionKey).update(JSON.stringify(paid === undefined ? [kind, credential] : [kind, credential, paid])).digest("hex") };
+  }
+
+  /** Read through the paid port, the way a start on the key reaches it. */
+  public async readPaidModel(name: string, model: string, signal: AbortSignal): Promise<AgentPaidModelReadResult> {
+    // Judged here as a launch judges it: the port serves no key it has not judged.
+    const key = this.readKey(this.gatewayOptions.clientKeyPath);
+    const problem = key.kind !== "read" ? key.reason : await this.windowsKeyIsPrivate(key.identity) ? undefined : "gateway-key-unsafe";
+    if (key.kind !== "read" || problem !== undefined) return this.unreadablePaidModels(String(problem));
+    try {
+      const { port } = await this.openPaidCodexIngress();
+      if (!(await paidModelIds(port, name, signal)).includes(paidModel(name, model))) return { answer: "not-served" };
+    } catch (error: unknown) {
+      return this.unreadablePaidModels(errorReason(error));
+    }
+    return { answer: "served", route: this.routeRevision("codex", key.key, name) };
+  }
+
+  private unreadablePaidModels(reason: string): AgentPaidModelReadResult {
+    this.gatewayOptions.onDiagnostic?.(`model gateway: the paid model list is unreadable (${reason})`);
+    return { answer: "unreadable" };
   }
 
   /** The CLIs this route replaces any configured launch route for. */
@@ -251,7 +276,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const key = this.readKey(this.gatewayOptions.clientKeyPath);
     if (key.kind !== "read") return refuse(key.reason);
     if (!await this.windowsKeyIsPrivate(key.identity)) return refuse("gateway-key-unsafe");
-    const routeField = (credential: string) => managed === true ? { managedRoute: this.routeRevision(kind, credential) } : {};
+    const routeField = (credential: string) => managed === true ? { managedRoute: this.routeRevision(kind, credential, account) } : {};
     if (kind === "codex") {
       const flags = await this.codexLaneFlags(account);
       return flags === undefined ? refuse("route-target-unreadable") : { accepted: true, flags, ...routeField(key.key) };
@@ -687,4 +712,25 @@ function rememberedPort(path: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The model ids of a clean list. Any other answer throws. */
+async function paidModelIds(port: number, name: string, signal: AbortSignal): Promise<readonly unknown[]> {
+  return await new Promise((resolve, reject) => {
+    request({ host: "127.0.0.1", port, path: `/paid/${name}/v1/models`, agent: false, signal }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("error", reject).on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.once("end", () => {
+        // A refusal's text is the port's own and names the cause; the balancer's body never reaches it.
+        if (response.statusCode !== 200) return reject(new Error(Buffer.concat(chunks).toString("utf8")));
+        try {
+          const { data } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { data?: unknown };
+          if (!Array.isArray(data)) throw new Error("no data");
+          resolve((data as { id?: unknown }[]).map(model => model.id));
+        } catch (error: unknown) {
+          reject(new Error("unreadable model list", { cause: error }));
+        }
+      });
+    }).on("error", reject).end();
+  });
 }
