@@ -27,6 +27,7 @@ import {
   keysAcceptedSchema,
   type AgentStateMessage,
   type PromptSender,
+  type ToolsReconnectNotice,
   promptAcceptedSchema,
   promptDeliveredSchema,
   promptPendingSchema,
@@ -423,11 +424,13 @@ function pendingOutcome(text: PromptTextObservation | undefined): PromptStartOut
 export type PromptSenderRecorder = Readonly<{
   mintDeliveryId(): string;
   recordDelivery(record: DeliveryRecord): DeliveryClaim;
+  /** What the claimed delivery's sender line tells its agent about an agent's command. */
+  toolsNotice?(deliveryId: string): ToolsReconnectNotice | undefined;
   recordImages(deliveryId: string, images: readonly SentImageRow[]): boolean;
   deleteDelivery(deliveryId: string): void;
 }>;
 
-type ClaimedDelivery = Readonly<{ deliveryId: string; sender: PromptSender }>;
+type ClaimedDelivery = Readonly<{ deliveryId: string; sender: PromptSender; notice?: ToolsReconnectNotice | undefined }>;
 
 const isWebOperator = (origin: InputOrigin | undefined, sender: PromptSender): boolean =>
   origin === "operator" && sender.kind === "operator" && sender.via === "web";
@@ -1428,7 +1431,7 @@ export class SessionInputHandler {
     const claim = promptText === undefined || sender === undefined ? undefined
       : this.#claimDelivery({ ...message, sessionId: startKey, prompt: promptText }, origin, sender);
     if (promptText === undefined || typeof claim !== "object") return { typed: message, typedText: promptText, onNotTyped: () => undefined };
-    const typedText = prependPromptSenderLine(promptText, claim.sender, claim.deliveryId);
+    const typedText = prependPromptSenderLine(promptText, claim.sender, claim.deliveryId, claim.notice);
     return { typed: { ...message, data: `${typedText}\r` }, typedText, onNotTyped: () => { this.#endClaim(claim.deliveryId, false, false); } };
   }
 
@@ -1960,7 +1963,8 @@ export class SessionInputHandler {
       const deliveryId = isWebOperator(origin, effectiveSender) && PROMPT_SENDER_ID_PATTERN.test(message.requestId)
         ? message.requestId : this.#promptSender.mintDeliveryId();
       const claim = this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender });
-      return claim === "recorded" ? { deliveryId, sender: effectiveSender } : claim === "taken" ? claim : undefined;
+      if (claim !== "recorded") return claim === "taken" ? claim : undefined;
+      return { deliveryId, sender: effectiveSender, notice: this.#promptSender.toolsNotice?.(deliveryId) };
     } catch {
       // Best-effort sender recording: deliver the prompt unverified if the store fails.
       return undefined;
@@ -2028,7 +2032,7 @@ export class SessionInputHandler {
         await this.#port.submitPrompt(
           message.nodeId,
           admission.paneId,
-          claim === undefined ? message.prompt : prependPromptSenderLine(message.prompt, claim.sender, claim.deliveryId),
+          claim === undefined ? message.prompt : prependPromptSenderLine(message.prompt, claim.sender, claim.deliveryId, claim.notice),
           admissionValidator,
           () => {
             confirmWrite();

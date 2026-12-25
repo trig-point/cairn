@@ -168,7 +168,7 @@ export function createTrustSeeder(
       acceptBypass: request.permissionMode === "bypass",
       record: receipt.record,
     };
-    const freshOptions = { ...seedOptions, kind: request.kind, homeDirectory: homedir() };
+    const freshOptions = { ...seedOptions, kind: request.kind, homeDirectory: homedir(), readTrusted: request.readTrusted };
     const outcome = pinnedClaudeEnvironment !== undefined
       ? await seedClaudePolicyTrust(pinnedClaudeEnvironment, seedOptions)
       : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions) : await seedCodexTrust(freshOptions);
@@ -201,7 +201,8 @@ export function providerAccountOptions(
 /** Endpoint work is offered only by a gateway machine with the Gemini balancer. */
 function gatewayOptions(modelGateway: ModelGateway | undefined) {
   if (modelGateway === undefined) return {};
-  return { gatewayKeys: modelGateway.keys, ...(modelGateway.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }) };
+  return { gatewayKeys: modelGateway.keys, ...(modelGateway.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
+    ...(modelGateway.providerKeys === undefined ? {} : { providerKeys: modelGateway.providerKeys }) };
 }
 
 /** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */

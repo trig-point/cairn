@@ -141,10 +141,10 @@ void test("backward paging reaches a first record larger than the starting block
 void test("a same-inode rewrite before the cursor is reported as stale", async () => {
   await withClaudeHome("before\n", async ({ claudeHome, sessionPath }) => {
     const initialPage = await readClaudeSessionBackwards({ claudeHome, sessionId: SESSION_ID });
-    const originalIdentity = await stat(sessionPath);
+    const originalIdentity = await stat(sessionPath, { bigint: true });
     assert.equal(initialPage.followCursor.offset, 7);
     await writeFile(sessionPath, "replacement line\n");
-    const rewrittenIdentity = await stat(sessionPath);
+    const rewrittenIdentity = await stat(sessionPath, { bigint: true });
     assert.deepEqual([rewrittenIdentity.dev, rewrittenIdentity.ino], [originalIdentity.dev, originalIdentity.ino]);
     assert.ok(rewrittenIdentity.size >= initialPage.followCursor.offset);
 
@@ -159,15 +159,15 @@ void test("a same-length rewrite before the cursor is reported as stale", async 
   const originalContents = "first\nsecond\n";
   await withClaudeHome(originalContents, async ({ claudeHome, sessionPath }) => {
     const initialPage = await readClaudeSessionBackwards({ claudeHome, sessionId: SESSION_ID });
-    const originalIdentity = await stat(sessionPath);
+    const originalIdentity = await stat(sessionPath, { bigint: true });
     await writeFile(sessionPath, "other\nsecond\n");
-    const rewrittenPrefixIdentity = await stat(sessionPath);
-    assert.equal(rewrittenPrefixIdentity.size, initialPage.followCursor.offset);
+    const rewrittenPrefixIdentity = await stat(sessionPath, { bigint: true });
+    assert.equal(Number(rewrittenPrefixIdentity.size), initialPage.followCursor.offset);
     assert.deepEqual([rewrittenPrefixIdentity.dev, rewrittenPrefixIdentity.ino], [originalIdentity.dev, originalIdentity.ino]);
     await writeFile(sessionPath, "third\n", { flag: "a" });
-    const rewrittenIdentity = await stat(sessionPath);
+    const rewrittenIdentity = await stat(sessionPath, { bigint: true });
     assert.deepEqual([rewrittenIdentity.dev, rewrittenIdentity.ino], [originalIdentity.dev, originalIdentity.ino]);
-    assert.equal(initialPage.followCursor.offset, originalIdentity.size);
+    assert.equal(initialPage.followCursor.offset, Number(originalIdentity.size));
 
     await assert.rejects(
       readClaudeSessionAfter({ claudeHome, sessionId: SESSION_ID, cursor: initialPage.followCursor }),
@@ -218,10 +218,10 @@ void test("CONTROL: a new identity with a matching prefix is reported as replace
     const oldPath = `${sessionPath}.old`;
     await rename(sessionPath, oldPath);
     await writeFile(sessionPath, contents);
-    const oldIdentity = await stat(oldPath);
-    const newIdentity = await stat(sessionPath);
+    const oldIdentity = await stat(oldPath, { bigint: true });
+    const newIdentity = await stat(sessionPath, { bigint: true });
     assert.notDeepEqual([oldIdentity.dev, oldIdentity.ino], [newIdentity.dev, newIdentity.ino]);
-    assert.equal(newIdentity.size, initialPage.followCursor.offset);
+    assert.equal(Number(newIdentity.size), initialPage.followCursor.offset);
     assert.equal(
       initialPage.followCursor.anchor,
       createHash("sha256").update(Buffer.from(contents)).digest("hex"),

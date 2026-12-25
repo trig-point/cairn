@@ -7,9 +7,10 @@ import test from "node:test";
 import type { ProviderEndpointsRequest } from "@cairn/contract";
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
-import { CLIPROXY_HELPER_FAILURE, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import { CLIPROXY_HELPER_FAILURE, CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { installedGeminiManagement } from "../src/model-gateway/gemini-keys.ts";
 import { createGatewayEndpoints } from "../src/uplink/gateway-endpoints.ts";
+import { createGatewayProviderKeys } from "../src/uplink/gateway-provider-keys.ts";
 
 const signal = new AbortController().signal;
 type Entry = Record<string, unknown>;
@@ -163,4 +164,110 @@ void test("a gateway without the Gemini balancer is not configured, and nothing 
   const port = createGatewayEndpoints({ open, onDiagnostic: () => undefined });
   assert.deepEqual(await port.list(signal), { status: "unavailable", reason: "not-configured" });
   assert.deepEqual(ran, []);
+});
+
+const CANARY = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
+/** The canary as text and in the forms Node's stream debug prints bytes. */
+const FORMS = [CANARY, Buffer.from(CANARY).toString("hex"), Buffer.from(CANARY).toString("hex").replace(/(..)(?=.)/gu, "$1 ")];
+const found = (text: string) => FORMS.some((form) => text.includes(form));
+
+/** The balancer's Gemini pool, with what a write can meet. */
+function keyPool() {
+  let entries: unknown[] = [];
+  let version = 0;
+  const puts: unknown[] = [];
+  const flags: string[] = [];
+  const faults = { put: undefined as number | undefined, lose: undefined as "applied" | "dropped" | undefined, stopped: false };
+  const manage: CliproxyManagement = (request) => new Promise((resolve, reject) => {
+    if (faults.stopped) return reject(new CliproxyReadError("CLIProxyAPI is stopped.", "container-stopped"));
+    const etag = () => `"${String(version).padStart(64, "0")}"`;
+    if (request.path === "/config/routing/force-model-prefix") {
+      flags.push(request.method);
+      return resolve({ status: 200, etag: etag(), body: "false" });
+    }
+    if (request.method === "GET") return resolve({ status: 200, etag: etag(), body: JSON.stringify(entries) });
+    puts.push(request.body);
+    if (faults.put !== undefined) return resolve({ status: faults.put, body: `refused ${JSON.stringify(request.body)}` });
+    if (faults.lose !== "dropped") { entries = structuredClone(request.body) as unknown[]; version += 1; }
+    if (faults.lose !== undefined) return reject(new Error(CLIPROXY_HELPER_FAILURE));
+    resolve({ status: 200, etag: etag(), body: '{"status":"ok"}' });
+  });
+  const logged: string[] = [];
+  const port = createGatewayProviderKeys({ open: () => Promise.resolve(manage), onDiagnostic: (message) => { logged.push(message); } });
+  return { puts, flags, faults, logged, port, manage };
+}
+
+void test("a pasted Gemini key is added once, listed by fingerprint, and appears in no reply or log", async () => {
+  const { puts, flags, logged, port } = keyPool();
+  assert.deepEqual(await port.list(signal), { status: "available", fingerprints: [] });
+  const added = await port.add(CANARY, signal);
+  assert.equal(added.status, "added");
+  const again = await port.add(CANARY, signal);
+  assert.deepEqual(again, { status: "unavailable", reason: "already-added" });
+  const listed = await port.list(signal);
+  assert.ok(listed.status === "available" && added.status === "added");
+  assert.deepEqual(listed.fingerprints, [added.fingerprint]);
+  assert.equal(puts.length, 1);
+  // Read after the key is stored, and left as it was.
+  assert.deepEqual(flags, ["GET"]);
+  assert.ok(logged.includes("provider keys: force-model-prefix is off"));
+  assert.equal(found(JSON.stringify([added, again, listed, logged])), false);
+  // The search finds the key where it is, so its silence above means something.
+  assert.equal(found(JSON.stringify(puts)), true);
+  assert.equal(found(FORMS[2]!), true);
+});
+
+void test("a lost or refused Gemini key write is read back, never sent twice, and quotes nothing", async () => {
+  for (const [fault, expected] of [
+    [{ lose: "applied" }, "added"], [{ lose: "dropped" }, "unconfirmed"], [{ put: 412 }, "conflict"],
+    [{ put: 409 }, "conflict"], [{ put: 422 }, "write-refused"], [{ put: 500 }, "unconfirmed"],
+  ] as const) {
+    const { puts, faults, logged, port } = keyPool();
+    Object.assign(faults, fault);
+    const result = await port.add(CANARY, signal);
+    assert.equal(result.status === "unavailable" ? result.reason : result.status, expected, JSON.stringify(fault));
+    assert.equal(puts.length, 1, JSON.stringify(fault));
+    assert.equal(found(JSON.stringify([result, logged])), false, JSON.stringify(fault));
+  }
+});
+
+void test("a Gemini key write that outlasts its own limit is still settled by a read", async () => {
+  const { manage } = keyPool();
+  const limit = new AbortController();
+  let held: boolean | undefined;
+  const slow: CliproxyManagement = async (request, given) => {
+    if (request.method !== "PUT") return await manage(request, given);
+    await manage(request, given);
+    limit.abort();
+    held = given?.aborted === true && !signal.aborted;
+    throw new Error(CLIPROXY_HELPER_FAILURE);
+  };
+  const port = createGatewayProviderKeys({ open: () => Promise.resolve(slow), onDiagnostic: () => undefined, writeSignal: () => limit.signal });
+  assert.equal((await port.add(CANARY, signal)).status, "added");
+  assert.equal(held, true, "the write was held to a limit of its own");
+});
+
+void test("a stopped gateway container reads as stopped and takes no key", async () => {
+  const { puts, faults, port } = keyPool();
+  faults.stopped = true;
+  assert.deepEqual(await port.list(signal), { status: "unavailable", reason: "container-stopped" });
+  assert.deepEqual(await port.add(CANARY, signal), { status: "unavailable", reason: "container-stopped" });
+  assert.deepEqual(puts, []);
+});
+
+void test("with stream debug on, the Gemini keys port answers debug on and writes nothing", async (context) => {
+  const { puts, port } = keyPool();
+  const before = process.env.NODE_DEBUG;
+  context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
+  process.env.NODE_DEBUG = "stream";
+  assert.deepEqual(await port.list(signal), { status: "unavailable", reason: "debug-on" });
+  assert.deepEqual(await port.add(CANARY, signal), { status: "unavailable", reason: "debug-on" });
+  assert.deepEqual(puts, []);
+});
+
+void test("a second Gemini key add while one runs sends nothing", async () => {
+  const { puts, port } = keyPool();
+  const both = await Promise.all([port.add(CANARY, signal), port.add(CANARY, signal)]);
+  assert.deepEqual(both.map((result) => result.status === "unavailable" ? result.reason : result.status), ["added", "busy"]);
+  assert.equal(puts.length, 1);
 });

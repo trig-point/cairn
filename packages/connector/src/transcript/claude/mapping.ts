@@ -10,7 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { findSentIds, type SentId } from "@cairn/contract";
+import { AGENT_COMMANDS, findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_CLAUDE_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import type { RawAgentSnapshot, TranscriptItem } from "@cairn/contract/fleet";
 import { isPermissionModeRecord, permissionModeFromRecord } from "../../live-permission-mode.ts";
@@ -27,6 +27,7 @@ import {
   inputSummaryOf,
   isRecord,
   itemIdFor,
+  toolsReconnectedKey,
   itemRoom,
   kindName,
   makeCursorCodec,
@@ -62,6 +63,7 @@ import {
   type ClaudeRawRecord,
   type ReadClaudeSessionAfterResult,
 } from "./file-reader.ts";
+import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
 import { ClaudeToolResults, type ClaudeToolResultsFileSystem } from "./tool-results.ts";
 
 /** Sessions indexed at once; the least recently read one is dropped past this. */
@@ -131,7 +133,9 @@ type ParsedBody =
   | Readonly<{ kind: "prompt"; text: ClippedText; sentIds: readonly SentId[]; forkable: boolean }>
   | Readonly<{ kind: "assistant"; messageKey: string; blocks: readonly AssistantBlock[] }>
   | Readonly<{ kind: "results"; results: readonly ToolResult[] }>
-  | Readonly<{ kind: "compaction" }>;
+  | Readonly<{ kind: "compaction" }>
+  | Readonly<{ kind: "reconnect-sent" }>
+  | Readonly<{ kind: "reconnect-done" }>;
 
 /** What the index keeps of one record; a record's text is clipped here, so a build holds little. */
 type ParsedRecord = Readonly<{
@@ -161,12 +165,14 @@ class Turn {
 /** Where a tool call's full output lives: its result record, and the stored file that record names. */
 type OutputSource = Readonly<{ recordOffset: number; toolKey: string; storedPath: string | undefined }>;
 
+type DividerKind = "compaction" | "rewind" | "tools-reconnected";
+
 type IndexedItem = {
   readonly itemId: string;
   readonly position: Position;
   readonly kind: "you" | "agent" | "tool" | "divider";
   readonly recordedAt: string | null;
-  readonly reason: "compaction" | "rewind" | undefined;
+  readonly reason: DividerKind | undefined;
   readonly toolName: string;
   readonly inputSummary: string;
   text: ClippedText | null;
@@ -199,6 +205,7 @@ class ClaudeSessionIndex {
   private lastPromptOffset = -1;
   private readonly toolByKey = new Map<string, IndexedItem>();
   private readonly turnByUuid = new Map<string, Turn | undefined>();
+  private readonly reconnectsSent = new Set<string>();
   private readonly promptsByParent = new Map<string, Turn[]>();
   public readonly pendingStored: Array<Readonly<{ item: IndexedItem; storedPath: string }>> = [];
   private readonly clipBytes: number;
@@ -248,6 +255,15 @@ class ClaudeSessionIndex {
         break;
       case "compaction":
         this.addItem(record, 0, "compaction", `compaction:${record.uuid ?? `@${record.startOffset}`}`, undefined);
+        break;
+      case "reconnect-sent":
+        if (record.uuid !== undefined) this.reconnectsSent.add(record.uuid);
+        break;
+      case "reconnect-done":
+        // Keyed by the command's own entry, which is what the host saved for the agent that sent it.
+        if (record.parentKey !== undefined && this.reconnectsSent.has(record.parentKey)) {
+          this.addItem(record, 0, "tools-reconnected", toolsReconnectedKey(record.parentKey), turn);
+        }
         break;
       case "none":
         break;
@@ -382,7 +398,7 @@ class ClaudeSessionIndex {
   private addItem(
     record: ParsedRecord,
     sub: number,
-    kind: "you" | "agent" | "tool" | "compaction" | "rewind",
+    kind: "you" | "agent" | "tool" | DividerKind,
     key: string,
     turn: Turn | undefined,
     tool?: Extract<AssistantBlock, { kind: "tool" }>,
@@ -392,7 +408,7 @@ class ClaudeSessionIndex {
       this.countDrop(`duplicate-${kind}`);
       return undefined;
     }
-    const isDivider = kind === "compaction" || kind === "rewind";
+    const isDivider = kind !== "you" && kind !== "agent" && kind !== "tool";
     const item: IndexedItem = {
       itemId,
       position: { offset: record.startOffset, sub },
@@ -884,7 +900,10 @@ function userBody(record: Record<string, unknown>, clipBytes: number, drops: str
     return dropAs(drops, record.isMeta === true ? "meta" : "compact-summary");
   }
   const hiddenAs = record.isMeta === true ? "meta" : record.isVisibleInTranscriptOnly === true ? "transcript-only" : undefined;
-  return promptBody(record, content, true, clipBytes, drops, problems, hiddenAs);
+  const body = promptBody(record, content, true, clipBytes, drops, problems, hiddenAs);
+  if (typeof content !== "string") return body;
+  if (isCommandRecord(content, "reconnect-tools")) return { kind: "reconnect-sent" };
+  return commandOutput(content) === AGENT_COMMANDS["reconnect-tools"].success ? { kind: "reconnect-done" } : body;
 }
 
 function attachmentBody(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[]): ParsedBody {
