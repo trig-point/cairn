@@ -5,17 +5,37 @@ const CODEX_PROGRAMS = ["codex.exe", "node.exe", "cmd.exe", "powershell.exe", "p
 
 /** Their command lines, or undefined where they cannot be read. They can hold keys, so only match them. */
 export async function readWindowsCommandLines(
-  timeoutMs: number, maxBufferBytes: number, signal: AbortSignal,
+  timeoutMs: number, maxBufferBytes: number, signal: AbortSignal, onDiagnostic: (message: string) => void = () => undefined,
 ): Promise<readonly string[] | undefined> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const filter = CODEX_PROGRAMS.map((name) => `Name='${name}'`).join(" OR ");
   const outcome = await runScript(undefined, "read-codex-command-lines",
-    `$lines = @(Get-CimInstance Win32_Process -Filter "${filter}" -ErrorAction Stop | ForEach-Object { $_.CommandLine } | Where-Object { $_ })
-Emit @{ status = 'done'; lines = (ConvertTo-Json -InputObject $lines -Compress) }`,
+    `$rows = @(Get-CimInstance Win32_Process -Filter "${filter}" -ErrorAction Stop | Select-Object @{n='name';e={$_.Name}}, @{n='line';e={$_.CommandLine}})
+Emit @{ status = 'done'; rows = (ConvertTo-Json -InputObject $rows -Compress) }`,
     undefined, [], AbortSignal.any([signal, timeout]));
   if (timeout.aborted || signal.aborted || "failure" in outcome) return undefined;
-  const { lines } = outcome.answer;
-  if (typeof lines !== "string" || Buffer.byteLength(lines) > maxBufferBytes) return undefined;
-  const parsed: unknown = JSON.parse(lines);
-  return Array.isArray(parsed) && parsed.every((line): line is string => typeof line === "string") ? parsed : undefined;
+  const { rows } = outcome.answer;
+  return typeof rows === "string" ? parseWindowsCommandLines(rows, maxBufferBytes, onDiagnostic) : undefined;
+}
+
+export function parseWindowsCommandLines(
+  text: string, maxBufferBytes: number, onDiagnostic: (message: string) => void,
+): readonly string[] | undefined {
+  if (Buffer.byteLength(text) > maxBufferBytes) return undefined;
+  let rows: unknown;
+  try {
+    rows = JSON.parse(text);
+  } catch (error) {
+    // The parser's message quotes the text, so only its name is kept.
+    onDiagnostic(`Windows command lines were not JSON: ${(error as Error).name}`);
+    return undefined;
+  }
+  if (!Array.isArray(rows)) return undefined;
+  const lines: string[] = [];
+  for (const row of rows as readonly ({ name?: unknown; line?: unknown } | null)[]) {
+    if (typeof row?.line === "string" && row.line !== "") lines.push(row.line);
+    // Another user's or an elevated Codex shows no command line, so whether it runs the session was not read.
+    else if (typeof row?.name !== "string" || row.name.toLowerCase() === "codex.exe") return undefined;
+  }
+  return lines;
 }

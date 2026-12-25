@@ -1094,7 +1094,8 @@ export class FleetConnector {
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
         ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
       commandLines: async () => process.platform === "win32"
-        ? await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal)
+        ? await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal,
+          message => this.onDiagnostic(message))
         : await readPosixCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES),
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);

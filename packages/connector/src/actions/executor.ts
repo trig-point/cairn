@@ -4936,8 +4936,9 @@ export class ActionExecutor {
     const check = this.identities?.codexHookTrust;
     await this.checkLocalResumePane(entry, local);
     let unread = false;
-    const target = this.platform === "win32" ? await this.paneReadingTarget(probe)
-      : await this.resolvePaneExecutable(entry, local.paneId, "codex", { onSlow: () => { unread = true; } });
+    const onUnread = () => { unread = true; };
+    const target = this.platform === "win32" ? await this.paneReadingTarget(probe, onUnread)
+      : await this.resolvePaneExecutable(entry, local.paneId, "codex", { onUnread });
     const context = target?.context;
     // Leave the session in its shell when the installed hooks need approval.
     if (check !== undefined && target !== undefined && context !== undefined && await sameCodexHome(context.cwd, local.cwd, this.platform)) {
@@ -4954,10 +4955,12 @@ export class ActionExecutor {
   }
 
   /** The program and launch context of a pane reading; undefined where either did not read. */
-  private async paneReadingTarget(probe: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>) {
-    if (probe === undefined || (this.platform === "win32" && probe.family !== "ps")) return undefined;
-    const context = codexPaneContext(probe.reading);
-    const target = context === undefined ? undefined : await nativeLaunchTarget(probe.reading.path, true);
+  private async paneReadingTarget(probe: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>, onUnread?: () => void) {
+    // A cmd pane can never be read and a script program is an answer; anything missing was not read.
+    if (probe !== undefined && this.platform === "win32" && probe.family !== "ps") return undefined;
+    const context = probe === undefined ? undefined : codexPaneContext(probe.reading);
+    const target = context === undefined ? undefined : await nativeLaunchTarget(probe!.reading.path, true);
+    if (target === undefined) onUnread?.();
     return context === undefined || target?.kind !== "native" ? undefined
       : { executable: target.executable, context: { executable: target.executable, ...context } };
   }
@@ -5250,8 +5253,8 @@ export class ActionExecutor {
   }
 
   private async resolvePaneExecutable(entry: PendingAction, paneId: string, kind: "codex" | "claude",
-    { gateway, onWritten, onSlow }: Readonly<{ gateway?: true | undefined; onWritten?: (() => void) | undefined;
-      onSlow?: () => void }> = {}) {
+    { gateway, onWritten, onUnread }: Readonly<{ gateway?: true | undefined; onWritten?: (() => void) | undefined;
+      onUnread?: () => void }> = {}) {
     const params = { pane_id: paneId };
     const deadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
@@ -5275,16 +5278,21 @@ export class ActionExecutor {
           const program = readingPastLaunchShim(kind, reading, gateway);
           const { path: executable } = program;
           const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
-          if (copy === undefined) return undefined;
+          if (copy === undefined) {
+            onUnread?.();
+            return undefined;
+          }
           const context = kind === "codex" ? codexPaneContext(program) : undefined;
+          if (kind === "codex" && context === undefined) onUnread?.();
           return { executable, context, probe: { reading: program, copy, pastShim: program !== reading } };
         }
         await this.waitForLaunchPoll(deadline);
       }
     } catch (error) {
       this.onDiagnostic("Managed launch executable unavailable", error);
+      onUnread?.();
     } finally {
-      if (deadline.expired()) onSlow?.();
+      if (deadline.expired()) onUnread?.();
       if (directory !== undefined) await rm(directory, { recursive: true, force: true });
     }
     return undefined;
@@ -5341,7 +5349,7 @@ export class ActionExecutor {
     }
     const found = codexProbeRefusalValue(reading);
     this.onDiagnostic(`Codex version probe: ${reading?.kind === "file" ? `${reading.path} answered ${found}` : reading?.kind ?? "timed out"}`);
-    if (local?.unasked === true) refuseUnreadVersion(reading, found);
+    if (local?.unasked === true) refuseUnreadVersion(reading);
     if (reading?.kind !== "file" || !isSupportedManagedCodexVersion(found)) throw new CodexVersionRefusalError(found);
     return { family, reading, verify: this.paneCliBinding(entry, paneId, terminal, daemonIdentity, reading.cwd, shell) };
   }
@@ -7801,10 +7809,11 @@ function isShellAlone(processInfo: Record<string, unknown> | undefined): boolean
   return isShellProcess(foregroundProcesses[0], shellPid);
 }
 
-/** The restart list names another version only for a version that was read; a slow read is tried again. */
-function refuseUnreadVersion(reading: PaneCliReading | undefined, found: string): void {
-  if (reading === undefined) throw new ActionRefusalError("budget-expired", "Codex version was not read in time.");
-  if (!isHarnessVersion(found)) throw new ActionRefusalError("launch-precondition-failed", "Codex version unread.");
+/** The restart list names another version only for a version that was read; anything else is tried again. */
+function refuseUnreadVersion(reading: PaneCliReading | undefined): void {
+  if (reading === undefined || (reading.kind === "file" && reading.version.kind !== "version")) {
+    throw new ActionRefusalError("budget-expired", "Codex version was not read.");
+  }
 }
 
 function codexPaneContext(reading: Extract<PaneCliReading, { kind: "file" }>) {

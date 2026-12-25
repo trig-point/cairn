@@ -25,7 +25,7 @@ import { fakeSource } from "./fake-claude-session-source.mts";
 import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
-import { readWindowsCommandLines } from "../src/windows-command-lines.ts";
+import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
 import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
 import { tryTakeRunLock } from "@cairn/host-service";
@@ -229,6 +229,10 @@ const ROWS: readonly Row[] = [
       platform: "win32", processInfo: () => Promise.resolve(front(10)),
       commandLines: () => Promise.resolve([`"C:\\Program Files\\nodejs\\node.exe" C:\\npm\\codex\\bin\\codex.js resume ${sessionOf(1)}`]),
     },
+  },
+  {
+    name: "a Codex outside its pane names the session in quotes", records: [codex()], panes: [codexPane()], reason: "running elsewhere",
+    options: { commandLines: () => Promise.resolve([`codex resume "${sessionOf(1)}"`]) },
   },
   { name: "the process list is unreadable", records: [codex()], panes: [codexPane()], options: { commandLines: () => Promise.resolve(undefined) }, reason: "waiting" },
   { name: "Claude's sessions are unreadable", options: { liveClaudeSessions: () => Promise.resolve(undefined) }, reason: "waiting" },
@@ -604,6 +608,28 @@ void test("the Windows command lines name a running node program's arguments", {
   // This test file runs in its own node.exe, whose command line names it.
   const lines = await readWindowsCommandLines(CONNECTOR_TEST_HANG_CEILING_MS, 4 * 1024 * 1024, context.signal);
   assert.equal(lines?.some((line) => line.includes("restart-sweep")), true);
+});
+
+void test("a resume whose read ran out of time is tried again after the pause, with no other name", async (context) => {
+  const made = await rig(context, [codex()], { platform: "win32", processInfo: () => Promise.resolve(front(10)) });
+  made.state.answer = refusal("budget-expired");
+  await made.list([codexPane()]);
+  await made.list([codexPane()]);
+  assert.deepEqual([made.state.started.length, made.reasons()], [1, ["waiting"]]);
+  made.state.answer = () => Promise.resolve(undefined);
+  made.state.now += 2_000;
+  await made.list([codexPane()]);
+  assert.equal(made.state.started.length, 2);
+});
+
+void test("the Windows command lines are not read where a codex.exe shows none or the answer is no JSON", () => {
+  const said: string[] = [];
+  const read = (text: string) => parseWindowsCommandLines(text, 4_096, message => { said.push(message); });
+  const node = { name: "node.exe", line: "node codex.js" };
+  assert.deepEqual(read(JSON.stringify([node, { name: "cmd.exe", line: null }])), ["node codex.js"]);
+  assert.equal(read(JSON.stringify([node, { name: "Codex.exe", line: null }])), undefined);
+  assert.equal(read("sk-secret not json"), undefined);
+  assert.deepEqual([said.length, said.join().includes("secret")], [1, false]);
 });
 
 void test("on Windows a busy pane reads the process table once per pause", async (context) => {

@@ -50,10 +50,10 @@ function hooksNeedingReview(hooks: readonly unknown[]): readonly HookSource[] | 
   for (const hook of hooks) {
     if (!isRecord(hook) || typeof hook.key !== "string" || typeof hook.enabled !== "boolean"
       || typeof hook.source !== "string" || typeof hook.sourcePath !== "string" || !isAbsolute(hook.sourcePath)) {
-      return noHookTrustBypass("malformed hook entry");
+      return unreadHookTrust("malformed hook entry");
     }
     const keySource = hookSource(hook.key, hook.source);
-    if (keySource === undefined) return noHookTrustBypass("invalid hook key");
+    if (keySource === undefined) return unreadHookTrust("invalid hook key");
     const status = hook.trustStatus;
     if (status === "trusted" || status === "managed") continue;
     if (status !== "untrusted" && status !== "modified") return noHookTrustBypass("unknown hook trust status");
@@ -99,7 +99,7 @@ async function reviewHookSources(sources: readonly HookSource[], home: string, s
       }
     }
   } catch {
-    return noHookTrustBypass("could not verify a Codex hook source");
+    return unreadHookTrust("could not verify a Codex hook source");
   }
   return sources.length === 0 ? { ...noHookTrustBypass("no hooks need review"), reviewNotNeeded: true } : {
     flags: [CODEX_HOOK_TRUST_BYPASS_FLAG],
@@ -126,7 +126,7 @@ async function inspectInventory(result: unknown, launch: CodexHookLaunchContext,
     const project = await projectHookPath(cwd, home, signal);
     if (project !== undefined) return noHookTrustBypass(`project hook configuration (${project})`);
   } catch {
-    return noHookTrustBypass("could not inspect project hook configuration");
+    return unreadHookTrust("could not inspect project hook configuration");
   }
 
   return await reviewHookSources(sources, home, signal);
