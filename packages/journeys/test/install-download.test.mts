@@ -58,7 +58,7 @@ void test("a release download follows one redirect to a GitHub asset host and no
   const directory = await mkdtemp(join(tmpdir(), "install-download-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const name = `cairn-bootstrap-${build}.tar.gz`, key = `builds/${name}`, release = { build, downloads: RELEASE_DOWNLOADS };
-  const files = new Map<string, Buffer | string>([[key, bundle], [`builds/cairn-${build}.tar.gz.sha256`, ""], [`${key}.sha256`, `${sum(bundle)}  ${name}\n`]]);
+  const files = new Map<string, Buffer | string>([[key, bundle], [`${key}.sha256`, `${sum(bundle)}  ${name}\n`]]);
   const moved = (location: string) => new Response(null, { status: 302, headers: { location } });
   const redirecting = (target: (file: string) => string, second?: () => Response): typeof fetch => (url, init) => {
     assert.equal(init?.redirect, "manual");
@@ -75,9 +75,27 @@ void test("a release download follows one redirect to a GitHub asset host and no
     assert.equal(await fetchPublished("bootstrap", release, directory, toAssets(host), unpackRoot(`cairn-bootstrap-${build}`)), join(directory, `bootstrap-${build}`, `cairn-bootstrap-${build}`));
   }
   assert.deepEqual(unpacked, [bundle, bundle]);
-  await assert.rejects(fetchPublished("bootstrap", release, directory, toAssets("assets.localhost")), new RegExp(`redirect refused: ${RELEASE_DOWNLOADS}/builds/cairn-${build}.tar.gz.sha256 \\(HTTP 302\\)`, "u"));
+  await assert.rejects(fetchPublished("bootstrap", release, directory, toAssets("assets.localhost")), new RegExp(`redirect refused: ${RELEASE_DOWNLOADS}/${key}.sha256 \\(HTTP 302\\)`, "u"));
   await assert.rejects(fetchPublished("bootstrap", release, directory, redirecting(file => `http://${assetHosts[0]}/${file}`)), /redirect refused/u);
   await assert.rejects(fetchPublished("bootstrap", selected, directory, toAssets(assetHosts[0]!)), new RegExp(`redirect refused: ${selected.downloads}/build-${build}/${name}.sha256`, "u"));
   await assert.rejects(fetchPublished("bootstrap", release, directory, redirecting(file => `https://${assetHosts[0]}/${file}`, () => moved(`https://${assetHosts[0]}/again`))),
     /redirected twice: .*\.sha256 \(HTTP 302\)/u);
+});
+
+void test("a build with three of its four files in the shared pre-release is read from its own release", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "install-download-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const runtime = `cairn-${build}.tar.gz`, bootstrap = `cairn-bootstrap-${build}.tar.gz`, asked: string[] = [];
+  const shared = [runtime, `${runtime}.sha256`, bootstrap].map(name => `builds/${name}`);
+  const request: typeof fetch = url => {
+    const file = (url as string).slice(RELEASE_DOWNLOADS.length + 1), name = file.split("/")[1]!;
+    asked.push(file);
+    if (file.startsWith("builds/") && !shared.includes(file)) return Promise.resolve(new Response(null, { status: 404 }));
+    return Promise.resolve(new Response(name.endsWith(".sha256") ? `${sum(bundle)}  ${name.slice(0, -7)}\n` : bundle));
+  };
+  for (const [kind, name] of [["runtime", runtime], ["bootstrap", bootstrap]] as const) {
+    asked.length = 0;
+    await fetchPublished(kind, { build, downloads: RELEASE_DOWNLOADS }, directory, request, unpackRoot(name.replace(".tar.gz", "")));
+    assert.deepEqual(asked, [`builds/${bootstrap}.sha256`, `build-${build}/${name}.sha256`, `build-${build}/${name}`]);
+  }
 });

@@ -48,11 +48,11 @@ export async function fetchPublishedFile(url: string, request: typeof fetch = fe
   throw new Error(`Published download redirected twice: ${url} (HTTP ${asset.status})`);
 }
 
-/** The folder under the downloads base that holds the selected build: the first one that has its runtime checksum. */
+/** The folder under the downloads base that holds the selected build: the first one that has its last uploaded file. */
 export async function publishedPlace({ build, downloads }: PublishedBuild, request: typeof fetch = fetch): Promise<string> {
   const [place, older] = buildPlaces(downloads, build);
   if (older === undefined) return place;
-  const response = await fetchPublishedFile(`${downloads}/${publicKeys(build, place).checksum}`, request);
+  const response = await fetchPublishedFile(`${downloads}/${bootstrapKeys(build, place).checksum}`, request);
   await response.body?.cancel();
   return response.status === 404 ? older : place;
 }

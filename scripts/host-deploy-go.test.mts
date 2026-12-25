@@ -276,7 +276,7 @@ void test("the target archive comes from the shared pre-release, else from the b
   assert.deepEqual(unread, { problem: `Cannot verify build ${target}: gh api exited 1: HTTP 502` });
 });
 
-void test("an update tags its build once, refuses a tag on another commit, and publishing removes every nightly tag", () => {
+void test("an update tags its build once, and refuses a tag on another commit", () => {
   const tag = (commit: string, sha = commit) => ({ ref: `refs/tags/nightly-${commit}`, object: { type: "commit", sha } });
   const changes = (tags: object[], act: (command: (args: string[]) => string) => void) => {
     const calls: string[] = [];
@@ -290,7 +290,24 @@ void test("an update tags its build once, refuses a tag on another commit, and p
   assert.deepEqual(changes([tag(live)], (command) => { holdBuild(target, command); }), [`--method POST -f ref=refs/tags/nightly-${target} -f sha=${target} repos/trig-point/cairn/git/refs`]);
   assert.deepEqual(changes([tag(target)], (command) => { holdBuild(target, command); }), []);
   assert.throws(() => changes([tag(target, live)], (command) => { holdBuild(target, command); }), /names another commit/u);
-  assert.deepEqual(changes([tag(target), tag(live)], releaseHeldBuilds), [target, live].map((commit) => `--method DELETE repos/trig-point/cairn/git/refs/tags/nightly-${commit}`));
+});
+
+void test("after a deploy the nightly tags of the rollback and of newer commits stay, and a failure stops nothing", (context) => {
+  const printed = context.mock.method(console, "error", () => {});
+  const [older, side, newer, unread, stuck] = ["1", "2", "3", "4", "5"].map((digit) => digit.repeat(40)) as [string, string, string, string, string];
+  const statuses: Record<string, string> = { [live]: "behind", [older]: "behind", [stuck]: "behind", [target]: "identical", [side]: "diverged", [newer]: "ahead" };
+  const removed: string[] = [];
+  releaseHeldBuilds(target, live, (args) => {
+    const endpoint = args.at(-1)!, commit = endpoint.slice(-40);
+    if (args.includes("--paginate")) return JSON.stringify([[stuck, live, unread, newer, older, side, target].map((sha) => ({ ref: `refs/tags/nightly-${sha}`, object: { type: "commit", sha } }))]);
+    if (endpoint === `repos/trig-point/cairn/compare/${target}...${commit}` && commit !== unread) return `${statuses[commit]!}\n`;
+    if (args.includes("DELETE") && commit !== stuck) { removed.push(endpoint); return ""; }
+    throw new Error("gh api exited 1: HTTP 502");
+  });
+  assert.deepEqual(removed, [older, side, target].map((commit) => `repos/trig-point/cairn/git/refs/tags/nightly-${commit}`));
+  assert.equal(printed.mock.callCount(), 2);
+  releaseHeldBuilds(target, live, () => { throw new Error("gh api exited 1: HTTP 502"); });
+  assert.equal(printed.mock.callCount(), 3);
 });
 
 void test("the CI archive asset is picked only from a workflow build release of the exact sha", () => {

@@ -106,9 +106,21 @@ export function holdBuild(target: string, command: GitHubCommand): void {
   else if (held.object.type !== "commit" || held.object.sha !== target) throw new Error(`tag ${NIGHTLY_TAG_PREFIX}${target} names another commit. Delete the tag, then try again.`);
 }
 
-/** Once the release tag exists, it keeps the live build, so no nightly tag is needed. */
-export function releaseHeldBuilds(command: GitHubCommand): void {
-  for (const { ref } of nightlyTags(command)) command(["api", "--silent", "--method", "DELETE", `repos/${REPOSITORY}/git/${ref}`]);
+/**
+ * Removes the nightly tags a finished deploy no longer needs; the target's build is now kept by its release tag. The tags on the
+ * rollback commit and on commits newer than the target stay. A failure is printed: that tag stays, and the release is out already.
+ */
+export function releaseHeldBuilds(target: string, rollback: string, command: GitHubCommand): void {
+  const attempt = (action: () => void): void => { try { action(); } catch (error) { console.error(`Nightly tag clean-up: ${errorMessage(error)}`); } };
+  attempt(() => {
+    for (const { ref, object } of nightlyTags(command)) attempt(() => {
+      if (object.sha === rollback) return;
+      const status = command(["api", "--jq", ".status", `repos/${REPOSITORY}/compare/${target}...${object.sha}`]).trim();
+      if (status === "ahead") return;
+      if (!["behind", "identical", "diverged"].includes(status)) throw new Error(`${ref} stays: GitHub gave no comparison with ${target}`);
+      command(["api", "--silent", "--method", "DELETE", `repos/${REPOSITORY}/git/${ref}`]);
+    });
+  });
 }
 
 function windowsProblem(target: string, windows: WindowsReading): string | undefined {
@@ -773,7 +785,7 @@ function publishReleaseAndPages(target: string, rollback: string, record: (step:
   // The watch only waits; a skipped run is judged from its conclusion and jobs.
   const outcome = releasePagesOutcome(workflowRun, run("gh", ["run", "view", workflowRun, "--repo", REPOSITORY, "--json", "conclusion,jobs"]));
   if (outcome === "off") console.error("Public downloads are off; no downloads page was published.");
-  releaseHeldBuilds(command);
+  releaseHeldBuilds(target, rollback, command);
   return tag;
 }
 

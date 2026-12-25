@@ -21,7 +21,7 @@ const uploaded = (name: string, content = built(name)) =>
 
 /** Answers the release file calls as GitHub does, and passes every other call to `rest`. */
 function withReleaseFiles(rest: (args: string[], input?: string) => string, attached: ReturnType<typeof uploaded>[] = [],
-  { build = built, drop = "", alter = "", place = "builds", refusal = "release not found" } = {}) {
+  { build = built, drop = "", alter = "", place = "builds", partial = "", refusal = "release not found" } = {}) {
   const calls: string[][] = [];
   const folders: string[] = [];
   const attach = (paths: string[]) => attached.push(...paths.filter(path => basename(path) !== drop)
@@ -32,10 +32,11 @@ function withReleaseFiles(rest: (args: string[], input?: string) => string, atta
     if (first !== "release") return rest(args, input);
     calls.push(args);
     if (second === "download") {
-      if (args[2] !== place) throw new Error(`gh release exited 1: ${refusal}`);
+      if (args[2] !== place && args[2] !== partial) throw new Error(`gh release exited 1: ${refusal}`);
       const folder = args[args.indexOf("--dir") + 1]!;
       folders.push(folder);
-      for (const name of names) writeFileSync(join(folder, name), build(name));
+      // gh refuses to write over a file.
+      for (const name of args[2] === partial ? names.slice(0, 3) : names) writeFileSync(join(folder, name), build(name), { flag: "wx" });
       return "";
     }
     const paths = args.slice(3, args.indexOf("--repo"));
@@ -93,6 +94,16 @@ void test("a build that is not in the shared pre-release comes from its own rele
   assert.deepEqual(unreadable.calls.map(args => args[2]), ["builds"]);
   const gone = withReleaseFiles(released, [], { place: "none" });
   assert.throws(() => publishDeployRelease(target, rollback, gone.command), new RegExp(`Build ${target} is in none of these releases: builds, ${own}$`, "u"));
+});
+
+void test("a build with three of its four files in the shared pre-release comes whole from its own release", () => {
+  const own = `build-${target}`;
+  const older = withReleaseFiles(released, [], { place: own, partial: "builds" });
+  assert.equal(publishDeployRelease(target, rollback, older.command), "v0.24.1");
+  assert.deepEqual(older.calls.filter(args => args[1] === "download").map(args => args[2]), ["builds", own]);
+  assert.deepEqual(older.attached.map(asset => asset.name), names);
+  const torn = withReleaseFiles(released, [], { place: "none", partial: "builds" });
+  assert.throws(() => publishDeployRelease(target, rollback, torn.command), /is in none of these releases/u);
 });
 
 void test("a release is never reported with a missing or unchecked installer file", () => {
