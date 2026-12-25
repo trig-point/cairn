@@ -56,4 +56,6 @@ On a member, setup asks `Repository for scheduled reviews (owner/repo, Enter to 
 
 ## Changing an answer
 
+Before it installs anything, setup shows a summary and asks `Continue with host <node ID>? [y/N]`. Answer y to go on.
+
 Setup saves your answers and offers them again on a rerun. To change one, answer n at the summary, then y at `Change the answers? [Y/n]` to go through the questions with your saved answers as defaults. Answer n there to stop without changes.
