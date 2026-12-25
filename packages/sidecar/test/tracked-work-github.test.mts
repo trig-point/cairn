@@ -138,6 +138,24 @@ void test("the PR title is stored with the merge fields, and a title that fails 
   }
 });
 
+void test("both reads store GitHub's opening time, and one that is missing or unusable is left out without failing the read", async () => {
+  const createdAt = "2026-12-07T20:00:00Z";
+  for (const [value, stored] of [["yesterday", undefined], [createdAt, "2026-12-07T20:00:00.000Z"], [7, undefined], [undefined, undefined]] as const) {
+    const { read, reader, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+      Object.assign(pull(body), { createdAt: value, isDraft: false, headRefOid: "a".repeat(40), commits: { nodes: [] } });
+      return body;
+    })) });
+    const target = cairn(2708);
+    const merge = outcomeOf(await read([target]), target).result;
+    assert.ok(merge.outcome === "read" && merge.snapshot.state === "merged");
+    assert.deepEqual([merge.snapshot.openedAt, merge.sourceChangedAt], [stored, "2026-12-07T23:35:06.000Z"]);
+    const status = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!.result;
+    assert.ok(status.outcome === "read" && status.snapshot.state === "merged");
+    assert.deepEqual([status.snapshot.openedAt, status.snapshot.mergedAt], [stored, "2026-12-07T23:35:06.000Z"]);
+    for (const { query } of calls) assert.match(query, /createdAt[^}]*mergedAt/u);
+  }
+});
+
 void test("a read says whether a GitHub call carried the PR, so a refusal is told from a failed read", async () => {
   const { read } = setup({ access: (owner) => (owner === "contoso" ? { kind: "no-access", reason: "denied" } : ready) });
   const { reads } = await read([cairn(2708), ref("contoso/app#3")]);
