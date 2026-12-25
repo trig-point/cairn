@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { link, readFile, rename, truncate } from "node:fs/promises";
 import { realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { childEnvironment } from "./child-environment.ts";
 import { writeFileDurably } from "./durable-write.ts";
 import type { GeminiStarterRecord } from "./gemini-agent-proof.ts";
@@ -82,6 +82,6 @@ export async function runGeminiStarter(argumentsFile: string, environment: NodeJ
   finally { process.off("SIGINT", stay).off("SIGBREAK", stay); }
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] !== undefined && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1])) {
   process.exitCode = await runGeminiStarter(process.argv[2] ?? "");
 }
