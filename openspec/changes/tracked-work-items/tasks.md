@@ -314,6 +314,14 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.9. Where the stored facts can't show what was looked up, the pull request says so and proposes how to measure it. Tests: a question that is still open; a message that needs no answer; a store that cannot be read.
 - [ ] 9.30 Each next step the board recorded is compared with what then happened to the ticket (CAI-7055)
   Split from 9.9. The decision on a second stage rests on it, so what cannot be told is never counted as matched. Tests: the same step; another step; a lane start out of the board's order; a step in time that was not recorded; a merge of a commit that nobody reviewed.
+- [ ] 9.31 agent-config: a message to another agent says whether it needs an answer (CAI-7056)
+  Split from 9.29, which counts only marked questions; until then every message reads as "could not be judged". Tests: a question; a text that ends with "[no answer needed]"; a message with neither; a host that does not know the field.
+- [ ] 9.32 The board's rules say when a stop is really cleared, for every kind of stop (CAI-7057)
+  Split from 9.8, whose pass is the only caller. For each stop a table names the facts that can hide it. Tests, over the whole table: a stop hidden by each fact stays uncleared; a stop whose condition is gone is cleared; a stop without a line fails.
+- [ ] 9.33 The host counts how often a pull request was merged at a commit that nobody reviewed (CAI-7059)
+  Split from 9.30. It compares the pull request's own last commit, never the squash commit, with the last review recorded before the merge. Tests: a review recorded after the merge; a merge stored without the commit; no review; a result that was not recorded.
+- [ ] 9.34 The host keeps the evidence of what happened to a ticket after the board named its next step (CAI-7060)
+  Split from 9.30, whose approach check found that most sources keep only their newest value. The board's setting stays empty until this is installed. Tests: each reason why an entry ends; a restart and a gap; a ticket that got a new key; a damaged row beside a good entry.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -453,8 +461,8 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.5", "ticket": "CAI-6967", "noPr": null, "dependsOn": ["9.4"], "complexity": "standard", "gate": "none" },
     { "task": "9.6", "ticket": "CAI-6968", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.7", "ticket": "CAI-6969", "noPr": null, "dependsOn": ["9.3", "9.6", "9.10", "9.15", "9.16"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7", "9.12", "9.13", "9.14", "9.17", "9.23", "9.25", "9.26", "9.27"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.9", "ticket": "CAI-6971", "noPr": null, "dependsOn": ["9.4", "9.8", "9.18", "9.28", "9.29", "9.30"], "complexity": "standard", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7", "9.12", "9.13", "9.14", "9.17", "9.23", "9.25", "9.26", "9.27", "9.32"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.9", "ticket": "CAI-6971", "noPr": null, "dependsOn": ["9.4", "9.8", "9.18", "9.28", "9.29", "9.30", "9.33"], "complexity": "standard", "gate": "none" },
     { "task": "9.10", "ticket": "CAI-6973", "noPr": null, "dependsOn": ["9.6"], "complexity": "judgment", "gate": "none" },
     { "task": "9.11", "ticket": "CAI-6978", "noPr": null, "dependsOn": ["9.6"], "complexity": "standard", "gate": "none" },
     { "task": "9.12", "ticket": "CAI-6979", "noPr": null, "dependsOn": ["9.10", "9.19"], "complexity": "standard", "gate": "none" },
@@ -475,7 +483,11 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.27", "ticket": "CAI-7046", "noPr": null, "dependsOn": ["9.23"], "complexity": "judgment", "gate": "none" },
     { "task": "9.28", "ticket": "CAI-7053", "noPr": null, "dependsOn": ["9.25", "9.27"], "complexity": "standard", "gate": "none" },
     { "task": "9.29", "ticket": "CAI-7054", "noPr": null, "dependsOn": ["9.18"], "complexity": "standard", "gate": "none" },
-    { "task": "9.30", "ticket": "CAI-7055", "noPr": null, "dependsOn": ["9.8", "9.28"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.30", "ticket": "CAI-7055", "noPr": null, "dependsOn": ["9.8", "9.28", "9.34"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.31", "ticket": "CAI-7056", "noPr": null, "dependsOn": ["9.29"], "complexity": "standard", "gate": "none", "waitsFor": "the Cairn release with 9.29 is installed on the host" },
+    { "task": "9.32", "ticket": "CAI-7057", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.33", "ticket": "CAI-7059", "noPr": null, "dependsOn": ["9.18"], "complexity": "standard", "gate": "none" },
+    { "task": "9.34", "ticket": "CAI-7060", "noPr": null, "dependsOn": ["9.8"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

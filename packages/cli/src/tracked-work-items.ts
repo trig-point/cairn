@@ -255,7 +255,7 @@ function boardSettingChange(options: readonly string[]): BoardSettingChange | "r
 const projectList = (itemIds: readonly string[]) => itemIds.length === 0 ? "none" : itemIds.map(printable).join(", ");
 
 function boardSettingLines({ projects, skipped, listed, limit, operatorFromRound, unreadable, sequence, setAt, setBy, previous }: BoardSetting): string[] {
-  const over = listed.slice(limit);
+  const over = listed.slice(limit).filter(itemId => !skipped.includes(itemId));
   const author = setBy === null ? "unknown" : setBy.kind === "host-command" ? "command on the host" : printable(setBy.name ?? "director");
   return [
     `Projects: ${projectList(projects)}`,

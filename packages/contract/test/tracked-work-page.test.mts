@@ -768,4 +768,6 @@ void test("the board list is read with a type this version does not know, which 
     "Entries that cannot be read: entry 4 and 2 more",
   ]);
   assert.deepEqual(boardListLines({ ...read.value, unreadable: [], skipped: [], projects: [], damaged: [] }, String), ["The board setting names no project"]);
+  const unread = { ...read.value, unreadable: ["projects"], skipped: [], damaged: [], projects: [{ itemId: "item-1", name: "Board", named: false as const, overLimit: false }] };
+  assert.deepEqual(boardListLines(unread, String), ["Board setting fields that fell back: projects"]);
 });

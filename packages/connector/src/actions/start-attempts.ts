@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
 import { writeFileDurablyExclusive } from "../durable-write.ts";
+import { endGeminiLaunch, GEMINI_RECHECK_MS } from "../gemini-windows-launcher.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 import type { MarkedAgentKind, AgentProfileIdentity, BulkMoveHoldResult, ManagedStartSettlement, RawAgentSnapshot, StartAttemptActionResult, StartResultReceipt, UplinkRefusalCode, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
@@ -117,6 +118,7 @@ export class StartAttempts {
   private closed = false;
   private readonly onDiagnostic: (message: string, error: unknown) => void;
   private readonly liveWrites = new Set<string>();
+  private recheck: NodeJS.Timeout | undefined;
 
   public constructor(stateRoot: string, nodeId: string, capacity = 100_000,
     onDiagnostic: (message: string, error: unknown) => void = () => undefined) {
@@ -196,13 +198,30 @@ export class StartAttempts {
       const instancePrefix = `${this.instance}:`;
       database.prepare("DELETE FROM unresolved_launches WHERE substr(generation, 1, length(?)) IS NOT ?")
         .run(instancePrefix, instancePrefix);
-      endOwnLaunches(database, this.launcherRoot, this.onDiagnostic);
+      this.endLeftLaunches(database);
     } catch (error: unknown) {
       database.close();
       throw error;
     }
     this.database = database;
     return database;
+  }
+
+  /** Ends what an earlier run left, and looks again at whatever has no outcome yet; only those, never this run's. */
+  private endLeftLaunches(database: DatabaseSync, only?: ReadonlySet<string>): void {
+    const left = endOwnLaunches(database, this.launcherRoot, this.onDiagnostic, only);
+    if (left.size > 0) this.recheckLater(database, left);
+  }
+
+  /** Nothing catches what a timer throws, so a read that fails here is said and tried again. */
+  private recheckLater(database: DatabaseSync, left: ReadonlySet<string>): void {
+    this.recheck = setTimeout(() => {
+      try { this.endLeftLaunches(database, left); }
+      catch (error: unknown) {
+        this.onDiagnostic("Unfinished launches could not be read.", error);
+        this.recheckLater(database, left);
+      }
+    }, GEMINI_RECHECK_MS).unref();
   }
 
   private existingDatabase(): DatabaseSync | undefined {
@@ -836,6 +855,7 @@ export class StartAttempts {
 
   public close(): void {
     this.closed = true;
+    clearTimeout(this.recheck);
     this.database?.close();
     this.database = undefined;
   }
@@ -898,26 +918,43 @@ function launcherEnd(folder: string): "never-ran" | "ran" | undefined {
  * No host reads back a launch the connector made its own attempt for (its attempt is its request),
  * so one an earlier run left unfinished is ended here, or it would count for its lane for good.
  */
-function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnostic: (message: string, error: unknown) => void): void {
+function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnostic: (message: string, error: unknown) => void,
+  only?: ReadonlySet<string>): Set<string> {
+  const unended = new Set<string>();
   const left = database.prepare(`
-    SELECT settlement.request AS request, settlement.attempt AS attempt, json_extract(receipt.result, '$.launch.link') AS link
+    SELECT settlement.request AS request, settlement.attempt AS attempt, json_extract(receipt.result, '$.launch.link') AS link,
+      json_extract(receipt.result, '$.launch.script') AS script
     FROM launch_settlements AS settlement JOIN start_receipts AS receipt ON receipt.id = settlement.attempt
     WHERE settlement.attempt = settlement.request AND settlement.outcome IS NULL
   `).all();
-  for (const { request, attempt, link } of left) {
+  const windowsRoot = join(dirname(launcherRoot), "gemini-windows");
+  for (const { request, attempt, link, script } of left) {
     // Only a folder directly under the root is ever removed, so a wrong link cannot take the root with it.
-    if (typeof link !== "string" || dirname(dirname(link)) !== launcherRoot) continue;
-    const folder = dirname(link);
-    // Each launch on its own: none may keep the connector from starting.
-    try {
-      const end = launcherEnd(folder);
-      if (end === undefined) continue;
-      if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(String(attempt));
-      rmSync(folder, { recursive: true, force: true });
-      database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
-    } catch (error: unknown) {
-      onDiagnostic("An unfinished launch could not be ended at start.", error);
+    const folder = typeof link === "string" && dirname(dirname(link)) === launcherRoot ? dirname(link) : undefined;
+    // On Windows the link is agy itself; what belongs to the launch are its files beside the arguments file.
+    const argumentsFile = typeof script === "string" && dirname(script) === windowsRoot ? script : undefined;
+    if (folder === undefined && argumentsFile === undefined || only !== undefined && !only.has(String(request))) continue;
+    if (!endOwnLaunch(database, { request: String(request), attempt: String(attempt), folder, argumentsFile }, onDiagnostic)) {
+      unended.add(String(request));
     }
+  }
+  return unended;
+}
+
+/** Settles one launch that is over; false while it has no outcome. Each on its own, so none keeps the connector from starting. */
+function endOwnLaunch(database: DatabaseSync,
+  { request, attempt, folder, argumentsFile }: Readonly<{ request: string; attempt: string; folder: string | undefined; argumentsFile: string | undefined }>,
+  onDiagnostic: (message: string, error: unknown) => void): boolean {
+  try {
+    const end = folder === undefined ? endGeminiLaunch(argumentsFile!, error => { onDiagnostic("A Gemini launch process could not be checked.", error); }) : launcherEnd(folder);
+    if (end === undefined) return false;
+    if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(attempt);
+    if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
+    database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(request);
+    return true;
+  } catch (error: unknown) {
+    onDiagnostic("An unfinished launch could not be ended at start.", error);
+    return false;
   }
 }
 

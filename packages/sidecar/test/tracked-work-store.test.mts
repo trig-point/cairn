@@ -1505,3 +1505,13 @@ void test("the board list answers a listed project over the limit as over the li
   assert.deepEqual([marks(), marks(second), marks(third)], [[[first, true, false], [second, false, true]], [[second, false, true]], [[third, false, false]]]);
   store.close();
 });
+
+void test("the board list and the setting name a listed project that left the board as no longer tracked, also beyond the limit", (context) => {
+  const { store, first, second } = boardListStore(context);
+  assert.equal(store.changeBoardSetting({ limit: 1 }, byCommand).kind, "saved");
+  assert.equal(store.remove(second).kind, "removed");
+  const list = listed(store);
+  assert.deepEqual([list.projects.map(({ itemId }) => itemId), list.skipped], [[first], [second]]);
+  assert.partialDeepStrictEqual(boardSetting(store), { projects: [first], skipped: [second], listed: [first, second] });
+  store.close();
+});

@@ -690,7 +690,8 @@ export function boardListLines(list: BoardList, formatTime: (timestamp: string) 
   return [
     ...(list.unreadable.length === 0 ? [] : [`Board setting fields that fell back: ${list.unreadable.join(", ")}`]),
     ...(list.skipped.length === 0 ? [] : [`Named but no longer on the board: ${list.skipped.join(", ")}`]),
-    ...(list.projects.length === 0 ? ["The board setting names no project"] : list.projects.flatMap((project) => boardProjectLines(project, formatTime))),
+    // With the setting's projects unread, nothing can be said about which it names.
+    ...(list.unreadable.includes("projects") ? [] : list.projects.length === 0 ? ["The board setting names no project"] : list.projects.flatMap((project) => boardProjectLines(project, formatTime))),
     ...(list.projects.some(({ named }) => named) ? [`Stops in the last ${BOARD_WINDOW_DAYS} days:`, ...stops, BOARD_RECORD_LIMITS_TEXT] : []),
     ...(list.damaged.length === 0 ? [] : [`Entries that cannot be read: ${list.damaged.join(", ")}${more}`]),
   ];

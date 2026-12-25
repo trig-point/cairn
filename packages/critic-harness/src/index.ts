@@ -60,3 +60,4 @@ export type { FindingJudgment, JudgeFinding, JudgeIdentity, JudgeModelScorer, Ju
 export { fetchPinnedReview, launchReviewRound, ReviewFetchRefusal } from "./review-round-launcher.ts";
 export type { PinnedReviewFetch } from "./review-round-launcher.ts";
 export type { RecordedReviewFiles, ReviewRoundDirectory, ReviewRoundLaunch, ReviewRoundLaunchResult } from "./review-round-launcher.ts";
+export { receiptWatch } from "./review-job-windows.ts";

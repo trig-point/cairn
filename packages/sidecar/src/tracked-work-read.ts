@@ -36,6 +36,8 @@ import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./trac
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the routes need from the running tracked-work reads. `store()` is undefined once shutdown begins. */
+type PaidAgent = Readonly<{ machine: string; agent: string; paidKey?: string; paidRecord?: "unreadable" }>;
+
 export type TrackedWorkAccess = Readonly<{
   store: () => TrackedWorkStore | undefined;
   /** Each Linear connection, with the workspace from its linear.app URLs when it has one. */
@@ -296,7 +298,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[] }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[] }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -591,6 +593,10 @@ export function createTrackedWorkDispositions(
       if (operation.action === "directed-crews") {
         const crews = options.directedCrews?.();
         return crews === undefined ? refuseDirector("unavailable") : { kind: "directed-crews", crews };
+      }
+      if (operation.action === "paid-agents") {
+        const agents = options.paidAgents?.();
+        return agents === undefined ? refuseDirector("unavailable") : { kind: "paid-agents", agents };
       }
       const store = access?.store();
       if (access === undefined || store === undefined) return refuseDirector("unavailable");

@@ -101,6 +101,7 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}.`);
 		case "orchestrator-cleared": return line("Orchestrator cleared.");
 		case "directed-crews": return line(JSON.stringify(result.crews));
+		case "paid-agents": return line(JSON.stringify(result.agents));
 		case "board-setting": return line(JSON.stringify(result.setting));
 		case "error": return failure(result.code);
 	}
@@ -478,7 +479,7 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
-	const [add, setOrchestrator, , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
+	const [add, setOrchestrator, , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
 		title: "Add a project to the Tracked work board",
@@ -515,6 +516,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"Only the operator changes the list, on the Operator asks page.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "directed-crews"}, {undoable: true}, options));
+	registrar.registerTool("paid_agents_read", {
+		roles: ROLES,
+		title: "Read the agents on a paid key",
+		description: `Returns as JSON each running agent on a paid API key: machine, agent and key name, or that its paid record cannot be read. ${FOR_WHOM} ` +
+			"An agent on a machine that is not connected is left out.",
+		annotations: {readOnlyHint: true},
+	}, () => askHost({action: "paid-agents"}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_board_setting_read", {
 		roles: ROLES,
 		title: "Read which projects the board works out next steps for",

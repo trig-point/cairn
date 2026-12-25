@@ -27,7 +27,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "tracked_work_may_start"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -405,7 +405,7 @@ void test("the board read with the review tokens list answers the merged pull re
 
 void test("the board read with the board list answers each named project's next steps with the fixed words, and a refusal by name", async context => {
 	context.mock.method(console, "error", () => undefined);
-	const list = {readAt: "2026-12-25T19:00:00.000Z", unreadable: [], skipped: [], damaged: [], damagedLeftOut: 0, stops: [], projects: [{itemId: "item-1", name: "Sample tracker", named: false, overLimit: false}]};
+	const list = {readAt: "2026-12-25T19:00:00.000Z", unreadable: [], skipped: [], damaged: [], damagedLeftOut: 0, stops: [], projects: [{itemId: "item-1", name: "Sample tracker", named: false, overLimit: true}]};
 	const ask = {name: "tracked_work_ready_read", arguments: {list: "board"}};
 	const reply = {type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)};
 	const sidecar = await host(context, () => reply);

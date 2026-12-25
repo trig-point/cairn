@@ -556,6 +556,8 @@ void test("tracked-work show says that a listed project is over the limit, and t
     assert.equal(store.changeBoardSetting({ projects: [first, second], limit: 1 }, { kind: "host-command" }).kind, "saved");
   });
   assert.equal((await cairn("show", second)).out.at(-1), "  Over the limit");
+  const json = JSON.parse((await cairn("show", second, "--json")).out[0]!) as { board: { projects: { overLimit: boolean }[] } };
+  assert.deepEqual(json.board.projects.map(({ overLimit }) => overLimit), [true]);
   const database = new DatabaseSync(storePath);
   try { database.exec("ALTER TABLE board_settings RENAME TO gone"); } finally { database.close(); }
   assert.equal((await cairn("show", second)).out.at(-1), "Next steps and stops: not read (Board setting could not be read)");

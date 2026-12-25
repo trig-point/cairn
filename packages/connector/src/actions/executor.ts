@@ -15,6 +15,7 @@ import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } fr
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
+import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher, protectGeminiLaunchRoot } from "../gemini-windows-launcher.ts";
 import { noAgyUnderShell, type UnroutedGemini } from "./unrouted-gemini.ts";
 import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedStartSettlement } from "@cairn/contract/fleet";
@@ -383,7 +384,7 @@ export type ActionExecutorOptions = Readonly<{
   startProcessReader?: AgentProcessReader | undefined;
   unroutedGemini?: UnroutedGemini | undefined;
   hasGeminiChildEnvironment?: typeof hasGeminiChildEnvironment;
-  windowsPrivacy?: StarterRecordPrivacy;
+  windowsPrivacy?: StarterRecordPrivacy | undefined;
   platform?: NodeJS.Platform;
   /** What terminal.open reads to decide a Windows pane's gh login; tests supply their own. */
   environment?: NodeJS.ProcessEnv;
@@ -680,7 +681,7 @@ type MarkedProcessObservation = Readonly<{
   pidBirthMs: number | null;
   reread: "not-attempted" | "matched" | "changed" | "failed";
   second?: ReturnType<typeof foregroundProcessSummary>;
-  reason?: "marker-not-found" | "birth-unavailable" | "birth-before-write";
+  reason?: "marker-not-found" | "record-pending" | "birth-unavailable" | "birth-before-write";
 }>;
 
 class ManagedLaunchObservationError extends Error {
@@ -690,6 +691,12 @@ class ManagedLaunchObservationError extends Error {
 }
 
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
+/** A Windows proof is two access list reads in PowerShell, about a second warm and two cold. */
+const WINDOWS_GEMINI_PROOF_MS = 5_000;
+/** From the typed line: node and agy start, the record, the start time and the proof, which alone takes seconds cold. */
+const WINDOWS_GEMINI_SAMPLE_MS = 3 * WINDOWS_GEMINI_PROOF_MS;
+/** A launch with no running process and unchanged this long is swept, before the next launch here. */
+const STALE_GEMINI_LAUNCH_MS = 10 * 60_000;
 const GATEWAY_CONFIGURATION_CAUSE = GEMINI_GATEWAY_REFUSALS["route-missing"];
 const GATEWAY_UNAVAILABLE_CAUSE = "Model gateway unreachable.";
 
@@ -1667,9 +1674,8 @@ export class ActionExecutor {
           const paidKey = paidAccount(this.paidConversationsPath, session.sessionId);
           return paidKey === null ? session : { ...session, paidKey };
         } catch (error: unknown) {
-          // The list still shows; a resume of this one is refused with the cause.
           this.onDiagnostic(`paid record unreadable for ${session.sessionId}`, error);
-          return session;
+          return { ...session, paidRecord: "unreadable" as const };
         }
       });
       if (this.agentProfileStateRoot === undefined) return { ...result, entries: listed };
@@ -2161,9 +2167,10 @@ export class ActionExecutor {
         capturedAtMs,
         startResolutionMs: START_TIME_RESOLUTION_MS[processTable.platform],
       };
-      const capture = captureProcessTree({ ...input,
+      const marked = await this.captureMarkedGeminiPid(entry, paneId, report?.agentKind, input.processInfo);
+      const capture = captureProcessTree({ ...input, launcherPid: marked?.launcherPid,
         agentKind: report?.agentKind ?? "unknown", maxProcesses: report?.maxProcesses ?? DEFAULT_KILL_MAX_CAPTURED_PROCESSES,
-        verifiedGeminiPid: await this.captureMarkedGeminiPid(entry, paneId, report?.agentKind, input.processInfo),
+        verifiedGeminiPid: marked?.pid,
       });
       record({
         status: capture.status,
@@ -2300,9 +2307,11 @@ export class ActionExecutor {
     const conversation = conversationId === undefined ? undefined
       : await this.capturedGeminiConversation(entry, request.payload.paneId, conversationId);
     const geminiConversation = conversation === "unrecorded" ? "unreadable" as const : conversation;
+    const marked = await this.captureMarkedGeminiPid(entry, request.payload.paneId, request.payload.agentKind, processInfo);
     const capture = wireCapture(captureProcessTree({
       processInfo,
-      verifiedGeminiPid: await this.captureMarkedGeminiPid(entry, request.payload.paneId, request.payload.agentKind, processInfo),
+      verifiedGeminiPid: marked?.pid,
+      launcherPid: marked?.launcherPid,
       rows: table.rows,
       agentKind: request.payload.agentKind,
       platform: processTable.identityPlatform,
@@ -2319,7 +2328,7 @@ export class ActionExecutor {
   }
 
   private async captureMarkedGeminiPid(entry: PendingAction, paneId: string, kind: string | undefined,
-    info: ReturnType<typeof paneProcessInfoFrom>): Promise<number | undefined> {
+    info: ReturnType<typeof paneProcessInfoFrom>): Promise<Readonly<{ pid: number; launcherPid: number | undefined }> | undefined> {
     if (kind !== "gemini" || !this.mayHoldMarkedGemini(paneId, info)) return undefined;
     const reserveMs = entry.request.action === "pane.close" ? CLOSE_REPLY_RESERVE_MS : 0;
     const deadline = Deadline.at(entry.deadline.atMs - reserveMs, this.clock);
@@ -2334,7 +2343,11 @@ export class ActionExecutor {
         if (typeof pane?.workspace_id !== "string" || typeof pane.terminal_id !== "string") return undefined;
         const proof = await this.readMarkedLaunchProof({ paneId, workspaceId: pane.workspace_id, terminalId: pane.terminal_id },
           { deadline, entry, signal });
-        return proof?.pid;
+        if (proof === undefined) return undefined;
+        // The starter only names a label: failing to read it keeps the agent that is already proven.
+        const launcherPid = this.platform !== "win32" ? undefined : await geminiLaunchOwner(proof.script)
+          .catch((error: unknown) => { this.onDiagnostic("Gemini capture could not read the launch's starter", error); return undefined; });
+        return { pid: proof.pid, launcherPid };
       } catch {
         this.onDiagnostic("Gemini capture could not read the pane");
         return undefined;
@@ -3313,7 +3326,7 @@ export class ActionExecutor {
       if (proof === undefined) return undefined;
       const state = await this.provenProcessState(proof);
       if (state === "exited") {
-        if (sample !== undefined) retireLauncherAfterExit(sample.marker.link, proof.pid, error => this.onDiagnostic("Managed launch claim retirement failed", error));
+        if (sample !== undefined && this.platform !== "win32") retireLauncherAfterExit(sample.marker.link, proof.pid, error => this.onDiagnostic("Managed launch claim retirement failed", error));
         return { kind: "ready", attemptId, process: "exited" };
       }
       if (state !== "running" || sample === undefined || !sameLaunchProcess(sample.process, proof) || !await matches()) return undefined;
@@ -3532,7 +3545,7 @@ export class ActionExecutor {
   }
 
   private async verifyMarkedProcess(marker: LaunchMarker, first: { info: unknown; pid: number | undefined },
-    read: () => Promise<unknown>, observe?: (reading: MarkedProcessObservation) => void, notBeforeMs = -Infinity) {
+    read: () => Promise<unknown>, observe?: (reading: MarkedProcessObservation) => void, notBeforeMs = -Infinity, bounds?: ProcessReadBounds) {
     const birth = first.pid === undefined ? undefined : await this.startProcessReader?.readBirth(first.pid);
     if (birth === undefined || birth.startedAtMs < notBeforeMs) {
       observe?.({ first: foregroundProcessSummary(first.info), pidBirthMs: birth?.startedAtMs ?? null, reread: "not-attempted",
@@ -3544,7 +3557,7 @@ export class ActionExecutor {
       throw error;
     });
     const matched = markedProcess(second, marker) === first.pid
-      && await this.markedEnvironmentMatches(marker, birth);
+      && await this.markedEnvironmentMatches(marker, birth, bounds);
     observe?.({ first: foregroundProcessSummary(first.info), pidBirthMs: birth.startedAtMs, reread: matched ? "matched" : "changed",
       second: foregroundProcessSummary(second) });
     return matched ? birth : undefined;
@@ -3556,7 +3569,9 @@ export class ActionExecutor {
     try {
       return await isMarkedGeminiAgent({ ...marker, childEnv }, agent, {
         platform: this.platform, readEnvironment: this.hasGeminiChildEnvironment, windowsPrivacy: this.windowsPrivacy,
-        onDiagnostic: this.onDiagnostic, bounds,
+        onDiagnostic: this.onDiagnostic,
+        bounds: this.platform !== "win32" ? bounds
+          : { signal: bounds?.signal, timeoutMs: Math.min(bounds?.timeoutMs ?? WINDOWS_GEMINI_PROOF_MS, WINDOWS_GEMINI_PROOF_MS) },
       }) === true;
     } catch (error) {
       this.onDiagnostic("Gemini launch owner could not be read", error);
@@ -3591,7 +3606,7 @@ export class ActionExecutor {
   }
 
   private async sampleMarkedStart(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
-    launcher: PreparedManagedLauncher, expectedTerminal: string, notBeforeMs: number, deadline: Deadline) {
+    launcher: PreparedManagedLauncher, expectedTerminal: string, notBeforeMs: number, deadline: Deadline, actionDeadline: Deadline) {
     const { attempt, paneId } = request.payload;
     let process: ProcessIdentity | undefined;
     let reading: MarkedProcessObservation | "terminal-unread" | "terminal-mismatch" | "read-failed" = "terminal-unread";
@@ -3607,33 +3622,61 @@ export class ActionExecutor {
       const terminalId = asOptionalRecord(pane.pane)?.terminal_id;
       if (typeof terminalId === "string" && terminalId.length > 0) reading = "terminal-mismatch";
       if (terminalId === expectedTerminal) {
-        const read = async () => (await this.readStartForeground(request, "pane.process_info", "pane_process_info")).process_info;
         reading = "read-failed";
-        do {
-          const info = await read();
-          const pid = markedProcess(info, launcher.marker);
-          if (pid !== undefined) {
-            process = await this.verifyMarkedProcess(launcher.marker, { info, pid }, read,
-              observed => { reading = observed; }, notBeforeMs);
-            break;
-          }
-          reading = { first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted", reason: "marker-not-found" };
-          if (!startingMarkedProcess(info, launcher.marker) && !await launcherStillStarting(info, launcher)) break;
-          await this.waitForLaunchPoll(deadline);
-        } while (!deadline.expired());
+        process = await this.pollMarkedStart(request, launcher, notBeforeMs, deadline, observed => { reading = observed; });
       }
     } catch (error) {
       this.logStartDiagnostic(request.requestId, "sampling", `read_error=${safeErrorName(error)}`);
     }
+    // A proof that lands after the window does not count.
+    if (this.windowsGemini(launcher) && deadline.expired()) process = undefined;
     if (process === undefined) this.logStartDiagnostic(request.requestId, "sampling", `phase=sample notBeforeMs=${notBeforeMs} observation=${JSON.stringify(reading)}`);
     if (initialIdentity !== undefined && captureSocketIdentity() === initialIdentity) daemonIdentity = initialIdentity;
     if (this.platform === "win32" && launcher.kind === "gemini") {
-      daemonIdentity = await this.readWindowsHerdrIdentity(request.daemonGeneration, paneId, Deadline.after(2_000, this.clock));
+      daemonIdentity = await this.readWindowsHerdrIdentity(request.daemonGeneration, paneId,
+        Deadline.after(Math.min(WINDOWS_GEMINI_PROOF_MS, actionDeadline.remainingMs()), this.clock));
     }
     if (attempt !== undefined) {
       this.startAttempts?.sampleStart(attempt.id, request.daemonGeneration, paneId, process, process !== undefined, this.clock(), daemonIdentity);
     }
     return process;
+  }
+
+  /** Reads the pane until the launched process is proven, gone or out of time. */
+  private async pollMarkedStart(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    launcher: PreparedManagedLauncher, notBeforeMs: number, deadline: Deadline,
+    observe: (reading: MarkedProcessObservation) => void): Promise<ProcessIdentity | undefined> {
+    const read = async () => (await this.readStartForeground(request, "pane.process_info", "pane_process_info")).process_info;
+    do {
+      // Asked before the reading: unclaimed then, so whatever it shows was still on the way to the script.
+      const unclaimed = launcher.marker.record === undefined && await launcher.armed();
+      const info = await read();
+      const pid = markedProcess(info, launcher.marker);
+      const recordPending = pid !== undefined && await geminiRecordPending(launcher.marker, this.onDiagnostic);
+      if (pid !== undefined && !recordPending) {
+        const { proven, again } = await this.proveMarkedStart(launcher, { info, pid }, read, observe, notBeforeMs, deadline);
+        if (!again) return proven;
+      } else {
+        observe({ first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted",
+          reason: recordPending ? "record-pending" : "marker-not-found" });
+        const pending = launcher.marker.record !== undefined ? await windowsLaunchPending(launcher)
+          : unclaimed || startingMarkedProcess(info, launcher.marker) || await launcherInFront(info, launcher);
+        if (!pending) break;
+      }
+      await this.waitForLaunchPoll(deadline);
+    } while (!deadline.expired());
+    return undefined;
+  }
+
+  /** One proof of the process the pane shows; `again` when a slow read on Windows says nothing about the launch. */
+  private async proveMarkedStart(launcher: PreparedManagedLauncher, first: { info: unknown; pid: number },
+    read: () => Promise<unknown>, observe: (reading: MarkedProcessObservation) => void, notBeforeMs: number, deadline: Deadline) {
+    let reason: MarkedProcessObservation["reason"];
+    const proven = await this.verifyMarkedProcess(launcher.marker, first, read,
+      reading => { reason = reading.reason; observe(reading); }, notBeforeMs,
+      // The launch's own time left, which the Windows proof limit never lengthens.
+      this.platform === "win32" ? { timeoutMs: deadline.remainingMs() } : undefined);
+    return { proven, again: proven === undefined && this.windowsGemini(launcher) && reason === "birth-unavailable" };
   }
 
   private async listStartAgents(entry: PendingAction): Promise<readonly RawAgentSnapshot[]> {
@@ -3653,7 +3696,7 @@ export class ActionExecutor {
   }
 
   private async readMarkedLaunchProof(target: LaunchProofTarget, capture?: { deadline: Deadline; entry: PendingAction; signal: AbortSignal }):
-    Promise<{ attemptId: string; pid: number } | undefined> {
+    Promise<{ attemptId: string; pid: number; script: string } | undefined> {
     if (this.platform !== "darwin" && this.platform !== "linux" && this.platform !== "win32") return undefined;
     const { workspaceId, paneId, terminalId } = target;
     if (![workspaceId, paneId, terminalId].every(id => typeof id === "string" && id.length > 0)) {
@@ -3664,7 +3707,8 @@ export class ActionExecutor {
     const { link, generation } = connection;
     const exact = { workspaceId, paneId, terminalId };
     const params = { pane_id: exact.paneId };
-    const options = { expectedGeneration: generation, deadline: capture?.deadline ?? Deadline.after(2_000, this.clock) };
+    const options = { expectedGeneration: generation,
+      deadline: capture?.deadline ?? Deadline.after(this.platform === "win32" ? WINDOWS_GEMINI_PROOF_MS : 2_000, this.clock) };
     const paneMatches = async () => {
       const reply = await this.client.request(this.nodeId, "pane.get", params, "pane_info", options);
       const pane = asOptionalRecord(reply.pane);
@@ -3685,27 +3729,41 @@ export class ActionExecutor {
       const first = await readInfo();
       const pid = agentProcessId(first);
       if (pid === undefined) return undefined;
-      const bounds = () => capture === undefined ? undefined : { timeoutMs: capture.deadline.remainingMs(), signal: capture.signal };
-      const birth = await this.startProcessReader?.readBirth(pid, bounds());
-      if (birth?.pid !== pid || (capture !== undefined && options.deadline.expired())) return undefined;
-      const last = await readInfo();
-      if (!await paneMatches() || options.deadline.expired()) return undefined;
-      const matchesLive = ({ marker, process }: NonNullable<ReturnType<typeof candidates>>[number]) =>
-        sameLaunchProcess(birth, process) && markedProcess(first, marker) === pid && markedProcess(last, marker) === pid;
-      const initial = before.filter(matchesLive);
-      const matches = candidates()?.filter(matchesLive);
-      if (initial.length !== 1 || matches?.length !== 1 || matches[0]!.id !== initial[0]!.id) return undefined;
-      const matched = matches[0]!;
+      const live = await this.matchLiveCandidate(candidates, before, { first, pid, readInfo, paneMatches }, options.deadline, capture);
+      if (live === undefined) return undefined;
+      const { matched, birth, bounds } = live;
       // Claude and Codex have no marked launch on Windows.
       if (this.platform === "win32" && matched.marker.childEnv === undefined) return undefined;
-      if (!await this.markedEnvironmentMatches(matched.marker, birth, bounds())) return undefined;
+      // A Windows proof is slow enough to outlast its limit, so it gets the time left and a late answer counts for nothing.
+      const windows = this.platform === "win32";
+      const left = windows ? { timeoutMs: options.deadline.remainingMs(), signal: capture?.signal } : bounds();
+      if (!await this.markedEnvironmentMatches(matched.marker, birth, left) || (windows && options.deadline.expired())) return undefined;
       const current = this.currentLaunchConnection?.();
       if (current?.link !== link || current.generation !== generation || !currentScope()) return undefined;
-      return { attemptId: matched.id, pid };
+      return { attemptId: matched.id, pid, script: matched.marker.script };
     } catch {
       this.onDiagnostic(capture === undefined ? "Launch recovery proof could not be read" : "Gemini capture proof could not be read");
       return undefined;
     }
+  }
+
+  /** The one recorded launch whose process is the pane's, the same before and after the second read. */
+  private async matchLiveCandidate<Candidate extends Readonly<{ id: string; marker: LaunchMarker; process: ProcessIdentity }>>(
+    candidates: () => readonly Candidate[] | undefined, before: readonly Candidate[],
+    pane: Readonly<{ first: unknown; pid: number; readInfo: () => Promise<unknown>; paneMatches: () => Promise<boolean> }>,
+    deadline: Deadline, capture: { deadline: Deadline; signal: AbortSignal } | undefined) {
+    const { first, pid, readInfo, paneMatches } = pane;
+    const bounds = () => capture === undefined ? undefined : { timeoutMs: capture.deadline.remainingMs(), signal: capture.signal };
+    const birth = await this.startProcessReader?.readBirth(pid, bounds());
+    if (birth?.pid !== pid || (capture !== undefined && deadline.expired())) return undefined;
+    const last = await readInfo();
+    if (!await paneMatches() || deadline.expired()) return undefined;
+    const matchesLive = ({ marker, process }: Candidate) =>
+      sameLaunchProcess(birth, process) && markedProcess(first, marker) === pid && markedProcess(last, marker) === pid;
+    const initial = before.filter(matchesLive);
+    const matches = candidates()?.filter(matchesLive);
+    if (initial.length !== 1 || matches?.length !== 1 || matches[0]!.id !== initial[0]!.id) return undefined;
+    return { matched: matches[0]!, birth, bounds };
   }
 
   private markedProofScope(target: LaunchProofTarget, link: ActionControlLink, generation: number,
@@ -4290,6 +4348,12 @@ export class ActionExecutor {
   private async agyHasEnded(entry: PendingAction, paneId: string): Promise<boolean> {
     const info = asOptionalRecord((await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
       "pane_process_info", undefined, { readOnly: true })).process_info);
+    if (this.platform === "win32") {
+      // The shell's own children are enough: Node puts agy in a job that ends with its starter, so agy never outlives it.
+      const shellPid = info?.shell_pid;
+      return typeof shellPid === "number" && this.processTable !== undefined
+        && windowsShellState(await this.readTable(entry, this.processTable), shellPid).kind === "idle";
+    }
     if (foregroundShellVerdict(info) !== "qualified" || this.processTable === undefined) return false;
     return noAgyUnderShell(info, await this.readTable(entry, this.processTable));
   }
@@ -4959,7 +5023,8 @@ export class ActionExecutor {
   private async gatewayReceipt(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     receipt: AttemptReceipt | undefined): Promise<AttemptReceipt | undefined> {
     const daemonIdentity = this.platform !== "win32" ? this.daemonSocketIdentity()
-      : await this.readWindowsHerdrIdentity(request.daemonGeneration, request.payload.paneId, Deadline.after(2_000, this.clock));
+      : await this.readWindowsHerdrIdentity(request.daemonGeneration, request.payload.paneId,
+        Deadline.after(WINDOWS_GEMINI_PROOF_MS, this.clock));
     return receipt === undefined || daemonIdentity === undefined ? receipt : { ...receipt, daemonIdentity };
   }
 
@@ -4975,6 +5040,14 @@ export class ActionExecutor {
     if (target === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-unavailable"]);
     const verifyRoute = () => verifyGeminiRoute(route);
     await verifyRoute();
+    if (this.platform === "win32") {
+      const windows = await this.prepareWindowsGeminiStart(entry, request, args, route, target.executable, repo, announce);
+      // The table is read again as the line is written, so a command begun since the first look keeps the pane.
+      return await this.writeMarkedLaunch(entry, request, launch, receipt, windows.launcher, undefined, async () => {
+        await verifyRoute();
+        await this.requireIdleWindowsGeminiShell(entry, windows.info);
+      });
+    }
     const directory = this.githubLaneCommands;
     const setup = directory === undefined || repo === undefined ? [] : [githubLaneLaunchSetup(directory, repo, false, announce)];
     const launcher = await prepareManagedLauncher("gemini", target.executable, paneId, args,
@@ -4982,6 +5055,55 @@ export class ActionExecutor {
         posixAgentStartEnvironment(this.startEnvironment(entry, request.payload)), ...setup].join("\n"),
       this.launcherRoot(entry), route.childEnv);
     return await this.writeMarkedLaunch(entry, request, launch, receipt, launcher, undefined, verifyRoute);
+  }
+
+  private async requireIdleWindowsGeminiShell(entry: PendingAction, info: unknown): Promise<WindowsPaneShell> {
+    const record = asOptionalRecord(info);
+    const shell = windowsPaneShell(record);
+    const front = record?.foreground_processes;
+    if (shell === undefined && Array.isArray(front) && front.some(item => asOptionalRecord(item)?.pid !== record?.shell_pid)) {
+      throw new ActionRefusalError("busy", "Pane is running a program.");
+    }
+    if (shell === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"]);
+    await this.requireIdleWindowsGitHubPane(entry, shell, entry.deadline);
+    return shell;
+  }
+
+  /** The Windows half of `writeGeminiStart`: the lane setup, then an idle pane, then the starter's files. */
+  private async prepareWindowsGeminiStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    args: readonly string[], route: GeminiGatewayLaunchRoute, executable: string, repo: string | undefined, announce: boolean) {
+    const { paneId, attempt } = request.payload;
+    const environment = this.startEnvironment(entry, request.payload);
+    const attempts = this.requireStartAttempts(entry);
+    const readShell = async () => {
+      const { process_info: info } = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
+        "pane_process_info", undefined, { readOnly: true });
+      return { info, shell: await this.requireIdleWindowsGeminiShell(entry, info) };
+    };
+    // Before the lane setup types anything: a shell or a path that can't take the line refuses with a clean pane.
+    if (!geminiLaunchQuotable((await readShell()).shell.kind, dirname(attempts.launcherRoot))) {
+      throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"]);
+    }
+    await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, false, announce, environment);
+    const { info, shell } = await readShell();
+    const root = this.windowsPrivacy === undefined ? undefined
+      : await protectGeminiLaunchRoot(dirname(attempts.launcherRoot), this.windowsPrivacy);
+    if (root === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
+    const variables = Object.entries(environment);
+    let launcher: ReturnType<typeof prepareGeminiWindowsLauncher>;
+    try {
+      await expireGeminiLaunches(root, STALE_GEMINI_LAUNCH_MS, this.wallClock().getTime(),
+        error => this.onDiagnostic("An old Gemini launch could not be swept", error));
+      launcher = prepareGeminiWindowsLauncher({ root, shell: shell.kind, executable, args, childEnv: route.childEnv,
+        onError: error => this.onDiagnostic("A Gemini launch could not be cancelled cleanly", error),
+        variables: Object.fromEntries(variables.flatMap(([name, value]) => typeof value === "string" ? [[name, value] as const] : [])),
+        unset: variables.filter(([, value]) => value === undefined).map(([name]) => name) });
+    } catch (error: unknown) {
+      this.onDiagnostic("The files of a Gemini launch could not be prepared", error);
+      throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
+    }
+    if (launcher === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"]);
+    return { launcher, info };
   }
 
   /** The version reading, and for an unattended or upgrade Codex resume the hook check on the side of it that has the program. */
@@ -5290,7 +5412,7 @@ export class ActionExecutor {
 
   /** Apart from Claude's and Codex's, so that opening Windows for Gemini opens nothing for them. */
   private supportsGeminiMarkedStart(entry: PendingAction): boolean {
-    return (this.platform === "darwin" || this.platform === "linux") && this.startProcessReader !== undefined
+    return (this.platform === "darwin" || this.platform === "linux" || this.platform === "win32") && this.startProcessReader !== undefined
       && this.isAdmittedLink?.(entry.link) === true;
   }
 
@@ -5539,7 +5661,8 @@ export class ActionExecutor {
     const rows = listed.filter(agent => agent.pane_id === paneId || agent.terminal_id === terminalId);
     const baseline = rows.length === 0 ? null : rows.length === 1 ? rows[0]!.state_change_seq : undefined;
     const runtime = await this.readLaunchRuntime(entry, paneId, terminalId);
-    if (foregroundShellVerdict(runtime.info) !== "qualified") {
+    if (this.platform === "win32") await this.requireIdleWindowsGeminiShell(entry, runtime.info);
+    else if (foregroundShellVerdict(runtime.info) !== "qualified") {
       throw new ActionRefusalError("busy", "Managed launch shell changed");
     }
     return { ...runtime, baseline };
@@ -5657,14 +5780,14 @@ export class ActionExecutor {
       const onError = (error: unknown) => this.onDiagnostic("Managed launch claim retirement failed", error);
       if (onlyOurs && sent && store !== undefined) {
         // No host reads this attempt back, so its end is settled here, now or when the process exits.
-        const ended = (ran: boolean) => {
+        const ended = (ran = true) => {
           try { store.settleEndedLaunch(requestId, ran); }
           catch (error) { onError(error); }
         };
         await launcher.finish(pid, fenced => {
           if (fenced) ended(false);
           return true;
-        }, onError, () => ended(true));
+        }, onError, ended);
       } else {
         await launcher.finish(pid, !launcher.durable || store === undefined || attemptId === undefined ? undefined : fenced =>
           !sent || (fenced && store.settleFencedLaunch(requestId, attemptId, launcher.marker))
@@ -5703,17 +5826,24 @@ export class ActionExecutor {
           ...(launcher.marker.childEnv === undefined || folder === undefined ? {} : { folder }),
           ...(runtime === undefined ? {} : { runtime }),
           ...(!readiness || runtime === undefined || current.baseline === undefined ? {} : { ready: { name, baseline: current.baseline } }) } },
-        admitProfile, beforeWrite, deadline: Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),
+        admitProfile, beforeWrite,
+        // The Windows check before the write reads the process table, which gets the time the lane setup gives that read.
+        deadline: this.windowsGemini(launcher) ? this.laneShellDeadline(entry, this.localResumes.has(request.requestId))
+          : Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),
         onWritten: () => {
           sent = true;
           onWritten(this.sampleMarkedStart(request, launcher, receipt.result.agentId, notBeforeMs,
-            Deadline.after(Math.min(5_000, entry.deadline.remainingMs()), this.clock)));
+            Deadline.after(Math.min(this.windowsGemini(launcher) ? WINDOWS_GEMINI_SAMPLE_MS : 5_000, entry.deadline.remainingMs()), this.clock), entry.deadline));
         },
       });
     } catch (error) {
       if (!sent) throw error;
       this.onDiagnostic("Managed launch input acknowledgement unavailable", error);
     }
+  }
+
+  private windowsGemini(launcher: PreparedManagedLauncher): boolean {
+    return this.platform === "win32" && launcher.kind === "gemini";
   }
 
   private async writeManagedStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
@@ -7724,12 +7854,24 @@ function startingMarkedProcess(info: unknown, marker: LaunchMarker): boolean {
     || (argv?.[0] === "/usr/bin/env" && argv.includes(marker.link));
 }
 
-async function launcherStillStarting(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
-  if (foregroundShellVerdict(info) === "qualified") return launcher.armed();
-  const foreground = foregroundProcessSummary(info);
-  if (foreground.foreground !== "non-shell" || foreground.foregroundPid === null) return false;
-  if (await launcher.ownerPid() === foreground.foregroundPid) return true;
-  return foreground.comm === "sh" && foreground.argvCount === null && await launcher.armed();
+async function launcherInFront(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
+  const { foregroundPid } = foregroundProcessSummary(info);
+  return foregroundPid !== null && await launcher.ownerPid() === foregroundPid;
+}
+
+/** Windows: the starter writes its record just after agy appears. */
+async function geminiRecordPending(marker: LaunchMarker, onDiagnostic: (message: string, error?: unknown) => void): Promise<boolean> {
+  return marker.record !== undefined && await stat(marker.record).then(() => false, (error: NodeJS.ErrnoException) => {
+    // A record that can't be looked at yet, as while a scanner holds it, is waited for too.
+    if (error.code !== "ENOENT") onDiagnostic("Gemini launch record could not be read", error);
+    return true;
+  });
+}
+
+/** Windows: a launch is still on its way until its claim names a starter that has ended. */
+async function windowsLaunchPending(launcher: PreparedManagedLauncher): Promise<boolean> {
+  const owner = await launcher.ownerPid();
+  return owner === undefined || isRunning(owner);
 }
 
 function sameLaunchProcess(first: ProcessIdentity | undefined, second: ProcessIdentity | undefined): boolean {

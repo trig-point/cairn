@@ -650,7 +650,7 @@ export class TrackedWorkStore {
     const setting = this.#readBoardSettingRow(latest);
     const within = setting.listed.slice(0, setting.limit);
     const projects = within.filter((itemId) => this.#isTracked(itemId));
-    return { ...setting, projects, skipped: within.filter((itemId) => !projects.includes(itemId)), previous: before === undefined ? FIRST_BOARD_SETTING : this.#readBoardSettingRow(before) };
+    return { ...setting, projects, skipped: setting.listed.filter((itemId) => !this.#isTracked(itemId)), previous: before === undefined ? FIRST_BOARD_SETTING : this.#readBoardSettingRow(before) };
   }
 
   #readBoardSettingRow(row: Row): StoredBoardSetting {
