@@ -5906,11 +5906,14 @@ void test("a restart ends the launches only this connector settles, unless their
   const first = new StartAttempts(root, NODE_ID);
   const rows = [
     { name: "never ran", owner: undefined, own: true, ticket: "CAI-7" },
+    { name: "unreadable", owner: null, own: true, ticket: undefined },
+    { name: "link in the root", owner: undefined, own: true, ticket: undefined },
     { name: "fenced", owner: "fenced:claim\n", own: true, ticket: "CAI-7" },
     { name: "exited", owner: "999999999\n", own: true, ticket: "CAI-7" },
     { name: "running", owner: `${process.pid}\n`, own: true, ticket: undefined },
     { name: "host attempt", owner: "999999999\n", own: false, ticket: undefined },
-  ].map(row => ({ ...row, agent: randomUUID(), folder: join(first.launcherRoot, `cairn-agent-${randomUUID()}`) }));
+  ].map(row => ({ ...row, agent: randomUUID(),
+    folder: row.name === "link in the root" ? first.launcherRoot : join(first.launcherRoot, `cairn-agent-${randomUUID()}`) }));
   const launch = (row: typeof rows[number], id: string, pane: string, ready: boolean) => {
     const request = row.own ? id : `request-${id}`;
     first.consumeCreate(id, DAEMON_GENERATION);
@@ -5924,11 +5927,14 @@ void test("a restart ends the launches only this connector settles, unless their
     launch(row, `earlier-${index}`, `pane-${index}a`, true);
     first.recordTicket(`earlier-${index}`, "CAI-7");
     mkdirSync(row.folder, { recursive: true });
-    if (row.owner !== undefined) writeFileSync(join(row.folder, "pid"), row.owner);
+    // A directory where the claim goes can be neither written nor read.
+    if (row.owner === null) mkdirSync(join(row.folder, "pid"));
+    else if (row.owner !== undefined) writeFileSync(join(row.folder, "pid"), row.owner);
     launch(row, `later-${index}`, `pane-${index}b`, false);
   }
   first.close();
-  const restarted = new StartAttempts(root, NODE_ID);
+  const reported: string[] = [];
+  const restarted = new StartAttempts(root, NODE_ID, undefined, message => reported.push(message));
   context.after(() => { restarted.close(); rmSync(root, { recursive: true, force: true }); });
   restarted.sourceHold();
   const database = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
@@ -5938,4 +5944,5 @@ void test("a restart ends the launches only this connector settles, unless their
     assert.equal(tickets.get(row.agent), row.ticket, row.name);
     assert.equal(existsSync(row.folder), row.ticket === undefined, row.name);
   }
+  assert.deepEqual(reported, ["An unfinished launch could not be ended at start."]);
 });

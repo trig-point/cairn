@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { dirname, join, posix, sep } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
 import { writeFileDurablyExclusive } from "../durable-write.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -74,9 +74,12 @@ export class StartAttempts {
   private readonly capacity: number;
   private database: DatabaseSync | undefined;
   private closed = false;
+  private readonly onDiagnostic: (message: string, error: unknown) => void;
   private readonly liveWrites = new Set<string>();
 
-  public constructor(stateRoot: string, nodeId: string, capacity = 100_000) {
+  public constructor(stateRoot: string, nodeId: string, capacity = 100_000,
+    onDiagnostic: (message: string, error: unknown) => void = () => undefined) {
+    this.onDiagnostic = onDiagnostic;
     this.path = startAttemptsPath(stateRoot, nodeId);
     this.launcherRoot = join(stateRoot, `launchers-${createHash("sha256").update(nodeId).digest("hex")}`);
     this.capacity = capacity;
@@ -149,7 +152,7 @@ export class StartAttempts {
       const instancePrefix = `${this.instance}:`;
       database.prepare("DELETE FROM unresolved_launches WHERE substr(generation, 1, length(?)) IS NOT ?")
         .run(instancePrefix, instancePrefix);
-      endOwnLaunches(database, this.launcherRoot);
+      endOwnLaunches(database, this.launcherRoot, this.onDiagnostic);
     } catch (error: unknown) {
       database.close();
       throw error;
@@ -817,18 +820,24 @@ function launcherEnded(folder: string): boolean {
  * No host reads back a launch the connector made its own attempt for (its attempt is its request),
  * so one an earlier run left unfinished is ended here, or it would count for its lane for good.
  */
-function endOwnLaunches(database: DatabaseSync, launcherRoot: string): void {
+function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnostic: (message: string, error: unknown) => void): void {
   const left = database.prepare(`
     SELECT settlement.request AS request, json_extract(receipt.result, '$.launch.link') AS link
     FROM launch_settlements AS settlement JOIN start_receipts AS receipt ON receipt.id = settlement.attempt
     WHERE settlement.attempt = settlement.request AND settlement.outcome IS NULL
   `).all();
   for (const { request, link } of left) {
-    if (typeof link !== "string" || !link.startsWith(join(launcherRoot, sep))) continue;
+    // Only a folder directly under the root is ever removed, so a wrong link cannot take the root with it.
+    if (typeof link !== "string" || dirname(dirname(link)) !== launcherRoot) continue;
     const folder = dirname(link);
-    if (!launcherEnded(folder)) continue;
-    database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
-    rmSync(folder, { recursive: true, force: true });
+    // Each launch on its own: none may keep the connector from starting.
+    try {
+      if (!launcherEnded(folder)) continue;
+      rmSync(folder, { recursive: true, force: true });
+      database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
+    } catch (error: unknown) {
+      onDiagnostic("An unfinished launch could not be ended at start.", error);
+    }
   }
 }
 

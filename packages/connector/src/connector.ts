@@ -473,7 +473,8 @@ function promptAttachmentOptions(
 
 function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "startAttempts"> {
   const root = options.startAttemptStateRoot;
-  return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId) };
+  return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId, undefined,
+    (message, error) => options.onDiagnostic?.(message, error)) };
 }
 
 function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "agentCliPresence" | "probeAgentCliPresence" | "probeAgentSignedOut" | "probeClaudeNeverOpened"> {
