@@ -1,3 +1,4 @@
+import { unpaidModel } from "@cairn/contract";
 import { posix, win32 } from "node:path";
 import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
 import type { SavedLaunchSettings } from "./agent-identities.ts";
@@ -192,8 +193,9 @@ function codexLaunch(argv: readonly string[]): Readonly<{ model?: string; effort
       overrides.set(override.slice(0, separator).trim(), tomlScalar(override.slice(separator + 1).trim()));
     }
   }
-  const model = plausibleModel(flagValues(argv, ["-m", "--model"]).at(-1))
+  const launched = plausibleModel(flagValues(argv, ["-m", "--model"]).at(-1))
     ?? plausibleModel(overrides.get("model"));
+  const model = launched === undefined ? undefined : unpaidModel(launched);
   const effort = overrides.get("model_reasoning_effort");
   return {
     ...(model === undefined ? {} : { model }),
