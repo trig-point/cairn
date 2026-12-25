@@ -65,3 +65,5 @@
 - 2026-12-25 | 12.82 | added | missed | The cleanup tool would close the pane of an agent that has not come back
 - 2026-12-25 | 12.83 | added | missed | Lane starts on the host Mac are refused as busy for minutes
 - 2026-12-25 | 12.84 | added | missed | The sync skips the fixed cleanup tool, so no machine gets it
+- 2026-12-25 | 12.85 | added | bug | Lane starts on the M1 fail at random: Cairn looks once, before the shell has run the launch line
+- 2026-12-25 | 12.86 | added | bug | The Windows proof of 12.81 left one agent out, because two old records claimed its pane ID
