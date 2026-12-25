@@ -145,7 +145,7 @@ export async function nativeLaunchTarget(path: string, allowNpmCodex = false): P
   }
 }
 
-function argvDigest(argv: readonly string[]): string {
+export function argvDigest(argv: readonly string[]): string {
   return createHash("sha256").update(JSON.stringify(argv)).digest("hex");
 }
 
@@ -185,7 +185,7 @@ export async function prepareManagedLauncher(...[kind, executable, paneId, args,
     const link = join(markerHome, herdrAgentKindFor(kind));
     const script = join(scriptHome, "launch");
     const owner = join(markerHome, "pid");
-    const marker = { link, script, argvDigest: argvDigest([link, ...args]), ...(childEnv === undefined ? {} : { childEnv }) };
+    const marker: LaunchMarker = { link, script, argvDigest: argvDigest([link, ...args]), ...(childEnv === undefined ? {} : { childEnv }) };
     const markerEnvironment = markerHome.slice(markerHome.lastIndexOf("/") + 1);
     await symlink(executable, link);
     await writeFile(script, [

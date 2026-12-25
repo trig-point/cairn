@@ -518,6 +518,8 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "model-not-served": "Gemini is not served by the gateway.",
   "key-rejected": "Gateway rejected this machine's key.",
   "start-refused": "Gateway refused the Gemini start.",
+  "agy-settings-unwritten": "Cairn could not write agy's gateway settings.",
+  "agy-option-unsupported": "Update Cairn to use this agy version.",
   "agy-unregistered": "agy path is not registered.",
   "agy-never-opened": "agy was never opened on this machine.",
   "gateway-key-missing": "Gateway key missing.",

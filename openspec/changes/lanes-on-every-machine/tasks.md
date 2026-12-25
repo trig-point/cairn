@@ -426,7 +426,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The launch settings are saved now. What is missing is a change made inside the session.
 - [x] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it is recorded in (depends on: 12.3, 12.7)
   - Same resume path as 12.3.
-- [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.32, 12.39, 12.52, 12.55, 12.67, 12.70, 12.74)
+- [x] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.32, 12.39, 12.52, 12.55, 12.67, 12.70, 12.74)
   - Its approach gate is done and covers 12.29 to 12.33. Built in the order 12.29, 12.30, 12.31, 12.52, 12.32, 12.6, 12.33. It also waits for CAI-6477 in setup-uninstall-and-deploys, and replaces CAI-5387 there.
   - Holds CAI-5708 too: Herdr's own restore of agy lanes.
 - [x] 12.7 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 12.3)
@@ -457,7 +457,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
   - One condition is left, and it may ride along with the next pull request that changes that check. No approach review.
 - [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows
-  - Holds CAI-4745 and CAI-6003. An approach gate first. It starts from the close that exists, because replacing the pane's shell with the agent (exec) would cover macOS only.
+  - Waits for its trigger: stopped and one-shot lanes leave nothing behind any more, only an agent that ends by itself does. An approach gate first when it starts.
 - [ ] 12.22 CAI-4790 SPIKE (no PR): prove on macOS that a lane can start by replacing its pane's shell with the agent
   - Starts only if the approach gate of 12.21 chooses that way. Otherwise it is closed as not needed.
 - [ ] 12.23 CAI-6676 A lane's parent also hears of a second prompt that began while the machine's view was lost (depends on: 12.2)
@@ -473,7 +473,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.31 CAI-6691 After Herdr restarts, the connector resumes each Claude agent that was attached and lists every other one with a reason (depends on: 12.29, 12.30, 12.37, 12.38)
 - [x] 12.32 CAI-6692 After Herdr restarts, attached Codex agents come back through the connector too (depends on: 12.52)
   - Built switched off, before 12.6 turns the restart on, so an upgrade waits for every kind of agent by one rule.
-- [ ] 12.33 CAI-6693 The web app shows which agents did not come back after a restart (depends on: 12.39)
+- [x] 12.33 CAI-6693 The web app shows which agents did not come back after a restart (depends on: 12.39)
 - [ ] 12.34 CAI-6701 Renaming an agent in Cairn Web gives its session back when the rename is done
   - Waits for its trigger: a stop is refused after a rename, or the next change to the rename.
 - [ ] 12.35 CAI-6706 A lane moved to another orchestrator while its report is still queued also tells the new one that it finished
@@ -527,26 +527,33 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Counted on Dec 24: nothing would be refused today. Waits for its trigger, which is on the ticket.
 - [x] 12.65 CAI-6949 A skill empties one machine before a planned restart: finished agents end, working lanes go on from a handoff on another machine
   - The quick version in agent-config. The full one, which moves the conversation too, is `move-agents-off-machine`.
-- [ ] 12.66 CAI-6957 After Herdr restarts, attached Gemini agents come back through the connector too (depends on: 12.32, 12.71)
+- [ ] 12.66 CAI-6957 After Herdr restarts, attached Gemini agents come back through the connector too (depends on: 12.32, 12.71, 12.79)
   - The Gemini half of 12.32. Agents that go through the gateway first, and the machine's own sign-in by the same rule.
 - [x] 12.67 CAI-6961 Herdr's own restore can be turned off by a checked edit that keeps the earlier value, and the CLI can read which agents are not back (depends on: 12.39)
   - Split from 12.6. No install calls the edit before 12.6.
-- [ ] 12.68 CAI-6962 The fleet list says "In review" with the pull request number for a lane whose pull request is being reviewed
-- [ ] 12.69 CAI-6976 A new Gemini lane goes through the Cairn host's gateway, so no machine needs its own Google sign-in (depends on: 12.71, 12.72, 12.78)
+- [x] 12.68 CAI-6962 The fleet list says "In review" with the pull request number for a lane whose pull request is being reviewed
+- [x] 12.69 CAI-6976 A new Gemini lane goes through the Cairn host's gateway, so no machine needs its own Google sign-in (depends on: 12.71, 12.72, 12.78)
   - The switch: the saved mode in Providers, one value for the fleet, decides new starts. Its approach gate is done and covers 12.71 and 12.72.
 - [x] 12.70 CAI-6981 The parts of the restart switch that change nothing yet, and the tests of the resume loop it replaces, land first (depends on: 12.67)
   - Split from 12.6, whose patch was too large to review. No release for the fleet is built between the two.
 - [x] 12.71 CAI-6983 Every Gemini lane on the gateway leaves a full record on its machine, so reopening or restarting it never moves its conversation to another account
 - [x] 12.72 CAI-6984 A Gemini start through the gateway that can't be made says why, and is never sent twice after a lost answer
-- [ ] 12.73 CAI-6990 A permission switch works for an agent that has moved into a worktree, and such an agent comes back after a Herdr restart
+- [x] 12.73 CAI-6990 A permission switch works for an agent that has moved into a worktree, and such an agent comes back after a Herdr restart
 - [x] 12.74 CAI-6999 Cairn's restart switch and Herdr's own restore setting are set and put back together, by one function (depends on: 12.70)
   - Second part split from 12.6. It changes nothing for a user before 12.6.
-- [ ] 12.75 CAI-6996 The web form starts a one-shot lane, and the fleet list marks it (depends on: 12.9)
+- [x] 12.75 CAI-6996 The web form starts a one-shot lane, and the fleet list marks it (depends on: 12.9)
 - [x] 12.76 CAI-7000 A Gemini lane in a new folder starts working at once, instead of waiting at agy's question whether to trust the folder
-- [ ] 12.77 CAI-7001 Every place that starts a Gemini lane shows its route: the command, the web form, the MCP tool and the permission switch (depends on: 12.69)
+- [x] 12.77 CAI-7001 Every place that starts a Gemini lane shows its route: the command, the web form, the MCP tool and the permission switch (depends on: 12.69)
   - Split from 12.69, which makes the saved Providers mode decide the route.
-- [ ] 12.78 CAI-7018 A Gemini permission switch asks the conversation which route it is on, not the machine
+- [x] 12.78 CAI-7018 A Gemini permission switch asks the conversation which route it is on, not the machine
   - Split from 12.69, whose patch was too large to review.
+- [ ] 12.79 CAI-7028 Cairn knows which conversation a Gemini agent is in, also after /clear or /resume inside agy (depends on: 12.71)
+  - The first half of 12.66, split for its size. The approach gate of 12.66 covers it.
+- [x] 12.80 CAI-7030 The install says "is back" only for agents Cairn restarted itself, not for ones Herdr restores when its config can't be edited (depends on: 12.6)
+- [ ] 12.81 CAI-7031 After Herdr restarts on Windows, attached Codex agents come back too (depends on: 12.6, 12.32)
+  - 12.32 left Windows out because Codex's hook trust could not be read there. New starts can read it since 4.9.
+- [ ] 12.82 CAI-7032 agent-config: herdr-reap keeps the pane of an agent that has not come back after a restart (depends on: 12.6)
+  - Closing that pane would take the agent off the list of 12.33, with its resume command.
 
 ## Keel
 
@@ -735,7 +742,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.18", "ticket": "CAI-5675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
     { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": [], "waitsFor": "More than 20 new empty lane panes on one machine in a week.", "complexity": null, "gate": "none" },
     { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The design check of CAI-5477 picks the macOS way: the agent replaces the shell of its pane.", "complexity": "judgment", "gate": "none" },
     { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "waitsFor": "A parent misses a second prompt after a connection loss, seen once.", "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-6680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -780,7 +787,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.63", "ticket": "CAI-6933", "noPr": null, "dependsOn": ["12.57"], "waitsFor": "The host log shows a start refused because of another agent's write, on a build that has 12.57.", "complexity": "judgment", "gate": "none" },
     { "task": "12.64", "ticket": "CAI-6935", "noPr": null, "dependsOn": ["12.56"], "waitsFor": "An agent sends /mcp to another agent through an older way, or a second command gets a replacement.", "complexity": "standard", "gate": "none" },
     { "task": "12.65", "ticket": "CAI-6949", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.66", "ticket": "CAI-6957", "noPr": null, "dependsOn": ["12.32", "12.71"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.66", "ticket": "CAI-6957", "noPr": null, "dependsOn": ["12.32", "12.71", "12.79"], "complexity": "judgment", "gate": "none" },
     { "task": "12.67", "ticket": "CAI-6961", "noPr": null, "dependsOn": ["12.39"], "complexity": "judgment", "gate": "none" },
     { "task": "12.68", "ticket": "CAI-6962", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.69", "ticket": "CAI-6976", "noPr": null, "dependsOn": ["12.71", "12.72", "12.78"], "complexity": "judgment", "gate": "none" },
@@ -792,7 +799,11 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.75", "ticket": "CAI-6996", "noPr": null, "dependsOn": ["12.9"], "complexity": "standard", "gate": "none" },
     { "task": "12.76", "ticket": "CAI-7000", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.77", "ticket": "CAI-7001", "noPr": null, "dependsOn": ["12.69"], "complexity": "standard", "gate": "none" },
-    { "task": "12.78", "ticket": "CAI-7018", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "12.78", "ticket": "CAI-7018", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.79", "ticket": "CAI-7028", "noPr": null, "dependsOn": ["12.71"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.80", "ticket": "CAI-7030", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
+    { "task": "12.81", "ticket": "CAI-7031", "noPr": null, "dependsOn": ["12.6", "12.32"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.82", "ticket": "CAI-7032", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
