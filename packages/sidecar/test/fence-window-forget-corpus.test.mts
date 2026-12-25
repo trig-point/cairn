@@ -116,7 +116,7 @@ function testWorld(options: Readonly<{ callDeadlineMs?: number; clock?: Monotoni
   };
   const startLeaseChange = (): void => {
     acknowledged = false;
-    lease.grant();
+    authority.credentialGenerationChanged([NODE_ID]);
   };
   const acknowledgeCurrentFence = (): void => {
     acknowledged = true;

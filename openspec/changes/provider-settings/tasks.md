@@ -8,7 +8,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.4, 9.5 and 9.2.
 
-Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2026): 7.38 and 7.39, then agents that use them, 7.40 and 7.41. TeamClaude and codex-lb keep the keys. A paid key is used only when somebody asks for it and is never a silent fallback for a subscription.
+Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2026): 7.38 and 7.39, then agents that use them: 7.43 and 7.40 for Claude, 7.44 and 7.41 for Codex. TeamClaude keeps the Anthropic key and the Gemini balancer the OpenAI key. A paid key is used only when somebody asks for it and is never a silent fallback for a subscription.
 
 **Gemini activation and rollback.** Before recording or advertising Gemini, update the host and every member. Old Cairn versions do not count. Until the operator turns Gemini on, live probes use only an isolated harness with a separate container name, throwaway volume, ephemeral loopback port and temporary state. Turning Gemini on in the live gateway is a separate operator step, task 4.45.
 
@@ -36,7 +36,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 2.3 Later: store provider keys under the gateway owner account (CAI-5241)
 
-  Not needed for paid keys, which go into TeamClaude and codex-lb (7.38, 7.39). Starts when somebody other than the operator, or a program he does not trust, runs on the gateway machine. Until then a program that runs as the operator there can reach a paid key, as it can reach the subscription sign-ins. After 2.6, qualify the encrypted store under the dedicated gateway owner on the gateway host. Use the owner-only host command for interim writes. Persist the binding and generation atomically. Keep the generation on delete and use the same provider lock for writes and upstream dispatch. Reuse the confirmed-write pattern from CAI-4843. Tests: stale revision, failed commit, unreadable store, restart, rotate, delete and re-add. Smoke the installed store with a disposable key. Show a real lane on the gateway host is denied access to the store and decryption credential, with a successful gateway-account read as the control. Properties: a successful change advances the durable generation and no old generation is reused.
+  Not needed for paid keys, which go into TeamClaude and the Gemini balancer (7.38, 7.39). Starts when somebody other than the operator, or a program he does not trust, runs on the gateway machine. Until then a program that runs as the operator there can reach a paid key, as it can reach the subscription sign-ins. After 2.6, qualify the encrypted store under the dedicated gateway owner on the gateway host. Use the owner-only host command for interim writes. Persist the binding and generation atomically. Keep the generation on delete and use the same provider lock for writes and upstream dispatch. Reuse the confirmed-write pattern from CAI-4843. Tests: stale revision, failed commit, unreadable store, restart, rotate, delete and re-add. Smoke the installed store with a disposable key. Show a real lane on the gateway host is denied access to the store and decryption credential, with a successful gateway-account read as the control. Properties: a successful change advances the durable generation and no old generation is reused.
 
 - [ ] 2.5 Later: qualify the folder that holds the provider policy (CAI-4767)
 
@@ -430,7 +430,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 9.5. The operator action path of 7.28, with a script inside the TeamClaude container: safe name, state and usage, view only. A gateway on an earlier TeamClaude keeps the Usage rows and says it needs an update.
 
-- [ ] 7.31 The operator removes a Claude account in Settings, and renames one if TeamClaude can (CAI-6875)
+- [x] 7.31 The operator removes a Claude account in Settings, and renames one if TeamClaude can (CAI-6875)
 
   Starts after 7.3. Rename is included only if a probe shows that a reload keeps the running accounts.
 
@@ -462,21 +462,33 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 7.31 and 7.34, whose way for a key it uses. The key is saved as an account that is switched off and named `paid-<name>`, in one write: rotation skips it, and a request that names it still reaches it. Shown in a throwaway TeamClaude: with every subscription full, a request that names no key does not reach it, also after a restart and after `cairn model-gateway update`. A paid key never counts as an account, and it can always be removed. The installer is not changed. The page says that a spending limit is set at Anthropic.
 
-- [ ] 7.39 Settings adds and removes an OpenAI API key in codex-lb, stored so that no request can use it (CAI-6927)
+- [ ] 7.39 Settings adds and removes an OpenAI API key in the Gemini balancer, and a request reaches it only by that key's own model names (CAI-6927)
 
-  Starts after 7.35 and 7.38. codex-lb keeps the key encrypted as a model source. Cairn stores it without models and switched off; 7.41 switches it on. Shown in a throwaway codex-lb: no request reaches it, whatever model it asks for, even after a restart and after `cairn model-gateway update`. The page says that a spending limit is set at OpenAI, and that a removed key is also deleted there.
+  Starts after 7.34 and 7.38. The key gets the prefix `paid-<name>`. First `force-model-prefix` is on and an entry that catches the model name `auto` is in, both read back; then the key is written. Shown on the pinned image: a plain model name, `auto`, an unknown prefix and an empty name do not reach it, even after a restart. New endpoint names may not start with `paid-`. The page says that a spending limit is set at OpenAI, and that a removed key is also deleted there. codex-lb was the first choice; there, a request that compacts a conversation goes to a subscription even with a tied client key.
 
 - [ ] 7.40 A Claude agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6928)
 
-  Starts after 7.38. Resume, restore and an update keep the choice. Its approach gate also says what the "API" choice of 2.1 means from then on.
+  Starts after 7.43. Host and page: the choice in the start form, for the operator only, the mark on the agent, and a read-only tool for the director.
 
 - [ ] 7.41 A Codex agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6929)
 
-  Starts after 7.39, 7.40 and 7.42. It gives the paid source its models and switches it on. A paid start needs a client key that is tied to the paid source, and HTTP instead of a WebSocket. Its approach gate covers client keys made or changed after the source is on. One short live run with a real key closes it; the operator is asked for that key only then.
+  Starts after 7.40 and 7.44. Host and page, as 7.40. Before a pane is made or an agent stopped, the host asks whether the key serves the chosen model. One short live run with a real key closes it, after 4.45; the operator is asked for that key only then.
 
-- [ ] 7.42 Every client key that Cairn gives a machine is tied to an empty source in codex-lb (CAI-6941)
+- [ ] 7.43 Cairn remembers which Claude conversation uses a paid key, and every start and resume follows it or is refused (CAI-6943)
 
-  In codex-lb a client key that is tied to nothing may use every source that is switched on. A tie that fails is reported and never stops new Claude keys. Its approach is checked together with 7.41. Before the live gateway ties a key, one tied key works with a real subscription on the path that agents use, and 4.43 is done.
+  Starts after 7.38. The connector's part of 7.40. A list of its own holds session ID and key name, because an agent's record holds only its newest session. The pane's own port names the key to TeamClaude.
+
+- [ ] 7.44 A Codex conversation on a paid key runs through the Gemini balancer, and every start and resume follows that choice or is refused (CAI-6946)
+
+  Starts after 7.39 and 7.43. The connector's part of 7.41: one paid Codex port for each machine, and a provider ID of its own, so that a resume by hand cannot go on with a subscription.
+
+- [ ] 7.45 Settings no longer shows the "API" choice for Claude and Codex (CAI-6944)
+
+  Starts after 7.40, which asks at each start. Nothing reads the choice of 2.1 today. Changes 3.2, 4.3 and the specs that give these two an API mode.
+
+- [ ] 7.46 Later: one fleet machine uses its own Claude and Codex logins instead of the gateway (CAI-6906)
+
+  An idea of the operator for later (Dec 24, 2026). Starts when the operator asks for it.
 
 ## 9. Other OpenAI-compatible endpoints
 
@@ -510,7 +522,8 @@ Their numbers are not used again.
 
 | Task | Why it left |
 | --- | --- |
-| 2.4, 4.1, 4.2, 4.4, 4.5 | Settings key writes, request grants and forwarding for paid Claude and OpenAI keys. The operator wants such keys (Dec 24, 2026). Tasks 7.38 to 7.41 build them on what TeamClaude and codex-lb offer. |
+| 2.4, 4.1, 4.2, 4.4, 4.5 | Settings key writes, request grants and forwarding for paid Claude and OpenAI keys. The operator wants such keys (Dec 24, 2026). Tasks 7.38 to 7.41, 7.43 and 7.44 build them on what TeamClaude and the Gemini balancer offer. |
+| 7.42 | It tied every machine's client key to an empty source in codex-lb (CAI-6941). The paid OpenAI key went into the Gemini balancer, so nothing has to be tied. |
 | 4.26 | The Claude port passes on listed targets only (CAI-6609). Claude reads any website through that port, so a list breaks lanes. 4.27 covers it. |
 | 3.3, 3.4 | One eligibility check and saved policy across upgrades. They need 3.2, which is not scheduled. |
 | 5.3, 5.4 | Managed Muse. It waits for CAI-2684 in the project "Muse Code harness". One active Muse account stays a requirement in the spec. |
@@ -634,10 +647,13 @@ Their numbers are not used again.
     { "task": "7.36", "ticket": "CAI-6897", "noPr": null, "dependsOn": ["7.17"], "complexity": "standard", "gate": "none" },
     { "task": "7.37", "ticket": "CAI-6902", "noPr": null, "dependsOn": ["7.17"], "complexity": "standard", "gate": "none" },
     { "task": "7.38", "ticket": "CAI-6926", "noPr": null, "dependsOn": ["7.31", "7.34"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.39", "ticket": "CAI-6927", "noPr": null, "dependsOn": ["7.35", "7.38"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.40", "ticket": "CAI-6928", "noPr": null, "dependsOn": ["7.38"], "complexity": "judgment", "gate": null },
-    { "task": "7.41", "ticket": "CAI-6929", "noPr": null, "dependsOn": ["7.39", "7.40", "7.42"], "complexity": "judgment", "gate": null },
-    { "task": "7.42", "ticket": "CAI-6941", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
+    { "task": "7.39", "ticket": "CAI-6927", "noPr": null, "dependsOn": ["7.34", "7.38"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.40", "ticket": "CAI-6928", "noPr": null, "dependsOn": ["7.43"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.41", "ticket": "CAI-6929", "noPr": null, "dependsOn": ["7.40", "7.44"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.43", "ticket": "CAI-6943", "noPr": null, "dependsOn": ["7.38"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.44", "ticket": "CAI-6946", "noPr": null, "dependsOn": ["7.39", "7.43"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.45", "ticket": "CAI-6944", "noPr": null, "dependsOn": ["7.40"], "complexity": "standard", "gate": "none" },
+    { "task": "7.46", "ticket": "CAI-6906", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for a machine on its own logins.", "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "yo has a model that the operator wants lanes on.", "complexity": "judgment", "gate": "none" },

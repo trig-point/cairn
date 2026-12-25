@@ -1,4 +1,6 @@
+import { CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
+import type { CommandProofReader } from "../claude-command-proof.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
@@ -102,6 +104,8 @@ import {
   type AgentForgetActionResult,
   type AgentRenameActionResult,
   type AgentRestartsResult,
+  type AgentSettingsReadResult,
+  type AgentCommandProof,
   type AgentSessionsListActionResult,
   type AgentStartActionResult,
   type PaneOccupant,
@@ -164,6 +168,7 @@ import {
   classifyPaneAgent,
   promptBaseline,
   readComposer,
+  readIdleEmptyComposer,
   holdsFirstBrief,
   latestTextTurn,
   readPromptScreen,
@@ -428,6 +433,7 @@ export type ActionExecutorOptions = Readonly<{
   sessionLister?: SessionLister;
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
+  commandProof?: CommandProofReader | undefined;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
     launchInPane: typeof resumeClaudeInPane;
@@ -523,6 +529,7 @@ type PendingAction = {
 };
 
 type ActionResult =
+  | AgentSettingsReadResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
   | GatewayKeyIssueActionResult
@@ -555,6 +562,7 @@ type ActionResult =
   | DirectoryResolveActionResult
   | AgentSessionsListActionResult
   | AgentRestartsResult
+  | AgentCommandProof
   | TerminalOpenActionResult
   | TerminalListActionResult
   | TerminalCloseActionResult
@@ -586,9 +594,17 @@ const CLOSE_STATUS_RESERVE_MS = 250;
 const CLOSE_DAEMON_RESERVE_MS = 1_250;
 // Held back from the action budget so a launch route's refusal settles before the budget does.
 const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
-// Bounds finding the lane shell, sending its setup and waiting for the ready marker (Windows: the wait has its own).
+// Bounds finding the lane shell, sending its setup and waiting for the ready marker. On Windows a new start's wait
+// for the marker has its own; a resume has one later end for all three.
 // Setup measured 0.7 to 1.4 s and once over 2 s on Windows (CAI-5669), 1.7 to 2.4 s in Mac login shells.
 export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
+// What a resume keeps of its budget for the launch, its proof and the answer once the shell has confirmed.
+const RESUME_AFTER_SHELL_RESERVE_MS = 20_000;
+const LANE_SHELL_UNIDENTIFIED = "Could not identify a supported lane shell.";
+const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
+const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
+const LANE_SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
+const LANE_SHELL_PROCESSES_UNREAD = "Lane shell processes unavailable.";
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -602,6 +618,9 @@ const TEXT_PROMPT_WRITE_RESERVE_MS = 750;
 const TEXT_PROMPT_VERIFY_LIMIT_MS = 850;
 // Claude redraws its composer within a few hundred ms of a resize, so a guarded prompt re-reads at this pace.
 const COMPOSER_REREAD_INTERVAL_MS = 100;
+const COMMAND_PROOF_POLL_MILLISECONDS = 250;
+/** Past Claude's own start limit, for it to write the two entries. */
+const COMMAND_PROOF_GRACE_MILLISECONDS = 5_000;
 // Measures a reply before its duration is known, at the widest value the field can hold.
 const WIDEST_EXECUTION_DURATION_MS = Number.MAX_SAFE_INTEGER;
 
@@ -755,6 +774,10 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "agent.sessions.list": new Map(),
   // The restart list reads the connector's marks and its last agent list.
   "agent.restarts": new Map(),
+  // It reads a session's transcript and the saved launch.
+  "agent.settings.read": new Map(),
+  // Reads the session's own transcript file.
+  "agent.command.proof": new Map(),
   // The gateway key actions run Docker and write a file; none reaches the daemon.
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
@@ -779,10 +802,12 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "balancer.accounts",
   "balancer.gatewayEndpoints",
   "pane.read",
+  "agent.settings.read",
   "corpus.approval.read",
   "review-round.checkpoint",
   "terminal.list",
   "terminal.run.read",
+  "agent.command.proof",
 ]);
 
 /** Some relayed `internal` messages report that nothing was published, which would contradict the unconfirmed record. */
@@ -805,6 +830,11 @@ type LocalResumeAttempt = {
   identityRestoreFailed?: true;
 };
 
+const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
+  LANE_SHELL_UNIDENTIFIED, LANE_SHELL_UNPREPARED, LANE_SHELL_UNSENT, LANE_SHELL_UNCONFIRMED,
+  LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
+]);
+
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
   if (kind === "gemini" && reason.code === "launch-precondition-failed" && reason.cause !== undefined
@@ -816,6 +846,8 @@ function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorA
     const name = kind.slice(0, 1).toUpperCase() + kind.slice(1);
     return reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`;
   }
+  // Other causes can be bare Herdr codes, so only the shell setup's own sentences are shown.
+  if (reason.code === "daemon-refused" && reason.cause !== undefined && LANE_SHELL_REFUSALS.has(reason.cause)) return reason.cause;
   return `Session resume refused (${reason.code}).`;
 }
 
@@ -835,6 +867,8 @@ export class ActionExecutor {
   private readonly supportsStartLaunchProof: ActionExecutorOptions["supportsStartLaunchProof"];
   private readonly managedLaunchPanes = new Map<string, PendingAction>();
   private readonly managedLaunchNames = new Map<string, PendingAction>();
+  /** Each agent.start runner until it has ended, its undo included: a refusal replies before that. */
+  private readonly runningStarts = new Map<PendingAction, Promise<void>>();
   private readonly isAdmittedLink: ActionExecutorOptions["isAdmittedLink"];
   private readonly nodeId: string;
   private readonly agentProfileStateRoot: string | undefined;
@@ -914,6 +948,7 @@ export class ActionExecutor {
   private readonly promptAttachments: PromptAttachmentPort | undefined;
   private readonly sessionLister: SessionLister | undefined;
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
+  private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
     link: ActionControlLink; generation: number; terminalId: string; cwd: string; expiresAt: number;
@@ -1009,6 +1044,7 @@ export class ActionExecutor {
     this.promptAttachments = options.promptAttachments;
     this.sessionLister = options.sessionLister;
     this.agentRestarts = options.agentRestarts;
+    this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
     this.allowBypass = options.allowBypass === true;
     this.processTable = options.processTable;
@@ -1044,7 +1080,7 @@ export class ActionExecutor {
         && actionName !== "terminal.run" && actionName !== "terminal.run.read"
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
-        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts"
+        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.settings.read"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
         && (actionName !== "corpus.write" || this.corpusPublisher !== undefined)
@@ -1245,6 +1281,7 @@ export class ActionExecutor {
     this.pending.set(request.requestId, entry);
     this.armDeadline(entry);
     const running = this.run(entry);
+    if (request.action === "agent.start") this.runningStarts.set(entry, running.finally(() => this.runningStarts.delete(entry)));
     const local = this.localResumes.get(request.requestId);
     if (local !== undefined) local.settledUnwritten = running.then(() => (!entry.sent || local.startRefused === true)
       && local.identityWriteFailed !== true && local.identityRestoreFailed !== true);
@@ -1342,8 +1379,11 @@ export class ActionExecutor {
       case "agent.start.attempt":
         return await this.readStartAttempt(entry, entry.request);
       case "workspace.create":
-      case "agent.start":
+      case "agent.start": {
+        const earlier = this.earlierStarts(entry);
+        if (earlier.length > 0) await this.waitForEarlierStarts(entry, earlier);
         return await this.executeStartAttempt(entry, entry.request);
+      }
       case "pane.occupancy":
         return await this.readPaneOccupancy(entry, entry.request.payload.paneId);
       case "pane.readiness":
@@ -1430,10 +1470,14 @@ export class ActionExecutor {
         return await this.executeTranscriptItemRead(entry);
       case "agent.sessions.list":
         return await this.executeAgentSessionsList(entry);
+      case "agent.settings.read":
+        return await this.readResumedSettings(entry, entry.request.payload);
       case "agent.restarts":
         if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
         this.assertRunnable(entry);
         return await this.agentRestarts(entry.request.payload.dismiss, () => this.assertRunnable(entry));
+      case "agent.command.proof":
+        return await this.executeCommandProof(entry, entry.request.payload);
       case "gateway.key.issue":
       case "gateway.key.store":
       case "gateway.keys.reconcile":
@@ -1456,7 +1500,7 @@ export class ActionExecutor {
     if (port === undefined) return { status: "unavailable", reason: "not-configured" };
     if (request.op === "list") return await port.list(signal);
     // The contract lets each of these name only the balancer that has it.
-    if (request.op === "rename" || request.op === "remove") return await accounts.codex!.write(request, signal);
+    if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
     if (request.op === "sign-in-code") return await accounts.claude!.signIn(request, signal);
     return await accounts[request.balancer]!.signIn(request, signal);
@@ -2582,11 +2626,14 @@ export class ActionExecutor {
       ? await this.textPromptBaseline(entry, payload.paneId)
       : undefined;
     let prompted: Readonly<Record<string, unknown>>;
+    let transcriptMark: number | undefined;
     let firstBriefTarget: ClaudeOccupant | undefined;
     try {
       if (payload.expectedAgent !== undefined) await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent);
       // The identity read can yield while a menu opens.
-      if (payload.composerGuard === true) {
+      if (payload.requireIdleEmpty !== undefined) {
+        transcriptMark = await this.refuseUnlessIdleAndEmpty(entry, payload.paneId, payload.requireIdleEmpty.claudeSessionId);
+      } else if (payload.composerGuard === true) {
         const first = this.platform === "win32" && images === undefined ? payload.firstClaudeBrief : undefined;
         firstBriefTarget = await this.refuseUnlessComposerReady(entry, payload.paneId, first);
       }
@@ -2606,11 +2653,13 @@ export class ActionExecutor {
     if (firstBriefTarget !== undefined && sameClaudeOccupant(prompted.agent, firstBriefTarget)) {
       await this.submitHeldFirstBrief(entry, firstBriefTarget, payload.text);
     }
+    // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
+    const mark = transcriptMark === undefined ? {} : { transcriptMark };
     if (images === undefined && payload.verifySubmission === true) {
-      return this.textPromptResult(entry, payload.text, prompted.agent, textBaseline);
+      return { ...await this.textPromptResult(entry, payload.text, prompted.agent, textBaseline), ...mark };
     }
     if (images === undefined || asOptionalRecord(prompted.agent)?.agent !== "claude") {
-      return images?.result ?? { accepted: true };
+      return { ...images?.result ?? { accepted: true }, ...mark };
     }
     const submission = baseline === undefined
       ? "unconfirmed"
@@ -2618,7 +2667,53 @@ export class ActionExecutor {
         text: payload.text,
         imagePaths: images.result.attachmentPaths ?? [],
       });
-    return { ...images.result, submission };
+    return { ...images.result, submission, ...mark };
+  }
+
+  /**
+   * The strict form of the composer guard: the named Claude session, idle, over an empty box, read once
+   * right before the send. Returns where its transcript ends.
+   */
+  private async refuseUnlessIdleAndEmpty(entry: PendingAction, paneId: string, sessionId: string): Promise<number> {
+    const refuse = (reading: string, why: string): never => {
+      entry.composerReading = reading;
+      throw new ActionRefusalError(reading === "menu" ? "prompt-menu-open" : "prompt-composer-unconfirmed", why);
+    };
+    if (this.commandProof === undefined) refuse("unsupported", "this connector cannot check an idle empty composer");
+    await this.resizesSettled(entry, paneId);
+    const agent = await this.paneAgent(entry, paneId, { readOnly: true });
+    if (classifyPaneAgent(agent) !== "claude" || claudeOccupantOf(agent)?.sessionId !== sessionId) {
+      refuse("not-claude", "the pane does not hold that Claude session");
+    }
+    const status = asOptionalRecord(agent)?.agent_status;
+    if (status !== "idle" && status !== "done") refuse("busy", "the agent is not idle");
+    const mark = await this.commandProof!.mark(sessionId);
+    const screen = await this.requestDaemon(entry, "pane.read",
+      { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
+    const reading = readIdleEmptyComposer(requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read"));
+    entry.composerReads += 1;
+    if (reading !== "ready") refuse(reading, `the composer reads ${reading}`);
+    entry.composerReading = reading;
+    return mark;
+  }
+
+  /** Waits for the command's own output: Claude writes it only once the command ends. */
+  private async executeCommandProof(
+    entry: PendingAction, { claudeSessionId, command, from }: Extract<ConnectorActionRequestFrame, { action: "agent.command.proof" }>["payload"],
+  ): Promise<AgentCommandProof> {
+    const reader = this.commandProof;
+    if (reader === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no command proof");
+    const until = Deadline.after(Math.min(
+      CLAUDE_MCP_START_TIMEOUT_MILLISECONDS + COMMAND_PROOF_GRACE_MILLISECONDS,
+      Math.max(0, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS),
+    ), this.clock);
+    for (;;) {
+      this.assertRunnable(entry);
+      const proof = await reader.read(claudeSessionId, command, from);
+      if (proof !== undefined) return proof;
+      if (until.remainingMs() < COMMAND_PROOF_POLL_MILLISECONDS) return { state: "not-confirmed" };
+      await this.pause(COMMAND_PROOF_POLL_MILLISECONDS, entry.abort.signal);
+    }
   }
 
   private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: NonNullable<PromptInputActionPayload["expectedAgent"]>): Promise<void> {
@@ -3183,6 +3278,28 @@ export class ActionExecutor {
       const finish = entry.finishAfterFallbackCleanup;
       finish?.();
     }
+  }
+
+  private earlierStarts(entry: PendingAction): Promise<void>[] {
+    const start = entry.request;
+    if (start.action !== "agent.start") return [];
+    const { paneId, resumeSessionId } = start.payload;
+    // An earlier start that has not replied is still refused by the claims below; only its undo is waited for.
+    return [...this.runningStarts].flatMap(([{ request, settled }, ended]) => settled && request.action === "agent.start"
+      && (request.payload.paneId === paneId || (resumeSessionId !== undefined && request.payload.resumeSessionId === resumeSessionId))
+      ? [ended] : []);
+  }
+
+  private async waitForEarlierStarts(entry: PendingAction, earlier: readonly Promise<void>[]): Promise<void> {
+    const waited = await new Promise<boolean>((resolve) => {
+      const cancel = this.timer(() => resolve(false),
+        Math.max(0, Math.floor(entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS)));
+      const end = () => { cancel(); resolve(true); };
+      entry.abort.signal.addEventListener("abort", end, { once: true });
+      void Promise.allSettled(earlier).then(end);
+    });
+    if (!waited) throw new ActionRefusalError("busy", "An earlier launch for this pane or session has not ended");
+    this.assertRunnable(entry);
   }
 
   private claimStartStore(claim: string): () => void {
@@ -3924,6 +4041,11 @@ export class ActionExecutor {
     resume: ResumeTarget | undefined, start: Readonly<{ newResumePane: boolean; local: LocalResume | undefined; pinned: CheckedCodexLaunch | undefined }>,
   ): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
     if (resume === undefined) return request;
+    // A permission switch read them before it closed the session.
+    if (request.payload.settingsFinal === true) {
+      entry.effortAuto = request.payload.effortAuto;
+      return request;
+    }
     const stored = await this.identities?.read();
     if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
     const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
@@ -3947,6 +4069,33 @@ export class ActionExecutor {
     delete payload.effort;
     delete payload.settingsAreFallback;
     return { ...request, payload: { ...payload as typeof request.payload, ...launched } };
+  }
+
+  /** What a resume with these values would launch. It answers only when sure, and refuses otherwise. */
+  private async readResumedSettings(entry: PendingAction, { kind, sessionId, model, effort }:
+    Extract<ConnectorActionRequestFrame, { action: "agent.settings.read" }>["payload"]): Promise<AgentSettingsReadResult> {
+    const resume = { kind, sessionId };
+    const stored = await this.identities?.read();
+    if (stored?.kind === "unreadable") throw new ActionRefusalError("resume-model-unknown", "The saved launch settings are unreadable.");
+    const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
+    const launchedAtMs = currentLaunchAtMs(undefined, record);
+    if (this.sessionSettings === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no session settings");
+    const limit = new AbortController();
+    const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs()));
+    let changed: SessionSettings;
+    let unnamed = false;
+    try {
+      changed = await readSessionSettingsWithin(this.sessionSettings,
+        { kind, sessionId, sinceMs: launchedAtMs, onUnnamedModel: () => { unnamed = true; } },
+        AbortSignal.any([entry.abort.signal, limit.signal]), reason => { throw reason; });
+    } finally {
+      cancelTimer();
+    }
+    if (unnamed) throw new ActionRefusalError("resume-model-unknown", "The model picked last is not named yet.");
+    const { effortAuto, ...launched } = resumedModelAndEffort(kind, { ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }), settingsAreFallback: true }, record?.launchSettings,
+    { ...changed, newer: launchedAtMs !== undefined });
+    return { ...launched, ...(effortAuto === true ? { effortAuto } : {}) };
   }
 
   /** An unreadable or slow session never holds up a resume: the saved values apply. */
@@ -4561,14 +4710,15 @@ export class ActionExecutor {
     terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
     const commands = this.githubLaneCommands;
     if (commands === undefined) return;
-    const deadline = Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
+    const resuming = this.localResumes.has(entry.request.requestId);
+    const deadline = this.laneShellDeadline(entry, resuming);
     let directory: string | undefined;
     // A shell that has the setup but has not confirmed may still write the marker, so its folder must outlive a refusal.
     let awaitingMarker = false;
-    let cause = "Could not identify a supported lane shell.";
+    let cause = LANE_SHELL_UNIDENTIFIED;
     try {
       const shell = await this.readGitHubLaneShell(entry, paneId, deadline);
-      cause = "Could not prepare GitHub lane shell setup.";
+      cause = LANE_SHELL_UNPREPARED;
       directory = await mkdtemp(shell?.kind === "cmd" ? join(commands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
       const ready = join(directory, "ready");
       const check = `: > ${shellArguments([ready])}`;
@@ -4576,12 +4726,13 @@ export class ActionExecutor {
       const text = shell !== undefined ? await prepareWindowsGitHubShell(commands, ready, shell.kind, repo, claude, announce, environment)
         : repo === undefined ? `${posixEnvironment}${skipGitHubLaneSetup(commands)}; ${check}`
           : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; [ "$(command -v gh)" = ${shellArguments([commands])}/gh ] && ${check}`;
-      cause = "Could not send GitHub lane shell setup.";
+      cause = LANE_SHELL_UNSENT;
       await this.sendGitHubLaneSetup(entry, paneId, terminalId, shell, text, deadline);
-      cause = "GitHub lane shell did not confirm setup.";
+      cause = LANE_SHELL_UNCONFIRMED;
       awaitingMarker = true;
-      const readyDeadline = shell === undefined ? deadline : Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
-      while (!readyDeadline.expired()) {
+      const readyDeadline = shell === undefined || resuming ? deadline
+        : Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
+      while (!readyDeadline.expired() && !entry.abort.signal.aborted) {
         if (await stat(ready).then(() => true, () => false)) { awaitingMarker = false; return; }
         await this.waitForLaunchPoll(readyDeadline);
       }
@@ -4597,6 +4748,13 @@ export class ActionExecutor {
       else if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
         .catch((error: unknown) => this.onDiagnostic("GitHub lane shell setup cleanup failed", error));
     }
+  }
+
+  /** A resume has this one end for the whole setup: its budget but for the reserve, and never under the ceiling. */
+  private laneShellDeadline(entry: PendingAction, resuming: boolean): Deadline {
+    const remaining = entry.deadline.remainingMs();
+    const spare = resuming ? remaining - RESUME_AFTER_SHELL_RESERVE_MS : 0;
+    return Deadline.after(Math.min(remaining, Math.max(GITHUB_LANE_SHELL_CEILING_MS, spare)), this.clock);
   }
 
   private requireGitHubLaneReady(): void {
@@ -4648,8 +4806,7 @@ export class ActionExecutor {
     const result = await this.readTable(entry, processTable, Math.floor(deadline.remainingMs()));
     const state = windowsShellState(result, shell.pid);
     if (state.kind === "unread") {
-      const cause = "Lane shell processes unavailable.";
-      throw new ActionRefusalError("daemon-refused", cause, cause);
+      throw new ActionRefusalError("daemon-refused", LANE_SHELL_PROCESSES_UNREAD, LANE_SHELL_PROCESSES_UNREAD);
     }
     if (state.kind !== "idle" || programName(state.basename) !== shell.name) {
       throw new ActionRefusalError("busy", "Lane shell is busy or changed.");
@@ -4772,7 +4929,7 @@ export class ActionExecutor {
         if (reading !== undefined) {
           if (reading.kind !== "file") return undefined;
           // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
-          const program = await readingPastLaunchShim(kind, reading, gateway);
+          const program = readingPastLaunchShim(kind, reading, gateway);
           const { path: executable, cwd, home, cliHome, shellPath, sqliteHome } = program;
           const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
           if (copy === undefined) return undefined;
@@ -4833,7 +4990,7 @@ export class ActionExecutor {
       await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 })
         .catch((error: unknown) => this.onDiagnostic("Codex version probe cleanup failed", error));
     }
-    reading = await readingPastLaunchShim("codex", reading, prior?.pastShim);
+    reading = readingPastLaunchShim("codex", reading, prior?.pastShim);
     if (prior !== undefined && reading?.kind === "file" && (reading.path !== prior.reading.path
       || reading.cwd !== prior.reading.cwd || reading.cliHome !== prior.reading.cliHome
       || await paneCliCopyIdentity(family, reading.path).catch(() => undefined) !== prior.copy)) {
@@ -6320,7 +6477,7 @@ export class ActionExecutor {
     if (request.action !== "agent.prompt") {
       return;
     }
-    const guard = seen.composer ?? (request.payload.composerGuard === true ? "not-reached" : "unguarded");
+    const guard = seen.composer ?? (request.payload.composerGuard === true || request.payload.requireIdleEmpty !== undefined ? "not-reached" : "unguarded");
     const submission = reply.outcome === "ok" ? asOptionalRecord(reply.result)?.submission : undefined;
     const submissionLabel = submission === "confirmed" ? "submitted"
       : submission === "held" ? "still-in-box" : submission === "unconfirmed" ? "unconfirmed" : "not-checked";

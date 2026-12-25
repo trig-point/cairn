@@ -34,3 +34,5 @@
 - 2026-12-24 | 10.105 | added | bug | The round gate refused a first round, because it reads every old run folder and nothing removes one.
 - 2026-12-24 | 10.106 | added | missed | The store records the account of a judge run but does not compare it on a later claim.
 - 2026-12-24 | 10.107 | added | bug | A round on the Windows host broke off, and its place stayed locked although every program was gone.
+- 2026-12-24 | 10.108 | added | split | The line that names the failure ships before the change that frees the place.
+- 2026-12-24 | 10.50 | dependency | other | The relay now lists the Windows host, and a model answered it through the gateway, so the build can start.

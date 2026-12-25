@@ -941,7 +941,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         options.minimumActionBudgetMs ?? DEFAULT_UPLINK_MINIMUM_ACTION_BUDGET_MS,
       lateReplyGraceMs: options.lateReplyGraceMs ?? DEFAULT_UPLINK_LATE_REPLY_GRACE_MS,
       maxPendingActions: options.maxPendingActions ?? DEFAULT_UPLINK_MAX_PENDING_ACTIONS,
-      onUnresolvedLimit: (nodeId) => this.authority?.flushUnresolvedMutations(nodeId),
+      onUnresolvedLimit: (nodeId, limit) => this.authority?.flushUnresolvedMutations(nodeId, limit),
       ...(options.maxObservationActions === undefined ? {} : { maxObservationActions: options.maxObservationActions }),
       onDiagnostic: this.onDiagnostic,
     });
@@ -1605,7 +1605,9 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       leg.capabilities = [...leg.capabilities, "bulk-move.hold"];
     }
     if (frame.managedStartAttempts === true) leg.capabilities = [...leg.capabilities, "agent.start.attempt"];
-    const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"]] as const;
+    const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"],
+      [frame.agentSettingsRead, "agent.settings.read"],
+      [frame.agentCommandProof, "agent.command.proof"]] as const;
     leg.capabilities = [...leg.capabilities, ...flagged.filter(([offered]) => offered === true).map(([, action]) => action)];
     if (frame.corpusPublishApprovalAccess === true && leg.socket.privateTransport === true
       && leg.nodeId === this.localNodeId && leg.nodeId === this.canonicalCorpusNodeId) {

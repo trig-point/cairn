@@ -50,3 +50,6 @@
 - 2026-12-24 | 10.13 | added | split | 10.7 was larger than one pull request: the installer first, then what setup shows
 - 2026-12-24 | 10.8 | dependency | split | It needs the second half too
 - 2026-12-24 | 10.7 | stalled | operator | It is built and reviewed now and merges after the cutover. The two changes it waited for are in main.
+- 2026-12-24 | 2.17 | added | bug | A refused update left a line in the login profile of a fleet Mac
+- 2026-12-24 | 2.18 | added | bug | The update after a Herdr take-over refuses. It follows 2.17, which changes the same place.
+- 2026-12-24 | 2.19 | added | bug | An update refused on a Mac that got start scripts for Claude and Codex
