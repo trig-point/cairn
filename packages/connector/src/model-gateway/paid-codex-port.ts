@@ -98,8 +98,9 @@ export function createPaidCodexServer(upstreamPort: number, readKey: () => strin
       upstream.once("response", resolve).on("error", reject);
       upstream.end(body);
     });
-    reply.on("error", () => response.destroy());
     if (!listing) {
+      // Only a streamed answer is cut off: a list that breaks off fails its read and is answered with 502.
+      reply.on("error", () => response.destroy());
       const kept = Object.fromEntries(Object.entries(reply.headers).filter(([header]) => !DROPPED.has(header) || header === "content-length"));
       response.writeHead(reply.statusCode ?? 502, { ...kept, connection: "close" });
       reply.pipe(response);

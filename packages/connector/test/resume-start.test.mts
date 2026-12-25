@@ -2711,9 +2711,12 @@ void test("a paid record that cannot be read refuses the resume instead of billi
 /** The balancer behind the paid port. `answer` is what its model list says next; undefined never answers. */
 async function paidBalancer(context: test.TestContext) {
   const state = { answer: { status: 200, body: JSON.stringify({ data: [{ id: "paid-work/gpt-5.5" }, { id: "paid-other/gpt-5.5" }] }) } as
-    { status: number; body: string } | undefined };
+    { status: number; body: string; cut?: true } | undefined };
   const server = createServer((_incoming, response) => {
-    if (state.answer !== undefined) response.writeHead(state.answer.status).end(state.answer.body);
+    if (state.answer === undefined) return;
+    const { status, body, cut } = state.answer;
+    if (cut !== true) return void response.writeHead(status).end(body);
+    response.writeHead(status, { "content-length": String(body.length + 1) }).write(body, () => response.destroy());
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
   context.after(() => { server.closeAllConnections(); server.close(); });
@@ -2873,7 +2876,7 @@ void test("a paid model question answers served with the paid route, not-served,
   assert.notEqual(other.route?.revision, served.route?.revision);
   assert.deepEqual(await harness.question("work", "gpt-4", "question-3"), { answer: "not-served" });
   const rows = [["status", { status: 500, body: "{}" }], ["not JSON", { status: 200, body: "<html>" }],
-    ["no list", { status: 200, body: "{\"data\":{}}" }]] as const;
+    ["no list", { status: 200, body: "{\"data\":{}}" }], ["broken off", { status: 200, body: "{\"data\":[", cut: true }]] as const;
   for (const [name, answer] of rows) {
     harness.balancer.answer = answer;
     assert.deepEqual(await harness.question("work", "gpt-5.5", name), { answer: "unreadable" }, name);
