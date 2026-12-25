@@ -252,7 +252,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Fault of 4.47. Docker leaves an empty field out of its answer, and the whole question then failed.
 
-- [ ] 4.51 The gateway serves the model that agy now asks for a conversation's title (CAI-6980)
+- [x] 4.51 The gateway serves the model that agy now asks for a conversation's title (CAI-6980)
 
   agy 1.6.4 asks for `gemini-3.1-flash-lite`. Cairn's port refuses that name, and Google has shut down the preview model it allows instead. The old name stays in the list, because a pool that is already on a machine holds it. Comes before 4.3, whose proof includes the title call.
 
