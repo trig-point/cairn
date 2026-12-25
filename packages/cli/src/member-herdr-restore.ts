@@ -206,6 +206,9 @@ function readAnswer(answer: Awaited<ReturnType<typeof askAgentRestarts>>) {
   return { result, entries, cause, fixed };
 }
 
+/** An unread key ends the wait only where the connector is the one that restarts. */
+const unreadKey = (switched: boolean, key: unknown) => switched && typeof key === "string" ? `the connector's key could not be read (${key})` : undefined;
+
 /** What the install knows about an agent that is not back. */
 type NotBack =
   | Readonly<{ kind: "entry"; reason: string; command: string | undefined }>
@@ -310,6 +313,13 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     if (fate.kind === "not-started") return issue(agent, `${fate.reason}; run the same install again`, "rerun");
     return issue(agent, `${fate.reason}; Cairn is still bringing it back`, "restarting");
   };
+  /** One poll of Herdr's own list, for a restore that Herdr does itself. */
+  const waitOnList = async (pending: readonly Expected[], agents: readonly RawAgentSnapshot[], clock: AdmissionClock, signal: AbortSignal): Promise<readonly Expected[]> => {
+    const still = pending.filter(agent => !isListed(agent, agents));
+    for (const agent of pending) if (!still.includes(agent)) context.print?.(`${agent.label} is back.`);
+    if (still.length > 0) await clock.wait(RETURN_POLL_MILLISECONDS, signal);
+    return still;
+  };
   /** Waits until the connector has each agent back or says why it will not; a cause that cannot change ends it at once. */
   const waitForReturn = async (clock: AdmissionClock, signal: AbortSignal): Promise<HerdrResumeIssue[]> => {
     const socketPath = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
@@ -323,17 +333,12 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     const entryFor = (agent: Expected) => entries.find(entry => entry.cairnAgentId === agent.cairnAgentId);
     // Without the switch on disk, Herdr restores its agents itself and its own list says who is back.
     const switched = await switchOnDisk();
-    let fixed = switched && typeof key === "string" ? `the connector's key could not be read (${key})` : undefined;
+    let fixed = unreadKey(switched, key);
     try {
       while (fixed === undefined && pending.length > 0 && !signal.aborted && clock.now() < cutoff) {
         const agents = await listAgents().catch(() => []);
         if (!switched || typeof key === "string") {
-          pending = pending.filter(agent => {
-            if (!isListed(agent, agents)) return true;
-            context.print?.(`${agent.label} is back.`);
-            return false;
-          });
-          if (pending.length > 0) await clock.wait(RETURN_POLL_MILLISECONDS, signal);
+          pending = await waitOnList(pending, agents, clock, signal);
           continue;
         }
         const answer = await askAgentRestarts(socketPath, key, AbortSignal.any([signal, AbortSignal.timeout(HERDR_READ_MILLISECONDS)]));
