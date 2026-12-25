@@ -36,6 +36,7 @@ import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profil
 import { LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import type { ProcessTableRead } from "./process-table.ts";
 import { readPosixCommandLines } from "./posix-command-lines.ts";
+import { readWindowsCommandLines } from "./windows-command-lines.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
@@ -1094,8 +1095,9 @@ export class FleetConnector {
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
         ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
-      // The sweep starts no Codex on Windows, so nothing there asks.
-      commandLines: async () => process.platform === "win32" ? undefined
+      commandLines: async () => process.platform === "win32"
+        ? await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal,
+          message => this.onDiagnostic(message))
         : await readPosixCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES),
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);

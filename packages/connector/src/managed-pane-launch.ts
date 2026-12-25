@@ -87,15 +87,38 @@ export function readingPastLaunchShim<Reading extends ProbedProgram | undefined>
   return path === undefined ? reading : { ...reading, path };
 }
 
+const NPM_SHIM_DIGESTS: ReadonlyMap<string, string> = new Map([
+  ["codex.cmd", "0fd52614bcc23d6bf2ef74408a948452157d6ab77c02db200a351a499a3df5e6"],
+  ["codex.ps1", "0c149db80ed0bf442c810146b0ad0163b74982fe4542d673f56c354d7b8229cb"],
+]);
+
+/** A file that is gone, locked or closed to this account. */
+const UNREAD_FILE_CODES: ReadonlySet<string | undefined> = new Set(["ENOENT", "EACCES", "EPERM", "EBUSY"]);
+
+function scriptDigest(text: string): string {
+  return createHash("sha256").update(text.replaceAll("\r\n", "\n")).digest("hex");
+}
+
+/** A Windows script that was read and is not npm's shim: no later read turns it into a program. */
+export async function isForeignWindowsScript(path: string): Promise<boolean> {
+  if (!/\.(?:bat|cmd|ps1)$/iu.test(path)) return false;
+  try {
+    return scriptDigest(await readFile(path, "utf8")) !== NPM_SHIM_DIGESTS.get(basename(path).toLowerCase());
+  } catch (error) {
+    // Not read, so the caller tries again.
+    if (UNREAD_FILE_CODES.has((error as NodeJS.ErrnoException).code)) return false;
+    throw error;
+  }
+}
+
 async function windowsNpmCodexTarget(path: string, executable: string, file: FileHandle): Promise<string | undefined> {
   const name = basename(path).toLowerCase();
   // Only the generated npm shims preserve the pane's cwd, home and arguments on the way to codex.js.
-  const digest = name === "codex.cmd" ? "0fd52614bcc23d6bf2ef74408a948452157d6ab77c02db200a351a499a3df5e6"
-    : name === "codex.ps1" ? "0c149db80ed0bf442c810146b0ad0163b74982fe4542d673f56c354d7b8229cb" : undefined;
+  const digest = NPM_SHIM_DIGESTS.get(name);
   if (digest === undefined || join(await realpath(dirname(path)), name).toLowerCase() !== executable.toLowerCase()) return undefined;
   const body = Buffer.alloc(2048);
   const { bytesRead } = await file.read(body, 0, body.length, 0);
-  if (bytesRead === body.length || createHash("sha256").update(body.toString("utf8", 0, bytesRead).replaceAll("\r\n", "\n")).digest("hex") !== digest) return undefined;
+  if (bytesRead === body.length || scriptDigest(body.toString("utf8", 0, bytesRead)) !== digest) return undefined;
   const entry = join(dirname(executable), NPM_CODEX_ENTRY);
   if (!(await stat(entry)).isFile()) return undefined;
   return npmCodexBinary(await realpath(entry));
