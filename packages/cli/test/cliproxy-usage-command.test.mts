@@ -46,7 +46,6 @@ async function gateway(context: TestContext, secondKey?: string) {
   const placeholder = (JSON.parse(config) as { access: { "api-keys": string[] } }).access["api-keys"][0]!;
   let configuredPool = "[]";
   const pool = createCliGeminiPool(request => {
-    if (request.path === "/credentials") return Promise.resolve({ status: 200, body: '{"files":[]}' });
     if (request.method === "GET") return Promise.resolve({ status: 200, body: configuredPool, etag: ETAG });
     if (request.method !== "PUT") throw new Error("unexpected method");
     configuredPool = JSON.stringify(request.body);

@@ -3,13 +3,11 @@ import { GEMINI_GATEWAY_MODELS, isGatewayKeyFingerprint } from "@cairn/contract/
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { CLIPROXY_GEMINI_POOL_PATH, CLIPROXY_HELPER_FAILURE, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "./cliproxy-management.ts";
 import { geminiKeyNotFound } from "./gemini-key-errors.ts";
-import { readGoogleAccounts } from "./cliproxy-google.ts";
 
 const GEMINI_MODELS = GEMINI_GATEWAY_MODELS.map(name => ({ name }));
 
 export const GEMINI_KEY_PRESENT = "Gemini API key is already in the pool.";
 export const GEMINI_POOL_CHANGED = "Gemini key pool changed. Retry the operation.";
-export const GEMINI_ACCOUNT_PRESENT = PROVIDER_KEYS_REASON_TEXT["google-account"];
 
 /** A change's write got no reply, so it may or may not be stored. */
 export class GeminiWriteUnanswered extends Error {}
@@ -45,8 +43,6 @@ export function createCliproxyGeminiPool(manage: CliproxyManagement) {
       if (change.action !== "remove" && !validUpstreamKey(change.key)) throw new Error("Invalid Gemini API key.");
       const wrong = change.action === "remove" ? undefined : otherProvidersKey("gemini", change.key);
       if (wrong !== undefined) throw new Error(PROVIDER_KEYS_REASON_TEXT[wrong]);
-      // A key beside a Google account would take its requests. A list that cannot be read stops the write too.
-      if (change.action !== "remove" && (await readGoogleAccounts(manage, signal)).length > 0) throw new Error(GEMINI_ACCOUNT_PRESENT);
       const { keys, etag } = await readPool(manage, signal);
       if (target !== undefined && !keys.has(target)) throw geminiKeyNotFound();
       const fingerprint = change.action === "remove" ? change.fingerprint : machineSecretHash(change.key);

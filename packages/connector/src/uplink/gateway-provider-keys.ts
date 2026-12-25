@@ -69,7 +69,7 @@ export function createGatewayProviderKeys({ open, onDiagnostic, writeSignal = ()
     let failure: unknown;
     const manage = await balancer(signal);
     if (manage === undefined) return unavailable("not-configured");
-    const { createCliproxyGeminiPool, GEMINI_ACCOUNT_PRESENT, GEMINI_KEY_PRESENT } = await balancerCode();
+    const { createCliproxyGeminiPool, GEMINI_KEY_PRESENT } = await balancerCode();
     const watched: CliproxyManagement = async (request, given) => {
       if (request.method !== "PUT") return await manage(request, given);
       written = true;
@@ -82,11 +82,7 @@ export function createGatewayProviderKeys({ open, onDiagnostic, writeSignal = ()
       // Written once: a second try could send a key the first one stored.
       await pool.change({ action: "add", key }, signal);
     } catch (error) {
-      if (!written) {
-        const message = error instanceof Error ? error.message : "";
-        if (message === GEMINI_ACCOUNT_PRESENT) return unavailable("google-account");
-        return message === GEMINI_KEY_PRESENT ? unavailable("already-added") : await readFailed(error);
-      }
+      if (!written) return error instanceof Error && error.message === GEMINI_KEY_PRESENT ? unavailable("already-added") : await readFailed(error);
       failure = error;
     }
     // Only a status the balancer answered with is a refusal. Anything else may have stored the key.

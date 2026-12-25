@@ -186,7 +186,6 @@ function keyPool() {
       flags.push(request.method);
       return resolve({ status: 200, etag: etag(), body: "false" });
     }
-    if (request.path === "/credentials") return resolve({ status: 200, body: '{"files":[]}' });
     if (request.method === "GET") return resolve({ status: 200, etag: etag(), body: JSON.stringify(entries) });
     if (request.method !== "PUT") throw new Error("unexpected method");
     puts.push(request.body);

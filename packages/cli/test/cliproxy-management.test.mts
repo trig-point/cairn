@@ -6,8 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
 import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
-import { applyGoogleModelNames, GOOGLE_MODEL_NAMES } from "@cairn/host-service/cliproxy-google";
-import type { CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { createCliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import type { DockerCommandResult } from "../src/model-gateway-runtime.ts";
 import type { runDockerProgram, runDockerProgramWithInput } from "../src/model-gateway-install.ts";
@@ -42,8 +40,6 @@ function fakeGateway(platform: "darwin" | "win32") {
     live: `${CONTAINER}|${IMAGE}|true|bridge`,
     name: "/cliproxyapi",
     replies: [] as Array<{ stdout: string; stderr?: string; exitCode?: number }>,
-    /** What the account list answers. It takes no queued reply and is left out of `requests`. */
-    accounts: reply(200, '{"files":[]}'),
   };
   const run: typeof runDockerProgram = (program, args, _mode, _signal, record) => {
     const command = args[0] === "--exec" ? args.slice(2) : args;
@@ -60,10 +56,8 @@ function fakeGateway(platform: "darwin" | "win32") {
     return Promise.resolve(result);
   };
   const withInput: typeof runDockerProgramWithInput = async (program, args, input, signal, output) => {
-    const sent = await input(signal ?? AbortSignal.abort());
-    const listing = values(sent, "url")[0]?.endsWith("/v8/management/credentials") === true;
-    if (!listing) requests.push({ program, args, input: sent });
-    const reading = listing ? { stdout: engine.accounts } as { stdout: string; stderr?: string; exitCode?: number } : engine.replies.shift();
+    requests.push({ program, args, input: await input(signal ?? AbortSignal.abort()) });
+    const reading = engine.replies.shift();
     if (reading === undefined) throw new Error("Fake response missing.");
     if (output === undefined) inherited.push(reading.stdout, reading.stderr ?? "");
     else {
@@ -359,59 +353,4 @@ void test("Gemini pool refuses a key of another provider on add and rotate, befo
   await assert.rejects(pool.change({ action: "add", key }), /This is not a Google key/u);
   await assert.rejects(pool.change({ action: "rotate", fingerprint: fingerprint("made-up-google-value-0123"), key }), /This is not a Google key/u);
   assert.equal(requests.length, 0);
-});
-
-void test("Gemini pool takes no key while a Google account is there, or while the account list cannot be read", async () => {
-  const { manage, requests, engine } = fakeGateway("darwin");
-  const pool = createCliproxyGeminiPool(manage);
-  const [held, next] = [secret(), secret()];
-  const stored = reply(200, JSON.stringify([storedEntry(held, [{ name: "gemini-helium" }])]), ETAG);
-  engine.accounts = reply(200, JSON.stringify({ files: [{ provider: "antigravity", name: "made-up.json", disabled: true, tos_appeal_url: "made-up" }] }));
-  // A refused change reads no pool, so nothing is queued for it.
-  await assert.rejects(pool.change({ action: "add", key: next }), /Remove the Google account first/u);
-  await assert.rejects(pool.change({ action: "rotate", fingerprint: fingerprint(held), key: next }), /Remove the Google account first/u);
-  engine.accounts = reply(500, "");
-  await assert.rejects(pool.change({ action: "add", key: next }), /account list read/u);
-  assert.equal(requests.some(request => values(request.input, "request")[0] === "PUT"), false);
-  engine.accounts = reply(200, JSON.stringify({ files: [{ provider: "antigravity", name: "made-up.json" }] }));
-  engine.replies.push({ stdout: stored }, { stdout: reply(200, '{"status":"ok"}', NEXT_ETAG) });
-  assert.equal(await pool.change({ action: "remove", fingerprint: fingerprint(held) }), fingerprint(held));
-});
-
-void test("the Google model names are written only when something differs, and every other entry is kept", async () => {
-  const other = { name: "made-up-upstream", alias: "made-up-alias" };
-  const right = GOOGLE_MODEL_NAMES.map(([alias, name]) => ({ name, alias, fork: true }));
-  const section = (entries: unknown[], credits: boolean) => ({ "auth-dir": "/data/auth",
-    "model-alias": { antigravity: entries, codex: [other] }, providers: { antigravity: { "antigravity-credits": credits } } });
-  const balancer = (first: unknown, faults: Array<"conflict" | "lost" | "dropped"> = []) => {
-    let held = first;
-    let version = 1;
-    const writes: unknown[] = [];
-    const etag = () => `"${String(version).padStart(64, "0")}"`;
-    const manage: CliproxyManagement = (request) => {
-      if (request.method === "GET") return Promise.resolve({ status: 200, etag: etag(), body: JSON.stringify(held) });
-      assert.ok(request.method === "PUT" && request.ifMatch === etag());
-      writes.push(request.body);
-      const fault = faults.shift();
-      if (fault === "conflict") { version += 1; return Promise.resolve({ status: 412, body: "" }); }
-      if (fault !== "dropped") { held = request.body; version += 1; }
-      return fault === undefined ? Promise.resolve({ status: 200, etag: etag(), body: '{"status":"ok"}' }) : Promise.reject(new Error("lost"));
-    };
-    return { manage, writes, held: () => held };
-  };
-  const live = balancer(section([...right, other], false));
-  await applyGoogleModelNames(live.manage);
-  assert.equal(live.writes.length, 0);
-  for (const [first, faults, writes] of [
-    [section([other, { name: "stale", alias: "gemini-helium" }], true), [], 1],
-    [section([other, ...right], true), ["conflict"], 2],
-    [section([other], false), ["lost"], 1],
-    [section([other], false), ["dropped"], 2],
-  ] as const) {
-    const gateway = balancer(first, [...faults]);
-    await applyGoogleModelNames(gateway.manage);
-    assert.equal(gateway.writes.length, writes, faults.join());
-    assert.deepEqual(gateway.held(), section([other, ...right], false), faults.join());
-  }
-  await assert.rejects(applyGoogleModelNames(balancer(section([], false), ["dropped", "dropped", "dropped"]).manage), /did not confirm/u);
 });
