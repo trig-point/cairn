@@ -1561,8 +1561,8 @@ const GONE_AFTER = [
   { step: "5 the starter has taken and not yet claimed", bound: true, args: true, sent: true, ran: "taken", sampled: false, settled: false, swept: "never-ran" },
   { step: "6 the starter has claimed", bound: true, args: true, sent: true, ran: "claimed", sampled: false, settled: false, swept: "all" },
   { step: "7 agy runs, no record yet", bound: true, args: true, sent: true, ran: "running", sampled: false, settled: false, swept: "all" },
-  { step: "8 agy runs and the record is written", bound: true, args: true, sent: true, ran: "agy", sampled: false, settled: true, swept: "nothing" },
-  { step: "9 the launch is proven", bound: true, args: true, sent: true, ran: "agy", sampled: true, settled: true, swept: "nothing" },
+  { step: "8 agy ran and its starter ended", bound: true, args: true, sent: true, ran: "agy", sampled: false, settled: true, swept: "nothing" },
+  { step: "9 the launch was proven and has ended", bound: true, args: true, sent: true, ran: "agy", sampled: true, settled: true, swept: "nothing" },
 ] as const;
 
 for (const gone of GONE_AFTER) {
@@ -1593,7 +1593,11 @@ for (const gone of GONE_AFTER) {
       await rename(file!, claim);
       if (gone.ran === "running") await link(claim, file!.replace(/args\.json$/u, "go"));
     }
-    if (gone.ran === "agy") assert.equal(await runGeminiStarter(file!, process.env, () => {}), 0);
+    if (gone.ran === "agy") {
+      assert.equal(await runGeminiStarter(file!, process.env, () => {}), 0);
+      // The claim names this process; a starter that has ended has another, which runs nowhere.
+      await rename(file!.replace(/args\.json$/u, `claim-${process.pid}`), file!.replace(/args\.json$/u, "claim-2147483600"));
+    }
     // The record names the real child; the sample is of the fixed process that the fake table lists.
     if (gone.sampled) attempts.sampleStart("attempt", 7, WINDOWS_PANE.paneId, { pid: 11, startedAtMs: 11_000 }, true, undefined, "windows:5:5000");
 

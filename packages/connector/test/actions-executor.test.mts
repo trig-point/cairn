@@ -5,6 +5,7 @@ import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import { renameSync, promises as fsPromises } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
 import { inspect } from "node:util";
 import type { ProcessTableRead } from "../src/process-table.ts";
@@ -6100,6 +6101,8 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
   };
   const world = actionWorld(client, {
     platform: "win32", startAttempts: store, isAdmittedLink: () => true, clock,
+    // Longer than the sampling window, so that the window is what a slow start meets.
+    maxBudgetMilliseconds: 60_000,
     // A poll steps the clock only once the launch has run, so a slow child never spends the deadline.
     timer: (callback, delayMs) => {
       if (delayMs > 50) return clock.timer(callback, delayMs);
@@ -6123,7 +6126,7 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
       managedRoute: { label: "Gemini gateway", revision: "fixture" }, verify: () => Promise.resolve(undefined) }),
   });
   const run = async () => {
-    world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "gemini-lane", kind: "gemini", args: [] }, "gemini-windows-start"),
+    world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "gemini-lane", kind: "gemini", args: [] }, "gemini-windows-start", 60_000),
       world.link);
     while (replies(world.link).length === 0) await new Promise(setImmediate);
     return world.link.frames.map(frame => JSON.parse(frame) as { outcome?: string; reason?: { cause?: string } }).at(-1)!;
