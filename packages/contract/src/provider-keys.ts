@@ -9,10 +9,14 @@ export const PROVIDER_KEYS_DEADLINE_MILLISECONDS = 55_000;
 /** A provider's API key as the balancer stores it: printable ASCII with no space. */
 export const providerKey = z.string().regex(/^[!-~]{16,1024}$/u);
 
-/** A key for another provider is refused before it is stored: Anthropic's begin "sk-ant-", and Google's never begin "sk-". */
+/** With the group a key is Anthropic's, without it another provider's, and no match is neither. */
+const providerPrefix = /^sk(?<anthropic>-ant)?-/u;
+
+/** A key for another provider is refused before it is stored. */
 export function otherProvidersKey(balancer: "gemini" | "claude", key: string): "not-google-key" | "not-anthropic-key" | undefined {
-  if (balancer === "claude") return key.startsWith("sk-ant-") ? undefined : "not-anthropic-key";
-  return key.startsWith("sk-") ? "not-google-key" : undefined;
+  const match = providerPrefix.exec(key);
+  if (balancer === "claude") return match?.groups?.anthropic === undefined ? "not-anthropic-key" : undefined;
+  return match === null ? undefined : "not-google-key";
 }
 
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);

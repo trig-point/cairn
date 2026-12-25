@@ -965,6 +965,11 @@ void test("the usage reading leaves out a paid key, switched on or off, and keep
 
 void test("a paid key the running server still holds stays listed until a removal is acknowledged", options, async (context) => {
   const rig = await signInRig(context, [person("a", "First")]);
+  // A refused reload reads not confirmed even when the list no longer shows the row.
+  assert.equal((await addPaid(rig, "other", [PAID_VALUE, "2"].join(""))).status, "added");
+  rig.changes.refused = true;
+  assert.deepEqual(await rig.remove(await rig.handle("paid-other")), { status: "unconfirmed" });
+  rig.changes.refused = false;
   assert.equal((await addPaid(rig, "work")).status, "added");
   rig.changes.running = rig.read();
   rig.changes.refused = true;
