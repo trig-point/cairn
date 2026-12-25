@@ -514,7 +514,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 7.40 and 7.44. Host and page, as 7.40. Before a pane is made or an agent stopped, the host asks whether the key serves the chosen model. One short live run with a real key closes it, after 4.45; the operator is asked for that key only then.
 
-- [ ] 7.43 Cairn remembers which Claude conversation uses a paid key, and every start and resume follows it or is refused (CAI-6943)
+- [x] 7.43 Cairn remembers which Claude conversation uses a paid key, and every start and resume follows it or is refused (CAI-6943)
 
   Starts after 7.38. The connector's part of 7.40. A list of its own holds session ID and key name, because an agent's record holds only its newest session. The pane's own port names the key to TeamClaude.
 

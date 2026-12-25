@@ -64,3 +64,10 @@ void test("a kept identity names the Cairn agent ID it kept, and only a kept ide
   assert.throws(() => parseConnectorFrame(startReply({ identity: "recorded", cairnAgentId: CAIRN_ID })), /cairnAgentId/u);
   assert.throws(() => parseConnectorFrame(startReply({ identity: "kept", cairnAgentId: "lane-1" })), /cairnAgentId/u);
 });
+
+void test("agent.start carries a paid key's name and the relayed mark, and refuses a name no key can have", () => {
+  const payload = (extra: Record<string, unknown>) => parseSidecarFrame(startRequest(extra));
+  assert.partialDeepStrictEqual(payload({ paidKey: "work", relayed: true }), { payload: { paidKey: "work", relayed: true } });
+  assert.doesNotMatch(JSON.stringify(payload({})), /paidKey|relayed/u);
+  assert.throws(() => payload({ paidKey: "Not A Name" }));
+});

@@ -17,7 +17,7 @@ import { hasClaudeProfileSession, prepareClaudeProfileLaunch, readClaudeProfileS
 import { probeClaudeProfileDiscovery, probeClaudeProfileHooks } from "../src/claude-profile-probe.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
-import { launchArgsWith } from "../src/model-gateway/index.ts";
+import { launchArgsWith } from "./support/subscription-launch.mts";
 import { readClaudeResumeApproval } from "../src/claude-resume-approval.ts";
 
 void test("aborting an open profile lane closes its socket and rejects approval", async (context) => {

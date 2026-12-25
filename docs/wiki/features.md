@@ -166,6 +166,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   lanes keep their machine's own login. Setup doesn't ask about it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
+- A paid key lane runs your hooks even if you switched them off.
 - An operator can add an Anthropic API key, billed per use and off until a request names it,
   [in Settings](../claude-accounts-in-settings.md#paid-keys).
 - An operator can add an OpenAI API key, billed per use, to a gateway that serves Gemini. Only the
@@ -307,6 +308,12 @@ day and holds nothing. From a terminal, `cairn lane starts list --machine <node>
 ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
 has not ended.
 
+After a reboot or a Herdr restart, Cairn starts the Claude and Codex agents it has been following again, in
+their own panes and with their sessions. An install turns Herdr's own agent restore off for this, keeps the
+earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
+non-zero with the names of those that are not back. Agents started outside Cairn, and Gemini agents for now,
+come back as a shell.
+
 After a Herdr restart, the home page shows, for each machine, the agents that did not come back, each
 with its reason, **Dismiss**, and the command that resumes it where there is one. While a machine is
 still working, it reads `Restarting agents`. `No answer` means the machine did not answer the last read.
@@ -318,7 +325,7 @@ each with its reason and, where one can be given, the command that resumes it on
 `--machine <node>` for another machine or `--all` for every machine.
 `cairn lane not-back dismiss <agent id>` drops an entry, or says why it did not and exits 1. An agent
 stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
-unless it is set to resume agents after a Herdr restart. The director session reads the same list
+until an install with this behaviour has run on it. The director session reads the same list
 with the `agents_not_back_read` tool and drops an entry with `agents_not_back_dismiss`.
 
 ## Corpus and agent documents

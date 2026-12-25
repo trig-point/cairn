@@ -2220,6 +2220,7 @@ export const agentStateSchema = zod.object({
   "cairnAgentIdStatus": zod.enum(["bound", "unproven", "none", "store-unreadable"]).optional(),
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "livePermissionMode": zod.enum(["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"]).optional(),
+  "geminiRoute": zod.enum(["gateway"]).optional(),
   "ticket": zod.discriminatedUnion("status", [zod.object({
     "status": zod.literal("known"),
     "key": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),

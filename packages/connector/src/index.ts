@@ -63,6 +63,8 @@ export {
 } from "./agent-identities.ts";
 export { label, listedTuple, sessionRotations, stamp, stampFeedEvent, type AgentIdentityStamp } from "./agent-identity-binder.ts";
 export { LaneTicketReader, stampLaneTickets } from "./lane-tickets.ts";
+export { stampGeminiRoute } from "./gemini-route-stamp.ts";
+export { StartAttempts } from "./actions/start-attempts.ts";
 export { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 export { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 export {

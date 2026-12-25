@@ -83,6 +83,7 @@ import {
   resolveClaudeHome,
   stampFeedEvent,
   stampLaneTickets,
+  stampGeminiRoute,
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch } from "./provider-accounts.ts";
@@ -351,7 +352,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     return {
       // The host runs no start attempts to tell a routed Gemini from an unrouted one.
       unroutedGemini: undefined,
-      identities: { apply: (event) => this.#stamp(event) },
+      identities: { apply: (event) => stampGeminiRoute(this.#stamp(event), this.#laneTickets,
+        (message, error) => this.#diagnostics(error ?? message)) },
       laneTickets: { apply: (event) => this.#stampTickets(event) },
       dispatchRoster: this.#roster ?? {
         apply: (event) => mergeDispatchRoster(event, new Map(), this.nodeId, (message) => this.#diagnostics(message)),

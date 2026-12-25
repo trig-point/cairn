@@ -345,8 +345,9 @@ function githubRepoField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "g
   return snapshot.github_repo === undefined ? {} : { githubRepo: snapshot.github_repo };
 }
 
-function permissionModeField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "permissionMode" | "livePermissionMode"> {
+function permissionModeField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "permissionMode" | "livePermissionMode" | "geminiRoute"> {
   return {
+    ...(snapshot.gemini_route === undefined ? {} : { geminiRoute: snapshot.gemini_route }),
     ...(snapshot.permission_mode === undefined ? {} : { permissionMode: snapshot.permission_mode }),
     ...(snapshot.live_permission_mode === undefined ? {} : { livePermissionMode: snapshot.live_permission_mode }),
   };
