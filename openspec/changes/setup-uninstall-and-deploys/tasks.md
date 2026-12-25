@@ -50,7 +50,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.16 CAI-6864 A deploy with public downloads off no longer ends with a failure line
 - [ ] 2.17 CAI-6948 A setup that refuses because of an older Herdr leaves no new PATH line in the login profile
 - [ ] 2.18 CAI-6947 An update keeps a Herdr that Cairn manages running when the release wants another Herdr version, and finishes (depends on: 2.17)
-- [ ] 2.19 CAI-6951 A Mac update keeps Herdr running when only a start script now comes before the same Claude or Codex
+- [x] 2.19 CAI-6951 A Mac update keeps Herdr running when only a start script now comes before the same Claude or Codex
 - [ ] 2.20 CAI-6959 With --restart-herdr, an update moves a Herdr that Cairn manages to the version the release wants, and its agents come back (depends on: 2.18)
 - [ ] 2.21 CAI-6972 The Windows guide says how to set up Docker in WSL for a gateway, and setup names what is missing there instead of only Docker Desktop
 - [ ] 2.22 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there (depends on: 2.23)
@@ -163,12 +163,13 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 Each waits for the trigger on its ticket.
 
 - [x] 8.1 CAI-6163 When a person chose Claude or Codex in setup and later cannot sign in to it, setup lets them drop that agent and continue, instead of failing the run and leaving a manual uninstall; canceled in Linear, replaced by 10.7
-- [ ] 8.2 CAI-6034 Retire per-commit Build sha GitHub pre-releases once deploy and install fetch tarballs from the R2 downloads host
+- [ ] 8.2 CAI-6034 The Releases page shows only real releases: builds of single commits move into one shared "Builds" pre-release
 - [ ] 8.3 CAI-4294 Spec: a planned host restart holds fleet work and resumes it afterwards
 - [ ] 8.4 CAI-4221 Move the host role to another machine in an existing fleet
 - [ ] 8.5 CAI-3200 cairn uninstall on a Linux member removes its systemd user units and the state the member install wrote
 - [ ] 8.6 CAI-2498 `cairn install --role host` runs on Linux, so a Linux machine can host a fleet
 - [ ] 8.7 CAI-2441 A machine flagged as drifted can be brought up to date from the web
+- [ ] 8.8 CAI-7009 Builds are read only from the shared "Builds" pre-release, and the old "Build <sha>" entries and tags are gone (depends on: 8.2)
 
 ## 9. Tickets of the AWS install route
 
@@ -306,12 +307,13 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "7.19", "ticket": "CAI-6818", "noPr": null, "dependsOn": [], "waitsFor": "A killed backup leaves an empty or cut-short file, or CAI-6763 starts.", "complexity": "standard", "gate": "none" },
     { "task": "7.21", "ticket": "CAI-6920", "noPr": null, "dependsOn": [], "waitsFor": "The next red run, whose log now names the test case that asked for each start.", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "waitsFor": "The deploy and the installer read their downloads from the downloads host.", "complexity": "standard", "gate": "none" },
+    { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for it, or a planned restart of the host loses work again.", "complexity": "judgment", "gate": "none" },
     { "task": "8.4", "ticket": "CAI-4221", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants to move the host to another machine.", "complexity": "judgment", "gate": "none" },
     { "task": "8.5", "ticket": "CAI-3200", "noPr": null, "dependsOn": [], "waitsFor": "The operator adds a Linux machine to the fleet.", "complexity": null, "gate": "none" },
     { "task": "8.6", "ticket": "CAI-2498", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants a Linux host.", "complexity": "standard", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-2441", "noPr": null, "dependsOn": [], "waitsFor": "An old Claude Code or Codex on a fleet machine causes trouble and is updated by hand.", "complexity": "judgment", "gate": "none" },
+    { "task": "8.8", "ticket": "CAI-7009", "noPr": null, "dependsOn": ["8.2"], "waitsFor": "Every fleet machine runs a build that contains CAI-6034, and an install run has passed on such a build.", "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-4735", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-4742", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4739", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },

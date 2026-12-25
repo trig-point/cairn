@@ -218,8 +218,8 @@ export {
   type CodexTrustSeedOptions,
 } from "./trust/codex-trust.ts";
 export {
-  checkMuseTrust,
-  type MuseTrustOptions,
+  checkRunTrust,
+  type RunTrustOptions,
 } from "./trust/muse-trust.ts";
 export { startCorpusRelayListener } from "./corpus-relay/listener.ts";
 export { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type GatewayCaRefusal, type StoredGatewayCa } from "./gateway-ca.ts";

@@ -22,7 +22,7 @@ import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
-import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
+import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
@@ -159,7 +159,7 @@ export class TrackedWorkRefresher {
   readonly #linkSweeps = new Map<string, Promise<readonly string[]>>();
   readonly #linkTicks = new Map<string, number>();
   /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. The age of an outside answer does not matter here: an open one and an expired one both leave dependent tasks waiting. */
-  #ready: Readonly<{ key: string; tickets: ReadonlySet<string> }> | undefined;
+  #ready: Readonly<{ key: string; tickets: Readonly<{ members: ReadonlySet<string>; outside: ReadonlyMap<string, readonly ExternalRef[]> }> }> | undefined;
   readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
@@ -1095,7 +1095,10 @@ export class TrackedWorkRefresher {
 
   /** The one rule for whose pull requests are read: the project's started tickets, then its ready ones. */
   #ticketsToRead(projectRef: ExternalRef): ExternalRef[] {
-    return membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), this.#readyTickets());
+    const { members, outside } = this.#readyTickets();
+    const own = membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), members);
+    // A moved ticket can be both a member under its new key and outside under the plan's old one.
+    return [...new Map([...own, ...outside.get(refKey(projectRef)) ?? []].map((issue) => [refKey(issue), issue])).values()];
   }
 
   #keelItems(items: readonly TrackedItem[]) {
@@ -1107,16 +1110,21 @@ export class TrackedWorkRefresher {
   }
 
   readyTickets(): ReadonlySet<string> {
-    return this.#readyTickets();
+    return this.#readyTickets().members;
   }
 
-  #readyTickets(): ReadonlySet<string> {
+  #readyTickets() {
     const items = this.#store.listItems();
     const key = JSON.stringify([this.#store.membershipStamp(), this.#store.outsideStamp(), items]);
     if (this.#ready?.key !== key) {
       const answers = new Map([...new Set(items.map((item) => item.projectRef.connectionId))].map((connectionId) =>
         [connectionId, outsideCategories(this.#store.outsideTickets(connectionId), this.#now().getTime(), (this.#policies.get(connectionId) ?? unconfigured).staleAfterMs)]));
-      this.#ready = { key, tickets: readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!) };
+      const outside = new Map<string, ExternalRef[]>();
+      const members = readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!, ({ projectRef }, planKey) => {
+        const found = outsideMemberOf(this.#store.outsideTickets(projectRef.connectionId), projectRef.connectionId, planKey);
+        if (found !== undefined) outside.set(refKey(projectRef), [...outside.get(refKey(projectRef)) ?? [], found.issueRef]);
+      });
+      this.#ready = { key, tickets: { members, outside } };
     }
     return this.#ready.tickets;
   }
