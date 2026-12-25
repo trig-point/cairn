@@ -3909,7 +3909,7 @@ export class ActionExecutor {
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
-    if (asksGateway) requireGatewayModel(launchFlags.flags);
+    requireGatewayModel(asksGateway, launchFlags.flags);
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
@@ -4613,7 +4613,7 @@ export class ActionExecutor {
       ...resumedLaunchReply(request.payload),
       ...identity.result,
       ...repositoryField(repo),
-      ...(request.payload.kind === "gemini" ? { route: route.childEnv === undefined ? "own-login" as const : "gateway" as const } : {}),
+      ...startedRouteField(request.payload.kind, route),
     };
     if (request.payload.attempt !== undefined) {
       this.startAttempts!.settleStart(request.payload.attempt.id, startResult);
@@ -7145,10 +7145,15 @@ function settleFinalStart(attempts: StartAttempts, attemptId: string, result: un
   if (typeof result === "object" && result !== null && "sessionId" in result) attempts.settleStart(attemptId, result as AgentStartActionResult);
 }
 
+function startedRouteField(kind: string, route: Extract<LaunchRouteOutcome, { accepted: true }>): Pick<AgentStartActionResult, "route"> {
+  if (kind !== "gemini") return {};
+  return { route: route.childEnv === undefined ? "own-login" : "gateway" };
+}
+
 /** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
-function requireGatewayModel(flags: readonly string[]): void {
+function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): void {
   const named = flags.indexOf("--model");
-  if (named === -1) return;
+  if (!asksGateway || named === -1) return;
   const model = flags[named + 1];
   const served: readonly (string | undefined)[] = GEMINI_GATEWAY_MODELS;
   if (served.includes(model) || served.includes(parseGeminiModelAndEffort(model).model)) return;

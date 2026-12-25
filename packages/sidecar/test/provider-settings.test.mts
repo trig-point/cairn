@@ -101,7 +101,7 @@ void test("each publication attempt is announced and the Gemini mode is read bac
   const read = () => readGeminiMode(settingsPath, error => unreadable.push(error));
   const announced: string[] = [];
   const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { providerSettingsPaths: {
-    settingsPath, lockPath: join(root, "install-lock.db"), onSaved: () => announced.push(read()) } });
+    settingsPath, lockPath: join(root, "install-lock.db"), writeOperations: nodeConfigWriteOperations, onSaved: () => announced.push(read()) } });
   context.after(() => closeTestSidecar(handle));
   assert.equal(read(), "cli");
   const saved = await fetch(`http://${handle.address.host}:${handle.address.port}/settings/providers`, {

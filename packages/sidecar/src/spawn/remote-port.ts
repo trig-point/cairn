@@ -492,7 +492,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       await recheckSpawnWorkspace(requester.recheckWorkspace);
       // Read before the send: a machine whose link drops can no longer say which route it was on.
       const onGateway = this.startsOnGateway(entry.nodeId, requester, options.kind);
-      let sent = false;
+      const answer = { sent: false, onGateway };
       const result = await this.dispatch(
         entry,
         "agent.start",
@@ -513,12 +513,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           requester.reservation?.beforeStart(options);
           launch?.arm(options.cairnAgentId);
         },
-        (requestId) => { sent = true; options.onSent?.(requestId); },
-      ).catch(async (error: unknown) => {
-        // A dropped link throws after the send, so its answer is as lost as a missing one.
-        if (!sent || !onGateway || !(error instanceof SpawnAdapterFailure)) throw error;
-        throw await this.lostGeminiStart(entry, requester, error.dispatch, error);
-      });
+        (requestId) => { answer.sent = true; options.onSent?.(requestId); },
+      ).catch((error: unknown) => this.droppedStart(error, answer, entry, requester));
       if (result.outcome === "unknown") {
         const fenced = await this.readFencedStart(entry, requester, handlerDeadline);
         if (fenced !== undefined) throw new SpawnLaunchFenced(fenced.proof, result.dispatch);
@@ -526,8 +522,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       // A legacy resume can settle from the feed. A pinned resume needs the connector's verification.
       if (result.outcome !== "ok" && !(result.outcome === "unknown" && !needsSessionProof && options.resumeSessionId !== undefined
         && entry.claudeProfilePinned !== true)) {
-        throw result.outcome === "unknown" && onGateway ? await this.lostGeminiStart(entry, requester, result.dispatch)
-          : this.startRefusal(result, entry, requester, options.name, forbiddenOccurrences, options.kind === "gemini");
+        throw await this.failedStart(result, entry, requester, options, forbiddenOccurrences, onGateway);
       }
       const acknowledged = result.outcome === "ok" ? result.result : undefined;
       requirePinnedClaudeAcknowledgement(entry, options, acknowledged, result.dispatch);
@@ -617,6 +612,19 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     if (requester.expectedRoute?.route.label === "Gemini gateway") return true;
     const reported = kind === "gemini" ? this.#geminiRouteFor?.(nodeId) : undefined;
     return reported?.route === "configured" && reported.label === "Gemini gateway";
+  }
+
+  /** A dropped link throws after the send, so its answer is as lost as a missing one. */
+  private async droppedStart(error: unknown, answer: Readonly<{ sent: boolean; onGateway: boolean }>,
+    entry: RemoteEntry, requester: SpawnRequester): Promise<never> {
+    if (!answer.sent || !answer.onGateway || !(error instanceof SpawnAdapterFailure)) throw error;
+    throw await this.lostGeminiStart(entry, requester, error.dispatch, error);
+  }
+
+  private async failedStart(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
+    options: StartAgentOptions, forbidden: ReadonlySet<string>, onGateway: boolean): Promise<SpawnAdapterFailure> {
+    if (result.outcome === "unknown" && onGateway) return await this.lostGeminiStart(entry, requester, result.dispatch);
+    return this.startRefusal(result, entry, requester, options.name, forbidden, options.kind === "gemini");
   }
 
   /** A lost answer is read back and never resent: revoking first means a late delivery types nothing. */

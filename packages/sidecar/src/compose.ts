@@ -644,6 +644,12 @@ function geminiModeUplinkOptions(
     (error) => diagnostics("The saved Gemini mode could not be read.", error)) };
 }
 
+function announcedProviderSettings(
+  paths: ComposeSidecarOptions["providerSettingsPaths"], onSaved: () => void,
+): ComposeSidecarOptions["providerSettingsPaths"] {
+  return paths === undefined ? undefined : { ...paths, onSaved };
+}
+
 function agentProfileUplinkOptions(
   store: ReturnType<typeof createAgentProfileStore>,
   admissionGate: StartupAdmissionGate,
@@ -1959,8 +1965,7 @@ async function composeStartedSidecar(
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
-      providerSettingsPaths: options.providerSettingsPaths === undefined ? undefined
-        : { ...options.providerSettingsPaths, onSaved: () => uplink?.restateHelloAcks() },
+      providerSettingsPaths: announcedProviderSettings(options.providerSettingsPaths, () => uplink?.restateHelloAcks()),
       providerAccounts: {
         dispatch: createProviderAccountsDispatch({
           relay: config.modelRelay,

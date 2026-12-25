@@ -3907,8 +3907,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     fence: requiredNonNegativeInteger(record, "fence"),
     ...(record.incarnation === undefined ? {} : { incarnation: requiredString(record, "incarnation") }),
     ...(modelGateway === undefined ? {} : { modelGateway }),
-    // A mode this build cannot read must refuse a start, never pass for the default.
-    ...(record.geminiMode === undefined ? {} : { geminiMode: record.geminiMode === "cli" || record.geminiMode === "api" ? record.geminiMode : "unreadable" as const }),
+    ...geminiModeField(record),
     ...(canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId }),
   };
 }
@@ -4106,13 +4105,9 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
   if ((identity === "unrecorded") !== (identityReason !== undefined)) {
     throw new UplinkWireError("Uplink agent.start result carries identityReason exactly when identity is unrecorded");
   }
-  const route = result.route;
-  if (route !== undefined && route !== "gateway" && route !== "own-login") {
-    throw new UplinkWireError("Uplink agent.start result field route is not known");
-  }
   const keptId = keptCairnAgentIdOf(result, identity);
   return {
-    ...(route === undefined ? {} : { route }),
+    ...startRouteField(result),
     agentId: requiredString(result, "agentId"),
     sessionId,
     paneId: requiredString(result, "paneId"),
@@ -5480,6 +5475,22 @@ function directorRoleField(record: Record<string, unknown>): { directorRole?: tr
 
 function geminiKindField(record: Record<string, unknown>): { geminiKind?: true } {
   return record.geminiKind === true ? { geminiKind: true } : {};
+}
+
+/** A mode this build cannot read must refuse a start, never pass for the default. */
+function geminiModeField(record: Record<string, unknown>): { geminiMode?: FleetGeminiMode } {
+  const mode = record.geminiMode;
+  if (mode === undefined) return {};
+  return { geminiMode: mode === "cli" || mode === "api" ? mode : "unreadable" };
+}
+
+function startRouteField(result: Record<string, unknown>): Pick<AgentStartActionResult, "route"> {
+  const route = result.route;
+  if (route === undefined) return {};
+  if (route !== "gateway" && route !== "own-login") {
+    throw new UplinkWireError("Uplink agent.start result field route is not known");
+  }
+  return { route };
 }
 
 function startLaunchProofField(record: Record<string, unknown>): { startLaunchProof?: true } {

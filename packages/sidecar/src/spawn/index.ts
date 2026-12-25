@@ -630,6 +630,17 @@ function cairnAgentIdentity(
   };
 }
 
+function routeFact(route: StartedAgent["route"]): Pick<StartedAgent, "route"> {
+  return route === undefined ? {} : { route };
+}
+
+/** A caller that names no route leaves a gateway machine to apply the saved mode itself. */
+function needsOwnGeminiKey(route: LaunchRoute | undefined, expected: SpawnRequester["expectedRoute"]): boolean {
+  if (route?.route !== "configured") return false;
+  if (expected === undefined) return route.label !== "Gemini gateway";
+  return !isGeminiGatewayRoute(expected.route) || route.label !== expected.route.label;
+}
+
 function isGeminiGatewayRoute(route: ManagedRoute | undefined): boolean {
   return route?.label === "Gemini gateway" && route.native === undefined;
 }
@@ -1329,7 +1340,7 @@ export class SpawnHandler {
               ...(parsedResult.data.trustSeeded === undefined
                 ? {}
                 : { trustSeeded: parsedResult.data.trustSeeded }),
-              ...(parsedResult.data.route === undefined ? {} : { route: parsedResult.data.route }),
+              ...routeFact(parsedResult.data.route),
               ...launchedWith(rawReportRecord ?? {}),
               ...cairnAgentIdentity(parsedResult.data),
               ...grouping,
@@ -1517,10 +1528,7 @@ export class SpawnHandler {
     if (message.kind === "muse" && route?.route === "configured") {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Muse requires its own login") };
     }
-    // A caller that names no route leaves a gateway machine to apply the saved mode itself.
-    if (message.kind === "gemini" && route?.route === "configured" && (requester.expectedRoute === undefined
-      ? route.label !== "Gemini gateway"
-      : !isGeminiGatewayRoute(requester.expectedRoute.route) || route.label !== requester.expectedRoute.route.label)) {
+    if (message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute)) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
     }
     const routeRefusal = this.routeRefusal(message, route);
@@ -2104,7 +2112,7 @@ export class SpawnHandler {
       parentAgentId: ungrouped ? null : fields.parentAgentId,
       ...(ungrouped || parentRef === undefined ? {} : { parentRef }),
       ...(identity.trustSeeded === undefined ? {} : { trustSeeded: identity.trustSeeded }),
-      ...(identity.route === undefined ? {} : { route: identity.route }),
+      ...routeFact(identity.route),
       ...launchedWith(identity),
       ...cairnAgentIdentity(identity),
       ...(identity.groupingStatus === "grouped" ? { groupingStatus: "grouped" as const } : {}),

@@ -283,6 +283,10 @@ type ActionWorld = Readonly<{
   setCurrentLink(link: ActionControlLink | undefined): void;
 }>;
 
+function geminiModeOption(geminiMode: ActionExecutorOptions["geminiMode"]): Pick<ActionExecutorOptions, "geminiMode"> {
+  return geminiMode === undefined ? {} : { geminiMode };
+}
+
 function actionWorld(
   client: FakeDaemonClient,
   options: Readonly<{
@@ -369,7 +373,7 @@ function actionWorld(
     probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
-    ...(options.geminiMode === undefined ? {} : { geminiMode: options.geminiMode }),
+    ...geminiModeOption(options.geminiMode),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
     ...options.launchClock,
