@@ -709,6 +709,9 @@ for (const [way, restores, switched, connectorHasIt] of [
   ["the config write fails", true, false, false],
   ["the services are applied", false, true, true],
   ["an uninstall fails after the config is gone", true, false, false],
+  ["an uninstall fails right after a service is gone", true, true, false],
+  ["applying fails before the connector restarts", true, true, false],
+  ["readiness fails after the connector restarts", false, true, true],
   ["the Herdr config cannot be written safely", true, false, false],
 ] as const) {
   void test(`restore setting when ${way}`, launchdOnly, async context => sandbox(async fixture => {
@@ -735,14 +738,16 @@ for (const [way, restores, switched, connectorHasIt] of [
         if (target === fixture.paths.configPath) throw new Error("fixture write failure");
         await nodeConfigWriteOperations.commitReplacing(temporary, target);
       } };
+    if (way === "applying fails before the connector restarts") fixture.launchctl.bootstrapFailureLabels.add("cairn.connector");
     await runMemberInstall(rerun, { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture), writeOperations,
-      member: { ...fixture.context.member, herdrRead: restoredHerdr([]) } }).catch((error: unknown) => error);
-    if (way === "an uninstall fails after the config is gone") {
+      member: { ...fixture.context.member, herdrRead: restoredHerdr([]),
+      ...(way === "readiness fails after the connector restarts" ? { readiness: () => Promise.resolve(false) } : {}) } }).catch((error: unknown) => error);
+    if (way.startsWith("an uninstall fails")) {
       const uninstall = memberUninstallContext(fixture);
       await runUninstallCommand(["--yes"], { ...uninstall, print: line => {
         uninstall.print(line);
         // The first removal after the config's own fails.
-        if (line.includes(fixture.paths.configPath) && line.startsWith("Removed")) throw new Error("fixture removal failure");
+        if (line.startsWith("Removed") && line.includes(way.endsWith("service is gone") ? "Removed service" : fixture.paths.configPath)) throw new Error("fixture removal failure");
       } }).catch((error: unknown) => error);
     }
     assert.equal(!/= false/u.test(await readFile(herdrConfig, "utf8")), restores, fixture.output.join("\n"));

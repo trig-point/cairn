@@ -167,7 +167,8 @@ void test("a stopped host Herdr is started, not replaced, and a failed start kee
   assert.deepEqual(operations.slice(calls), [`start ${fixture.herdr}`], "the retry plans a start again");
   assert.equal((JSON.parse(await readFile(fixture.recordPath, "utf8")) as InstallRecord).pendingRestarts.includes(fixture.herdr), false);
   const added = Object.keys(await receipt()).filter((path) => !(path in before));
-  assert.deepEqual(added, [], "a start writes no new file");
+  // Test contract corrected because: a run that did not restart the connector puts Herdr's value back, and the retry turns it off again.
+  assert.deepEqual(added.filter(path => !path.includes("/herdr/config.toml")), [], "a start writes no new file");
 }));
 
 void test("a host start that finds Herdr already started by its supervisor succeeds without acting", schedulerOnly, () => hostSandbox(async (fixture) => {

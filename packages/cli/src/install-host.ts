@@ -63,7 +63,7 @@ import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, herdrResumeLines, missingHerdrRestoreHandler, startsHerdr, requireHerdrConsent, serviceRestartProgress, withHerdrResume } from "./install-herdr-lanes.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
-import { putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
+import { connectorWatch, putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
 
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { installStep, installWait, timeInstallOperation, type ProgressContext } from "./install-progress.ts";
@@ -565,6 +565,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
   record.receiptPath = receiptLocation(site);
   let step = "secret material publication";
   let configWritten = false;
+  let connectorRun: ReturnType<typeof connectorWatch> | undefined;
   const backupPath = `${paths.configPath}.pre-upgrade`;
   try {
     await sweepPosixHostStages(paths, backupPath, context.platform);
@@ -599,9 +600,11 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     if (held !== undefined) return { status: "refused", reason: held };
     // Herdr reads its setting only when it starts, so this is the last step before services are applied.
     await settleRestartPair(paths, context);
+    const watch = connectorRun = connectorWatch(paths, context);
     const restoreGuard = linked.restoreGuards((linkTarget) => hostRestoreGuard(config, paths, context, backup, record, linkTarget),
       linkRollbackCheck(config, context.environment, context.platform));
-    await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent, linked), {
+    await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent,
+      { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }), {
       platform: context.platform, config, tunnelConfigPath: paths.tunnelConfigPath, programs: [programs.cloudflared],
       targets: () => [...plans.map((plan) => plan.spec.target), ...Object.values(record.services).map((saved) => saved.target)],
       record, persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations),
@@ -620,6 +623,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     attempt.resumeIssues.push(...issues ?? []);
     attempt.additionKeptBack = plans.some((plan) => plan.keptBack === true);
     if (readiness.status === "written") {
+      watch.finished();
       await completeVerifiedUpgrade(backupPath, backup, context);
       step = "retired corpus sync cleanup";
       await retireHostCorpusSync(record, paths, context, manager, config);
@@ -634,6 +638,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     if (stage === "services") await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
     // A rollback may have written the earlier config since.
     if (configWritten) await putRestartPairBack(paths, context);
+    await connectorRun?.settle();
   }
 }
 

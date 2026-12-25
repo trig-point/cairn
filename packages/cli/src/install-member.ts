@@ -36,7 +36,7 @@ import { installStep, installWait } from "./install-progress.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, startsHerdr, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
 import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr, withOwnCommandGroup, withTakeOverSignal } from "./member-herdr-take-over.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
-import { putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
+import { connectorWatch, putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { requestMemberJoin } from "./member-join.ts";
 import { decodeConfigBytes, MemberConfigCopyError, readOptionalBytes, saveMemberConfigCopy } from "./member-config-copy.ts";
@@ -577,10 +577,11 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   plan.movedLines.forEach((line) => context.print?.(line));
   await mkdir(plan.paths.logDirectory, { recursive: true, mode: 0o700 });
   let winners: readonly string[] = [];
+  const connectorRun = connectorWatch(plan.paths, context);
   try {
     const held = await holdThenTurnRestoreOff(plan.paths, context, services, restoreHerdr);
     if (held !== undefined) return { status: "refused", reason: held };
-    winners = await applyMemberServices(context, plan, services, checkHerdrRestart, consent);
+    winners = await applyMemberServices(context, plan, services, checkHerdrRestart, consent, connectorRun.applied);
     await setHerdrUserVariables(context, services);
     const ready = await installWait(context, "waiting for services to start", context.clock ?? admissionClock, () => context.readiness === undefined
       ? checkMemberReadiness(config, manager, context.clock ?? admissionClock, services.map((service) => service.spec), { ...(context.print === undefined ? {} : { print: context.print }) })
@@ -590,6 +591,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
       return { status: "refused", reason: `member-services-unconfirmed: herdr and connector must actually run; services remain installed for the same member install rerun${herdrRerunHint(services, plan.record)}` };
     }
     await verifyPair();
+    connectorRun.finished();
     context.resumeIssues.push(...await restoreHerdr?.finish() ?? []);
   } catch (error) {
     context.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
@@ -597,6 +599,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
     throw error;
   } finally {
     await recoverMemberHerdrConfig(plan.paths, context.platform, context.writeOperations);
+    await connectorRun.settle();
   }
   if (!await retainedHerdrReady(plan, config, context)) return { status: "refused", reason: "External Herdr ownership changed." };
   const kept = await installWait(context, "removing old services", context.clock ?? admissionClock, () => removePreviousMemberServices(manager, plan.record, consent));
@@ -668,7 +671,7 @@ function retainedHerdrReady(plan: MemberConfigPlan, config: ReturnType<typeof co
 }
 
 async function applyMemberServices(context: ResolvedMemberContext, plan: MemberConfigPlan, services: readonly ServicePlan[],
-  checkHerdrRestart: ReturnType<typeof herdrRestartCheck>, consent: boolean): Promise<readonly string[]> {
+  checkHerdrRestart: ReturnType<typeof herdrRestartCheck>, consent: boolean, applied: (service: ServicePlan) => void): Promise<readonly string[]> {
   const manager = context.manager;
   const site = receiptSite(context.environment, context.platform, "install-member");
   const clock = context.clock ?? admissionClock;
@@ -684,6 +687,7 @@ async function applyMemberServices(context: ResolvedMemberContext, plan: MemberC
     const name = serviceName(service.spec.target).split(".").at(-1);
     const verified = await installWait(outer, `${serviceOperationLabel(service.operation)} ${name}`, clock, () => applyServicePlan(manager, service, plan.record, plan.paths.recordPath, context.writeOperations, undefined, { ...inner, clock, restartHerdr: consent },
       (applied) => recordServicePlan(site, applied), beforeStop));
+    applied(service);
     winners.push(...verified.map((winner) => `${name} ${winner.command}: ${winner.executable} (${winner.outcome})`));
   }
   return winners;

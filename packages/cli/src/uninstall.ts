@@ -286,12 +286,7 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     await removeBalancers(plan, context, reportedDockerLeftovers);
     // Stop before any file goes, so the rerun that finishes the balancers can still read config and keys.
     if (plan.problems.length > beforeGateway) stopOnProblems(plan, print);
-    try {
-      for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
-    } finally {
-      // No connector is left, so only Herdr can restore.
-      await putKeptBack(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print });
-    }
+    for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
     stopOnProblems(plan, print);
     if (plan.recordValid && !keepOwnershipThroughReplay(plan.record.member) && await entryAt(plan.paths.recordPath) !== undefined) {
       await check(plan.paths.recordPath);
@@ -303,7 +298,7 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     await removeKnownHostsLine(plan.knownHosts, print, plan.retained);
     await applyBootstrap(plan.bootstrap, bootstrapAdapters(plan, context), print);
     await applyNamedState(plan, context);
-  });
+  }).finally(() => putKeptBack(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print }));
   return registryConfirmed;
 }
 

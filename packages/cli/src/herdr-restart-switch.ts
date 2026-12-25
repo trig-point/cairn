@@ -4,6 +4,8 @@ import { HERDR_CONFIG_BACKUP } from "@cairn/connector";
 import type { CairnConfigInput } from "@cairn/contract/config";
 import { herdrRestoreKept, herdrRestoreOffProblem, keepHerdrRestoreOff, putHerdrRestoreBack, type HerdrSettingPaths } from "./herdr-restore-setting.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
+import { serviceName } from "@cairn/host-service";
+import type { ServicePlan } from "./host-install-record.ts";
 
 type SwitchContext = Readonly<{
   platform: NodeJS.Platform;
@@ -72,4 +74,13 @@ export async function settleRestartPair(paths: HerdrSettingPaths, context: Switc
 
 export async function putRestartPairBack(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
   if (await restartSwitchWritten(paths.configPath) !== true) await settleRestartPair(paths, context);
+}
+
+/** An unfinished services stage leaves the restore off only where this run started the connector again. */
+export function connectorWatch(paths: HerdrSettingPaths, context: SwitchContext) {
+  let owed = true;
+  const finished = () => { owed = false; };
+  return { finished,
+    applied: (plan: ServicePlan) => { if (serviceName(plan.spec.target).endsWith("connector")) finished(); },
+    settle: async () => { if (owed) await putKeptBack(paths, context); } };
 }
