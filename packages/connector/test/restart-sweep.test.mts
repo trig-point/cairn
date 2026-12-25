@@ -1132,5 +1132,5 @@ void test("a paid conversation with no way to stay paid is refused once, not tri
   made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, false, false, false, true));
   await made.list([pane(1)]);
   await made.list([pane(1)]);
-  assert.deepEqual([made.reasons(), made.state.started.length], [["start refused"], 1]);
+  assert.deepEqual([made.reasons(), made.state.started.length], [["paid key"], 1]);
 });
