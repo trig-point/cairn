@@ -1114,3 +1114,33 @@ void test("an automatic lane start says why no machine takes it when the gateway
       { ownerId: "operator", admissionOwner: "operator" }), { type: "agent.spawn.placement", status: "confirm", offer: { nodeId: "machine-b" } });
   } finally { pool.close(); }
 });
+
+void test("a paid start carries the key's name to the connector, and only for the operator and Claude", async () => {
+  const claude = { ...SPAWN_MESSAGE, kind: "claude", paidKey: "work" } as const;
+  const run = async (message: typeof claude | typeof SPAWN_MESSAGE, refusal: string | undefined, requester: Readonly<{ ownerId: string; fromLane?: true }>) => {
+    const port = new FakeSpawnPort();
+    const asked: string[] = [];
+    const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port,
+      // A paid start must not depend on there being a subscription.
+      accountRefusalFor: () => message.kind === "claude" ? "No Claude account on the gateway. Add one in Settings." : undefined,
+      paidKeyRefusalFor: (nodeId, name) => { asked.push(`${nodeId} ${name}`); return Promise.resolve(refusal); },
+      directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
+      allowedKinds: ["codex", "claude"], startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [] });
+    const reply = await handler.handleClientMessage(message, requester);
+    return { reply, port, asked };
+  };
+  const operator = { ownerId: "operator" };
+  const started = await run(claude, undefined, operator);
+  assert.deepEqual([started.asked, started.port.startOptions.map((options) => options.paidKey)], [[`${claude.nodeId} work`], ["work"]]);
+  for (const [message, refusal, requester, said] of [
+    [claude, "Paid key work is not in Settings.", operator, "Paid key work is not in Settings."],
+    [claude, undefined, { ownerId: "lane", fromLane: true }, "Only the operator can start on a paid key."],
+    [{ ...claude, kind: "codex" }, undefined, operator, "A paid key starts Claude only."],
+  ] as const) {
+    const refused = await run(message as typeof claude, refusal, requester);
+    assert.partialDeepStrictEqual(refused.reply, { type: "error", message: said });
+    assert.deepEqual(refused.port.calls, [], said);
+  }
+  const subscription = await run(SPAWN_MESSAGE, undefined, operator);
+  assert.deepEqual([subscription.asked, subscription.port.startOptions.map((options) => "paidKey" in options)], [[], [false]]);
+});

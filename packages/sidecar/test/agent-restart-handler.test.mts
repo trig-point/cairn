@@ -298,6 +298,7 @@ function world(options: Readonly<{
   bypass?: "allowed" | "not-allowed" | undefined;
   resume?: boolean;
   accountRefusalFor?: RestartHandlerOptions["accountRefusalFor"];
+  paidKeyRefusalFor?: RestartHandlerOptions["paidKeyRefusalFor"];
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
   launchRecordFor?: RestartHandlerOptions["launchRecordFor"];
@@ -329,6 +330,7 @@ function world(options: Readonly<{
     resumeFor: () => options.resume ?? true,
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     accountRefusalFor: options.accountRefusalFor ?? (() => undefined),
+    ...(options.paidKeyRefusalFor === undefined ? {} : { paidKeyRefusalFor: options.paidKeyRefusalFor }),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.holdManagedRestart === undefined ? {} : { holdManagedRestart: options.holdManagedRestart }),
     ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
@@ -1618,6 +1620,15 @@ void test("a permission switch the gateway has no account for leaves the running
     assert.deepEqual([response.code, response.message], ["spawn-failed", "no account"]);
     assert.deepEqual(target.port.calls, []);
   }
+});
+
+void test("a switch of a paid agent asks for its exact row, not for a subscription, before anything is stopped", async () => {
+  const asked: string[] = [];
+  const target = world({ snapshot: agent({ agent_status: "working", permission_mode: "default", paid_key: "work" }), accountRefusalFor: () => "no account",
+    paidKeyRefusalFor: (_nodeId, name) => { asked.push(name); return Promise.resolve("Paid key work is not in Settings."); } });
+  const response = errorOf(await target.handler.handle(restartMessage({ permissionMode: "bypass" }), OPERATOR, "operator", operatorCurrent));
+  assert.deepEqual([response.code, response.message], ["spawn-failed", "Paid key work is not in Settings."]);
+  assert.deepEqual([asked, target.port.calls], [["work"], []]);
 });
 
 void test("a switch that could not start the agent raises one ask with the resume command, withdrawn once the session is listed again", async (context) => {

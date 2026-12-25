@@ -272,3 +272,12 @@ void test("only the start-only relay arm carries a canary deadline", () => {
   assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...request, deadlineAt: 42 })));
   assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...start, deadlineAt: -1 })));
 });
+
+void test("a relayed start cannot name a paid key, on either of its paths", () => {
+  parseSpawnRelayRequest(JSON.stringify(request));
+  assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...request, paidKey: "work" })));
+  const { nodeId, ...lane } = request;
+  const managed = { ...lane, placement: { version: "1", mode: "automatic", startId: "11111111-1111-4111-8111-111111111111" } };
+  parseSpawnRelayRequest(JSON.stringify(managed));
+  assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...managed, paidKey: "work" })));
+});

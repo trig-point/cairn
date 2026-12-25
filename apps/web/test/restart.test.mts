@@ -73,6 +73,19 @@ void test("a failure after the stop says so and tells how to resume by hand", ()
   assert.equal(restartDetail(store.get(target)), `Resume by hand: claude --resume ${SESSION_ID} (bypass-unrecorded)`);
 });
 
+void test("a paid agent gets no line that would resume it on the subscriptions", () => {
+  for (const outcome of ["start-failed", "start-unconfirmed", "stop-timeout"] as const) {
+    const store = new RestartStateStore();
+    const fixture = bridgeFixture(store);
+    fixture.hello(PROTOCOL_VERSION_MIN);
+    store.begin(target, "bypass", "claude", "scratch-lane", undefined, true);
+    fixture.bridge.sendRestart(target, 2, "bypass");
+    const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
+    fixture.deliver({ type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode: "bypass", outcome, sessionId: SESSION_ID });
+    assert.equal(restartDetail(store.get(target)), "Paid conversation: resume it in Cairn Web", outcome);
+  }
+});
+
 void test("a stop not confirmed says only that, and tells how to resume if the agent is gone", () => {
   const store = new RestartStateStore();
   store.begin(target, "bypass", "claude", "scratch-lane");
