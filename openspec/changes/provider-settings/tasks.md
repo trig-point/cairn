@@ -328,7 +328,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   The host and one member run Windows, and the connector refuses every such start there. A small starter program of Cairn runs agy as its child and leaves an owner-only record; the route opens last, after its probes on both machines. The proof itself is 6.10.
 
-- [ ] 6.10 Cairn can tell on Windows whether a pane holds the Gemini agent it started, and Gemini starts there stay refused (CAI-6992)
+- [x] 6.10 Cairn can tell on Windows whether a pane holds the Gemini agent it started, and Gemini starts there stay refused (CAI-6992)
 
   First half of 6.9, split by its approach gate on Dec 24, 2026. One check per platform compares process ID, start time and arguments with the record; on Windows it never reads the environment of the process. macOS and Linux behave as before. CAI-6983 writes the record that this check compares with; it is merged.
 

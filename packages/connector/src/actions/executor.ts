@@ -14,6 +14,7 @@ import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type
 import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } from "../terminals.ts";
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
+import { isMarkedGeminiAgent, windowsHerdrIdentity, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
 import type { UnroutedGemini } from "./unrouted-gemini.ts";
 import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedStartSettlement } from "@cairn/contract/fleet";
@@ -373,6 +374,7 @@ export type ActionExecutorOptions = Readonly<{
   startProcessReader?: AgentProcessReader | undefined;
   unroutedGemini?: UnroutedGemini | undefined;
   hasGeminiChildEnvironment?: typeof hasGeminiChildEnvironment;
+  windowsPrivacy?: StarterRecordPrivacy;
   platform?: NodeJS.Platform;
   /** What terminal.open reads to decide a Windows pane's gh login; tests supply their own. */
   environment?: NodeJS.ProcessEnv;
@@ -919,6 +921,8 @@ export class ActionExecutor {
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
+  private readonly windowsPrivacy: StarterRecordPrivacy | undefined;
+  private herdrIdentity: Readonly<{ generation: number; identity: string }> | undefined;
   private readonly corpusInbox: CorpusInboxPort | undefined;
   private readonly corpusApproval: CorpusApprovalPort | undefined;
   private readonly corpusApprovalVerifier: AccessTokenVerifier | undefined;
@@ -1013,6 +1017,7 @@ export class ActionExecutor {
     this.sessionSettings = options.sessionSettings;
     this.startProcessReader = options.startProcessReader;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
+    this.windowsPrivacy = options.windowsPrivacy;
     this.transcripts = options.transcripts;
     this.gatewayKeys = options.gatewayKeys;
     this.providerAccounts = options.providerAccounts;
@@ -2179,17 +2184,16 @@ export class ActionExecutor {
     this.assertRunnable(entry);
     const startedAtMs = this.clock();
     try {
-      if (processTable.read !== undefined) return await processTable.read(timeoutMs);
-      if (processTable.platform === "windows") return await readWindowsProcessTable(timeoutMs, processTable.maxBufferBytes, entry.abort.signal);
-      return await readProcessTable({
-        platform: processTable.platform,
-        timeoutMs,
-        maxBufferBytes: processTable.maxBufferBytes,
-      });
-
+      return await this.readTableRows(processTable, timeoutMs, entry.abort.signal);
     } finally {
       entry.executionDurationMs += Math.max(0, this.clock() - startedAtMs);
     }
+  }
+
+  private async readTableRows(processTable: ProcessTablePort, timeoutMs: number, signal: AbortSignal): Promise<ProcessTableRead> {
+    if (processTable.read !== undefined) return await processTable.read(timeoutMs);
+    if (processTable.platform === "windows") return await readWindowsProcessTable(timeoutMs, processTable.maxBufferBytes, signal);
+    return await readProcessTable({ platform: processTable.platform, timeoutMs, maxBufferBytes: processTable.maxBufferBytes });
   }
 
   /**
@@ -2249,7 +2253,7 @@ export class ActionExecutor {
 
   private async captureMarkedGeminiPid(entry: PendingAction, paneId: string, kind: string | undefined,
     info: ReturnType<typeof paneProcessInfoFrom>): Promise<number | undefined> {
-    if (kind !== "gemini" || !info.foreground.some(process => isGeminiMarkerLink(process.argv[0]))) return undefined;
+    if (kind !== "gemini" || !this.mayHoldMarkedGemini(paneId, info)) return undefined;
     const reserveMs = entry.request.action === "pane.close" ? CLOSE_REPLY_RESERVE_MS : 0;
     const deadline = Deadline.at(entry.deadline.atMs - reserveMs, this.clock);
     if (deadline.expired()) return undefined;
@@ -2278,6 +2282,16 @@ export class ActionExecutor {
         }, deadline.remainingMs());
       })]);
     } finally { cancelBound?.(); stop.abort(); await reading; }
+  }
+
+  private mayHoldMarkedGemini(paneId: string, info: ReturnType<typeof paneProcessInfoFrom>): boolean {
+    if (this.platform !== "win32") return info.foreground.some(process => isGeminiMarkerLink(process.argv[0]));
+    // Windows has no marker link, so only a pane with a recorded gateway start is read.
+    try { return this.startAttempts?.hasGeminiGatewayLane(paneId) === true; }
+    catch (error) {
+      this.onDiagnostic("Gemini capture could not read the start store", error);
+      return false;
+    }
   }
 
   private async executeProcessStatus(entry: PendingAction): Promise<ProcessStatusActionResult> {
@@ -3453,16 +3467,50 @@ export class ActionExecutor {
       throw error;
     });
     const matched = markedProcess(second, marker) === first.pid
-      && await this.markedEnvironmentMatches(marker, birth.pid);
+      && await this.markedEnvironmentMatches(marker, birth);
     observe?.({ first: foregroundProcessSummary(first.info), pidBirthMs: birth.startedAtMs, reread: matched ? "matched" : "changed",
       second: foregroundProcessSummary(second) });
     return matched ? birth : undefined;
   }
 
-  private async markedEnvironmentMatches(marker: LaunchMarker, pid: number, bounds?: ProcessReadBounds): Promise<boolean> {
-    if (marker.childEnv === undefined) return true;
-    const owner = await readFile(join(dirname(marker.link), "pid"), { encoding: "utf8", signal: bounds?.signal }).catch(() => undefined);
-    return owner !== undefined && Number(owner) === pid && await this.hasGeminiChildEnvironment(pid, marker.childEnv, bounds);
+  private async markedEnvironmentMatches(marker: LaunchMarker, agent: ProcessIdentity, bounds?: ProcessReadBounds): Promise<boolean> {
+    const { childEnv } = marker;
+    if (childEnv === undefined) return true;
+    try {
+      return await isMarkedGeminiAgent({ ...marker, childEnv }, agent, {
+        platform: this.platform, readEnvironment: this.hasGeminiChildEnvironment, windowsPrivacy: this.windowsPrivacy,
+        onDiagnostic: this.onDiagnostic, bounds,
+      }) === true;
+    } catch (error) {
+      this.onDiagnostic("Gemini launch owner could not be read", error);
+      return false;
+    }
+  }
+
+  /** Windows: read once for each daemon generation. A failed read is no identity and is tried again. */
+  private async readWindowsHerdrIdentity(generation: number, paneId: string, deadline: Deadline,
+    signal = new AbortController().signal): Promise<string | undefined> {
+    if (this.herdrIdentity?.generation === generation) return this.herdrIdentity.identity;
+    const table = this.processTable;
+    if (table === undefined) return undefined;
+    try {
+      const reply = await this.client.request(this.nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info",
+        { expectedGeneration: generation, deadline });
+      const shellPid = asOptionalRecord(reply.process_info)?.shell_pid;
+      const read = await this.readTableRows(table, deadline.remainingMs(), signal);
+      const identity = read.kind === "ok" && typeof shellPid === "number" ? windowsHerdrIdentity(read.rows, shellPid) : undefined;
+      if (identity !== undefined) this.herdrIdentity = { generation, identity };
+      return identity;
+    } catch (error) {
+      this.onDiagnostic("Gemini could not identify the running Herdr", error);
+      return undefined;
+    }
+  }
+
+  /** Gemini's reading of which Herdr is running; the Codex checks keep `daemonSocketIdentity`. */
+  private geminiDaemonIdentity(generation: number): string | undefined {
+    if (this.platform !== "win32") return this.daemonSocketIdentity();
+    return this.herdrIdentity?.generation === generation ? this.herdrIdentity.identity : undefined;
   }
 
   private async sampleMarkedStart(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
@@ -3472,7 +3520,7 @@ export class ActionExecutor {
     let reading: MarkedProcessObservation | "terminal-unread" | "terminal-mismatch" | "read-failed" = "terminal-unread";
     let daemonIdentity: string | undefined;
     const captureSocketIdentity = () => {
-      if (launcher.kind !== "gemini") return undefined;
+      if (launcher.kind !== "gemini" || this.platform === "win32") return undefined;
       try { return this.client.readSocketIdentity?.(); }
       catch { this.onDiagnostic("Gemini launch could not read the Herdr socket identity"); return undefined; }
     };
@@ -3502,6 +3550,9 @@ export class ActionExecutor {
     }
     if (process === undefined) this.logStartDiagnostic(request.requestId, "sampling", `phase=sample notBeforeMs=${notBeforeMs} observation=${JSON.stringify(reading)}`);
     if (initialIdentity !== undefined && captureSocketIdentity() === initialIdentity) daemonIdentity = initialIdentity;
+    if (this.platform === "win32" && launcher.kind === "gemini") {
+      daemonIdentity = await this.readWindowsHerdrIdentity(request.daemonGeneration, paneId, Deadline.after(2_000, this.clock));
+    }
     if (attempt !== undefined) {
       this.startAttempts?.sampleStart(attempt.id, request.daemonGeneration, paneId, process, process !== undefined, this.clock(), daemonIdentity);
     }
@@ -3526,7 +3577,7 @@ export class ActionExecutor {
 
   private async readMarkedLaunchProof(target: LaunchProofTarget, capture?: { deadline: Deadline; entry: PendingAction; signal: AbortSignal }):
     Promise<{ attemptId: string; pid: number } | undefined> {
-    if (this.platform !== "darwin" && this.platform !== "linux") return undefined;
+    if (this.platform !== "darwin" && this.platform !== "linux" && this.platform !== "win32") return undefined;
     const { workspaceId, paneId, terminalId } = target;
     if (![workspaceId, paneId, terminalId].every(id => typeof id === "string" && id.length > 0)) {
       return undefined;
@@ -3546,6 +3597,9 @@ export class ActionExecutor {
     const readInfo = async () => (await this.client.request(this.nodeId, "pane.process_info", params,
       "pane_process_info", options)).process_info;
     try {
+      if (this.platform === "win32" && capture !== undefined) {
+        await this.readWindowsHerdrIdentity(generation, exact.paneId, capture.deadline, capture.signal);
+      }
       const scope = this.markedProofScope(exact, link, generation, capture);
       if (scope === undefined) return undefined;
       const { candidates, currentScope } = scope;
@@ -3565,7 +3619,9 @@ export class ActionExecutor {
       const matches = candidates()?.filter(matchesLive);
       if (initial.length !== 1 || matches?.length !== 1 || matches[0]!.id !== initial[0]!.id) return undefined;
       const matched = matches[0]!;
-      if (!await this.markedEnvironmentMatches(matched.marker, pid, bounds())) return undefined;
+      // Claude and Codex have no marked launch on Windows.
+      if (this.platform === "win32" && matched.marker.childEnv === undefined) return undefined;
+      if (!await this.markedEnvironmentMatches(matched.marker, birth, bounds())) return undefined;
       const current = this.currentLaunchConnection?.();
       if (current?.link !== link || current.generation !== generation || !currentScope()) return undefined;
       return { attemptId: matched.id, pid };
@@ -3587,10 +3643,10 @@ export class ActionExecutor {
     }
     const { entry, deadline } = capture;
     if (entry.link !== link || entry.request.daemonGeneration !== generation) return undefined;
-    const daemonIdentity = this.daemonSocketIdentity();
+    const daemonIdentity = this.geminiDaemonIdentity(generation);
     if (daemonIdentity === undefined) return undefined;
     return { candidates: () => attempts.geminiCaptureCandidates(target, daemonIdentity),
-      currentScope: () => !deadline.expired() && !entry.abort.signal.aborted && this.daemonSocketIdentity() === daemonIdentity };
+      currentScope: () => !deadline.expired() && !entry.abort.signal.aborted && this.geminiDaemonIdentity(generation) === daemonIdentity };
   }
 
   private async readStartSample(generation: number, paneId: string, terminalId: string) {
@@ -4644,7 +4700,8 @@ export class ActionExecutor {
     const announce = resumeSessionId === undefined;
     const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, repo);
     if (route.childEnv !== undefined) {
-      return { result: await this.writeGeminiStart(entry, request, launch, args, this.gatewayReceipt(receipt), route, repo, announce), unmarked: false };
+      const gateway = await this.gatewayReceipt(request, receipt);
+      return { result: await this.writeGeminiStart(entry, request, launch, args, gateway, route, repo, announce), unmarked: false };
     }
     const useManagedProbe = attempt !== undefined && (kind === "codex" || kind === "claude")
       && this.supportsMarkedStart(entry);
@@ -4718,8 +4775,10 @@ export class ActionExecutor {
     catch (error) { this.onDiagnostic("Could not read the Herdr socket identity", error); return undefined; }
   }
 
-  private gatewayReceipt(receipt: AttemptReceipt | undefined): AttemptReceipt | undefined {
-    const daemonIdentity = this.daemonSocketIdentity();
+  private async gatewayReceipt(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    receipt: AttemptReceipt | undefined): Promise<AttemptReceipt | undefined> {
+    const daemonIdentity = this.platform !== "win32" ? this.daemonSocketIdentity()
+      : await this.readWindowsHerdrIdentity(request.daemonGeneration, request.payload.paneId, Deadline.after(2_000, this.clock));
     return receipt === undefined || daemonIdentity === undefined ? receipt : { ...receipt, daemonIdentity };
   }
 
@@ -4728,7 +4787,7 @@ export class ActionExecutor {
     repo: string | undefined, announce: boolean) {
     const { paneId } = request.payload;
     if (receipt === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["receipt-unavailable"]);
-    if (!this.supportsMarkedStart(entry)) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
+    if (!this.supportsGeminiMarkedStart(entry)) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
     const registered = process.env[AGY_PATH_KEY];
     const target = registered === undefined ? undefined : await nativeLaunchTarget(registered);
     if (target?.kind === "script") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-script"]);
@@ -5011,6 +5070,12 @@ export class ActionExecutor {
   }
 
   private supportsMarkedStart(entry: PendingAction): boolean {
+    return (this.platform === "darwin" || this.platform === "linux") && this.startProcessReader !== undefined
+      && this.isAdmittedLink?.(entry.link) === true;
+  }
+
+  /** Apart from Claude's and Codex's, so that opening Windows for Gemini opens nothing for them. */
+  private supportsGeminiMarkedStart(entry: PendingAction): boolean {
     return (this.platform === "darwin" || this.platform === "linux") && this.startProcessReader !== undefined
       && this.isAdmittedLink?.(entry.link) === true;
   }
