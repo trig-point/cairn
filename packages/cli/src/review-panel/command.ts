@@ -23,7 +23,7 @@ import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, uses
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, readApproachRun,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
-import { roundExitWords, roundStop, roundStopReason, seatExit } from "./round-stop.ts";
+import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
@@ -573,10 +573,10 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
 }
 
 async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], route: SeatProviderRoute | undefined,
-  signal: AbortSignal, gate: SeatProcessGate, stop: () => void): Promise<ReadonlySet<string> | undefined> {
+  signal: AbortSignal, gate: SeatProcessGate, stop: (words: string) => void): Promise<ReadonlySet<string> | undefined> {
   if (!reviewable || !route || !seats.some(seat => seat.kind === "gateway")) return undefined;
   let drained = true;
-  const listed = await readGatewayModels(route, signal, gate, () => { drained = false; stop(); });
+  const listed = await readGatewayModels(route, signal, gate, words => { drained = false; stop(words); });
   // No gateway seat starts after a list process whose end is unknown.
   if (!drained) throw new Error("Gateway model list exit unverified");
   if (!(listed instanceof Error)) return listed;
@@ -600,11 +600,17 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const signal = AbortSignal.any([budget, abort.signal]);
   const windows = process.platform === "win32";
   const exitWords = roundExitWords();
-  const windowsPreparation = windows ? {
-    deadline: Date.now() + options.timeoutMs,
-    unverifiedDrain: (words: string) => { exitWords.note(words); unverifiedDrain(); abort.abort(roundStop(`Review preparation exit unverified: ${words}`)); },
+  const preparationEnds = Date.now() + options.timeoutMs;
+  const windowsPreparation = (seat?: string) => windows ? {
+    deadline: preparationEnds,
+    unverifiedDrain: (words: string) => {
+      exitWords.note(words);
+      unverifiedDrain();
+      abort.abort(seat === undefined ? roundStop(`Review preparation exit unverified: ${words}`)
+        : roundStop("Review preparation exit unverified", { seat }));
+    },
   } : undefined;
-  const admitPreparation = (seat?: string) => panelPreparationGate(admission, runId, signal, abort, windowsPreparation, seat);
+  const admitPreparation = (seat?: string) => panelPreparationGate(admission, runId, signal, abort, windowsPreparation(seat), seat);
   const preparationGate = calibration || windows ? admitPreparation() : undefined;
   let settled = 0;
   const progress = () => process.stderr.write(`Review panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`);
@@ -621,9 +627,11 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     try {
       const repo = realpathSync.native(options.repo);
       git = reviewGit(repo, preparationGate && { signal, gate: preparationGate });
-      snapshot = await checkoutSnapshot(repo, git);
+      const checkout = git;
+      snapshot = await sharedStep("Review checkout", abort, () => checkoutSnapshot(repo, checkout));
       // The base the request fingerprint names; the ref may have moved while this run was queued.
-      baseCommit = commits === undefined ? await resolveBase(git, baseRef) : commits.base ?? undefined;
+      baseCommit = commits === undefined ? await sharedStep("Review base", abort, () => resolveBase(checkout, baseRef))
+        : commits.base ?? undefined;
     } catch { /* Missing checkout or base is recorded for every selected seat. */ }
     // The fingerprint names this HEAD, so a checkout that moved while queued is not reviewed under it.
     const moved = commits !== undefined && snapshot?.headSha !== commits.head;
@@ -633,12 +641,13 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }) } : null;
     if (context) recorded = { ...manifest, baseCommit: context.baseRef };
     const { seatTools, rules } = await execution.seatSetup(context?.repo);
-    const billed = await billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null);
+    const billed = await sharedStep("Review origin", abort,
+      () => billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null));
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     // Only gateway seats await the list, so a slow gateway delays no other seat.
-    const listing = listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
-      preparationGate ?? admitPreparation(), () => { unverifiedDrain(); abort.abort(roundStop("Gateway model list exit unverified")); });
+    const listing = sharedStep("Gateway model list", abort, () => listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
+      preparationGate ?? admitPreparation(), words => { unverifiedDrain(); abort.abort(roundStop(words ? `Gateway model list exit unverified: ${words}` : "Gateway model list exit unverified")); }));
     progress();
     const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
@@ -668,8 +677,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
           : gatewayModels && !gatewayModels.has(seat.model)
             ? { timedOut: false, outcome: { status: "unavailable", reason: `Gateway model list has no model ${seat.model}` } }
-            : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, unverifiedDrain: exit.stop, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
-            options, routes, profile, evidenceDirectory, rules.text, seatLogin);
+            : await seatReceipt(signal, () => launchSeat(seat, { ...context, timeoutMs: remaining, processGate, unverifiedDrain: exit.stop, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
+              options, routes, profile, evidenceDirectory, rules.text, seatLogin));
         if (result.unverifiedDrain) {
           unverified = true;
           exit.stop();

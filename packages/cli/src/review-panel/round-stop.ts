@@ -1,5 +1,6 @@
 import { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED } from "@cairn/connector";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
+import { receiptWatch } from "@cairn/critic-harness";
 
 // Only these texts of our own are repeated; any other error text may carry a path, an address or an account.
 const repeatable = new Set([
@@ -53,6 +54,29 @@ export function roundExitWords() {
       return stop === undefined || stop.includes(first) ? stop : `${stop}: ${first}`;
     },
   };
+}
+
+/** A shared step has no one seat to fail, so its lost receipt stops the round, whatever catches the step's error. */
+export function sharedStep<Result>(step: string, abort: AbortController, run: () => Result): Result {
+  return receiptWatch.run(words => abort.abort(roundStop(`${step} lost its job receipt: ${words}`)), run);
+}
+
+/** A seat that lost a receipt and did not finish its review fails with that text, over whatever its harness made of it. */
+export async function seatReceipt<Result extends { outcome: SeatOutcome; unverifiedDrain?: true }>(
+  signal: AbortSignal, launch: () => Promise<Result>,
+): Promise<Result | { timedOut: false; outcome: SeatOutcome }> {
+  let lost = "";
+  const failed = (): SeatOutcome => ({ status: "harness_error", reason: `Seat lost its job receipt: ${lost}` });
+  try {
+    const result = await receiptWatch.run(words => { lost ||= words; }, launch);
+    const kept = !lost || signal.aborted || result.unverifiedDrain === true ||
+      // A short reply was still read to its end.
+      result.outcome.status === "reviewed" || result.outcome.status === "under_delivered";
+    return kept ? result : { ...result, outcome: failed() };
+  } catch (error) {
+    if (!lost || signal.aborted) throw error;
+    return { timedOut: false, outcome: failed() };
+  }
 }
 
 /** The first words about one seat's unproven exit, and the reasons built from them. */
