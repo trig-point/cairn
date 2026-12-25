@@ -7,7 +7,7 @@ import type { OwnerAccess } from "../src/github-access.ts";
 import { RATE_LIMIT_FALLBACK_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "../src/tracked-work-limits.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { refKey } from "../src/tracked-work-state.ts";
-import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
+import { blob, KEEL_EXPRESSION, KEEL_ROWS, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
 
 type Fields = Record<string, unknown>;
 type Pull = { number: number; title?: unknown; state: string; merged: boolean; mergedAt: string | null; closedAt: string | null; mergeCommit: { oid: string } | null };
@@ -409,6 +409,13 @@ void test("CAI-5426: a keel read is one GraphQL blob read of tasks.md at the def
   assert.deepEqual([calls[0]!.url, calls[0]!.authorization, calls[0]!.variables], [GITHUB_GRAPHQL_ENDPOINT, `Bearer ${TOKEN}`, { owner: "trig-point", name: "cairn", expression: KEEL_EXPRESSION }]);
   assert.match(calls[0]!.query, /\.\.\. on Blob \{ text isTruncated \}/u);
   assert.deepEqual([record, result], [true, { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null, snapshot: KEEL_SNAPSHOT }]);
+});
+
+void test("CAI-6964: a plan with a next list is stored as the same plan without it", async () => {
+  const text = tasksFile(KEEL_ROWS).replace('"version": 1,', '"version": 1, "next": ["1.3", "1.2"],');
+  const { reader } = setup({ respond: () => Response.json(keelReply(blob(text))) });
+  const { result } = await readKeelFile(reader);
+  assert.deepEqual(result.outcome === "read" ? result.snapshot : result, KEEL_SNAPSHOT);
 });
 
 void test("CAI-5729: a keel source pinned to a branch or commit reads that ref, and one with no ref reads HEAD", async () => {

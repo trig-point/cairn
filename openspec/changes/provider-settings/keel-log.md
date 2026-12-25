@@ -41,3 +41,12 @@
 - 2026-12-24 | 7.47 | added | split | The patch of 7.34 is too large for one review.
 - 2026-12-24 | 7.34 | dependency | split | It starts after 7.47, the move of the key pool.
 - 2026-12-24 | 7.48 | added | missed | The old account watch runs nowhere, so Cairn sends the alert itself.
+- 2026-12-24 | 6.9 | added | operator | He wants Gemini agents through the gateway on every machine; two of them run Windows.
+- 2026-12-24 | 6.7 | dependency | operator | It waits for nothing any more: these agents hold Web V1.
+- 2026-12-24 | 4.3 | dependency | operator | It starts after 4.45, 6.7 and 6.9 and no longer needs 6.8.
+- 2026-12-24 | 4.45 | dependency | missed | The check-only install refused without the image line of 4.43.
+- 2026-12-24 | 4.51 | added | missed | agy asks for another title model, and Google shut the old one down.
+- 2026-12-24 | 4.3 | dependency | missed | Its proof includes the title call.
+- 2026-12-24 | 4.52 | added | missed | The saved mode decides new Gemini starts for the fleet, and nothing saved API.
+- 2026-12-24 | 4.3 | dependency | missed | Its proof needs API saved for Gemini.
+- 2026-12-24 | 7.49 | added | operator | "You tell me when you want me to sign in with the account", so no Gemini key goes in.

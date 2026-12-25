@@ -88,13 +88,13 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 | `route` | The PR is ready | The PR is a draft |
 | `build-test-cli` | `@cairn/cli` is selected | It is not selected |
 | `build-test-sidecar` | `@cairn/sidecar` is selected | It is not selected |
-| `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked in their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
+| `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg, in two shards on two runners, runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked in their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
 | `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/` | Neither is true |
 | `storybook` | Every ready PR; it builds Storybook's module graph and runs only the story tests that the changed files reach. Stylesheets, assets, config and package files run every story test | `STORYBOOK_CI` is `off` |
 | `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the config guard, the install guide command test and the secret scan |
 | `coverage` | A ready PR whose `route` passed | The PR is a draft |
 | `windows` | The PR changes a Windows path (below) or a listed nightly-only test | No Windows path is touched |
-| `macos` | The PR changes a macOS path (below) | No macOS path is touched |
+| `macos` | The PR changes a macOS path (below). It runs in two shards | No macOS path is touched |
 
 The `checks` job runs ESLint, the dependency baselines, the cross-package import fence, a committed-secret scan, strict TypeScript and the root script tests (`pnpm test:scripts`, which runs `scripts/**/*.test.mts`). ESLint covers only the changed files and their package, except when a change touches `eslint.config.mjs`, `eslint-rules/`, the lockfile, a `tsconfig`, a `package.json`, anything under `scripts/`, `ci/` or `.github/workflows/` (other than `scripts/lane-allowlist.json`), or any change that makes `route` select every package, in which case it lints the whole repository.
 
@@ -114,13 +114,14 @@ The job runs six shards. Each plans its packages with `turbo --affected`, unless
 
 Any one of these paths starts it:
 
+- `.github/workflows/ci.yml`;
 - a file whose name contains `macos`, `darwin` or `launchd`, at any depth under `src/` or `test/` of a package in `packages/` other than `journeys`;
 - any `.plist` file under `packages/`, except under `packages/journeys/`;
 - `packages/critic-harness/test/seat-launcher.test.mts`;
 - `packages/critic-harness/test/judge-subscription-seat.test.mts`;
 - `packages/cli/test/corpus-launch-mux.test.mts`.
 
-The macOS job typechecks every package. It tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the merge commit's parent to read the changed files and fails when it cannot. When no changed package has a test task, the test step passes with a warning that no tests ran.
+The macOS job runs two shards, and each runs half of a package's test files. Only the first shard typechecks every package. The job tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the merge commit's parent to read the changed files and fails when it cannot. When no changed package has a test task, the test step passes with a warning that no tests ran.
 
 ### Docs-only and ignored paths
 

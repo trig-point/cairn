@@ -13,6 +13,15 @@ export type CommandProofReader = Readonly<{
 const COMMAND = /^<command-name>([^<]*)<\/command-name>[\s\S]*?<command-args>([\s\S]*?)<\/command-args>/u;
 const OUTPUT = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/u;
 
+/** Whether a user record's content is this command, and the output it holds. */
+export function isCommandRecord(content: string, command: AgentCommandName): boolean {
+  const { name, args } = AGENT_COMMANDS[command];
+  const match = COMMAND.exec(content);
+  return match?.[1] === name && match[2] === args;
+}
+
+export const commandOutput = (content: string): string | undefined => OUTPUT.exec(content)?.[1];
+
 type Entry = Readonly<{ uuid?: unknown; parentUuid?: unknown; isSidechain?: unknown; type?: unknown; message?: { content?: unknown } }>;
 
 type Page = Awaited<ReturnType<typeof readClaudeSessionBackwards>>;
@@ -53,19 +62,16 @@ export function createCommandProofReader(claudeHome: string): CommandProofReader
       return Math.max(0, ...(page?.records ?? []).map(({ raw, startOffset }) => startOffset + Buffer.byteLength(raw) + 1));
     },
     async read(sessionId, command, from) {
-      const { name, args, success } = AGENT_COMMANDS[command];
+      const { success } = AGENT_COMMANDS[command];
       const entries = (await entriesAfter(claudeHome, sessionId, from)).filter((entry) => entry.isSidechain !== true);
       const content = (entry: Entry): string => typeof entry.message?.content === "string" ? entry.message.content : "";
-      const sent = entries.filter((entry) => {
-        const match = entry.type === "user" ? COMMAND.exec(content(entry)) : null;
-        return match?.[1] === name && match[2] === args;
-      });
+      const sent = entries.filter((entry) => entry.type === "user" && isCommandRecord(content(entry), command));
       // A second one is the operator's own, and nothing tells which output is whose.
       if (sent.length > 1) return { state: "not-confirmed", reason: "the command appears twice" };
       const id = sent[0]?.uuid;
       if (typeof id !== "string") return undefined;
       const output = entries.filter((entry) => entry.parentUuid === id)
-        .map((entry) => OUTPUT.exec(content(entry))?.[1]).find((text) => text !== undefined);
+        .map((entry) => commandOutput(content(entry))).find((text) => text !== undefined);
       if (output === undefined) return undefined;
       if (output === success) return { state: "done", entryId: id };
       const reason = output.split("\n").find((line) => line.trim() !== "");

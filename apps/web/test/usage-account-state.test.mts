@@ -536,6 +536,67 @@ void test("No accounts stays away until the read after a change lists the accoun
   }
 });
 
+void test("a pasted Gemini key is sent once, leaves the field, and the page claims only what the host says", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const canary = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
+  const answers: (number | object)[] = [401, 403, { status: "added", fingerprint: "a".repeat(64) }];
+  const sent: string[] = [];
+  let fingerprints: string[] = [];
+  let debugOn = true;
+  await page.route("**/settings/provider-keys", (route) => {
+    const request = route.request().postDataJSON() as { op: string; key?: string };
+    if (request.op === "list") return route.fulfill({ json: debugOn ? { status: "unavailable", reason: "debug-on" } : { status: "available", fingerprints } });
+    sent.push(request.key!);
+    const answer = answers.shift()!;
+    if (typeof answer === "number") return route.fulfill({ status: answer, json: { error: "refused" } });
+    fingerprints = ["a".repeat(64)];
+    return route.fulfill({ json: answer });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiKeys(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountGeminiKeys(container);
+  }, sharedWebTestServerUrl());
+  await page.getByText("Turn off NODE_DEBUG to add keys").waitFor();
+  assert.equal(await page.getByLabel("Google API key").count(), 0, "debug output leaves no field to paste into");
+  debugOn = false;
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiKeys(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountGeminiKeys(container);
+  }, sharedWebTestServerUrl());
+  await page.getByText("No keys. Paste a Google API key to add one.").waitFor();
+  const field = page.getByLabel("Google API key");
+  assert.equal(await field.getAttribute("type"), "password");
+  assert.equal(await field.getAttribute("autocomplete"), "new-password");
+  // Longer than the contract allows: it is refused whole, never cut to fit and sent.
+  await field.fill("A".repeat(1025));
+  await page.getByRole("button", { name: "Add key" }).click();
+  await page.getByText(/^(Not a valid key|Not confirmed)$/u).waitFor();
+  assert.deepEqual(sent, []);
+  await field.fill("short");
+  await page.getByRole("button", { name: "Add key" }).click();
+  await page.getByText("Not a valid key", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "", "a refused value leaves the field");
+  assert.deepEqual(sent, []);
+  for (const told of ["Not confirmed", "Not added", "Added"]) {
+    await field.fill(`  ${canary}  `);
+    await page.getByRole("button", { name: "Add key" }).click();
+    await page.getByText(told, { exact: true }).waitFor();
+    assert.equal(await field.inputValue(), "", told);
+  }
+  await page.getByText("a".repeat(64), { exact: true }).waitFor();
+  assert.deepEqual(sent, [canary, canary, canary]);
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
+});
+
 void test("a poll with no answer says so, and the page stops after the longest a code lives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const browser = await chromium.launch({ headless: true });
   context.after(() => browser.close());
