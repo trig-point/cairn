@@ -248,11 +248,15 @@ jobs:
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    # Tests and typecheck run on separate runners; in one step they outran its limit.
+    # Tests and typecheck run on separate runners, and the tests on two; together they outran the step limit.
+    # The test shard count matches REST_TEST_SHARDS in scripts/ci-test-selection.mts.
     strategy:
       fail-fast: false
       matrix:
-        part: [test, typecheck]
+        include:
+          - { part: test, shard: 1 }
+          - { part: test, shard: 2 }
+          - { part: typecheck }
     permissions:
       actions: read
       contents: read
@@ -293,7 +297,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .turbo/cache
-          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ matrix.part }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
@@ -321,6 +325,7 @@ jobs:
         timeout-minutes: 8
         env:
           CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          CAIRN_TEST_SHARD: ${{ matrix.shard && format('{0}/2', matrix.shard) || '' }}
         run: node scripts/ci-test-selection.mts --run --only=${{ matrix.part }}
 
       - name: Check coverage reports
@@ -335,7 +340,7 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 'test' && fromJSON(env.CI_SELECTION).packages[0] != null }}
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-${{ github.job }}-${{ github.run_attempt }}${{ steps.coverage.outcome != 'success' && '-unchecked' || '' }}
+          name: coverage-${{ github.job }}-shard${{ matrix.shard }}-${{ github.run_attempt }}${{ steps.coverage.outcome != 'success' && '-unchecked' || '' }}
           path: ${{ runner.temp }}/coverage
           retention-days: 3
 
@@ -878,6 +883,11 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && github.event_name == 'pull_request' && needs.route.outputs.macos == 'true' }}
     needs: route
     runs-on: macos-latest
+    # Each shard runs its share of every selected package's test files; one job alone exceeds the step limit.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     timeout-minutes: 150
     env:
       CAIRN_TEST_SELECTION: pr
@@ -899,11 +909,18 @@ jobs:
       - name: Plan package suites
         run: pnpm turbo run test typecheck --dry=json > "$RUNNER_TEMP/turbo-test-selection.json"
       - name: Typecheck by package
+        if: matrix.shard == 1
         run: node scripts/package-task-report.mts --task typecheck --selection "$RUNNER_TEMP/turbo-test-selection.json" --ceiling-minutes 10
       - name: Test by package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        id: tests
         timeout-minutes: 8
+        env:
+          CAIRN_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: node scripts/package-task-report.mts --task test --selection "$RUNNER_TEMP/turbo-test-selection.json" --ceiling-minutes 7 --exclude '@cairn/web' --exclude '@cairn/journeys'
+      - name: Report unfinished package test files
+        if: always() && steps.tests.outcome != 'skipped'
+        run: node scripts/test-file-progress.mts --selection "$RUNNER_TEMP/turbo-test-selection.json" --exclude '@cairn/web' --exclude '@cairn/journeys'
       - name: Send test file durations to Grafana
         if: always()
         continue-on-error: true
@@ -947,7 +964,7 @@ jobs:
             });
             // A failed-jobs rerun leaves jobs that passed with their earlier attempt's artifact, so take each shard's newest checked attempt.
             const ids = [];
-            for (const shard of ['cli', 'sidecar', 'rest']) {
+            for (const shard of ['cli', 'sidecar', 'rest-shard1', 'rest-shard2']) {
               const pattern = new RegExp(`^coverage-build-test-${shard}-(\\d+)$`);
               const checked = artifacts.flatMap(artifact => {
                 const attempt = pattern.exec(artifact.name)?.[1];
