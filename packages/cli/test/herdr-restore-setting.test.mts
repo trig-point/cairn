@@ -136,6 +136,9 @@ void test("the switch names the installed Herdr files, and is left unwritten whe
   const left = { connector: {} } as Parameters<typeof setRestartResume>[0];
   await setRestartResume(left, unfit.paths, "/bin/herdr");
   assert.equal(left.connector?.restartResume, undefined);
+  const odd = await machine(context, "[session]\nresume_agents_on_restore = 3\n");
+  await setRestartResume(left, odd.paths, "/bin/herdr");
+  assert.equal(left.connector?.restartResume, undefined);
 });
 
 void test("Herdr's setting follows the config on disk, both ways", async (context) => {
@@ -169,7 +172,8 @@ void test("a put-back that fails says why and what to do, and an unreadable conf
   const off = await made.read();
   await writeFile(made.paths.configPath, "not a config");
   await settleRestartPair(made.paths, saying);
-  assert.deepEqual([await made.read(), lines], [off, []]);
+  assert.equal(await made.read(), off);
+  assert.match(lines.splice(0)[0] ?? "", /^Herdr's restore setting was left as it is: .* cannot be read \(SyntaxError\)\. .*by hand; the earlier value is in /u);
   await writeFile(made.path, "not toml [\n");
   await returnHerdrRestore(made.paths, saying);
   assert.equal(lines.length, 1);
