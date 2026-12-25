@@ -1,4 +1,5 @@
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
+import { PaidKeyMark } from "../../../shared/ui/PaidKeyMark.tsx";
 import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
 import { waitingOnRun } from "@cairn/contract";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -469,6 +470,7 @@ function renderGroupRow(
           <>
             {renderStatus(group.orchestrator, context, collapsedLanes)}
             {renderBypassMark(group.orchestrator)}
+            <PaidKeyMark row={group.orchestrator} />
             {renderSharedConversation(group.orchestrator, context)}
           </>
         )}
@@ -524,6 +526,7 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
       <span className="fleet-rail__row-meta">
         {renderStatus(lane, context)}
         {renderBypassMark(lane)}
+        <PaidKeyMark row={lane} />
         {renderGroupingCaution(lane)}
         {renderSharedConversation(lane, context)}
         {disabled ? <span className="fleet-rail__hidden-text">{hover.details}</span> : null}

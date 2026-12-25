@@ -12,7 +12,7 @@ The decisions behind the fix were already made: fresh machines every run (first 
 - Every result is backed by receipts for the stages that really ran. A skipped or unreadable stage reads "not tested" and never green.
 - Browser, agent, reinstall, gateway and deployed-journey stages leave the required path. They run in a separate Installed product workflow, each stage on its own from a known starting state, and cannot turn the Install check red.
 - Uninstall becomes a stage that can run on its own, on both platforms.
-- The Windows test host becomes a new AWS VM every night from a clean image. The Cloudzy VPS is retired.
+- The Windows test host is a guest on a home machine, put back to its clean checkpoint before each run.
 - A watcher outside GitHub Actions starts the nightly run, sends a phone notification on a failed, skipped or missing run, and starts a lane to fix a failure and rerun it.
 - The fleet host reports whether it can admit members, and the watcher alerts when it cannot.
 - A branch Install run can install a build made from the pull request, so an installer fix is tested before it merges.
@@ -22,7 +22,7 @@ The decisions behind the fix were already made: fresh machines every run (first 
 
 ### New Capabilities
 - `install-check`: the required nightly install and uninstall result per platform, its stage receipts, and the stages that run on their own.
-- `install-test-machines`: fresh test machines for every run, on the M1 Tart host and on AWS for Windows, and the ready images that standalone stages start from.
+- `install-test-machines`: fresh test machines for every run, on the M1 Tart host and in the home Windows guest, and the ready images that standalone stages start from.
 - `install-check-alerts`: the watcher that starts the run, the operator's alert, fleet admission health, and the automatic fix lane.
 - `pre-merge-install-build`: installing a pull request's build in a branch Install run.
 - `nightly-slow-tests`: what the Nightly workflow's result covers.
@@ -33,8 +33,7 @@ None. The specs this change supersedes live in unarchived changes; design.md nam
 
 ## Impact
 
-- `.github/workflows/install-runs.yml`, `install-windows.yml`, `install-windows-member.yml`, `nightly.yml`; `packages/journeys/support/install-*.mts`; `ci/restore-windows-member.mts`; `scripts/nightly-triage.mts`.
+- `.github/workflows/install-runs.yml`, `install-windows.yml`, `install-windows-member.yml`, `nightly.yml`; `packages/journeys/support/install-*.mts`; `scripts/nightly-triage.mts`.
 - `packages/sidecar` and `packages/cli` admission paths, and the web app's join approval, for the refusal reason and the readiness signal.
-- AWS account `aidb-personal`: a Windows image, per-run instances, and an OIDC role for them.
 - `agent-config` tooling for the watcher and the fix lane.
-- Linear: children of CAI-4308; Cloudzy tickets close or move.
+- Linear: children of CAI-4308.
