@@ -38,9 +38,14 @@ function settingsStand(path: string): boolean {
   }
 }
 
+export type AcpFolderPrivacy = Pick<WindowsPrivacy, "makePrivateDirectory" | "fileIsPrivate">;
+
+/** Folders whose access lists this connector has proven since it started. */
+const provenFolders = new Set<string>();
+
 /** Writes Cairn's own agy settings folder, in the home the agy child will have; false when it could not be written. */
 export async function prepareGeminiAcpFolder(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
-  windowsPrivacy?: Pick<WindowsPrivacy, "makePrivateDirectory">): Promise<boolean> {
+  windowsPrivacy?: AcpFolderPrivacy): Promise<boolean> {
   const home = (process.platform === "win32" ? environment.USERPROFILE : environment.HOME) || homedir();
   const folder = agyAcpFolder(home);
   const settings = join(folder, "settings.json");
@@ -63,7 +68,14 @@ export async function prepareGeminiAcpFolder(environment: NodeJS.ProcessEnv, onD
         onDiagnostic(`Gemini gateway: agy's settings were not written in ${folder} (${written.error})`);
         return false;
       }
+    } else if (process.platform === "win32" && !provenFolders.has(folder)) {
+      const privacy = windowsPrivacy ?? powershellPrivacy();
+      if (!await privacy.makePrivateDirectory(folder) || !await privacy.fileIsPrivate(settings)) {
+        onDiagnostic(`Gemini gateway: agy's settings are not private in ${folder}`);
+        return false;
+      }
     }
+    if (process.platform === "win32") provenFolders.add(folder);
   } catch (error) {
     onDiagnostic(`Gemini gateway: agy's settings folder ${folder} could not be prepared (${code(error)})`, error);
     return false;

@@ -24,7 +24,9 @@ const RECORD_BYTE_LIMIT = 4_096;
 const START_WINDOW_SLACK_MS = 1_000;
 
 /** The gateway's owner-only checks. Making an existing folder "private" refuses one that is not already so. */
-export type StarterRecordPrivacy = Pick<WindowsPrivacy, "fileIsPrivate" | "makePrivateDirectory">;
+export type StarterRecordPrivacy = Pick<WindowsPrivacy, "fileIsPrivate" | "filePrivacy" | "makePrivateDirectory">;
+/** How long one proof on Windows may take; it starts PowerShell, about a second warm and two cold. */
+export const WINDOWS_GEMINI_PROOF_MS = 5_000;
 
 export type GeminiAgentProofPorts = Readonly<{
   platform: NodeJS.Platform;
@@ -49,7 +51,9 @@ async function matchesStarterRecord(marker: LaunchMarker, agent: ProcessIdentity
   if (path === undefined) return false;
   try {
     const record = await readStarterRecord(path, ports);
-    if (record === undefined || record.processId !== agent.pid || record.argvDigest !== marker.argvDigest) return false;
+    // Only a record that was read and differs says this is another agy.
+    if (record === undefined) return undefined;
+    if (record === false || record.processId !== agent.pid || record.argvDigest !== marker.argvDigest) return false;
     // The first start time read is kept beside the record, so a restarted connector compares exactly too.
     const firstRead = `${path}.started`;
     const kept = await readFile(firstRead, "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -65,21 +69,26 @@ async function matchesStarterRecord(marker: LaunchMarker, agent: ProcessIdentity
     // The starter writes it just after agy appears, so a missing record means "not yet".
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     ports.onDiagnostic("The Gemini starter record could not be read", error);
-    return false;
+    return undefined;
   }
 }
 
-async function readStarterRecord(path: string, ports: GeminiAgentProofPorts): Promise<GeminiStarterRecord | undefined> {
+/** False for a record that another account may write or that is no file of ours; undefined when it can't be told. */
+async function readStarterRecord(path: string, ports: GeminiAgentProofPorts): Promise<GeminiStarterRecord | false | undefined> {
   const folder = dirname(path);
   const [folderStat, fileStat] = [await lstat(folder), await lstat(path)];
-  if (!folderStat.isDirectory() || !fileStat.isFile() || fileStat.size > RECORD_BYTE_LIMIT) return undefined;
+  if (!folderStat.isDirectory() || !fileStat.isFile() || fileStat.size > RECORD_BYTE_LIMIT) return false;
   const privacy = ports.windowsPrivacy;
   if (privacy === undefined) return undefined;
-  const isPrivate = async () => await privacy.makePrivateDirectory(folder) && await privacy.fileIsPrivate(path);
+  // A yes-or-no reader can't say why it said no, so its no counts as unread.
+  const readAccess = async () => privacy.filePrivacy !== undefined ? await privacy.filePrivacy(path)
+    : await privacy.fileIsPrivate(path) ? "private" : "unread";
+  const readPrivacy = async () => await privacy.makePrivateDirectory(folder) ? await readAccess() : "unread";
   const { bounds } = ports;
-  if (!(bounds === undefined ? await isPrivate() : await withWindowsScriptSignal(AbortSignal.any([
+  const verdict = bounds === undefined ? await readPrivacy() : await withWindowsScriptSignal(AbortSignal.any([
     AbortSignal.timeout(Math.max(0, Math.floor(bounds.timeoutMs))), ...(bounds.signal === undefined ? [] : [bounds.signal]),
-  ]), isPrivate))) return undefined;
+  ]), readPrivacy);
+  if (verdict !== "private") return verdict === "open" ? false : undefined;
   const value = JSON.parse(await readFile(path, "utf8")) as Partial<GeminiStarterRecord> | null;
   return value !== null && Number.isSafeInteger(value.processId) && typeof value.argvDigest === "string"
     && Number.isFinite(value.clockBeforeStartMs) && Number.isFinite(value.clockAfterStartMs)

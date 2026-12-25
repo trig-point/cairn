@@ -1390,11 +1390,22 @@ void test("Windows Gemini proof accepts only the process of the starter's record
   assert.equal(await prove(11, 12_401), false);
   assert.equal(await prove(11, 11_000, { ...marker, argvDigest: "0".repeat(64) }), false);
   isPrivate = false;
-  assert.equal(await prove(), false);
+  assert.equal(await prove(), undefined);
   isPrivate = true;
+  // Only a list that was read and lets another account in says the record is not ours; a check that fails says nothing.
+  for (const [reading, verdict] of [["open", false], ["unread", undefined], ["private", true]] as const) {
+    await write(record);
+    Object.assign(privacy, { filePrivacy: () => Promise.resolve(reading) });
+    assert.equal(await prove(), verdict, reading);
+  }
+  Object.assign(privacy, { filePrivacy: () => Promise.reject(new Error("PowerShell did not start")) });
+  assert.equal(await prove(), undefined);
+  Object.assign(privacy, { filePrivacy: undefined, fileIsPrivate: () => Promise.resolve(false) });
+  assert.equal(await prove(), undefined);
+  Object.assign(privacy, { fileIsPrivate: () => Promise.resolve(true) });
   for (const unreadable of ["{", "null", { ...record, clockBeforeStartMs: undefined }, { ...record, clockAfterStartMs: 10_999 }]) {
     await write(unreadable);
-    assert.equal(await prove(), false);
+    assert.equal(await prove(), undefined);
   }
   for (const edge of [10_000, 12_400]) {
     await write(record);
@@ -1681,6 +1692,7 @@ void test("the Windows unrouted check proves agy from the starter's record and k
   timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
 }, async context => {
   const { root, argv, marker, stores } = await windowsGeminiMark(context);
+  await writeFile(`${marker.script}.claim-${process.pid}`, "");
   const attempts = new StartAttempts(root, NODE_ID);
   stores.push(attempts);
   attempts.consumeCreate("attempt", 7);
@@ -1691,12 +1703,13 @@ void test("the Windows unrouted check proves agy from the starter's record and k
   const clock = new StepClock();
   let pid = 11;
   let slow = false;
+  let slowList = false;
   const detector = new UnroutedGemini({
     attempts, clock: clock.clock, processStartResolutionMs: 0.001, generation: () => 7,
     coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "windows:5:5000",
     listedAgent: () => undefined, timer: () => {}, diagnose: () => {}, signal: () => assert.fail("nothing is stopped"),
     windows: { prepare: () => Promise.resolve(),
-      privacy: { makePrivateDirectory: () => Promise.resolve(true), fileIsPrivate: () => Promise.resolve(true) } },
+      privacy: { makePrivateDirectory: () => Promise.resolve(true), fileIsPrivate: () => { if (slowList) clock.advance(6_000); return Promise.resolve(true); } } },
     read: method => Promise.resolve(method === "pane.get"
       ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy" } }
       : { process_info: { shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, name: "agy.exe", argv }] } }),
@@ -1707,6 +1720,9 @@ void test("the Windows unrouted check proves agy from the starter's record and k
   });
   const check = () => detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock));
   assert.equal(await check(), undefined);
+  slowList = true;
+  assert.equal(await check(), undefined);
+  slowList = false;
   slow = true;
   assert.equal(await check(), undefined);
   // Another process gets no credit for the first one's proof.
@@ -1720,6 +1736,7 @@ void test("one idle Windows gateway agy is proven once, and again only when what
   timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
 }, async context => {
   const { root, argv, marker, stores } = await windowsGeminiMark(context);
+  await writeFile(`${marker.script}.claim-${process.pid}`, "");
   const attempts = new StartAttempts(root, NODE_ID);
   stores.push(attempts);
   attempts.consumeCreate("attempt", 7);
@@ -1728,19 +1745,22 @@ void test("one idle Windows gateway agy is proven once, and again only when what
     { result: { paneId: WINDOWS_PANE.paneId, agentId: WINDOWS_PANE.terminalId, sessionId: null },
       launch: { ...marker, leg: "leg", notBeforeMs: 10_000 }, daemonIdentity: "windows:5:5000" }), true);
   const clock = new StepClock();
+  let session: string | undefined;
   let calls = 0;
   const counted = () => { calls += 1; return Promise.resolve(true); };
   let status = "idle";
+  let shown: readonly string[] = argv;
   let pid = 11;
   const detector = new UnroutedGemini({
     attempts, clock: clock.clock, processStartResolutionMs: 0.001, generation: () => 7,
     coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "windows:5:5000",
     listedAgent: () => undefined, timer: () => {}, diagnose: () => {}, signal: () => {},
+    readTable: () => assert.fail("no process table for a listed agy"),
     windows: { prepare: () => Promise.resolve(),
       privacy: { makePrivateDirectory: counted, fileIsPrivate: counted } },
     read: method => Promise.resolve(method === "pane.get"
-      ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy" } }
-      : { process_info: { shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, name: "agy.exe", argv }] } }),
+      ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy", ...(session !== undefined && { agent_session: { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: session } }) } }
+      : { process_info: { shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, name: "agy.exe", argv: shown }] } }),
     readBirth: target => {
       calls += 1;
       return Promise.resolve({ pid: target, startedAtMs: 11_000 });
@@ -1758,13 +1778,68 @@ void test("one idle Windows gateway agy is proven once, and again only when what
   // A start time and two access list reads.
   assert.equal(await lists(1), 3);
   assert.equal(await lists(5), 0);
+  // Herdr naming another conversation is a new key, with the same process and arguments.
+  session = "44444444-4444-4444-8444-444444444444";
+  assert.ok(await lists(1) > 0);
+  session = undefined;
+  assert.equal(await lists(1), 3);
+  // A status change is not another agy.
   status = "working";
-  assert.equal(await lists(3), 3);
+  assert.equal(await lists(3), 0);
   // A write asks for itself.
   const before = calls;
   assert.equal(await detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock)), undefined);
   assert.equal(calls - before, 3);
-  pid = 12;
-  assert.ok(await lists(2) > 0);
-  assert.notEqual(detector["lastStatus"].get(WINDOWS_PANE.paneId)?.status, "verified");
+  // The starter is gone, so the same ID may be another process now.
+  await rm(`${marker.script}.claim-${process.pid}`);
+  await writeFile(`${marker.script}.claim-2147483600`, "");
+  detector["lastStatus"].get(WINDOWS_PANE.paneId)!.starter = 2_147_483_600;
+  assert.ok(await lists(1) > 0);
+  // A reused ID under another conversation, then with another marker's arguments, earns nothing from the old proof.
+  for (const other of [[...argv, "--conversation", "33333333-3333-4333-8333-333333333333"], [...argv, "--settings", "other"]]) {
+    shown = other;
+    assert.ok(await lists(1) > 0 || detector["lastStatus"].get(WINDOWS_PANE.paneId)?.status !== "verified");
+    assert.notEqual(detector["lastStatus"].get(WINDOWS_PANE.paneId)?.status, "verified");
+  }
+});
+
+void test("a Windows proof that can't be read refuses, stops nothing and marks no conversation", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const { root, argv, marker, stores } = await windowsGeminiMark(context);
+  await writeFile(`${marker.script}.claim-${process.pid}`, "");
+  const attempts = new StartAttempts(root, NODE_ID);
+  stores.push(attempts);
+  attempts.consumeCreate("attempt", 7);
+  attempts.bind("attempt", 7, WINDOWS_PANE);
+  assert.equal(attempts.consumeStart("attempt", 7, WINDOWS_PANE.paneId, WINDOWS_PANE.terminalId,
+    { result: { paneId: WINDOWS_PANE.paneId, agentId: WINDOWS_PANE.terminalId, sessionId: null },
+      launch: { ...marker, leg: "leg", notBeforeMs: 10_000 }, daemonIdentity: "windows:5:5000" }), true);
+  const clock = new StepClock();
+  let session: string | undefined;
+  let calls = 0;
+  const counted = () => { calls += 1; return Promise.resolve(true); };
+  let status = "idle";
+  let shown: readonly string[] = argv;
+  let pid = 11;
+  const detector = new UnroutedGemini({
+    attempts, clock: clock.clock, processStartResolutionMs: 0.001, generation: () => 7,
+    coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "windows:5:5000",
+    listedAgent: () => undefined, timer: () => {}, diagnose: () => {}, signal: () => assert.fail("nothing is stopped"),
+    windows: { prepare: () => Promise.resolve(),
+      privacy: { makePrivateDirectory: counted, fileIsPrivate: counted, filePrivacy: () => Promise.resolve("unread" as const) } },
+    read: method => Promise.resolve(method === "pane.get"
+      ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy", ...(session !== undefined && { agent_session: { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: session } }) } }
+      : { process_info: { shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, name: "agy.exe", argv: shown }] } }),
+    readBirth: target => {
+      calls += 1;
+      return Promise.resolve({ pid: target, startedAtMs: 11_000 });
+    },
+  });
+  session = "33333333-3333-4333-8333-333333333333";
+  const marked: unknown[] = [];
+  attempts.recordUnclearGeminiConversation = (...args) => { marked.push(args); };
+  assert.equal(await detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock)), "agy-could-not-check");
+  assert.equal(await detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock)), "agy-could-not-check");
+  assert.deepEqual(marked, []);
 });

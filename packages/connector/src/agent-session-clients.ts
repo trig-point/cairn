@@ -6,8 +6,7 @@ import { readReleaseBuild, type CairnConfig } from "@cairn/contract/config";
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { childEnvironment } from "./child-environment.ts";
 import type { GeminiGatewayLaunchRoute } from "./actions/launch-flags.ts";
-import type { WindowsPrivacy } from "./model-gateway/windows-privacy.ts";
-import { GEMINI_ACP_FOLDER_ARGUMENT, GEMINI_ACP_FOLDER_OPTION, prepareGeminiAcpFolder, readAgyAcpHelp } from "./gemini-acp-folder.ts";
+import { GEMINI_ACP_FOLDER_ARGUMENT, GEMINI_ACP_FOLDER_OPTION, prepareGeminiAcpFolder, readAgyAcpHelp, type AcpFolderPrivacy } from "./gemini-acp-folder.ts";
 import { windowsAgyExecutable, type WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { GeminiGatewayAcpRefusal } from "./gemini-launch-env.ts";
 import { nativeLaunchTarget } from "./managed-pane-launch.ts";
@@ -58,7 +57,8 @@ async function gatewayAgyExecutable(platform: NodeJS.Platform, configured: strin
   resolveAgy: WindowsAgyResolver | undefined): Promise<string> {
   if (platform === "win32") {
     const found = await windowsAgyExecutable(configured, resolveAgy);
-    if (typeof found === "string") throw new GeminiGatewayAcpRefusal();
+    if (found === "elsewhere") throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["agy-location-unsupported"]);
+    if (found === "unavailable") throw new GeminiGatewayAcpRefusal();
     return found.executable;
   }
   if ((platform !== "darwin" && platform !== "linux") || configured === undefined) throw new GeminiGatewayAcpRefusal();
@@ -69,7 +69,7 @@ async function gatewayAgyExecutable(platform: NodeJS.Platform, configured: strin
 
 /** Signed out, a gateway call works only from Cairn's own settings folder, so it is refused by name without one. */
 async function requireGatewayFolder(executable: string, env: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
-  readHelp: typeof readAgyAcpHelp, windowsPrivacy: Pick<WindowsPrivacy, "makePrivateDirectory"> | undefined): Promise<void> {
+  readHelp: typeof readAgyAcpHelp, windowsPrivacy: AcpFolderPrivacy | undefined): Promise<void> {
   let help: string;
   try {
     help = await readHelp(executable, env);
@@ -87,7 +87,7 @@ export async function createGeminiAcpClient(
   onDiagnostic: (message: string, error?: unknown) => void,
   environment: NodeJS.ProcessEnv,
   route: GeminiGatewayLaunchRoute | undefined,
-  seams: Readonly<{ platform?: NodeJS.Platform; readHelp?: typeof readAgyAcpHelp; resolveAgy?: WindowsAgyResolver | undefined; windowsPrivacy?: Pick<WindowsPrivacy, "makePrivateDirectory">;
+  seams: Readonly<{ platform?: NodeJS.Platform; readHelp?: typeof readAgyAcpHelp; resolveAgy?: WindowsAgyResolver | undefined; windowsPrivacy?: AcpFolderPrivacy;
     startChild?: (args: readonly string[], env: NodeJS.ProcessEnv) => MuseServeChild }> = {},
 ): Promise<MuseServeClient> {
   const platform = seams.platform ?? process.platform;

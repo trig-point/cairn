@@ -6364,9 +6364,9 @@ void test("one Windows gateway start with an agent ID makes three PowerShell sta
   const { proven, starts } = await sample;
   assert.equal(proven, true);
   // Three to type the line: the route's folder, then the settings before the conversation and before the line.
-  // Two for the proof of agy: the folder again, then its record.
+  // Two once per connector for agy's ACP folder, whose settings stood already. Two for the proof of agy.
   assert.deepEqual(starts.map(name => name.replace(/[0-9a-f-]{36}/u, "launch")), ["protect gemini-windows",
-    "check agy-gateway-settings.json", "check agy-gateway-settings.json", "protect gemini-windows", "check launch.record.json"]);
+    "check agy-gateway-settings.json", "protect cairn-acp", "check settings.json", "check agy-gateway-settings.json", "protect gemini-windows", "check launch.record.json"]);
 });
 
 void test("a Windows Gemini launch types the launcher's line and samples the process of its record", windowsStarts, async context => {
@@ -6522,12 +6522,14 @@ void test("a Windows agy outside its own AppData folder is refused by name", win
 });
 
 void test("a Windows gateway resume types nothing while the old starter still runs under the shell", windowsStarts, async context => {
-  const { typed, run, resume, ended, begin } = windowsGeminiStart(context, "powershell.exe");
+  const { typed, run, resume, ended, begin, store, pane } = windowsGeminiStart(context, "powershell.exe");
   await run();
   // agy has left the front of the pane, and its starter is still the shell's child.
   ended();
+  const lane = store.geminiGatewayLane({ paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id }, "windows:5:1")!;
+  assert.equal(store.recordGeminiGatewayConversation(lane.id, "22222222-2222-4222-8222-222222222222"), true);
   begin("node.exe");
-  await assert.rejects(resume());
+  await assert.rejects(resume(), { message: /busy|running a program|unsupported/iu });
   assert.equal(typed.length, 1);
 });
 

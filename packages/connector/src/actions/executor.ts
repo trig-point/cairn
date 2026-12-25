@@ -16,6 +16,7 @@ import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
 import { windowsAgyExecutable, type WindowsAgyResolver } from "../gemini-windows-agy.ts";
+import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
 import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
 import { noAgyUnderShell, type UnroutedGemini } from "./unrouted-gemini.ts";
 import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
@@ -697,8 +698,6 @@ class ManagedLaunchObservationError extends Error {
 }
 
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
-/** A Windows proof is two access list reads in PowerShell, about a second warm and two cold. */
-const WINDOWS_GEMINI_PROOF_MS = 5_000;
 /** From the typed line: node and agy start, the record, the start time and the proof, which alone takes seconds cold. */
 const WINDOWS_GEMINI_SAMPLE_MS = 3 * WINDOWS_GEMINI_PROOF_MS;
 /** A launch with no running process and unchanged this long is swept, before the next launch here. */

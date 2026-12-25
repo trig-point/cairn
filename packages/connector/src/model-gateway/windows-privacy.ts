@@ -20,6 +20,8 @@ const DIRECTORY_OPERATION = "gateway-route-directory";
 export type WindowsPrivacy = Readonly<{
   /** Whether the file's owner counts as this account (`ownerIsThisAccount`) and its DACL allows no other account but SYSTEM and Administrators. */
   fileIsPrivate(path: string): Promise<boolean>;
+  /** The same check for a caller to which "could not be read" is not "open to another account". */
+  filePrivacy?(path: string): Promise<"private" | "open" | "unread">;
   /** Creates a new file owned by this user with a protected DACL naming this user alone, read back before `text` is written. */
   writePrivateFile(path: string, text: string): Promise<boolean>;
   /** Creates the directory if needed and gives it a protected DACL naming this user alone, read back to verify. */
@@ -86,14 +88,18 @@ export function powershellPrivacy(runTool?: ToolRunner): WindowsPrivacy {
   const check = <Result>(work: () => Promise<Result>): Promise<Result> =>
     runTool === undefined && currentWindowsScriptSignal() === undefined
       ? withWindowsScriptSignal(AbortSignal.timeout(60_000), work) : work();
+  const filePrivacy: NonNullable<WindowsPrivacy["filePrivacy"]> = async (path) => {
+    try {
+      const reading = await check(() => readWindowsFileDescriptor(path, runTool, true));
+      if (reading.kind === "unreadable" || reading.kind === "read" && !reading.descriptor.readable) return "unread";
+      return judgePrivateFile(reading) ? "private" : "open";
+    } catch {
+      return "unread";
+    }
+  };
   return {
-    fileIsPrivate: async (path) => {
-      try {
-        return judgePrivateFile(await check(() => readWindowsFileDescriptor(path, runTool, true)));
-      } catch {
-        return false;
-      }
-    },
+    filePrivacy,
+    fileIsPrivate: async (path) => await filePrivacy(path) === "private",
     makePrivateDirectory: async (path) => {
       const outcome = await check(() => runScript(runTool, DIRECTORY_OPERATION, privateDirectoryScript(path), undefined, [], undefined, true));
       return "answer" in outcome && !("failure" in outcome) && outcome.answer.status === "private" && outcome.answer.private === true;

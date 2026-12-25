@@ -1684,6 +1684,19 @@ function helloConnector(sessionLister: SessionLister | undefined, windowsPrivacy
   return { connector, socket };
 }
 
+void test("the unrouted check of a Windows connector reads the pane shell's table, with no reader registered", {
+  skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const windowsPrivacy = { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) };
+  const { connector } = helloConnector(undefined, windowsPrivacy);
+  context.after(() => connector.stop());
+  const table = { kind: "ok" as const, durationMs: 1, rows: [] };
+  Object.assign(connector["options"], { geminiGatewayCoverage: () => ({ served: true, baseUrl: undefined }) });
+  connector["readPaneShellTable"] = () => Promise.resolve(table);
+  const detector = connector["createGeminiDetector"]({} as never, {} as never);
+  assert.equal(await detector?.["options"].readTable?.(), table);
+});
+
 void test("the connector hands its executor the proof of who may read a Windows launch", () => {
   const windowsPrivacy = { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) };
   const { connector } = helloConnector(undefined, windowsPrivacy);

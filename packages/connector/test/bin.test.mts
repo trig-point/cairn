@@ -36,7 +36,7 @@ import {
 } from "../src/bin.ts";
 import type { createCodexJudge } from "../src/subscription-judge.ts";
 import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
-import { readAgyAcpHelp } from "../src/gemini-acp-folder.ts";
+import { readAgyAcpHelp, prepareGeminiAcpFolder } from "../src/gemini-acp-folder.ts";
 import {
   connectorRestartInvocation,
   recordConnectorProcess,
@@ -2523,7 +2523,7 @@ void test("a gateway `agy acp` runs from a settings folder of Cairn's own, and t
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) } as const;
   const started: (readonly string[])[] = [];
   let isPrivate = true;
-  const windowsPrivacy = { makePrivateDirectory: () => Promise.resolve(isPrivate) };
+  const windowsPrivacy = { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(isPrivate) };
   const said: string[] = [];
   const open = async (gateway: typeof route | undefined, help = "  --cli_dir_name  Subdirectory") => {
     const client = await createGeminiAcpClient(home, message => { said.push(message); }, environment, gateway, { platform: "linux", windowsPrivacy,
@@ -2570,10 +2570,42 @@ void test("a gateway `agy acp` on Windows runs only the installed agy, found by 
   await copyFile(process.execPath, installed);
   const route = { accepted: true, flags: [], managedRoute: { label: "Gemini gateway", revision: "fixture" },
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) } as const;
+  const asked: string[] = [];
+  const started: (readonly string[])[] = [];
   const create = (found: string) => createGeminiAcpClient(root, () => {}, { HOME: root, USERPROFILE: root }, route,
-    { resolveAgy: () => Promise.resolve(found), windowsPrivacy: { makePrivateDirectory: () => Promise.resolve(true) }, readHelp: () => Promise.resolve("--cli_dir_name") });
-  await assert.doesNotReject(create(installed));
-  await assert.rejects(create(process.execPath), { message: "Gemini gateway ACP unavailable" });
+    { resolveAgy: () => Promise.resolve(found), windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) },
+      readHelp: executable => { asked.push(executable); return Promise.resolve("--cli_dir_name"); },
+      startChild: args => { started.push(args); throw new Error("no child"); } });
+  const client = await create(installed);
+  await assert.rejects(client.call({ method: "initialize", params: {}, signal: context.signal, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }));
+  assert.deepEqual(asked, [installed]);
+  assert.deepEqual(started, [["acp", "--cli_dir_name=cairn-acp"]]);
+  await assert.rejects(create(process.execPath), { message: "Install Antigravity in its default folder." });
+});
+
+void test("agy's ACP folder on Windows is proven private once for each connector start", {
+  skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-once-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const folder = join(root, ".gemini", "antigravity-cli", "cairn-acp");
+  // The settings as an earlier connector left them, written for a throwaway home.
+  const earlier = join(root, "earlier");
+  assert.equal(await prepareGeminiAcpFolder({ USERPROFILE: earlier }, () => {},
+    { makePrivateDirectory: path => mkdir(path, { recursive: true }).then(() => true), fileIsPrivate: () => Promise.resolve(true) }), true);
+  await mkdir(folder, { recursive: true });
+  await copyFile(join(earlier, ".gemini", "antigravity-cli", "cairn-acp", "settings.json"), join(folder, "settings.json"));
+  let isPrivate = false;
+  const asked: string[] = [];
+  const prepare = () => prepareGeminiAcpFolder({ USERPROFILE: root }, () => {}, {
+    makePrivateDirectory: () => { asked.push("folder"); return Promise.resolve(true); },
+    fileIsPrivate: () => { asked.push("settings"); return Promise.resolve(isPrivate); } });
+  // Settings that stand but that another account may write are refused.
+  assert.equal(await prepare(), false);
+  isPrivate = true;
+  assert.equal(await prepare(), true);
+  assert.equal(await prepare(), true);
+  assert.deepEqual(asked, ["folder", "settings", "folder", "settings"]);
 });
 
 void test("agy's help counts only when the call ended cleanly", { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }, async context => {

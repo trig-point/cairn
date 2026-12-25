@@ -1886,10 +1886,12 @@ export class FleetConnector {
     return new UnroutedGemini({
       attempts, coverage, diagnose: this.onDiagnostic,
       readTable: async () => {
+        // Production registers no reader on Windows; this one then asks Windows itself.
+        if (windows) return await this.readPaneShellTable();
         const table = options.processTable;
-        if (table === undefined || table.platform === "windows" && table.read === undefined) return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
+        if (table === undefined || table.platform === "windows") return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
         const { platform, maxBufferBytes, read } = table;
-        return read === undefined && platform !== "windows" ? await readProcessTable({ platform, maxBufferBytes, timeoutMs: 2_000 }) : await read!(2_000);
+        return read === undefined ? await readProcessTable({ platform, maxBufferBytes, timeoutMs: 2_000 }) : await read(2_000);
       },
       daemonIdentity: windows
         ? () => this.daemonGeneration === undefined ? undefined : this.actionExecutor?.geminiDaemonIdentity(this.daemonGeneration)

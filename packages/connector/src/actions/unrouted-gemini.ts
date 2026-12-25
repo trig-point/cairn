@@ -4,7 +4,8 @@ import { Deadline, type DaemonRequestOptions, type MonotonicClock } from "@cairn
 import type { ProcessIdentity } from "../agent-identities.ts";
 import type { ProcessReadBounds } from "../agent-process-reader.ts";
 import { readGeminiChildEnvironment } from "../gemini-launch-env.ts";
-import { isMarkedGeminiAgent, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
+import { isMarkedGeminiAgent, WINDOWS_GEMINI_PROOF_MS, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
+import { geminiLaunchOwner, isRunning } from "../gemini-windows-launcher.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { agentProcessId, harnessArgv, programName } from "../launch-readback.ts";
 import { windowsShellState } from "../process-capture.ts";
@@ -15,11 +16,10 @@ import type { GeminiGatewayLane, StartAttempts } from "./start-attempts.ts";
 const UNROUTED = "unrouted-agy";
 const UNREAD = "agy-could-not-check";
 const GRACE_MS = 2_000;
-/** A Windows proof is two access list reads in PowerShell, about a second warm and two cold. */
-const WINDOWS_PROOF_MS = 5_000;
 type Refusal = typeof UNROUTED | typeof UNREAD;
-/** `pid` names the process a proven verdict was about, so a slow read of the same one keeps it. */
-type Verdict = { status: "clear" | "verified" | Refusal; process?: ProcessIdentity; laneId?: string; terminalId?: string; pid?: number; proof?: string };
+/** A proven Windows verdict keeps what it rested on, and the starter that holds agy's process. */
+type Verdict = { status: "clear" | "verified" | Refusal; process?: ProcessIdentity; laneId?: string; terminalId?: string; proof?: string;
+  starter?: number; conversation?: string };
 type Options = {
   attempts: StartAttempts;
   read: (method: string, params: { pane_id: string }, expected: string, options: DaemonRequestOptions) =>
@@ -45,7 +45,6 @@ export class UnroutedGemini {
   private readonly observing = new Map<string, number>();
   private readonly stopping = new Set<string>();
   private readonly lastStatus = new Map<string, Verdict>();
-  private readonly listedStatus = new Map<string, unknown>();
 
   private readonly options: Options;
 
@@ -57,11 +56,6 @@ export class UnroutedGemini {
     for (const paneId of this.lastStatus.keys()) {
       if (!listed.has(paneId)) this.lastStatus.delete(paneId);
     }
-    for (const { pane_id: paneId, agent_status: status } of agents) {
-      // A changed status may be another agy, so the next check proves it again.
-      if (this.listedStatus.get(paneId) !== status) delete this.lastStatus.get(paneId)?.proof;
-      this.listedStatus.set(paneId, status);
-    }
     if (served === false) return agents;
     return agents.map(agent => {
       const paneId = agent.pane_id;
@@ -70,12 +64,14 @@ export class UnroutedGemini {
       const lane = this.lane(target, geminiSessionOf(agent.agent_session));
       if (this.observing.get(paneId) !== generation) {
         this.observing.set(paneId, generation);
-        void this.refusal(paneId, generation, Deadline.after(this.options.windows === undefined ? GRACE_MS : WINDOWS_PROOF_MS, this.options.clock), undefined, undefined, agent.terminal_id, true).finally(() => {
+        void this.refusal(paneId, generation, Deadline.after(this.options.windows === undefined ? GRACE_MS : WINDOWS_GEMINI_PROOF_MS, this.options.clock), undefined, undefined, agent.terminal_id, true).finally(() => {
           if (this.observing.get(paneId) === generation) this.observing.delete(paneId);
         });
       }
       const last = this.lastStatus.get(paneId);
-      const verified = last?.status === "verified" && last.terminalId === agent.terminal_id;
+      const session = geminiSessionOf(agent.agent_session);
+      const verified = last?.status === "verified" && last.terminalId === agent.terminal_id
+        && (session === undefined || last.conversation === undefined || last.conversation === session);
       const refused = (last?.status === UNROUTED || last?.status === UNREAD) && last.terminalId === agent.terminal_id;
       return lane === null || (lane !== undefined && (!verified || served !== true)) || refused
         ? { ...agent, interactive_ready: false } : agent;
@@ -132,7 +128,8 @@ export class UnroutedGemini {
     const request = { expectedGeneration: generation, deadline };
     let terminalId: string | undefined;
     try {
-      await this.options.windows?.prepare(paneId, generation, deadline);
+      // Awaiting nothing would still put the pane reads a tick late elsewhere.
+      if (this.options.windows !== undefined) await this.options.windows.prepare(paneId, generation, deadline);
       const { pane: rawPane } = await this.options.read("pane.get", params, "pane_info", request);
       const pane = asRecord(rawPane);
       if (pane?.pane_id !== paneId || typeof pane.terminal_id !== "string" || typeof pane.workspace_id !== "string") throw new Error("Unreadable pane");
@@ -191,7 +188,8 @@ export class UnroutedGemini {
       return verdict;
     } finally {
       // Whatever begins here while the lane is not verified has no route that can be trusted yet.
-      if (status !== "verified" && lane.terminalId === terminalId && seen !== undefined) {
+      // On Windows "unread" is often a check that failed, which must mark nothing.
+      if (status !== "verified" && !(status === UNREAD && this.options.windows !== undefined) && lane.terminalId === terminalId && seen !== undefined) {
         // A mark that cannot be written must not replace the verdict, which may stop an unrouted agy.
         try { attempts.recordUnclearGeminiConversation(seen, status === UNROUTED); }
         catch (error: unknown) {
@@ -211,24 +209,47 @@ export class UnroutedGemini {
     if (this.options.coverage().served !== true) return { status: UNREAD, terminalId };
     const proof = this.proofKey(target, lane, conversation ?? reported, pid, info, expectedGeneration);
     // Windows proves through PowerShell, too slow to repeat on every agent list; writes and the stop never reuse.
-    if (reuse && proof !== undefined && this.lastStatus.get(target.paneId)?.proof === proof) {
-      return { ...verifiedConversation(attempts, lane, terminalId, conversation ?? reported), pid, proof };
+    const kept = this.proven(target.paneId, proof);
+    if (reuse && kept !== undefined) {
+      return { ...verifiedConversation(attempts, lane, terminalId, conversation ?? reported), proof: kept.proof!, starter: kept.starter!,
+        conversation: kept.conversation! };
     }
     const birth = await readBirth(pid, { timeoutMs: deadline.remainingMs(), signal });
     if (this.options.generation() !== expectedGeneration) return { status: UNREAD, terminalId };
-    if (birth === undefined || deadline.expired()) return this.slow(target, pid, deadline);
+    if (birth === undefined || deadline.expired()) return this.slow(target, proof, deadline);
     const marked = lane.terminalId === terminalId ? await this.verifyMark(lane, info, birth, expectedGeneration, request, signal) : "unmarked";
-    if (marked === "unread") return this.slow(target, pid, deadline);
+    if (marked === "unread") return this.slow(target, proof, deadline);
     if (marked === "stale") return { status: UNROUTED, terminalId };
     if (marked === "verified") {
       const verdict = verifiedConversation(attempts, lane, terminalId, conversation ?? reported);
-      return { ...verdict, pid, ...(proof !== undefined && verdict.status === "verified" && { proof }) };
+      const starter = proof === undefined || verdict.status !== "verified" ? undefined : await this.starterOf(lane);
+      const seen = conversation ?? reported;
+      return { ...verdict, ...(starter !== undefined && { proof: proof!, starter }), ...(seen !== undefined && { conversation: seen }) };
     }
     return conversation !== undefined && attempts.geminiLaneHolds(lane.id, conversation)
       ? { status: UNROUTED, process: birth, laneId: lane.id, terminalId } : { status: UNROUTED, terminalId };
   }
 
-  /** All a Windows proof rests on that costs no process read; neither Herdr's list nor its process reading has a start time. */
+  private async starterOf(lane: GeminiGatewayLane): Promise<number | undefined> {
+    try { return await geminiLaunchOwner(lane.marker.script); }
+    catch (error: unknown) {
+      const { diagnose: onDiagnostic } = this.options;
+      onDiagnostic("The Gemini starter could not be named.", error);
+      return undefined;
+    }
+  }
+
+  /**
+   * The kept verdict, while it rests on the same things. Its starter holds agy's process handle, so Windows gives
+   * agy's ID to no other process while that starter runs: the start time need not be read again.
+   */
+  private proven(paneId: string, proof: string | undefined): Verdict | undefined {
+    const last = this.lastStatus.get(paneId);
+    return proof !== undefined && last?.status === "verified" && last.proof === proof && last.starter !== undefined
+      && isRunning(last.starter) ? last : undefined;
+  }
+
+  /** All a Windows proof rests on that costs no process read. */
   private proofKey(target: Pick<GeminiGatewayLane, "paneId" | "terminalId">, lane: GeminiGatewayLane, conversation: string | undefined,
     pid: number, info: unknown, generation: number): string | undefined {
     const { baseUrl } = this.options.coverage();
@@ -239,11 +260,10 @@ export class UnroutedGemini {
   }
 
   /** A read that ran out of time says nothing new about a process already proven; any other failure does. */
-  private slow(target: Pick<GeminiGatewayLane, "paneId" | "terminalId">, pid: number, deadline: Deadline): Verdict {
+  private slow(target: Pick<GeminiGatewayLane, "paneId" | "terminalId">, proof: string | undefined, deadline: Deadline): Verdict {
     const { terminalId } = target;
-    const proven = this.lastStatus.get(target.paneId);
-    return this.options.windows !== undefined && deadline.expired() && this.options.coverage().served === true
-      && proven?.status === "verified" && proven.terminalId === terminalId && proven.pid === pid ? proven : { status: UNREAD, terminalId };
+    const kept = deadline.expired() && this.options.coverage().served === true ? this.proven(target.paneId, proof) : undefined;
+    return kept ?? { status: UNREAD, terminalId };
   }
 
   private async verifyMark(lane: GeminiGatewayLane, info: unknown, birth: ProcessIdentity, generation: number,
