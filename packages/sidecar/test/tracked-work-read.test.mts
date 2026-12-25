@@ -74,7 +74,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
   const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }) });
-  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request";
+  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
     const context = { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext;
@@ -85,6 +85,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
       : type === "tracked-work.remove" ? { type, requestId, version: "1", itemId: body } as const
       : type === "tracked-work.orchestrator.set" ? { type, requestId, version: "1", ...JSON.parse(body) as { itemId: string; name: string | null } } as const
       : type === "tracked-work.director.request" ? { type, requestId, paneId: "pane-1", operation: JSON.parse(body) as object } as const
+      : type === "tracked-work.board-setting.request" ? { type, requestId, ...JSON.parse(body) as object } as const
       : { type, requestId, version: "1", request: body } as const;
     void (route.handle as (message: unknown, context: RouterHandlerContext) => void)(message, context);
     assert.equal(sent.length, 1);
@@ -1456,4 +1457,32 @@ void test("refused director writes are logged by operation, code and machine, up
   clock.at = REFUSAL_LOG_WINDOW_MS;
   direct({ action: "add", url: "secret-argument" });
   assert.deepEqual(diagnostics.slice(REFUSAL_LOG_LIMIT + 1), [line]);
+});
+
+void test("the board setting changes for the director and for a command on the host, each named, and counts at the next read", (context) => {
+  const { direct, call, store, diagnostics, close } = harness(context, { checkDirector: () => namedDirector });
+  const added = store.register(JSON.parse(registration()));
+  assert.equal(added.kind, "registered");
+  const projects = [added.itemId];
+  const command = (body: object, current: () => boolean = () => true) => call("tracked-work.board-setting.request", JSON.stringify(body), { setupHostCurrent: current });
+  const setting = (reply: Reply) => (reply.type === "tracked-work.board-setting.result" ? reply.setting : assert.fail(code(reply)));
+  assert.partialDeepStrictEqual(direct({ action: "set-board-setting", projects }), { kind: "board-setting", setting: { sequence: 1, projects, setBy: { kind: "director", name: "example-director" } } });
+  assert.partialDeepStrictEqual(setting(command({})), { sequence: 1, projects });
+  assert.partialDeepStrictEqual(setting(command({ change: { operatorFromRound: 2 } })), { sequence: 2, projects, operatorFromRound: 2, setBy: { kind: "host-command" } });
+  assert.partialDeepStrictEqual(direct({ action: "board-setting" }), { kind: "board-setting", setting: { sequence: 2, operatorFromRound: 2, previous: { sequence: 1 } } });
+
+  assert.deepEqual([direct({ action: "set-board-setting", limit: 0 }), direct({ action: "set-board-setting", projects: ["gone"] })],
+    [{ kind: "error", code: "invalid-setting" }, { kind: "error", code: "project-not-found" }]);
+  assert.deepEqual([command({ change: { limit: 0 } }), command({ change: {} }), command({ change: { projects: ["gone"] } })].map(code), ["validation-failed change", "validation-failed change", "not-found change.projects"]);
+  const change = { change: { limit: 2 } };
+  for (const [who, connection] of Object.entries({ browser: operator, automation, lane: laneConnection() })) {
+    for (const body of [{}, change]) assert.equal(code(call("tracked-work.board-setting.request", JSON.stringify(body), connection)), "unauthorized", who);
+  }
+  assert.equal(code(command(change, () => false)), "unauthorized");
+  let asked = 0;
+  assert.equal(code(command(change, () => { asked += 1; return asked === 1; })), "unauthorized", "the proof ended between the check and the write");
+  assert.equal(setting(command({})).sequence, 2, "no refusal wrote a row");
+  assert.deepEqual(diagnostics.filter((entry) => !String(entry).includes("refused")), []);
+  close();
+  assert.equal(code(command({})), "internal");
 });

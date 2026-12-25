@@ -8,7 +8,7 @@ V1 SHALL accept only the typed done check that every PR linked to a completed me
 
 Registration SHALL atomically enforce uniqueness on the project ref and return the existing item ID on conflict.
 
-The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address and set its orchestrator, and nothing else on the board. The sender gives its pane ID. Cairn SHALL accept the write only when the machine credential is current, that machine's roster has the pane exactly once, and the agent in it is the named director, and SHALL check this in the same synchronous step as the write. The check SHALL refuse a pane that holds any other agent. It does not prove which program sent the pane ID: any program on the director's machine that can use its credential and sends the director's pane ID counts as the director, whether or not the director's session started it. Removal SHALL stay with the operator.
+The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address, set its orchestrator and change the board setting, and nothing else on the board. The sender gives its pane ID. Cairn SHALL accept the write only when the machine credential is current, that machine's roster has the pane exactly once, and the agent in it is the named director, and SHALL check this in the same synchronous step as the write. The check SHALL refuse a pane that holds any other agent. It does not prove which program sent the pane ID: any program on the director's machine that can use its credential and sends the director's pane ID counts as the director, whether or not the director's session started it. Removal SHALL stay with the operator.
 
 The director's add SHALL use the page's defaults, SHALL refuse a bare slug, an initiative address and a workspace that is not connected, and SHALL answer before Linear is read. When the project is tracked already it SHALL write nothing. It can start a write to Linear only for a project that the mirror settings already list.
 
@@ -807,6 +807,42 @@ When a machine that is not connected last had a lane of the ticket that was not 
 
 - **WHEN** a ticket is ready and a machine's list of lanes is missing
 - **THEN** the answer is a stop that says the lanes were not read, never a step that starts a build
+
+### Requirement: A live setting names the projects for which the board works out next steps
+
+The host SHALL keep one board setting: the projects for which it works out next steps, in order, the highest number of them, and the review round from which every further round goes to the operator. The first values SHALL be no project, a limit of 1 and round 4. The host SHALL read the setting each time it uses it. The setting is never permission to start, send or merge anything: an action needs its own permission, which only the operator can give.
+
+Each change SHALL add one row with its time and who made it, and SHALL never change an earlier row. A field that a change leaves out SHALL keep its value, and a change to the values already in force SHALL add no row. A read SHALL also give the setting before the current one. Bad input and a newly named project that is not tracked SHALL be refused, and a refused change SHALL write nothing.
+
+Projects that cannot be read, or a setting that cannot be read at all, SHALL mean no project. A number that cannot be read SHALL take the newest older value that can be read, or else the first value. The answer SHALL name every field that could not be read. The limit SHALL cut the list as it was written; a project within the limit that is no longer tracked is then skipped and named, and no later project takes its place.
+
+The named director SHALL read and change the setting through the check that its other writes use. A command on the host SHALL read and change it over the host's own connection only, with the check repeated inside the write, and its author SHALL be the command on the host, never the operator, because that connection proves a user account and not a person. A lane, a browser and any other machine SHALL be refused. A backup SHALL keep the setting, and a restore that must find nothing changed SHALL refuse when the setting was changed since the backup.
+
+#### Scenario: Nobody has set anything
+
+- **WHEN** the setting is read on a host where no change was made
+- **THEN** it names no project, a limit of 1 and round 4
+
+#### Scenario: A change names one field
+
+- **WHEN** the director sets the projects, and a command on the host then sets only the limit
+- **THEN** the projects stay, the next use of the setting has the new limit without a restart, and each row has its own author
+- **AND** the read gives the director's setting as the one before
+
+#### Scenario: A listed project left the board
+
+- **WHEN** the list names three projects, the limit is 2 and the first is no longer tracked
+- **THEN** only the second is used, the first is named as skipped, and the third stays over the limit
+
+#### Scenario: A field is damaged
+
+- **WHEN** the newest row's projects and limit cannot be read
+- **THEN** the setting names no project, takes the newest older limit that can be read, and names both fields
+
+#### Scenario: The command runs on another machine
+
+- **WHEN** somebody runs the command on a machine that is not the host
+- **THEN** it says to run it on the host, and nothing is written
 
 ### Requirement: Agent delivery uses the store-first channel
 

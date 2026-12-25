@@ -27,7 +27,9 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "tracked_work_may_start"];
+const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
+const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -113,6 +115,8 @@ void test("each call sends the pane ID and the contract's operation over the lan
 		[ADD, {action: "add", url: ADDRESS}, {kind: "already-tracked", itemId: "item-1"}, "Already on the board as item item-1."],
 		[setTo("lead"), {action: "set-orchestrator", itemId: "item-1", name: "lead"}, {kind: "orchestrator-set", itemId: "item-1", state: "not-running"}, "Orchestrator set; no agent with that name is running."],
 		[setTo(null), {action: "set-orchestrator", itemId: "item-1", name: null}, {kind: "orchestrator-cleared", itemId: "item-1"}, "Orchestrator cleared."],
+		[{name: "tracked_work_board_setting_read", arguments: {}}, {action: "board-setting"}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
+		[{name: "tracked_work_board_setting_change", arguments: {projects: ["item-1"], limit: 2}}, {action: "set-board-setting", projects: ["item-1"], limit: 2}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
 	] as const) {
 		const sidecar = await host(context, () => result(reply));
 		const {call} = await machine(context, sidecar.port);
@@ -129,7 +133,7 @@ void test("every failure reaches the caller by name, and neither the answer nor 
 	const refused = (code: string): [string, FakeOptions, Record<string, unknown>] => [code, {}, result({kind: "error", code})];
 	for (const [code, options, reply] of [
 		...["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
-			"workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable"].map(refused),
+			"workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable", "invalid-setting"].map(refused),
 		["host-too-old", {}, {type: "error", code: "unauthorized", fieldPath: "type", message: "secret detail"}],
 		["host-too-old", {}, {type: "error", code: "unknown-message-type", message: "secret detail"}],
 		["refused", {}, {type: "error", code: "unauthorized", message: "secret detail"}],

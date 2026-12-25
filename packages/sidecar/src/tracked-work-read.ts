@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
-import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
-import { BUILD_TOKENS_SUBJECT, externalRefSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
+import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
@@ -296,7 +296,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
   options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[] }> = {},
-): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const hostStartedAt = monotonicNow();
@@ -330,6 +330,9 @@ export function createTrackedWorkDispositions(
       const result = directorWrite(operation, paneId, context);
       if (result.kind === "error") logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
       context.send({ type: "tracked-work.director.result", requestId, result });
+    } },
+    "tracked-work.board-setting.request": { kind: "handler", handle({ requestId, change }, context) {
+      context.send(boardSetting(requestId, change, context));
     } },
   };
 
@@ -567,7 +570,7 @@ export function createTrackedWorkDispositions(
     else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director requests are left out of the log for up to a minute");
   }
 
-  /** The named director's two writes and one read. Check and use are one synchronous pass, so the director cannot change between them. */
+  /** The named director's reads and writes. Check and use are one synchronous pass, so the director cannot change between them. */
   function directorWrite(operation: DirectorOperation, paneId: string, context: RouterHandlerContext): DirectorResult {
     try {
       const director = options.checkDirector?.(context, paneId);
@@ -579,7 +582,12 @@ export function createTrackedWorkDispositions(
       }
       const store = access?.store();
       if (access === undefined || store === undefined) return refuseDirector("unavailable");
-      return operation.action === "add" ? directorAdd(store, access, operation.url, director) : directorSetOrchestrator(store, operation, director);
+      switch (operation.action) {
+        case "add": return directorAdd(store, access, operation.url, director);
+        case "set-orchestrator": return directorSetOrchestrator(store, operation, director);
+        case "board-setting": return { kind: "board-setting", setting: store.boardSetting(reportUnreadSetting) };
+        case "set-board-setting": return directorSetBoardSetting(store, operation, director);
+      }
     } catch (error) {
       diagnostics(`Tracked work director ${operation.action} failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuseDirector("unavailable");
@@ -613,6 +621,44 @@ export function createTrackedWorkDispositions(
       case "not-found": return refuseDirector("project-not-found");
       case "invalid": return refuseDirector("invalid-name");
       case "busy": return refuseDirector("busy");
+    }
+  }
+
+  function directorSetBoardSetting(store: TrackedWorkStore, { action: _action, ...change }: Extract<DirectorOperation, { action: "set-board-setting" }>, { ref, name }: NamedDirector): DirectorResult {
+    const result = store.changeBoardSetting(change, { kind: "director", ref, name });
+    switch (result.kind) {
+      case "saved": return { kind: "board-setting", setting: result.setting };
+      case "not-found": return refuseDirector("project-not-found");
+      case "invalid": return refuseDirector("invalid-setting");
+      case "denied": return refuseDirector("unavailable");
+      case "busy": return refuseDirector("busy");
+    }
+  }
+
+  function reportUnreadSetting(error: unknown): void {
+    diagnostics(`Tracked work board setting could not be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  /** The command on the host. Its proof is asked again inside the write. */
+  function boardSetting(requestId: string, change: TrackedWorkBoardSettingRequestMessage["change"], context: RouterHandlerContext): Reply {
+    const fromHost = () => context.setupHostCurrent?.() === true;
+    const denial = () => refuse(requestId, "unauthorized", "Only a command on the host can use the board setting");
+    if (!fromHost()) return denial();
+    const store = access?.store();
+    if (store === undefined) return unavailable(requestId, access);
+    try {
+      if (change === undefined) return { type: "tracked-work.board-setting.result", requestId, setting: store.boardSetting(reportUnreadSetting) };
+      const result = store.changeBoardSetting(change, { kind: "host-command" }, fromHost);
+      switch (result.kind) {
+        case "saved": return { type: "tracked-work.board-setting.result", requestId, setting: result.setting };
+        case "not-found": return refuse(requestId, "not-found", "No tracked project has that item ID", "change.projects");
+        case "invalid": return refuse(requestId, "validation-failed", BOARD_SETTING_REFUSED, "change");
+        case "denied": return denial();
+        case "busy": return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing saved. Try again.");
+      }
+    } catch (error) {
+      diagnostics(`Tracked work board setting write failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", "Board setting not saved");
     }
   }
 

@@ -1040,3 +1040,110 @@ void test("a store of the version before says nothing about who made its changes
   assert.deepEqual(recorded(), [[undefined, undefined, { ...setBy, name: null }], [undefined, undefined, undefined]], "a name the page could not show is stored as none");
   store.close();
 });
+
+const byCommand = { kind: "host-command" } as const;
+const byDirector = { kind: "director", ref: { kind: "session", node: "member-a", value: "director" }, name: "example-director" } as const;
+const FIRST = { sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null };
+const boardSetting = (store: TrackedWorkStore) => store.boardSetting((error) => assert.fail(String(error)));
+const settingRows = (path: string) => {
+  const raw = new DatabaseSync(path);
+  try { return raw.prepare("SELECT * FROM board_settings ORDER BY sequence").all().map((row) => ({ ...row })); } finally { raw.close(); }
+};
+/** A store with three tracked projects, their IDs in the order they were added. */
+function storeWithProjects(context: TestContext, options: TrackedWorkStoreOptions = {}) {
+  const path = scratch(context);
+  const store = openStore(path, options);
+  const [first, second, third] = ["project-1", "project-2", "project-3"].map((name) => itemId(store.register(registration(name))));
+  context.after(() => store.close());
+  return { path, store, first: first!, second: second!, third: third! };
+}
+
+void test("an empty store gives the first board setting, and each change adds one row that keeps what it leaves out and gives the setting before it", (context) => {
+  let minute = 0;
+  const { path, store, first, second } = storeWithProjects(context, { now: () => new Date(at(minute)) });
+  assert.deepEqual(boardSetting(store), { ...FIRST, projects: [], skipped: [], previous: null });
+  minute = 1;
+  const one = { ...FIRST, sequence: 1, listed: [first, second], setAt: at(1), setBy: { kind: "director", name: "example-director" } };
+  assert.deepEqual(store.changeBoardSetting({ projects: [first, second] }, byDirector), { kind: "saved", setting: { ...one, projects: [first], skipped: [], previous: FIRST } });
+  minute = 2;
+  assert.equal(store.changeBoardSetting({ limit: 2 }, byCommand).kind, "saved");
+  const two = { ...one, sequence: 2, limit: 2, setAt: at(2), setBy: byCommand };
+  assert.deepEqual(boardSetting(store), { ...two, projects: [first, second], skipped: [], previous: one });
+  assert.equal(store.changeBoardSetting({ limit: 2 }, byDirector).kind, "saved");
+  assert.deepEqual(boardSetting(store).previous, one, "a change sent twice still leads back");
+  minute = 3;
+  assert.equal(store.changeBoardSetting({ operatorFromRound: 3 }, byCommand).kind, "saved");
+  assert.partialDeepStrictEqual(boardSetting(store), { listed: [first, second], limit: 2, operatorFromRound: 3 });
+  const row = { projects: JSON.stringify([first, second]), project_limit: 2, operator_from_round: 4, set_by: JSON.stringify(byCommand) };
+  assert.deepEqual(settingRows(path), [
+    { ...row, sequence: 1, project_limit: 1, set_at: at(1), set_by: JSON.stringify(byDirector) }, { ...row, sequence: 2, set_at: at(2) }, { ...row, sequence: 3, operator_from_round: 3, set_at: at(3) },
+  ]);
+});
+
+void test("a bad board setting change, an untracked project and a caller whose proof ended write no row", (context) => {
+  const { path, store, first, second } = storeWithProjects(context);
+  for (const bad of [{}, { limit: undefined }, { limit: 0 }, { limit: 6 }, { limit: 1.5 }, { limit: "2" }, { operatorFromRound: 0 }, { operatorFromRound: 11 }, { projects: [first, first] }, { projects: [""] }, { projects: first }, { projects: null }, { limit: 2, tier: "now" }, null]) {
+    assert.equal(store.changeBoardSetting(bad, byCommand).kind, "invalid", JSON.stringify(bad));
+  }
+  assert.deepEqual(store.changeBoardSetting({ projects: [first, "gone"] }, byCommand), { kind: "not-found" });
+  assert.deepEqual(store.changeBoardSetting({ projects: [first] }, byCommand, () => false), { kind: "denied" });
+  assert.deepEqual(settingRows(path), []);
+  for (const projects of [[first, second], [second]]) assert.equal(store.changeBoardSetting({ projects }, byCommand).kind, "saved");
+  assert.equal(store.remove(first).kind, "removed");
+  assert.equal(store.changeBoardSetting({ projects: [first, second] }, byCommand).kind, "saved", "the setting before can be put back after a project left the board");
+});
+
+void test("the board setting's limit cuts the list as written, so a project that left the board is named and none moves up", (context) => {
+  const { store, first, second, third } = storeWithProjects(context);
+  assert.equal(store.changeBoardSetting({ projects: [first, second, third], limit: 2 }, byCommand).kind, "saved");
+  assert.equal(store.remove(first).kind, "removed");
+  assert.partialDeepStrictEqual(boardSetting(store), { projects: [second], skipped: [first], listed: [first, second, third] });
+});
+
+void test("damaged board setting fields are named: projects give none, and a number gives the newest older one that can be read", (context) => {
+  const { path, store, first } = storeWithProjects(context);
+  for (const change of [{ projects: [first], limit: 3, operatorFromRound: 2 }, { limit: 2, operatorFromRound: 3 }, { limit: 5, operatorFromRound: 5 }]) assert.equal(store.changeBoardSetting(change, byCommand).kind, "saved");
+  const good = boardSetting(store);
+  const damage = (sql: string) => {
+    const raw = new DatabaseSync(path);
+    try { raw.exec(sql); } finally { raw.close(); }
+  };
+  const cases = [
+    ["projects = '[7]'", { projects: [], listed: [], unreadable: ["projects"] }],
+    ["projects = '[\"cut'", { projects: [], listed: [], unreadable: ["projects"] }],
+    ["project_limit = 0", { limit: 2, unreadable: ["limit"] }],
+    ["operator_from_round = 99", { operatorFromRound: 3, unreadable: ["operatorFromRound"] }],
+    ["set_at = 'noon'", { setAt: null, unreadable: ["setAt"] }],
+    ["set_by = '{'", { setBy: null, unreadable: ["setBy"] }],
+    ["projects = '', project_limit = -1, operator_from_round = 0, set_at = '', set_by = '{}'",
+      { projects: [], listed: [], limit: 2, operatorFromRound: 3, setAt: null, setBy: null, unreadable: ["projects", "limit", "operatorFromRound", "setAt", "setBy"] }],
+  ] as const;
+  const [restored] = settingRows(path).slice(-1) as Record<string, string | number>[];
+  for (const [set, expected] of cases) {
+    damage(`UPDATE board_settings SET ${set} WHERE sequence = 3`);
+    assert.deepEqual(boardSetting(store), { ...good, ...expected }, set);
+    damage(`UPDATE board_settings SET ${Object.entries(restored!).map(([column, value]) => `${column} = '${value}'`).join(", ")} WHERE sequence = 3`);
+  }
+  damage("UPDATE board_settings SET project_limit = 0 WHERE sequence > 1");
+  assert.equal(boardSetting(store).limit, 3);
+  damage("UPDATE board_settings SET project_limit = 0");
+  assert.equal(boardSetting(store).limit, 1, "no older number can be read");
+  assert.equal(store.changeBoardSetting({ limit: 1 }, byCommand).kind, "saved");
+  assert.partialDeepStrictEqual(boardSetting(store), { sequence: 4, projects: [first], limit: 1, unreadable: [] });
+  damage("ALTER TABLE board_settings RENAME TO gone");
+  const failures: unknown[] = [];
+  assert.deepEqual(store.boardSetting((error) => failures.push(error)),
+    { ...FIRST, sequence: null, projects: [], skipped: [], previous: null, unreadable: ["projects", "limit", "operatorFromRound", "setAt", "setBy"] });
+  assert.equal(failures.length, 1);
+});
+
+void test("a store of the version before keeps its items and takes a board setting, which survives a reopen", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length);
+  let store = openStore(path);
+  assert.equal(boardSetting(store).sequence, 0);
+  assert.equal(store.changeBoardSetting({ projects: ["item-2"] }, byCommand).kind, "saved");
+  store.close();
+  store = openStore(path);
+  assert.deepEqual([store.listItems().length, boardSetting(store).projects], [2, ["item-2"]]);
+  store.close();
+});

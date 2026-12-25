@@ -90,16 +90,35 @@ export type ItemPatch = zod.output<typeof itemPatchSchema>;
  * Who added a project or last set its orchestrator. The director's name is the one saved when they were named; a name
  * the page could not show is stored as none.
  */
+const directorActorSchema = zod.object({
+  kind: zod.literal("director"),
+  ref: zod.object({ kind: zod.enum(["cairn", "session"]), node: zod.string().min(1), value: zod.string().min(1) }).strict(),
+  name: label(200).nullable().catch(null),
+}).strict();
 export const trackedActorSchema = zod.discriminatedUnion("kind", [
   zod.object({ kind: zod.literal("operator") }).strict(),
   zod.object({ kind: zod.literal("initiative") }).strict(),
-  zod.object({
-    kind: zod.literal("director"),
-    ref: zod.object({ kind: zod.enum(["cairn", "session"]), node: zod.string().min(1), value: zod.string().min(1) }).strict(),
-    name: label(200).nullable().catch(null),
-  }).strict(),
+  directorActorSchema,
 ]);
 export type TrackedActor = zod.output<typeof trackedActorSchema>;
+
+/** The first value and the bounds of the board setting's numbers. Five projects is as much as one person can compare by hand with what the board says. */
+export const BOARD_SETTING_LIMIT = { first: 1, min: 1, max: 5 } as const;
+/** The review round from which every further round goes to the operator. The upper bound keeps a typing error from removing the operator's say. */
+export const BOARD_SETTING_OPERATOR_FROM_ROUND = { first: 4, min: 1, max: 10 } as const;
+export const BOARD_SETTING_FIELDS = ["projects", "limit", "operatorFromRound", "setAt", "setBy"] as const;
+export const BOARD_SETTING_REFUSED = `Use a limit of ${BOARD_SETTING_LIMIT.min} to ${BOARD_SETTING_LIMIT.max}, a round of ${BOARD_SETTING_OPERATOR_FROM_ROUND.min} to ${BOARD_SETTING_OPERATOR_FROM_ROUND.max}, and each project once.`;
+
+const boundedNumber = ({ min, max }: Readonly<{ min: number; max: number }>) => zod.number().int().min(min).max(max);
+/** What one change may set. A field left out keeps its value. */
+export const boardSettingChangeSchema = zod.object({
+  projects: zod.array(zod.string().min(1).max(200)).refine((projects) => new Set(projects).size === projects.length, "each project once"),
+  limit: boundedNumber(BOARD_SETTING_LIMIT),
+  operatorFromRound: boundedNumber(BOARD_SETTING_OPERATOR_FROM_ROUND),
+}).partial().strict().refine((change) => Object.values(change).some((value) => value !== undefined), "nothing to change");
+/** The host's own connection proves the user account on the host and not a person, so its author is never the operator. */
+export const boardSettingAuthorSchema = zod.discriminatedUnion("kind", [directorActorSchema, zod.object({ kind: zod.literal("host-command") }).strict()]);
+export type BoardSettingAuthor = zod.output<typeof boardSettingAuthorSchema>;
 
 /** The tracked initiative an item came from, by the host's own ID. Its projects are added and removed as Linear's list changes. */
 export type TrackedInitiative = Readonly<{ initiativeId: string; name: string }>;

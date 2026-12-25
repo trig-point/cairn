@@ -24,7 +24,7 @@ import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
 import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
-import { KEEL_TICKET_KEY } from "./tracked-work.ts";
+import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY } from "./tracked-work.ts";
 import {
   MAX_PANE_RESIZE_DIMENSION,
   MIN_PANE_RESIZE_DIMENSION,
@@ -674,6 +674,34 @@ const corpusCommitGraphField = { kind: "enum", values: corpusCommitGraphLabels }
 const countField = { kind: "integer", min: 0 } as const;
 const nullableCountField = { kind: "integer", min: 0, nullable: true } as const;
 const durationField = { kind: "integer", min: 0 } as const;
+
+const boardProjectsField = { kind: "array", items: nonEmptyStringField } as const;
+// No bounds here, so a bad value gets its named refusal, after the sender check.
+const boardSettingChangeFields = {
+  projects: { ...boardProjectsField, optional: true },
+  limit: { kind: "integer", optional: true },
+  operatorFromRound: { kind: "integer", optional: true },
+} as const;
+const storedBoardSettingFields = {
+  /** 0 is the first setting, which no change made. Null when the setting could not be read. */
+  sequence: { kind: "integer", min: 0, nullable: true },
+  /** The projects as they were written, before the limit. */
+  listed: boardProjectsField,
+  limit: { kind: "integer", min: BOARD_SETTING_LIMIT.min, max: BOARD_SETTING_LIMIT.max },
+  operatorFromRound: { kind: "integer", min: BOARD_SETTING_OPERATOR_FROM_ROUND.min, max: BOARD_SETTING_OPERATOR_FROM_ROUND.max },
+  /** The fields that could not be read, each shown with its fallback. */
+  unreadable: { kind: "array", items: { kind: "enum", values: BOARD_SETTING_FIELDS } },
+  setAt: { ...nonEmptyStringField, nullable: true },
+  setBy: { kind: "union", discriminator: "kind", nullable: true, variants: { director: { name: { ...nonEmptyStringField, nullable: true } }, "host-command": {} } },
+} as const;
+const boardSettingField = { kind: "object", fields: {
+  ...storedBoardSettingFields,
+  /** The listed projects within the limit that are tracked, in order. */
+  projects: boardProjectsField,
+  /** The listed projects within the limit that are no longer tracked. */
+  skipped: boardProjectsField,
+  previous: { kind: "object", nullable: true, fields: storedBoardSettingFields },
+} } as const;
 
 const directorInboxReportBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxReportSchema", type: "DirectorReport",
@@ -1631,6 +1659,8 @@ export const wireMessageTable = {
           add: { url: { kind: "string" } },
           "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
           "directed-crews": {},
+          "board-setting": {},
+          "set-board-setting": boardSettingChangeFields,
         },
       },
     },
@@ -1650,14 +1680,35 @@ export const wireMessageTable = {
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
+          "board-setting": { setting: boardSettingField },
           error: {
             code: { kind: "enum", values: [
               "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
-              "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable",
+              "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable", "invalid-setting",
             ] },
           },
         },
       },
+    },
+  },
+  /** The host's own command. A lane may not send it, and the host accepts only its own connection. */
+  "tracked-work.board-setting.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.board-setting.request" },
+      requestId: usageRequestIdField,
+      /** Absent for a read. */
+      change: { kind: "object", optional: true, fields: boardSettingChangeFields },
+    },
+  },
+  "tracked-work.board-setting.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.board-setting.result" },
+      requestId: usageRequestIdField,
+      setting: boardSettingField,
     },
   },
   "glossary.define": {
