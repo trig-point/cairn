@@ -302,9 +302,9 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.7, which keeps the function. Tests: a silent machine; an unread review row; a lane start that nobody confirmed; each stored row is read once.
 - [x] 9.24 The tokens line also counts the build lanes of each merged pull request (CAI-7021)
   Split from 9.22, which keeps the machine's side. Tests: a session with two tickets; a session that goes on after the merge; a machine that is off and comes back.
-- [ ] 9.25 A live setting names the projects for which the board works out next steps (CAI-7039)
+- [x] 9.25 A live setting names the projects for which the board works out next steps (CAI-7039)
   Split from 9.8, which reads it. The operator, with a command on the host, and the named director change it, and each change is kept with who made it. It is never permission to act. Tests: no project by default; each refused caller; each field that cannot be read; a change without a restart; a restore after a change.
-- [ ] 9.26 The board's facts count a ticket or pull request read as unknown when it is older than the last work on it (CAI-7040)
+- [x] 9.26 The board's facts count a ticket or pull request read as unknown when it is older than the last work on it (CAI-7040)
   Split from 9.8: its approach check found old reads that would become wrong steps in the record. Tests: merged, and the ticket not read since; a lane that worked after the last read; two pull requests with one old read; a cancelled ticket.
 - [x] 9.27 The board's next steps have a record that survives a restart (CAI-7046)
   Split from 9.8, which writes to it. The storage only: nothing calls it yet, and it starts, sends or merges nothing. Tests: a stop that ended without being cleared and comes back; a write that fails halfway; a damaged entry; a gap in the recorded time; entries older than 90 days; a guarded restore after a write.
