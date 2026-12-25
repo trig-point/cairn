@@ -465,11 +465,11 @@ void test("TeamClaude reads as not running only when Docker answers that", optio
 
 const PLACEHOLDER = { id: "held", name: "cairn-placeholder", type: "apikey", disabled: true, apiKey: "fixture-key:placeholder:0001" };
 const signInLink = `https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&scope=user%3Aprofile+user%3Ainference&code_challenge=c&code_challenge_method=S256&state=s`;
-type Stored = { id?: string; name: string; type: string; accountUuid?: string; orgUuid?: string; accessToken?: string; importFrom?: string; revoked?: boolean; disabled?: boolean };
+type Stored = { id?: string; name: string; type: string; accountUuid?: string; orgUuid?: string; accessToken?: string; importFrom?: string; revoked?: boolean; disabled?: boolean; upstream?: string };
 const person = (who: string, name: string, extra: Partial<Stored> = {}): Stored =>
   ({ id: `id-${who}`, name, type: "oauth", accountUuid: `uuid-${who}`, orgUuid: `org-${who}`, accessToken: `token-${who}-000000`, ...extra });
 
-type Changes = { orgs: (string | undefined)[]; also: string; sent: string[]; stale: boolean; lost: boolean; ignored: boolean; refused: boolean };
+type Changes = { orgs: (string | undefined)[]; also: string; sent: string[]; stale: boolean; lost: boolean; ignored: boolean; refused: boolean; running?: Stored[] };
 
 /** The fake's two control routes: a removal writes the file, and both answer as a reload would. */
 function fakeControl({ url, body, changes, read, write, response }: Readonly<{
@@ -484,6 +484,7 @@ function fakeControl({ url, body, changes, read, write, response }: Readonly<{
     if (!changes.ignored) write(read().filter((entry) => entry.name !== asked.account && entry.name !== changes.also));
   }
   if (changes.lost) { response.destroy(); return; }
+  if (!changes.stale) delete changes.running;
   reply(changes.stale ? 500 : 200, { ok: !changes.stale });
 }
 
@@ -505,7 +506,7 @@ async function signInRig(context: test.TestContext, accounts: Stored[]) {
   const left: string[] = [];
   const leaveOut = (name: string) => void left.push(name);
   // What a change meets: the running accounts when a reload fails, a dropped reply, a refused key, and what was sent.
-  const changes = { orgs: [] as (string | undefined)[], also: "", sent: [] as string[], stale: false, lost: false, ignored: false, refused: false };
+  const changes = { orgs: [] as (string | undefined)[], also: "", sent: [] as string[], stale: false, lost: false, ignored: false, refused: false, running: undefined as Stored[] | undefined };
   const server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk: Buffer) => { body += chunk.toString("utf8"); });
@@ -514,7 +515,7 @@ async function signInRig(context: test.TestContext, accounts: Stored[]) {
       if (request.url === "/teamclaude/account-remove" || request.url === "/teamclaude/reload") {
         return fakeControl({ url: request.url, body, changes, read, write, response });
       }
-      if (request.url === "/teamclaude/status") return reply(200, { accounts: (changes.stale ? accounts : read()).filter((entry) => !left.includes(entry.name)).map((entry) => ({ name: entry.name, provider: "anthropic", type: entry.type, disabled: entry.disabled === true,
+      if (request.url === "/teamclaude/status") return reply(200, { accounts: (changes.running ?? (changes.stale ? accounts : read())).filter((entry) => !left.includes(entry.name)).map((entry) => ({ name: entry.name, provider: "anthropic", type: entry.type, disabled: entry.disabled === true, upstream: entry.upstream ?? null,
         status: entry.revoked ? "error" : "active", errorReason: entry.revoked ? { code: "refresh_rejected", detail: "made-up@example.invalid" } : null })) });
       const input = JSON.parse(body) as { account?: string; code?: string };
       if (request.url === "/teamclaude/login/start") {
@@ -891,7 +892,7 @@ void test("a rename to another row's name in other capitals is refused", options
 });
 
 // Put together from parts, so that the secret scan has nothing to match.
-const PAID_VALUE = ["made", "up", "paid", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
+const PAID_VALUE = ["sk", "ant", "made", "up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
 type Rig = Awaited<ReturnType<typeof signInRig>>;
 const addPaid = async (rig: Rig, name: string, key = PAID_VALUE) =>
   await rig.port.keys.add(key, AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS), name);
@@ -960,4 +961,33 @@ void test("the usage reading leaves out a paid key, switched on or off, and keep
   const usage = normalizeTeamClaudeUsage({ accounts: rows }, Date.now());
   assert.ok(usage.status === "available");
   assert.deepEqual(usage.accounts.map((entry) => entry.displayLabel), ["Company", "paid-person"]);
+});
+
+void test("a paid key the running server still holds stays listed until a removal is acknowledged", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First")]);
+  assert.equal((await addPaid(rig, "work")).status, "added");
+  rig.changes.running = rig.read();
+  rig.changes.refused = true;
+  assert.deepEqual(await rig.remove(await rig.handle("paid-work")), { status: "unconfirmed" });
+  assert.deepEqual(rig.read().map((entry) => entry.name), ["First"]);
+  assert.deepEqual((await rig.rows()).map((row) => [row.displayLabel, row.paidKey]), [["First", undefined], ["paid-work", { switchedOn: false }]]);
+  assert.deepEqual(await rig.remove(await rig.handle("paid-work")), { status: "unconfirmed" });
+  rig.changes.refused = false;
+  assert.deepEqual(await rig.remove(await rig.handle("paid-work")), { status: "done" });
+  assert.deepEqual((await rig.rows()).map((row) => row.displayLabel), ["First"]);
+});
+
+void test("a company account whose name begins paid- is listed and removed as an account", options, async (context) => {
+  const company: Stored = { id: "id-c", name: "paid-company", type: "apikey", upstream: "http://127.0.0.1:4141" };
+  const rig = await signInRig(context, [person("a", "First"), company]);
+  assert.deepEqual((await rig.rows()).map((row) => [row.displayLabel, row.paidKey]), [["First", undefined], ["paid-company", undefined]]);
+  assert.deepEqual(await rig.remove(await rig.handle("paid-company")), { status: "done" });
+  assert.deepEqual(rig.changes.sent, ["remove paid-company"]);
+});
+
+void test("a stopped TeamClaude reads as stopped to the paid key section", async () => {
+  const port = createClaudeAccounts({ onDiagnostic: () => undefined, docker: () => Promise.resolve({ exitCode: 0, stdout: `${"a".repeat(64)} false image` }) });
+  const signal = AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS);
+  assert.deepEqual(await port.keys.list(signal), { status: "unavailable", reason: "container-stopped" });
+  assert.deepEqual(await port.list(signal), { status: "unavailable", reason: "not-teamclaude" });
 });

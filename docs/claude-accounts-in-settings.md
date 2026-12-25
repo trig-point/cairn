@@ -69,7 +69,7 @@ Press Add account below the list and then Show link, or press Sign in again on a
 You can add an Anthropic API key, billed per use, below the accounts. Set the spending limit at Anthropic: Cairn sets none.
 
 - Type a name (a-z, 0-9 and hyphens, up to 32), paste the key and press Add paid key. The page reads "Added" once the gateway shows it.
-- The key is added switched off: only a request that names it reaches it. Cairn never switches it on. A row that reads "May be used automatically" was switched on in TeamClaude.
+- The key is added switched off: only a request that names it reaches it, and the name there has the prefix: `work` on the page is `paid-work` in a request. Cairn never switches it on. A row that reads "May be used automatically" was switched on in TeamClaude.
 - Press Remove, then Confirm remove. A paid key can always be removed.
 - "Name already used" means another account or key has this name or ID. "Already added" means the gateway holds this key.
 - "Not confirmed" means the list did not show the key yet. Check it before you paste again.

@@ -684,7 +684,7 @@ void test("paid keys are listed apart, added by name and key, and removed after 
   context.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  const madeUp = ["made", "up", "paid", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
+  const madeUp = ["sk", "ant", "made", "up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
   const handle = "h".repeat(43);
   const unavailableWindow = { status: "unavailable" };
   const row = { handle, accountState: "active", displayLabel: "paid-work", fiveHour: unavailableWindow, weekly: unavailableWindow, paidKey: { switchedOn: true } };
@@ -721,6 +721,10 @@ void test("paid keys are listed apart, added by name and key, and removed after 
   assert.equal(await field.inputValue(), "");
   assert.deepEqual(sent, []);
   await page.getByLabel("Paid key name").fill("spare");
+  await field.fill("made-up-google-value-0123");
+  await page.getByRole("button", { name: "Add paid key" }).click();
+  await page.getByText("This is not an Anthropic key", { exact: true }).waitFor();
+  assert.deepEqual(sent, []);
   await field.fill(madeUp);
   await page.getByRole("button", { name: "Add paid key" }).click();
   await page.getByText("Added", { exact: true }).waitFor();

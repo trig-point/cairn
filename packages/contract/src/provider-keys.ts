@@ -9,10 +9,16 @@ export const PROVIDER_KEYS_DEADLINE_MILLISECONDS = 55_000;
 /** A provider's API key as the balancer stores it: printable ASCII with no space. */
 export const providerKey = z.string().regex(/^[!-~]{16,1024}$/u);
 
+/** A key for another provider is refused before it is stored: Anthropic's begin "sk-ant-", and Google's never begin "sk-". */
+export function otherProvidersKey(balancer: "gemini" | "claude", key: string): "not-google-key" | "not-anthropic-key" | undefined {
+  if (balancer === "claude") return key.startsWith("sk-ant-") ? undefined : "not-anthropic-key";
+  return key.startsWith("sk-") ? "not-google-key" : undefined;
+}
+
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);
 const reason = z.enum([
   "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
-  "conflict", "write-refused", "name-taken", "name-hidden",
+  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key",
 ]);
 
 /** A paid key's row in TeamClaude is this and the operator's name for it, so no account row can pass as one. */
@@ -49,6 +55,8 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
   "write-refused": "Not added",
   "name-taken": "Name already used",
   "name-hidden": "Choose another name",
+  "not-google-key": "This is not a Google key",
+  "not-anthropic-key": "This is not an Anthropic key",
 };
 
 /** Sends no Authorization header: the route takes only a Cloudflare Access operator. */

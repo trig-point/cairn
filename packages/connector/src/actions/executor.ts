@@ -188,6 +188,7 @@ import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
 import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysRequest, ProviderKeysResult } from "@cairn/contract";
+import { otherProvidersKey } from "@cairn/contract";
 import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import type { BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
@@ -1520,6 +1521,8 @@ export class ActionExecutor {
     const store = stores[request.balancer];
     if (store === undefined) return { status: "unavailable", reason: "not-configured" };
     if (request.op === "list") return await store.list(signal);
+    const wrong = otherProvidersKey(request.balancer, request.key);
+    if (wrong !== undefined) return { status: "unavailable", reason: wrong };
     return await store.add(request.key, signal, request.balancer === "claude" ? request.name : undefined);
   }
 

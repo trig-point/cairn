@@ -177,7 +177,7 @@ async function issued(admin: BalancerKeyAdmin, nodeId: string): Promise<string> 
  * counts what arrives with the paid key and answers 429 for the subscriptions when they are to read as full.
  */
 async function paidKeyCheck(): Promise<void> {
-  const madeUp = ["made", "up", "paid", randomBytes(16).toString("hex")].join("-");
+  const madeUp = ["sk", "ant", "made", "up", randomBytes(16).toString("hex")].join("-");
   const clientKey = `fixture-key:paid:${randomBytes(12).toString("hex")}`;
   const name = `${prefix}-paid`;
   const volume = `${name}-data`;

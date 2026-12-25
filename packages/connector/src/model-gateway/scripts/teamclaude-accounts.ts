@@ -85,14 +85,15 @@ async function run() {
   if (INPUT.op === "remove-key") {
     try {
       // The last row gives way to the placeholder in the same write, so the file is never left without one.
-      await config.atomicConfigUpdate((disk) => {
+      // A row only the running server still has is dropped by the reload alone.
+      if (accountId !== undefined) await config.atomicConfigUpdate((disk) => {
         const at = disk.accounts.findIndex((row) => row.id === accountId && row.name === held && row.type === "apikey");
         if (at < 0) throw new Error("changed");
         disk.accounts.splice(at, 1);
         if (disk.accounts.length === 0) disk.accounts.push(INPUT.placeholder);
       });
-      await control("reload", {});
-      return {};
+      const reply = await control("reload", {});
+      return { reloaded: reply.ok && (await reply.json()).ok === true };
     } catch {
       return {};
     }
@@ -143,14 +144,14 @@ async function run() {
     ids: stored.map((account) => account.id),
     accounts: stored.filter(anthropic).map((account) => ({
       id: account.id, org: account.orgUuid, name: safe(account.name), identities: [account.id, account.accountUuid, account.orgUuid, account.email],
-      type: account.type, disabled: account.disabled === true, delegated: Boolean(account.importFrom),
+      type: account.type, disabled: account.disabled === true, upstream: Boolean(account.upstream), delegated: Boolean(account.importFrom),
       // TeamClaude starts without a row it has no credential for, or whose import failed.
       loadable: !account.importFrom && Boolean(account.localAI || (account.type === "apikey" ? account.apiKey : account.accessToken)),
       identified: Boolean(account.accountUuid && account.orgUuid),
     })),
     // Only what teamClaudeAccountRow reads: a balancer's own error text never leaves.
     rows: (status.accounts ?? []).filter(anthropic).map((row) => ({
-      name: safe(row.name), type: row.type, status: row.status, disabled: row.disabled, cordoned: row.cordoned,
+      name: safe(row.name), type: row.type, upstream: Boolean(row.upstream), status: row.status, disabled: row.disabled, cordoned: row.cordoned,
       errorReason: row.errorReason ? { code: row.errorReason.code } : null,
       credentialRejectedUntil: row.credentialRejectedUntil, entitlementDeniedUntil: row.entitlementDeniedUntil,
       billingRejectedUntil: row.billingRejectedUntil,

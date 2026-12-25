@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
 import {
-  paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult,
+  otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult,
   type ProviderKeysUnavailable,
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
@@ -77,6 +77,8 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
     event.currentTarget.querySelector<HTMLInputElement>("input[type=password]")!.value = "";
     if (balancer === "claude" && !paidKeyName.safeParse(name).success) return setTold("Name: a-z, 0-9 and hyphens, up to 32");
     if (!providerKey.safeParse(key).success) return setTold("Not a valid key");
+    const wrong = otherProvidersKey(balancer, key);
+    if (wrong !== undefined) return setTold(view.reasons[wrong]);
     void send(balancer === "claude" ? { balancer, op: "add", name, key } : { balancer, op: "add", key });
   };
   const read = live.isError ? undefined : live.data;

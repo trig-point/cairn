@@ -60,7 +60,9 @@ export function isPlaceholderAccount(account: Record<string, unknown>): boolean 
 
 /** An API key billed per use: nothing that counts subscriptions reads its row, switched on or off. */
 export function isPaidKeyAccount(account: Record<string, unknown>): boolean {
-  return account.type === "apikey" && typeof account.name === "string" && account.name.startsWith(PAID_KEY_PREFIX);
+  return account.type === "apikey" && typeof account.name === "string" && account.name.startsWith(PAID_KEY_PREFIX)
+    // A company account has an upstream of its own, whatever its name.
+    && !account.upstream;
 }
 
 /** The row that keeps TeamClaude running with no account: it exits on a file with none. Its key is made up. */

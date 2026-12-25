@@ -671,8 +671,32 @@ void test("a paid key goes to the Claude store with its name, and never to the G
     socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
     socket.receive(JSON.stringify({ type: "connector.action.request", requestId: "paid-add", nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
       fence: 0, daemonGeneration: 1, action: "balancer.providerKeys",
-      payload: { balancer: "claude", op: "add", name: "work", key: "made-up-paid-key-value" } }));
+      payload: { balancer: "claude", op: "add", name: "work", key: ["sk", "ant", "made", "up", "paid"].join("-") } }));
     assert.ok(await waitUntil(() => socket.sent.some((text) => text.includes("paid-add")), CONNECTOR_TEST_HANG_CEILING_MS), "the add was not answered");
-    assert.deepEqual(taken, [["made-up-paid-key-value", "work"]]);
+    assert.deepEqual(taken, [[["sk", "ant", "made", "up", "paid"].join("-"), "work"]]);
+  } finally { await connector.stop(); }
+});
+
+void test("a key of another provider reaches neither store", async () => {
+  const refuse = () => Promise.reject(new Error("unused"));
+  let added = 0;
+  const store = { list: refuse, add: () => { added += 1; return Promise.resolve({ status: "unconfirmed" as const }); } };
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+    undefined, undefined, undefined, { providerKeys: { gemini: store, claude: store } });
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    const payloads = [{ balancer: "gemini", op: "add", key: ["sk", "ant", "made", "up", "0123456789"].join("-") },
+      { balancer: "claude", op: "add", name: "work", key: "made-up-google-value-0123" }];
+    for (const [index, payload] of payloads.entries()) {
+      socket.receive(JSON.stringify({ type: "connector.action.request", requestId: `wrong-${String(index)}`, nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
+        fence: 0, daemonGeneration: 1, action: "balancer.providerKeys", payload }));
+    }
+    for (const reason of ["not-google-key", "not-anthropic-key"]) {
+      assert.ok(await waitUntil(() => socket.sent.some((text) => text.includes(reason)), CONNECTOR_TEST_HANG_CEILING_MS), reason);
+    }
+    assert.equal(added, 0);
   } finally { await connector.stop(); }
 });

@@ -34,8 +34,12 @@ const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResul
 
 const noKey = (reason: ProviderKeysUnavailable): ProviderKeysResult => ({ status: "unavailable", reason });
 
+/** A TeamClaude that is there but not running: no account can be read, and the key section says so. */
+const stopped = unavailable("not-teamclaude");
+
 /** What stopped a read of the accounts, in the key action's words. */
 function keysFailure(result: ProviderAccountsResult): ProviderKeysResult {
+  if (result === stopped) return noKey("container-stopped");
   const reason = result.status === "unavailable" ? result.reason : undefined;
   return noKey(reason === "not-teamclaude" ? "not-configured" : reason === "unsupported" ? "unsupported" : "read-failed");
 }
@@ -49,7 +53,7 @@ function parsed(text: string): unknown {
   }
 }
 
-type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean; paid: boolean; sole: boolean; identified: boolean; org: unknown; loadable: boolean }>;
+type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean; paid: boolean; stored: boolean; sole: boolean; identified: boolean; org: unknown; loadable: boolean }>;
 type Inventory = Readonly<{ container: string; entries: readonly Entry[]; names: readonly unknown[]; ids: readonly unknown[]; running: readonly unknown[]; live: readonly (Record<string, unknown> | undefined)[]; identities: readonly unknown[]; rows: Extract<ProviderAccountsResult, { status: "available" }> }>;
 type Attempt = Readonly<{ id: string; loginId: string; container: string; target: Readonly<{ id: unknown; name: string }> | undefined }>;
 
@@ -110,6 +114,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     const [id, running, image] = found.stdout.trim().split(" ");
     // 124 and 127: Docker was killed at its cap or could not be reached, which says nothing about TeamClaude.
     if (found.exitCode === 124 || found.exitCode === 127) return unavailable("read-failed");
+    if (found.exitCode === 0 && running === "false") return stopped;
     if (found.exitCode !== 0 || running !== "true" || !/^[a-f0-9]{64}$/u.test(id ?? "")) return unavailable("not-teamclaude");
     const digests = await inspect(["image", "inspect", "--format", "{{json .RepoDigests}}", image!]);
     const list = parsed(digests.stdout);
@@ -153,16 +158,25 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
       const sole = unique && account.name === String(account.name).trim() && typeof account.id === "string" && account.id !== ""
         && stored.filter((other) => other.id === account.id).length === 1;
       const paid = isPaidKeyAccount(account);
-      entries.push({ id: account.id, handle, paid, sole, identified: account.identified === true, org: account.org, loadable: account.loadable === true, name: String(account.name),
+      entries.push({ id: account.id, handle, paid, stored: true, sole, identified: account.identified === true, org: account.org, loadable: account.loadable === true, name: String(account.name),
         needsSignIn: state.accountState === "sign-in-required",
         signedIn: state.accountState !== "sign-in-required" && state.accountState !== "unknown",
         eligible: sole && account.type === "oauth" && account.identified === true && account.delegated !== true });
       const displayLabel = usageDisplayLabel(account.name, Array.isArray(account.identities) ? account.identities : [], []);
       return [{ handle, displayLabel, ...state, ...(paid ? { paidKey: { switchedOn: account.disabled !== true } } : {}) }];
     });
+    // A paid key the running server holds and the file does not is still billed, so it stays listed until a reload drops it.
+    const live = rows.map((row) => record(row) ?? {});
+    for (const row of live.filter((row) => isPaidKeyAccount(row) && !names.includes(row.name))) {
+      const name = String(row.name);
+      const handle = createHmac("sha256", handleKey).update(`live\0${name}`).digest("base64url");
+      entries.push({ id: undefined, handle, name, paid: true, stored: false, sole: live.filter((other) => other.name === name).length === 1,
+        needsSignIn: false, signedIn: false, eligible: false, identified: false, org: undefined, loadable: true });
+      listed.push({ handle, displayLabel: usageDisplayLabel(name, [], []), ...teamClaudeAccountRow(row, observedAt), paidKey: { switchedOn: row.disabled !== true } });
+    }
     sortByDisplayLabel(listed);
     const identities = stored.flatMap((account) => Array.isArray(account.identities) ? account.identities as unknown[] : []);
-    return { container: id, entries, names, ids, running: rows.map((row) => record(row)?.name), live: rows.map(record), identities, rows: { status: "available", observedAt: new Date(observedAt).toISOString(), accounts: listed } };
+    return { container: id, entries, names, ids, running: live.map((row) => row.name), live, identities, rows: { status: "available", observedAt: new Date(observedAt).toISOString(), accounts: listed } };
   }
 
   async function start(request: Exclude<ClaudeAccountsSignIn, { op: "sign-in-code" }>, signal: AbortSignal): Promise<ProviderAccountsResult> {
@@ -200,7 +214,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
       const ours = ok || before.entries.find((entry) => entry.id === id)?.needsSignIn === true;
       return ours && after.entries.find((entry) => entry.id === id)?.signedIn === true ? { status: "done" } : unconfirmed;
     }
-    const had = before.entries.map((entry) => entry.id);
+    const had = before.entries.filter((entry) => entry.stored).map((entry) => entry.id);
     // A paid key is never what a sign-in added or refreshed.
     const added = after.entries.filter((entry) => !entry.paid && !had.includes(entry.id));
     if (!had.every((id) => after.entries.some((entry) => entry.id === id))) return unconfirmed;
@@ -266,6 +280,11 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     if (reply?.refused === "write-refused" || reply?.refused === "name-hidden") return unavailable(reply.refused);
     const after = await read(signal, deadline);
     if (!("entries" in after)) return unconfirmed;
+    // A removed key is "done" only once the same server, having reloaded, no longer holds it.
+    if (target.paid) {
+      return reply?.reloaded === true && after.container === before.container && !after.running.includes(target.name) && !after.names.includes(target.name)
+        ? { status: "done" } : unconfirmed;
+    }
     return shows(after, before, target, renamed) ? { status: "done" } : unconfirmed;
   }
 
