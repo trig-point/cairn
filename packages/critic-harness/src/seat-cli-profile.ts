@@ -334,11 +334,12 @@ function prepareMuse(scratch: string, repo: string, home: string, env: NodeJS.Pr
 
 // A new config directory has no login (the macOS keychain entry is per directory): wanted for a pool seat, so
 // only its token signs it in. A panel seat on the machine's own login keeps the default profile.
-function claudeConfig(env: NodeJS.ProcessEnv, scratch: string, isolated: boolean, route: ClaudeGatewayRoute | undefined): void {
-  if (!isolated && !route) return;
+// The machine's own login is found in the default folder only.
+function claudeConfig(env: NodeJS.ProcessEnv, scratch: string, route: ClaudeGatewayRoute | undefined): void {
+  if (!route) return;
   const config = join(scratch, "claude");
   mkdirSync(config, { mode: 0o700 });
-  Object.assign(env, { CLAUDE_CONFIG_DIR: config }, route?.env);
+  Object.assign(env, { CLAUDE_CONFIG_DIR: config }, route.env);
 }
 
 // Repeated in the settings, which Claude Code applies over what a wrapper on PATH exported. It holds no key.
@@ -393,7 +394,7 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
     Object.assign(env, { MAX_THINKING_TOKENS: "20000", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", XDG_CACHE_HOME: join(scratch, "cache") });
     if (view !== undefined) Object.assign(env, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" });
-    claudeConfig(env, scratch, view !== undefined && !discovery, claudeRoute);
+    claudeConfig(env, scratch, claudeRoute);
     return { ...base, ...(claudeRoute && { claudeRoute }), review: (model, effort, input) => ({ command, cwd, env, input, args: [
       "-p", "--model", model, "--effort", effort, "--permission-mode", "plan",
       "--restricted", ...(view === undefined ? ["--safe-mode"] : []), "--tools", "", "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: mcpConfig }),

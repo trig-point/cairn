@@ -1,22 +1,22 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { createAgentCliResolver, resolveAgentCliInLoginShell } from "@cairn/host-service/agent-cli-lookup";
+import { resolveAgentCliInLoginShell } from "@cairn/host-service/agent-cli-lookup";
 import { gatewayAnswerTokenLimit, type SeatOutcome } from "@cairn/contract/review-panel";
 import { assembleStreamedResponse } from "./core/stream-response.ts";
 import { type ApproachView } from "./approach-view.ts";
 import type { ChatMessage } from "./core/provider-types.ts";
 import { servedModelIdentity } from "./core/usage.ts";
-import { museFloorNotice, resolveQualifiedMuse, reviewAgentPath, reviewLauncherFingerprint } from "./review-launcher.ts";
+import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, reviewAgentPath, reviewLauncherFingerprint } from "./review-launcher.ts";
 import { cliCheckLimitMs } from "./review-time-limits.ts";
 import { captureSeatOutput } from "./seat-cli-output.ts";
 import { prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, SeatVersionUnavailable } from "./seat-cli-profile.ts";
 import { runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { launchReviewSeat } from "./seat-launcher.ts";
-import { prepareReviewLauncher } from "./seat-signed-in.ts";
+import { prepareReviewLauncher, REVIEW_SEAT_SCRATCH_PREFIX, reviewSeatTempRoot } from "./seat-signed-in.ts";
 import { externalToolPath, trustedSeatPath } from "./seat-tools.ts";
-import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, type SeatProviderRoute } from "./seat-transport.ts";
+import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, windowsCurlDirectory, type SeatProviderRoute } from "./seat-transport.ts";
 
 export interface ApproachSeat {
   id: string;
@@ -76,6 +76,13 @@ export async function approachLauncher(seat: ApproachSeat, cwd: string, excluded
     const fingerprint = (path: string) => ({ path, digest: reviewLauncherFingerprint(path, [cwd, ...excluded]) });
     if (seat.kind === "muse") {
       path = resolveQualifiedMuse(cwd, trustedSeatPath(cwd, environment.PATH, excluded), excluded);
+    } else if (process.platform === "win32") {
+      // As a pull request review does: a launcher the job can start, found without running a program.
+      const directories = trustedSeatPath(cwd, environment.PATH, excluded);
+      const found = resolveReviewAgentCli(cwd, directories, seat.kind, undefined, excluded);
+      if (!found) return null;
+      path = found.executable;
+      resolvedPath = found.environment.PATH;
     } else {
       const qualifyExecutable = (candidate: string) => {
         try {
@@ -84,13 +91,11 @@ export async function approachLauncher(seat: ApproachSeat, cwd: string, excluded
           return canonical;
         } catch { return undefined; }
       };
-      const lookup = process.platform === "win32"
-        ? await createAgentCliResolver(process.platform, undefined, environment)(seat.kind)
-        : await resolveAgentCliInLoginShell(seat.kind, undefined, environment, undefined, {
-          path: value => trustedSeatPath(cwd, value, excluded),
-          executable: qualifyExecutable,
-          collectAlternates: true,
-        });
+      const lookup = await resolveAgentCliInLoginShell(seat.kind, undefined, environment, undefined, {
+        path: value => trustedSeatPath(cwd, value, excluded),
+        executable: qualifyExecutable,
+        collectAlternates: true,
+      });
       if (!lookup.found) return null;
       resolvedPath = lookup.environment.PATH;
       path = qualifyExecutable(lookup.executable);
@@ -113,7 +118,7 @@ interface ApproachSeatInput {
   signal: AbortSignal;
   processGate: SeatProcessGate;
   preparationGate: SeatProcessGate;
-  unverifiedDrain: () => void;
+  unverifiedDrain: (words?: string) => void;
   launcher: Awaited<ReturnType<typeof approachLauncher>>;
   cwd: string;
   route?: SeatProviderRoute | undefined;
@@ -121,7 +126,7 @@ interface ApproachSeatInput {
   excluded?: readonly string[];
   readProcessRows?: ReviewProcessRows | undefined;
   /** When the round's budget ends, in wall time. */
-  deadline?: number | undefined;
+  deadline: number;
 }
 
 export interface ApproachAnswer {
@@ -159,8 +164,10 @@ export function approachFailure(outcome: Exclude<SeatOutcome, { status: "reviewe
 async function apiSeat(input: ApproachSeatInput, route: SeatProviderRoute): Promise<ApproachAnswer> {
   const { seat, prompt, signal, processGate, unverifiedDrain, round } = input;
   const endpoint = providerEndpoint(route);
+  const windows = process.platform === "win32"
+    ? { cwd: windowsCurlDirectory(), deadline: input.deadline } : undefined;
   const request = openSeatTransport(route, endpoint, signal, processGate, unverifiedDrain, true,
-    undefined, undefined, { deadline: input.deadline });
+    undefined, windows, { deadline: input.deadline });
   const messages: ChatMessage[] = [
     { role: "system", content: seatRole(seat, round) },
     { role: "user", content: prompt },
@@ -209,7 +216,7 @@ async function harnessSeat(input: ApproachSeatInput, route: SeatProviderRoute, v
       maxCompletionTokens: tokens, reasoningEffort: seat.effort, requireServedModel: true, stream: true,
       signal: input.signal, processGate: input.processGate, preparationGate: input.preparationGate,
       // What is left of the round, so neither the first call nor the follow-up gets a fresh budget.
-      ...(input.deadline !== undefined && { timeoutMs: Math.max(1, Math.floor(input.deadline - Date.now())) }) });
+      timeoutMs: Math.max(1, Math.floor(input.deadline - Date.now())) });
     if (result.unverifiedDrain) input.unverifiedDrain();
     if (result.status !== "reviewed") return { failure: result.reason.split("\n", 1)[0] || "Seat harness failed" };
     return { text: result.review, model: servedModelIdentity(result.usage?.servedModel),
@@ -247,9 +254,9 @@ async function cliSeat(input: ApproachSeatInput, binary: "codex" | "claude" | "m
 async function runCliCandidate(input: ApproachSeatInput, binary: "codex" | "claude" | "muse",
   launcher: LauncherFingerprint, resolvedPath: string | undefined, deadline: number): Promise<ApproachAnswer> {
   const { cwd, seat, signal, view, excluded } = input;
-  const scratch = mkdtempSync(join(realpathSync.native("/tmp"), "cairn-approach-seat-"));
+  const scratch = mkdtempSync(join(reviewSeatTempRoot(), `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
   let canRemove = true;
-  const unverified = () => { canRemove = false; input.unverifiedDrain(); };
+  const unverified = (words?: string) => { canRemove = false; input.unverifiedDrain(words); };
   try {
     const paths = trustedSeatPath(cwd, resolvedPath ?? process.env.PATH, excluded);
     const { path, check } = prepareReviewLauncher(binary, launcher.path, scratch, launcher);
@@ -261,7 +268,8 @@ async function runCliCandidate(input: ApproachSeatInput, binary: "codex" | "clau
     await qualifyCli(profile, seat.model, deadline, signal, input.preparationGate, unverified, check);
     const asked = input.round === "R2" ? `${input.prompt}\n\n${numberingAsk}` : input.prompt;
     const prompt = view ? `${asked}\n\nRepository evidence comes from the committed_view tools. ${repositoryEvidence}` : asked;
-    const result = await runSeatCli({ ...profile.review(seat.model, seat.effort, prompt), readProcessRows: input.readProcessRows }, signal,
+    const result = await runSeatCli({ ...profile.review(seat.model, seat.effort, prompt), readProcessRows: input.readProcessRows,
+      unverifiedDrain: unverified, windowsDeadline: input.deadline }, signal,
       captureSeatOutput(binary, seat.model, join(scratch, "review.json"), view ? profile.toolSurface : true), input.processGate, check);
     if (!result.canRemoveScratch) unverified();
     const { outcome } = result;

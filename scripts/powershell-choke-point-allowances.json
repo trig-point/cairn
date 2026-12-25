@@ -502,14 +502,6 @@
       "arguments": "launch",
       "reason": "runProfileCommand: a parameter reaches localCodexProfile"
     },
-    "packages/cli/src/review-panel/approach.ts#prepareApproach": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "prepareApproach: a parameter reaches a PowerShell launch"
-    },
     "packages/cli/src/review-panel/command.ts#runCalibrationPanel": {
       "value": [
         ""
@@ -1722,14 +1714,6 @@
       "arguments": "data",
       "reason": "CONNECTOR_SUPERVISOR_EXECUTABLES: hands out a PowerShell value"
     },
-    "packages/critic-harness/src/approach-seat.ts#approachLauncher": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "approachLauncher: a parameter reaches a PowerShell launch"
-    },
     "packages/host-service/src/agent-cli-lookup.ts#createAgentCliResolver": {
       "value": [
         ""
@@ -2724,7 +2708,6 @@
     "packages/connector/src/index.ts#systemCollectorDependencies": "packages/connector/src/corpus/publication-collector.ts#systemCollectorDependencies",
     "packages/connector/src/spawn-relay.ts#loadSpawnRelayKey": "packages/connector/src/spawn-relay-client.ts#loadSpawnRelayKey",
     "packages/contract/src/config.ts#CONNECTOR_SUPERVISOR_EXECUTABLES": "packages/contract/src/config-values.ts#CONNECTOR_SUPERVISOR_EXECUTABLES",
-    "packages/critic-harness/src/index.ts#approachLauncher": "packages/critic-harness/src/approach-seat.ts#approachLauncher",
     "packages/host-service/src/index.ts#checkWindowsTaskTimeLimits": "packages/host-service/src/windows-task.ts#checkWindowsTaskTimeLimits",
     "packages/host-service/src/index.ts#createAgentCliResolver": "packages/host-service/src/agent-cli-lookup.ts#createAgentCliResolver",
     "packages/host-service/src/index.ts#createWindowsAgentCliResolver": "packages/host-service/src/agent-cli-lookup.ts#createWindowsAgentCliResolver",
@@ -2952,17 +2935,13 @@
       "count": 2,
       "reason": "localCodexProfile in runProfileCommand; manageCodexProfile in localCodexProfile"
     },
-    "packages/cli/src/review-panel/approach.ts": {
-      "count": 1,
-      "reason": "approachLauncher in prepareApproach"
-    },
     "packages/cli/src/review-panel/calibration-worker.ts": {
       "count": 1,
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 7,
-      "reason": "openSeatLogins in runReservedPanel; prepareApproach in prepareStart; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedPanel in run"
+      "count": 6,
+      "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedPanel in run"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
       "count": 2,
@@ -3331,10 +3310,6 @@
     "packages/contract/src/config-values.ts": {
       "count": 1,
       "reason": "a PowerShell string in module scope"
-    },
-    "packages/critic-harness/src/approach-seat.ts": {
-      "count": 1,
-      "reason": "createAgentCliResolver in approachLauncher"
     },
     "packages/host-service/src/agent-cli-lookup.ts": {
       "count": 11,
