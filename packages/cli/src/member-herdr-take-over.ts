@@ -222,7 +222,7 @@ async function putBack(reason: string, { context, external, restore, paths, pid,
     // An old Herdr that never exited still holds its agents, so there is nothing to resume.
     if (stopped) resumeIssues.push(...await restore.finish(new AbortController().signal));
   } catch (rollback) {
-    resumeIssues.push(...await restore.interrupted("Take-over failed", new AbortController().signal));
+    resumeIssues.push(...await restore.interrupted("Take-over failed"));
     return refused(`Take-over failed: ${reason}. ${notRestarted(rollback)}`);
   }
   return refused(`Take-over failed: ${reason.replace(/\.$/u, "")}. The old Herdr is running again and the install record is unchanged.`);

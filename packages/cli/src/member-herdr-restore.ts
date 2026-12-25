@@ -1,112 +1,39 @@
 import { chmod, lstat, unlink } from "node:fs/promises";
-import { isAbsolute, join, win32 } from "node:path";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { herdrAgentKindFor, herdrSessionSourceFor, isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
-import { parseExistingConfig, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
+import { herdrAgentKindFor, isValidAgentName } from "@cairn/contract";
+import { parseExistingConfig, resolveDispatchRosterPath, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
-import { agentProcessId, HERDR_CONFIG_BACKUP, isKeptHerdrBackup, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, parseLocalResume, readLegacyLaunchSettings, readPosixProcessStartedAtMs, readWindowsProcessStartedAtMs, requestLocalResume, UnwrittenResumeFenceError } from "@cairn/connector";
+import type { AgentNotBack, RawAgentSnapshot } from "@cairn/contract/fleet";
+import { askAgentRestarts, HERDR_CONFIG_BACKUP, herdrUpgradeLockPath, isKeptHerdrBackup, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, readAgentIdentities, resolveAgentIdentitiesPath, type AgentIdentityRecord } from "@cairn/connector";
 import { decodeUnixSocketPath, HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
-import { herdrWindowsSocketPath } from "@cairn/host-service";
-import { parse, stringify, type TomlTable } from "smol-toml";
+import { herdrWindowsSocketPath, type RunLock } from "@cairn/host-service";
+import { parse, type TomlTable } from "smol-toml";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
-import { FENCE_CEILING_MILLISECONDS, FENCE_NOT_READY, retryAfterFenceRefusal, waitForConnectorFence } from "./fence-retry.ts";
+import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { installWait } from "./install-progress.ts";
 import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
 import { checkMemberPathAncestors, type MemberPaths } from "./member-install-materials.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
 import type { HerdrResumeIssue, MemberHerdrRead } from "./install-shared-types.ts";
-import { quotePowerShell, shellCommandLine } from "./setup-tool-platform.ts";
 
-type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>> & Readonly<{ cwd: string }>;
 type RestoreContext = Pick<ResolvedMemberContext, "clock" | "environment" | "herdrRead" | "phases" | "platform" | "print" | "progress" | "signal" | "writeOperations">;
 type RestorePaths = Pick<MemberPaths, "home" | "herdr" | "configPath">;
 const HERDR_READ_MILLISECONDS = 2_000;
 const STARTUP_POLL_MILLISECONDS = 100;
+const RETURN_POLL_MILLISECONDS = 1_000;
 // Room for hundreds of saved workspaces: 347 took Herdr about 40 s to rebuild.
 export const HERDR_RESTORE_CEILING_MILLISECONDS = 300_000;
-const RESUME_BATCH_SIZE = 4;
+// The connector holds the upgrade lock while any start of it runs, one resume budget at a time.
+const UPGRADE_LOCK_CEILING_MILLISECONDS = 3 * LOCAL_RESUME_BUDGET_MS;
 const UPGRADE_INTERRUPTED = "Upgrade interrupted";
+const UPGRADE_LOCK_BUSY = "Cairn is still restarting agents. Retry in a few minutes.";
 const TOML_READ = { integersAsBigInt: "asNeeded" } as const;
 
 export class MemberHerdrConfigRecoveryError extends Error {}
 
-type RestoredPane = Readonly<{
-  pane_id?: string;
-  terminal_id?: string;
-  cwd?: string;
-  agent?: string | null;
-  agent_session?: RawAgentSnapshot["agent_session"];
-}>;
-
-function daemonReader(config: CairnConfig, connector: NonNullable<CairnConfig["connector"]>): MemberHerdrRead {
-  const nodeId = config.daemon.nodeId;
-  const client = new HerdrDaemonClient({
-    nodeId, stateFeedUrl: config.daemon.stateFeedUrl, callDeadlineMs: HERDR_READ_MILLISECONDS,
-    maxReplyFrameBytes: connector.daemon.maxFrameBytes,
-  });
-  client.setFeedGeneration(1);
-  return (method, paneId) => method === "agent.list"
-    ? client.request(nodeId, method, {}, "agent_list")
-    : method === "pane.list" ? client.request(nodeId, method, {}, "pane_list")
-    : client.request(nodeId, method, { pane_id: paneId }, method === "pane.get" ? "pane_info" : "pane_process_info");
-}
-
-function targetFrom(agent: RawAgentSnapshot, platform: NodeJS.Platform): RestoreTarget | undefined {
-  const kind = supportedAgentKindFor(agent.agent ?? undefined);
-  const session = agent.agent_session;
-  if ((kind !== "claude" && kind !== "codex" && kind !== "gemini") || agent.agent !== herdrAgentKindFor(kind)
-    || session?.agent !== agent.agent || session.kind !== "id" || session.source !== herdrSessionSourceFor(kind)
-    || agent.name == null || !isValidAgentName(agent.name) || agent.cwd == null
-    || !(platform === "win32" ? win32.isAbsolute(agent.cwd) : isAbsolute(agent.cwd))) return;
-  const target = parseLocalResume({ type: "session.resume", name: agent.name, kind, paneId: agent.pane_id,
-    terminalId: agent.terminal_id, cwd: agent.cwd, sessionId: session.value, duringUpgrade: true });
-  return target && { ...target, cwd: agent.cwd };
-}
-
-function agentLabel(agent: RawAgentSnapshot): string {
-  return agent.name != null && isValidAgentName(agent.name) ? agent.name : `${agent.agent ?? "agent"} in ${agent.pane_id}`;
-}
-
-function restoredTerminal(result: Readonly<Record<string, unknown>>, target: RestoreTarget, platform: NodeJS.Platform): string {
-  const pane = result.pane as RestoredPane | null | undefined;
-  const session = pane?.agent_session;
-  const cwd = pane?.cwd;
-  const sameDirectory = platform === "win32" && typeof cwd === "string" && win32.isAbsolute(cwd)
-    ? win32.resolve(cwd).toLowerCase() === win32.resolve(target.cwd).toLowerCase() : cwd === target.cwd;
-  if (pane?.pane_id !== target.paneId || typeof pane.terminal_id !== "string" || pane.terminal_id.length === 0 || pane.terminal_id === target.terminalId
-    || !sameDirectory || pane.agent != null || session?.source !== herdrSessionSourceFor(target.kind)
-    || session.agent !== herdrAgentKindFor(target.kind) || session.kind !== "id" || session.value !== target.sessionId) {
-    throw new Error("Restored shell unconfirmed.");
-  }
-  return pane.terminal_id;
-}
-
-async function planResumes(read: MemberHerdrRead, platform: NodeJS.Platform) {
-  const agents = parseHerdrAgentListResponse({ result: await read("agent.list") });
-  const targets = agents.map(agent => {
-    try { return targetFrom(agent, platform); } catch { return undefined; }
-  });
-  const refused = agents.filter((_agent, index) => {
-    const target = targets[index];
-    return target === undefined || targets.some((other, otherIndex) => otherIndex !== index && other !== undefined
-      && (other.paneId === target.paneId || other.kind === target.kind && other.sessionId === target.sessionId));
-  });
-  return { refused: refused.map(agentLabel), targets: targets.filter(target => target !== undefined) };
-}
-
-async function uncoveredSessions(read: MemberHerdrRead, targets: readonly RestoreTarget[]): Promise<string[]> {
-  const { panes } = await read("pane.list");
-  if (!Array.isArray(panes)) throw new Error("Herdr pane inventory unavailable");
-  return panes.flatMap((pane: RestoredPane) => {
-    if (typeof pane?.pane_id !== "string") throw new Error("Herdr pane identity unavailable");
-    const session = pane.agent_session;
-    if (session == null || targets.some(target => target.paneId === pane.pane_id && target.terminalId === pane.terminal_id
-      && session.agent === herdrAgentKindFor(target.kind) && session.source === herdrSessionSourceFor(target.kind)
-      && session.kind === "id" && session.value === target.sessionId)) return [];
-    return [`${session.agent} session ${session.value} in ${pane.pane_id}`];
-  });
-}
+/** An agent Cairn brings back, as it ran before Herdr stopped. */
+type Expected = Readonly<{ paneId: string; kind: string; name: string | undefined; label: string; sessionId: string | undefined }>;
 
 async function checkHerdrDirectory(paths: RestorePaths): Promise<void> {
   const problems: string[] = [];
@@ -157,18 +84,6 @@ export async function readNativeRestore(paths: RestorePaths) {
   return { native: { path, backup, original, document, session, mode: previous === undefined ? 0o600 : previous.mode & 0o777 } };
 }
 
-async function holdNativeRestore(native: NonNullable<Awaited<ReturnType<typeof readNativeRestore>>["native"]>, context: RestoreContext): Promise<void> {
-  const { path, backup, original, document, session, mode } = native;
-  if (session?.resume_agents_on_restore === false) return;
-  // A replacement can boot the previous definition on failure, so both definitions must read the opt-out.
-  const disabled = stringify({ ...document, session: { ...session, resume_agents_on_restore: false } });
-  const saved = JSON.stringify({ original, disabled, mode });
-  // Persist the previous setting before publishing the opt-out so a stopped installer can recover it.
-  await writeConfigFileAtomically(backup, saved, { replaceExisting: false }, context.writeOperations);
-  if (await readHerdrConfig(backup) !== saved || await readHerdrConfig(path) !== original) throw new Error("Herdr config backup unconfirmed");
-  await writeConfigFileAtomically(path, disabled, { replaceExisting: original !== null }, context.writeOperations);
-  if (await readHerdrConfig(path) !== disabled) throw new Error("Native Herdr restore opt-out unconfirmed");
-}
 
 function restoreEditedConfig(current: string, original: string | null): string {
   const document = parse(current, TOML_READ);
@@ -220,12 +135,17 @@ export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: No
   }
 }
 
-async function requestResumeWithRetry(socketPath: string, key: Buffer, target: RestoreTarget, clock: AdmissionClock, signal: AbortSignal) {
-  const outcome = await retryAfterFenceRefusal(socketPath, key, clock, signal, LOCAL_RESUME_BUDGET_MS + FENCE_CEILING_MILLISECONDS,
-    attempting => requestLocalResume(socketPath, key, target, attempting).then(notice => ({ notice }), (error: unknown) => ({ error })),
-    result => "error" in result && result.error instanceof UnwrittenResumeFenceError && target.kind === "codex");
-  if ("error" in outcome) throw outcome.error;
-  return outcome.notice;
+function daemonReader(config: CairnConfig, connector: NonNullable<CairnConfig["connector"]>): MemberHerdrRead {
+  const nodeId = config.daemon.nodeId;
+  const client = new HerdrDaemonClient({
+    nodeId, stateFeedUrl: config.daemon.stateFeedUrl, callDeadlineMs: HERDR_READ_MILLISECONDS,
+    maxReplyFrameBytes: connector.daemon.maxFrameBytes,
+  });
+  client.setFeedGeneration(1);
+  return (method, paneId) => method === "agent.list"
+    ? client.request(nodeId, method, {}, "agent_list")
+    : method === "pane.list" ? client.request(nodeId, method, {}, "pane_list")
+    : client.request(nodeId, method, { pane_id: paneId }, method === "pane.get" ? "pane_info" : "pane_process_info");
 }
 
 function runningRestoreProblem(priorText: string | undefined, paths: RestorePaths, config: CairnConfig, context: RestoreContext): string | undefined {
@@ -239,12 +159,37 @@ function runningRestoreProblem(priorText: string | undefined, paths: RestorePath
   return undefined;
 }
 
+function expectedFrom(agent: RawAgentSnapshot, record: AgentIdentityRecord): Expected {
+  const name = agent.name != null && isValidAgentName(agent.name) ? agent.name : record.lastName;
+  return { paneId: agent.pane_id, kind: record.agentKind, name, label: name ?? `${record.agentKind} in ${agent.pane_id}`, sessionId: record.tuple.value };
+}
+
+/** The connector starts only what it has an attached record of; anything else comes back as a shell. */
+function recordOf(agent: RawAgentSnapshot, records: readonly AgentIdentityRecord[]): AgentIdentityRecord | undefined {
+  return records.find(record => record.attached !== undefined && (record.tuple.value === agent.agent_session?.value
+    || record.lastBoundPaneId === agent.pane_id && record.lastBoundTerminalId === agent.terminal_id));
+}
+
+function isBack(expected: Expected, agents: readonly RawAgentSnapshot[]): boolean {
+  return agents.some(agent => agent.pane_id === expected.paneId && agent.agent === herdrAgentKindFor(expected.kind as "claude")
+    && (agent.agent_session?.value === undefined ? agent.name === expected.name : agent.agent_session.value === expected.sessionId));
+}
+
+/** The connector's final word on an agent; while it is still working on one there is none. */
+function givenUp(expected: Expected, entries: readonly AgentNotBack[]): AgentNotBack | undefined {
+  return entries.find(entry => (entry.paneId === expected.paneId || expected.name !== undefined && entry.name === expected.name)
+    && entry.reason !== "restarting" && entry.reason !== "waiting");
+}
+
 export function memberHerdrRestore(plan: { priorText?: string | undefined; paths: RestorePaths }, config: CairnConfig, context: RestoreContext) {
   const connector = config.connector;
   if (connector === undefined) return;
   const read = context.herdrRead ?? daemonReader(config, connector);
-  let targets: readonly RestoreTarget[] = [];
+  let expected: readonly Expected[] = [];
+  let lock: RunLock | undefined;
   let restoreProblem: string | undefined;
+  const release = () => { lock?.release(); lock = undefined; };
+  const listAgents = async () => parseHerdrAgentListResponse({ result: await read("agent.list") });
   // Herdr answers agent.list only from its event loop, which starts after the saved session is rebuilt; ping answers earlier.
   const waitForRestore = async (clock: AdmissionClock, signal: AbortSignal): Promise<string | undefined> => {
     const cutoff = clock.now() + HERDR_RESTORE_CEILING_MILLISECONDS;
@@ -265,149 +210,103 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     return installWait({ phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: over, heartbeat: true },
       label, clock, endLine => operation(clock, over ?? new AbortController().signal, endLine));
   };
-  // A bare herdr call follows the window's environment, so the socket setup talked to goes with it.
-  const paneLookup = (paneId: string): string => {
-    const socket = decodeUnixSocketPath(config.daemon.stateFeedUrl);
-    const command = shellCommandLine(context.platform, ["herdr", "pane", "get", paneId]);
-    return context.platform === "win32"
-      ? `$env:HERDR_SOCKET_PATH=${quotePowerShell(herdrWindowsSocketPath(config.daemon.stateFeedUrl) ?? socket)}; ${command}`
-      : `HERDR_SOCKET_PATH=${shellCommandLine(context.platform, [socket])} ${command}`;
-  };
-  // null: Herdr answered and the pane is not a confirmed restored shell. undefined: Herdr did not say.
-  const unconfirmed = (target: RestoreTarget, reason: string, terminalId: string | null | undefined): HerdrResumeIssue => {
-    const issue: HerdrResumeIssue = { status: "unconfirmed", paneId: target.paneId, name: target.name, reason };
-    if (terminalId === null) {
-      context.print?.("No in-place resume command available.");
-      return issue;
+  const issue = ({ paneId, label }: Expected, reason: string): HerdrResumeIssue => ({ status: "unconfirmed", paneId, name: label, reason });
+  const takeLock = async (): Promise<boolean> => duringRestore("waiting for Cairn to finish restarting agents", async (clock, signal, endLine) => {
+    const cutoff = clock.now() + UPGRADE_LOCK_CEILING_MILLISECONDS;
+    while (!signal.aborted) {
+      const attempt = await tryTakeRunLock(herdrUpgradeLockPath(connector.paths.stateRoot));
+      if (attempt.kind === "held") { lock = attempt.lock; endLine(); return true; }
+      if (attempt.kind !== "busy") throw new Error(`upgrade lock unread: ${attempt.message}`);
+      if (clock.now() >= cutoff) break;
+      await clock.wait(RETURN_POLL_MILLISECONDS, signal);
     }
-    if (terminalId === undefined) {
-      context.print?.("Once Herdr answers, replace <terminal ID> below with terminal_id from this command:");
-      context.print?.(paneLookup(target.paneId));
+    return false;
+  });
+  const capture = async () => {
+    const stored = await readAgentIdentities(resolveAgentIdentitiesPath(resolveDispatchRosterPath(config.fleet.dispatchRosterPath)));
+    if (stored.kind !== "ok") throw new Error(stored.reason);
+    const { records } = stored;
+    const returning: Expected[] = [];
+    for (const agent of await listAgents()) {
+      const record = recordOf(agent, records);
+      if (record !== undefined) returning.push(expectedFrom(agent, record));
+      else context.print?.(`${agent.name ?? agent.agent ?? "agent"} in ${agent.pane_id} comes back as a shell${agent.agent_session?.value === undefined ? "" : ` (session ${agent.agent_session.value})`}.`);
     }
-    context.print?.("Run from another terminal with the restored pane at a shell prompt.");
-    context.print?.(shellCommandLine(context.platform, [
-      "cairn", "lane", "resume", target.name, "--kind", target.kind, "--pane", target.paneId,
-      "--terminal", terminalId ?? "<terminal ID>", "--cwd", target.cwd, "--session", target.sessionId,
-    ]));
-    return issue;
+    return returning;
   };
-  const paneTerminal = async (target: RestoreTarget): Promise<string | null | undefined> => {
-    const reply = await read("pane.get", target.paneId).catch(() => undefined);
-    if (reply === undefined) return undefined;
-    try { return restoredTerminal(reply, target, context.platform); } catch { return null; }
+  const preflight = async (running: boolean): Promise<string | undefined> => {
+    if (!running) return;
+    const problem = runningRestoreProblem(plan.priorText, plan.paths, config, context);
+    if (problem !== undefined) return problem;
+    return await listAgents().then(() => undefined, () => "Herdr agent list unreadable.");
   };
-  const leftOut = async (reason: string): Promise<HerdrResumeIssue[]> => {
-    const pending = targets;
-    targets = [];
+  /** Waits until each agent runs again or the connector says why it will not. */
+  const waitForReturn = async (clock: AdmissionClock, signal: AbortSignal): Promise<HerdrResumeIssue[]> => {
+    const socketPath = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
+    const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot).catch(() => undefined);
+    const cutoff = clock.now() + HERDR_RESTORE_CEILING_MILLISECONDS;
     const issues: HerdrResumeIssue[] = [];
-    for (let offset = 0; offset < pending.length; offset += RESUME_BATCH_SIZE) {
-      issues.push(...await Promise.all(pending.slice(offset, offset + RESUME_BATCH_SIZE).map(async target => {
-        return unconfirmed(target, reason, await paneTerminal(target));
-      })));
-    }
-    return issues;
-  };
-  const interrupted = async (reason = UPGRADE_INTERRUPTED, over?: AbortSignal): Promise<HerdrResumeIssue[]> => {
-    if (targets.length === 0) return [];
-    return duringRestore("waiting for Herdr to restore", async (clock, signal, endLine) => {
-      const problem = await waitForRestore(clock, signal);
-      endLine();
-      return leftOut(problem === undefined || signal.aborted ? reason : `${reason}; ${problem}`);
-    }, over);
-  };
-  const preflight = async (running: boolean) => {
-    const problem = running ? runningRestoreProblem(plan.priorText, plan.paths, config, context) : undefined;
-    if (problem !== undefined) return { problem };
-    const captured = running ? await planResumes(read, context.platform).catch(() => undefined) : { targets: [], refused: [] };
-    if (captured === undefined) return { problem: "Herdr agent list unreadable." };
-    if (captured.refused.length > 0) return { problem: `Cannot safely resume ${captured.refused.join(", ")}. Herdr restart refused.` };
-    const unverified = context.platform === "win32" ? captured.targets.filter(target => target.kind === "codex") : [];
-    if (unverified.length > 0) return { problem: `Windows Codex hook trust unverified in ${unverified.map(target => `${target.paneId} (${target.name})`).join(", ")}.` };
-    const restoreConfig = await readNativeRestore(plan.paths).catch(() => ({ problem: "Cannot verify Herdr restore config.", native: undefined }));
-    if (restoreConfig.native === undefined) return { problem: restoreConfig.problem };
-    if (captured.targets.length > 0 && restoreConfig.native.session?.resume_agents_on_restore !== false) {
-      const uncovered = await uncoveredSessions(read, captured.targets).catch(() => undefined);
-      if (uncovered === undefined) return { problem: "Herdr pane inventory unreadable." };
-      if (uncovered.length > 0) return { problem: `Cannot safely resume ${uncovered.join(", ")}. Herdr restart refused.` };
-    }
-    return { captured: captured.targets, native: restoreConfig.native };
+    let pending = expected;
+    try {
+      while (pending.length > 0 && !signal.aborted && clock.now() < cutoff) {
+        const agents = await listAgents().catch(() => []);
+        const answer = key === undefined ? undefined : await askAgentRestarts(socketPath, key, AbortSignal.any([signal, AbortSignal.timeout(HERDR_READ_MILLISECONDS)]));
+        const entries = answer?.state === "answered" && answer.result.state === "listed" ? answer.result.entries : [];
+        pending = pending.filter(agent => {
+          if (isBack(agent, agents)) { context.print?.(`${agent.label} is back.`); return false; }
+          const entry = givenUp(agent, entries);
+          if (entry === undefined) return true;
+          issues.push(issue(agent, entry.reason));
+          if (entry.command !== undefined) context.print?.(entry.command);
+          return false;
+        });
+        if (pending.length > 0) await clock.wait(RETURN_POLL_MILLISECONDS, signal);
+      }
+    } finally { key?.fill(0); }
+    const late = signal.aborted ? UPGRADE_INTERRUPTED : `not back in ${String(HERDR_RESTORE_CEILING_MILLISECONDS / 1_000)} s`;
+    return [...issues, ...pending.map(agent => issue(agent, late))];
   };
   return {
     async prepare(this: void, running: boolean, beforeStop: boolean): Promise<string | undefined> {
-      const planned = await preflight(running);
-      if (planned.problem !== undefined || !beforeStop) return planned.problem;
-      if (planned.captured.length === 0) {
-        context.print?.(running ? "No attached agents captured." : "Herdr was stopped. Its restore setting applies.");
-        return;
+      const problem = await preflight(running);
+      if (problem !== undefined || !beforeStop) return problem;
+      if (!running) { context.print?.("Herdr was stopped."); return; }
+      if (!await takeLock()) return UPGRADE_LOCK_BUSY;
+      try { expected = await capture(); }
+      catch (error) {
+        release();
+        return `Cannot tell which agents Cairn restarts: ${error instanceof Error ? error.message : String(error)}. Herdr restart refused.`;
       }
-      const withSettings = await Promise.all(planned.captured.map(async target => {
-        const process = await read("pane.process_info", target.paneId).catch(() => undefined);
-        const info = process?.process_info;
-        if (typeof info !== "object" || info === null || !("pane_id" in info) || info.pane_id !== target.paneId) return target;
-        const legacySettings = readLegacyLaunchSettings(target.kind, info, target);
-        const settings = { ...target, ...(legacySettings === undefined ? {} : { legacySettings }) };
-        const pid = agentProcessId(info);
-        if (pid === undefined || legacySettings?.permissionMode === "default") return settings;
-        const startedAtMs = context.platform === "win32" ? await readWindowsProcessStartedAtMs(pid, HERDR_READ_MILLISECONDS)
-          : legacySettings === undefined ? undefined : await readPosixProcessStartedAtMs({ pid, timeoutMs: HERDR_READ_MILLISECONDS,
-            maxBufferBytes: connector.uplink.processTableMaxBufferBytes });
-        return startedAtMs === undefined ? settings : { ...settings, priorProcess: { pid, startedAtMs } };
-      }));
-      const confirmed = await preflight(running);
-      if (confirmed.problem !== undefined) return confirmed.problem;
-      if (!isDeepStrictEqual(confirmed.captured, planned.captured)) return "Attached agents changed. Herdr restart refused.";
-      try { await holdNativeRestore(confirmed.native, context); }
-      catch { return "Cannot disable Herdr native restore. Herdr restart refused."; }
-      targets = withSettings;
+      if (expected.length === 0) context.print?.("No agents to bring back.");
       return undefined;
     },
     /** Holds the caller until Herdr has rebuilt its session, so its own readiness checks do not run out meanwhile. */
     async restored(this: void): Promise<void> {
-      if (targets.length > 0) await duringRestore("waiting for Herdr to restore", waitForRestore);
+      if (expected.length > 0) await duringRestore("waiting for Herdr to restore", waitForRestore);
     },
-    /** `over` replaces the caller's cancel signal, for resumes that must finish after one. */
+    /** `over` replaces the caller's cancel signal, for a wait that must finish after one. */
     async finish(over?: AbortSignal): Promise<HerdrResumeIssue[]> {
-      if (targets.length === 0) return [];
-      const issues = await duringRestore("resuming saved sessions", async (clock, signal, endLine) => {
+      // The connector starts nothing while this is held, and it is running by now.
+      release();
+      if (expected.length === 0) return [];
+      const issues = await duringRestore("waiting for agents to come back", async (clock, signal, endLine) => {
         const problem = await waitForRestore(clock, signal);
-        if (problem !== undefined) { endLine(); return leftOut(problem); }
-        const socketPath = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
-        const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot).catch(() => undefined);
-        if (key === undefined) { endLine(); return leftOut("Connector credential unavailable"); }
-        try {
-          const fenceReady = await waitForConnectorFence(socketPath, key, clock, clock.now() + FENCE_CEILING_MILLISECONDS, signal);
-          const issues: HerdrResumeIssue[] = [];
-          for (let offset = 0; offset < targets.length; offset += RESUME_BATCH_SIZE) {
-            const batch = await Promise.all(targets.slice(offset, offset + RESUME_BATCH_SIZE).map(async target => {
-              let terminalId: string | null | undefined;
-              let reason = fenceReady ? "Restored shell unconfirmed" : FENCE_NOT_READY;
-              try {
-                if (!signal.aborted) terminalId = await paneTerminal(target);
-                if (fenceReady && typeof terminalId === "string") {
-                  const notice = await requestResumeWithRetry(socketPath, key, { ...target, terminalId, priorTerminalId: target.terminalId }, clock, signal);
-                  endLine();
-                  if (notice !== undefined) return { status: "defaulted", paneId: target.paneId, name: target.name, reason: notice } satisfies HerdrResumeIssue;
-                  context.print?.(`Resume sent to ${target.name}.`);
-                  return;
-                }
-              } catch (error: unknown) {
-                if (typeof terminalId === "string") reason = error instanceof Error ? error.message : "Session resume failed";
-              }
-              endLine();
-              return unconfirmed(target, signal.aborted ? UPGRADE_INTERRUPTED : reason, terminalId);
-            }));
-            for (const issue of batch) if (issue !== undefined) issues.push(issue);
-          }
-          return issues;
-        } finally { key.fill(0); }
+        const found = problem === undefined ? await waitForReturn(clock, signal) : expected.map(agent => issue(agent, problem));
+        endLine();
+        return found;
       }, over);
-      targets = [];
+      expected = [];
       return issues;
     },
-    interrupted,
-    /** The agents a restart would resume now, by name. */
+    async interrupted(reason = UPGRADE_INTERRUPTED): Promise<HerdrResumeIssue[]> {
+      release();
+      const left = expected.map(agent => issue(agent, `${reason}; Cairn restarts it once the connector runs`));
+      expected = [];
+      return left;
+    },
+    /** The agents a restart would bring back now, by name. */
     async attached(): Promise<string[]> {
-      return (await planResumes(read, context.platform)).targets.map(target => target.name);
+      return (await capture()).map(agent => agent.label);
     },
     /** Why Herdr does not answer yet; clears it, so a restarted old Herdr gets its own wait. */
     async answering(): Promise<string | undefined> {
