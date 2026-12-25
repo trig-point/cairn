@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { monotonicNowMs } from "@cairn/herdr-client";
 import type { DaemonFeedSource, RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import type { LaunchRouteOutcome } from "../actions/launch-flags.ts";
+import { errorText, writeFileDurably } from "../durable-write.ts";
 import type { WindowsPrivacy } from "./windows-privacy.ts";
 
 /**
@@ -28,7 +29,10 @@ export type ClaudeSettingsFilesOptions = Readonly<{
 
 type AgentRecord = Readonly<{ terminalId: string; sessionId?: string }>;
 
-type SettingsFile = { paneId: string; agent?: AgentRecord; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void };
+type SettingsFile = {
+  paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void;
+  agent?: AgentRecord; savedRecord?: string; saveFailureSaid?: boolean;
+};
 
 /** Where the connector writes the settings files it passes to Claude outside the gateway route. */
 export function claudeSettingsDirectory(stateRoot: string): string {
@@ -147,9 +151,9 @@ export class ClaudeSettingsFiles {
         continue;
       }
       const ageMs = Math.min(Math.max(Date.now() - (modifiedAtMs(path) ?? Date.now()), 0), SETTINGS_READ_GRACE_MS);
-      const agent = this.readAgentRecord(`${path}${AGENT_RECORD}`);
-      this.settingsFiles.set(name, { paneId: Buffer.from(paneId, "hex").toString("utf8"), settledAtMs: nowMs - ageMs, seen: true, missed: 0,
-        ...(agent === undefined ? {} : { agent }),
+      const record = this.readAgentRecord(`${path}${AGENT_RECORD}`);
+      this.settingsFiles.set(name, { paneId: record?.paneId ?? Buffer.from(paneId, "hex").toString("utf8"), settledAtMs: nowMs - ageMs, seen: true, missed: 0,
+        ...(record === undefined ? {} : { agent: record.agent }),
         ...(adopted === undefined ? {} : { onRemove: adopted }) });
     }
   }
@@ -180,8 +184,10 @@ export class ClaudeSettingsFiles {
         file.paneId = row.pane_id;
         if (row.agent === "claude") {
           file.seen = true;
-          this.remember(name, file, row);
+          const sessionId = row.agent_session?.value ?? file.agent?.sessionId;
+          file.agent = { terminalId: row.terminal_id, ...(sessionId === undefined ? {} : { sessionId }) };
         }
+        this.save(name, file);
       }
       if (file.seen && row !== undefined) {
         file.missed = 0;
@@ -191,14 +197,17 @@ export class ClaudeSettingsFiles {
     }
   }
 
-  private remember(name: string, file: SettingsFile, row: RawAgentSnapshot): void {
-    const sessionId = row.agent_session?.value ?? file.agent?.sessionId;
-    if (file.agent?.terminalId === row.terminal_id && file.agent.sessionId === sessionId) return;
-    file.agent = { terminalId: row.terminal_id, ...(sessionId === undefined ? {} : { sessionId }) };
-    try {
-      writeFileSync(join(this.options.routeDirectory, `${name}${AGENT_RECORD}`), JSON.stringify(file.agent), { mode: 0o600 });
-    } catch (error: unknown) {
-      this.options.onDiagnostic?.(`A Claude lane's terminal could not be saved, so a move and a connector restart would lose its settings: ${errorMessage(error)}`);
+  /** Writes what changed, and tries again on the next listing until it is on disk. */
+  private save(name: string, file: SettingsFile): void {
+    if (file.agent === undefined) return;
+    const record = JSON.stringify({ ...file.agent, paneId: file.paneId });
+    if (record === file.savedRecord) return;
+    const written = writeFileDurably(join(this.options.routeDirectory, `${name}${AGENT_RECORD}`), record, 0o600);
+    if (written.written) {
+      file.savedRecord = record;
+    } else if (file.saveFailureSaid !== true) {
+      file.saveFailureSaid = true;
+      this.options.onDiagnostic?.(`A Claude lane's terminal could not be saved, so a move and a connector restart would lose its settings: ${written.error}`);
     }
   }
 
@@ -258,14 +267,17 @@ export class ClaudeSettingsFiles {
     this.deleteFiles(name);
   }
 
-  private readAgentRecord(path: string): AgentRecord | undefined {
+  private readAgentRecord(path: string): Readonly<{ agent: AgentRecord; paneId?: string }> | undefined {
     try {
-      const { terminalId, sessionId } = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const { terminalId, sessionId, paneId } = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
       if (typeof terminalId !== "string") return undefined;
-      return { terminalId, ...(typeof sessionId === "string" ? { sessionId } : {}) };
+      return {
+        agent: { terminalId, ...(typeof sessionId === "string" ? { sessionId } : {}) },
+        ...(typeof paneId === "string" ? { paneId } : {}),
+      };
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        this.options.onDiagnostic?.(`A Claude lane's saved terminal could not be read: ${errorMessage(error)}`);
+        this.options.onDiagnostic?.(`A Claude lane's saved terminal could not be read: ${errorText(error)}`);
       }
       return undefined;
     }
@@ -289,10 +301,6 @@ function agentRow(agents: readonly RawAgentSnapshot[], file: SettingsFile): RawA
   if (known === undefined) return inPane.find((agent) => agent.agent === "claude") ?? inPane[0];
   return agents.find((agent) => agent.terminal_id === known.terminalId)
     ?? inPane.find((agent) => known.sessionId === undefined || (agent.agent_session?.value ?? known.sessionId) === known.sessionId);
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function directoryIdentity(path: string): string | undefined {
