@@ -492,7 +492,7 @@ export const MCP_LIST_REFUSAL_CAUSES = {
 
 export const GIT_IDENTITY_UNSET_CAUSE = 'Git identity unset. Run git config --global user.name "Your Name" and git config --global user.email "Your Email".';
 export const GIT_LONG_PATHS_OFF_CAUSE = "Git long paths off. Run git config --global core.longpaths true.";
-export const GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE = "Gemini gateway needs a managed start attempt";
+const GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE = "Gemini gateway needs a managed start attempt";
 
 export const EXPECTED_REPOSITORY_REFUSALS = {
   otherRepository: "This folder holds another repository.",
