@@ -678,3 +678,55 @@ void test("a gateway without endpoints shows no Endpoints section", () => {
   client.setQueryData(["settings", "provider-endpoints"], { status: "available", endpoints: [] });
   assert.match(settingsMarkup(reading, undefined, client), /No endpoints/u);
 });
+
+void test("paid keys are listed apart, added by name and key, and removed after asking", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const madeUp = ["made", "up", "paid", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
+  const handle = "h".repeat(43);
+  const unavailableWindow = { status: "unavailable" };
+  const row = { handle, accountState: "active", displayLabel: "paid-work", fiveHour: unavailableWindow, weekly: unavailableWindow, paidKey: { switchedOn: true } };
+  const sent: object[] = [];
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string };
+    if (request.op !== "list") { sent.push(request); return route.fulfill({ json: { status: "done" } }); }
+    return route.fulfill({ json: { status: "available", observedAt: "2026-12-24T06:00:00.000Z", accounts: [row] } });
+  });
+  await page.route("**/settings/provider-keys", (route) => {
+    const request = route.request().postDataJSON() as { op: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", fingerprints: [] } });
+    sent.push(request);
+    return route.fulfill({ json: { status: "added", fingerprint: "a".repeat(64) } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountClaudeAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountClaudeAccounts(container);
+  }, sharedWebTestServerUrl());
+  await page.getByText("No accounts", { exact: true }).waitFor();
+  for (const text of ["work", "May be used automatically", "Set the spending limit at Anthropic"]) await page.getByText(text, { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Rename" }).count(), 0);
+  const field = page.getByLabel("Anthropic API key");
+  assert.equal(await field.getAttribute("type"), "password");
+  assert.equal(await field.getAttribute("maxlength"), null);
+  await page.getByLabel("Paid key name").fill("Not Allowed");
+  await field.fill(madeUp);
+  await page.getByRole("button", { name: "Add paid key" }).click();
+  await page.getByText("Name: a-z, 0-9 and hyphens, up to 32", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "");
+  assert.deepEqual(sent, []);
+  await page.getByLabel("Paid key name").fill("spare");
+  await field.fill(madeUp);
+  await page.getByRole("button", { name: "Add paid key" }).click();
+  await page.getByText("Added", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("button", { name: "Confirm remove" }).click();
+  await page.getByText("Removed", { exact: true }).waitFor();
+  assert.deepEqual(sent, [{ balancer: "claude", op: "add", name: "spare", key: madeUp }, { balancer: "claude", op: "remove", handle }]);
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
+});

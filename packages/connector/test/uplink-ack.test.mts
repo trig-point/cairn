@@ -654,3 +654,25 @@ void test("after a reconnect that no longer offers the key action, a key request
     assert.equal(diagnostics.filter((line) => line === "connector ignored a key request on a link that did not offer the action").length, 1);
   } finally { await connector.stop(); }
 });
+
+void test("a paid key goes to the Claude store with its name, and never to the Gemini one", async () => {
+  const taken: unknown[] = [];
+  const refuse = () => Promise.reject(new Error("unused"));
+  const providerKeys = {
+    gemini: { list: refuse, add: refuse },
+    claude: { list: refuse, add: (key: string, _signal: AbortSignal, name?: string) => { taken.push([key, name]); return Promise.resolve({ status: "unconfirmed" as const }); } },
+  };
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+    undefined, undefined, undefined, { providerKeys });
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    socket.receive(JSON.stringify({ type: "connector.action.request", requestId: "paid-add", nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
+      fence: 0, daemonGeneration: 1, action: "balancer.providerKeys",
+      payload: { balancer: "claude", op: "add", name: "work", key: "made-up-paid-key-value" } }));
+    assert.ok(await waitUntil(() => socket.sent.some((text) => text.includes("paid-add")), CONNECTOR_TEST_HANG_CEILING_MS), "the add was not answered");
+    assert.deepEqual(taken, [["made-up-paid-key-value", "work"]]);
+  } finally { await connector.stop(); }
+});
