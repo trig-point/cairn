@@ -1429,7 +1429,7 @@ void test("the board list gives every named project its open entries, stops firs
 void test("the board list says that a project the setting does not name is not named, and lists no project when the setting names none", (context) => {
   const { store, third } = boardListStore(context);
   savePass(store, 11, { answers: [finding("CAI-1", stopAs("CAI-1", "draft", "decision"), 1, ["project-3"])] });
-  assert.deepEqual(listed(store, third), { ...listed(store, third), projects: [{ itemId: third, name: "Ship the board", named: false }], stops: [{ group: "waits", types: [] }, { group: "decision", types: [] }, { group: "broken", types: [] }] });
+  assert.deepEqual(listed(store, third), { ...listed(store, third), projects: [{ itemId: third, name: "Ship the board", named: false, overLimit: false }], stops: [{ group: "waits", types: [] }, { group: "decision", types: [] }, { group: "broken", types: [] }] });
   assert.deepEqual(store.boardList("gone", (error) => assert.fail(String(error))), { kind: "not-found" });
   assert.equal(store.changeBoardSetting({ projects: [] }, byCommand).kind, "saved");
   assert.deepEqual([listed(store).projects, listed(store).damaged], [[], []]);
@@ -1439,14 +1439,14 @@ void test("the board list says that a project the setting does not name is not n
 void test("the board list counts the stops of seven days by type, the most frequent first, and a stop that came back uncleared once", (context) => {
   const { store } = boardListStore(context);
   const end = (key: string) => [ticketSubject(`issue-${key}`)];
-  const stop = (key: string, type = "draft", group = "decision") => finding(key, stopAs(key, type, group), 1);
-  savePass(store, 2, { answers: [stop("old"), stop("back"), stop("cleared"), stop("open", "no-class"), stop("wait", "checks-pending", "waits")] });
+  const stop = (key: string, type = "no-class", group = "decision") => finding(key, stopAs(key, type, group), 1);
+  savePass(store, 2, { answers: [stop("old"), stop("back"), stop("cleared"), stop("open", "draft"), stop("wait", "checks-pending", "waits")] });
   savePass(store, 9, { ended: end("old") });
   savePass(store, 20, { ended: [...end("back"), ...end("cleared")] });
   savePass(store, 21, { cleared: ["cleared"] });
-  savePass(store, 30, { answers: [finding("back", stopAs("back", "draft", "decision"), 30), finding("cleared", stopAs("cleared", "draft", "decision"), 30), stop("step")] });
+  savePass(store, 30, { answers: [finding("back", stopAs("back", "no-class", "decision"), 30), finding("cleared", stopAs("cleared", "no-class", "decision"), 30), stop("step")] });
   savePass(store, 31, { answers: [finding("step", buildStep("step"), 31)] });
-  assert.deepEqual(stopsOf(listed(store)), [["waits", [["checks-pending", 1]]], ["decision", [["draft", 4], ["no-class", 1]]], ["broken", []]],
+  assert.deepEqual(stopsOf(listed(store)), [["waits", [["checks-pending", 1]]], ["decision", [["no-class", 4], ["draft", 1]]], ["broken", []]],
     "back once, cleared twice, step once, and the one that ended before the window not at all");
   store.close();
 });
@@ -1456,9 +1456,11 @@ void test("the board list gives each project its recorded time inside the seven 
   const half = WEEK_MS / 2 / 60_000;
   savePass(store, 0, { recorded: { project: ref("project-1"), continues: false } });
   savePass(store, 10 + half, {});
+  savePass(store, 110 + half, { recorded: { project: ref("project-1"), continues: false } });
+  savePass(store, 111 + half, {});
   savePass(store, 20, { recorded: { project: ref("project-2"), continues: false } });
   savePass(store, 21, { recorded: { project: ref("project-2"), continues: true } });
-  assert.deepEqual(namedProjects(listed(store)).map(({ recordedMs, recordedPercent }) => [recordedMs, recordedPercent]), [[WEEK_MS / 2, 50], [60_000, 0]]);
+  assert.deepEqual(namedProjects(listed(store)).map(({ recordedMs, recordedPercent }) => [recordedMs, recordedPercent]), [[WEEK_MS / 2 + 60_000, 50], [60_000, 0]]);
   store.close();
 });
 
@@ -1468,10 +1470,10 @@ void test("the board list names a damaged entry by its ticket or number and stil
     finding("CAI-1", stopAs("CAI-1", "draft", "decision"), 1), finding("CAI-2", stopAs("CAI-2", "draft", "decision"), 2),
     finding("CAI-3", stopAs("CAI-3", "a-type-of-before", "a-group-of-before"), 3), finding("CAI-4", buildStep("CAI-4"), 4, ["project-3"]), finding("CAI-5", buildStep("CAI-5"), 5),
   ] });
-  rawSql(path, "UPDATE board_entries SET answer = 'cut' WHERE entry_id IN (1, 4); UPDATE board_entries SET projects = 'cut', ticket_key = NULL WHERE entry_id = 5");
+  rawSql(path, "UPDATE board_entries SET answer = 'cut' WHERE entry_id IN (1, 4); UPDATE board_entries SET projects = 'cut', ticket_key = NULL WHERE entry_id = 5; UPDATE board_entries SET projects = '[]' WHERE entry_id = 2");
   const list = listed(store, first);
-  assert.deepEqual(list.damaged, ["CAI-1", "entry 5"], "one of a project that was not asked for is left to its own answer");
-  assert.deepEqual(namedProjects(list)[0]!.entries.map(({ ticket, name }) => [ticket, name]), [["CAI-2", "draft"], ["CAI-3", "a-type-of-before"]]);
+  assert.deepEqual(list.damaged, ["CAI-1", "CAI-2", "entry 5"], "one of a project that was not asked for is left to its own answer");
+  assert.deepEqual(namedProjects(list)[0]!.entries.map(({ ticket, name }) => [ticket, name]), [["CAI-3", "a-type-of-before"]]);
   assert.deepEqual(stopsOf(list).at(-1), ["a-group-of-before", [["a-type-of-before", 1]]]);
   store.close();
 });
@@ -1493,5 +1495,13 @@ void test("the board list names setting fields that fell back, and refuses a set
   const failures: unknown[] = [];
   assert.deepEqual(store.boardList(undefined, (error) => failures.push(error)), { kind: "setting-not-read" });
   assert.equal(failures.length, 1);
+  store.close();
+});
+
+void test("the board list answers a listed project over the limit as over the limit, apart from one the setting does not list", (context) => {
+  const { store, first, second, third } = boardListStore(context);
+  assert.equal(store.changeBoardSetting({ limit: 1 }, byCommand).kind, "saved");
+  const marks = (itemId?: string) => listed(store, itemId).projects.map((project) => [project.itemId, project.named, project.named ? false : project.overLimit]);
+  assert.deepEqual([marks(), marks(second), marks(third)], [[[first, true, false], [second, false, true]], [[second, false, true]], [[third, false, false]]]);
   store.close();
 });

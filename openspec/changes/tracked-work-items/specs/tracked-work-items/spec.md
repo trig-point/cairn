@@ -916,12 +916,17 @@ The named director SHALL read and change the setting through the check that its 
 
 ### Requirement: The board's next steps and stops are read from the record
 
-The host SHALL answer one read of the next-step record, which `cairn tracked-work show` prints and the director's tool gives, and which stores, starts, sends and merges nothing. For each project the board setting names, the answer SHALL hold every open entry with its ticket, or a mark that it is about the whole project, its step or stop, since when, and for a stop the one action that clears it. It SHALL count the stops of the last seven days by type, the most frequent first, with waits, decisions and broken apart, counting once a stop that came back without having been cleared. For each project it SHALL give how much of the seven days was recorded, in time and as a share, and say in fixed words that a change between two passes a minute apart can go unseen and that a stop shorter than 5 minutes is not counted. The answer SHALL stay inside the slice size limit and say how many entries it left out.
+The host SHALL answer one read of the next-step record, which `cairn tracked-work show` prints and the director's tool gives, and which stores, starts, sends and merges nothing. For each project the board setting names, the answer SHALL hold every open entry with its ticket, or a mark that it is about the whole project, its step or stop, since when, and for a stop the one action that clears it. It SHALL count the stops of the last seven days by type, the most frequent first, with waits, decisions and broken apart, counting once a stop that came back without having been cleared. For each project it SHALL give how much of the seven days was recorded, in time and as a share, and say in fixed words that a change between two passes a minute apart can go unseen and that a stop shorter than 5 minutes is not counted. A project the setting lists over its limit SHALL be answered as over the limit, never as not named. The command's JSON and the director's tool SHALL carry the same fixed words. The answer SHALL stay inside the slice size limit and say how many entries it left out.
 
 #### Scenario: A project is not named
 
 - **WHEN** a tracked project that the setting does not name is asked for
 - **THEN** the answer says that the setting does not name it, not that it has no stops
+
+#### Scenario: A project is over the limit
+
+- **WHEN** the setting lists a tracked project beyond its limit
+- **THEN** the list and `show` for that project say it is over the limit
 
 #### Scenario: A stop from before the window is still open
 

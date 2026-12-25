@@ -743,20 +743,22 @@ void test("the board's step, stop and action words hold exactly these pairs, eac
 void test("the board list is read with a type this version does not know, which keeps its own name in the lines", () => {
   const entry = { ticket: "CAI-1", kind: "stop", name: "a-later-type", action: "a-later-action", since: "2026-12-25T18:06:00.000Z", later: true };
   const read = decodeBoardListTolerant(JSON.stringify({ readAt: "2026-12-25T19:00:00.000Z", unreadable: ["limit"], skipped: ["item-9"], damaged: ["entry 4"], damagedLeftOut: 2,
-    projects: [{ itemId: "item-1", name: "Board", named: true, recordedMs: 5_400_000, recordedPercent: 1, leftOut: 3, entries: [entry, { ...entry, ticket: null, kind: "step", name: "toString", action: null }] },
-      { itemId: "item-2", name: "Other", named: false }],
+    projects: [{ itemId: "item-1", name: "Board", named: true, recordedMs: 7 * 86_400_000 - 3_600_000, recordedPercent: 1, leftOut: 3, entries: [entry, { ...entry, ticket: null, kind: "step", name: "toString", action: null }] },
+      { itemId: "item-2", name: "Other", named: false, overLimit: false }, { itemId: "item-3", name: "Third", named: false, overLimit: true }],
     stops: [{ group: "waits", types: [] }, { group: "decision", types: [{ type: "draft", count: 2 }, { type: "a-later-type", count: 1 }] }] }));
   if (!read.ok) return assert.fail(read.detail);
   assert.deepEqual(boardListLines(read.value, (timestamp) => timestamp), [
     "Board setting fields that fell back: limit",
     "Named but no longer on the board: item-9",
     "Board (item-1)",
-    "  Recorded 1.5 h of the last 7 days (1%)",
+    "  Recorded 6.9 d of the last 7 days (1%)",
     "  CAI-1  Stop: a-later-type, since 2026-12-25T18:06:00.000Z. To clear: a-later-action",
     "  Whole project  Step: toString, since 2026-12-25T18:06:00.000Z",
     "  3 more left out",
     "Other (item-2)",
     "  The board setting does not name this project",
+    "Third (item-3)",
+    "  Over the limit",
     "Stops in the last 7 days:",
     "  Waits: none",
     "  Needs a decision",

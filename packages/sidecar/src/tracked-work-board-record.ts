@@ -216,7 +216,7 @@ export function readBoardRecord(database: Database): BoardRecord {
 }
 
 const BOARD_DAMAGED_MAX = 50;
-type ListedProject = Readonly<{ itemId: string; name: string; ref: ExternalRef; named: boolean }>;
+type ListedProject = Readonly<{ itemId: string; name: string; ref: ExternalRef; named: boolean; overLimit: boolean }>;
 export type BoardListAsked = Readonly<{ nowMs: number; projects: readonly ListedProject[]; unreadable: readonly string[]; skipped: readonly string[] }>;
 /** `available` is the most entries any project has; `slice` cuts each project's list to `take`. */
 export type BoardListDraft = Readonly<{ available: number; slice: (take: number) => BoardList }>;
@@ -238,7 +238,9 @@ export function readBoardList(database: Database, { nowMs, projects, unreadable,
   const sinceMs = nowMs - windowMs;
   const rows = [
     ...database.prepare("SELECT * FROM board_entries WHERE ended_ms IS NULL").all(),
-    ...database.prepare("SELECT * FROM board_entries WHERE ended_ms > ?").all(sinceMs),
+    // An ended step counts for nothing; only a row that does not read as one is fetched without a cause.
+    ...database.prepare(`SELECT * FROM board_entries WHERE ended_ms > ? AND (cause IS NOT NULL
+      OR CASE WHEN json_valid(answer) THEN json_extract(answer, '$.kind') END IS NOT 'step')`).all(sinceMs),
   ];
   const wanted = new Set(projects.flatMap(({ ref, named }) => (named ? [refKey(ref)] : [])));
   const open = new Map<string, BoardEntry[]>([...wanted].map((key) => [key, []]));
@@ -248,7 +250,7 @@ export function readBoardList(database: Database, { nowMs, projects, unreadable,
     const entry = entryOrDamage(row);
     if (!isRead(entry)) {
       const held = storedProjects(row);
-      if (held instanceof Error || held.some((key) => wanted.has(key))) damaged.push(entry.ticketKey ?? `entry ${entry.entryId}`);
+      if (held instanceof Error || held.length === 0 || held.some((key) => wanted.has(key))) damaged.push(entry.ticketKey ?? `entry ${entry.entryId}`);
       continue;
     }
     const keys = entry.projects.map(refKey).filter((key) => wanted.has(key));
@@ -265,8 +267,8 @@ export function readBoardList(database: Database, { nowMs, projects, unreadable,
   }
   const recordedOf = database.prepare(`SELECT sum(min(until_ms, ?) - max(from_ms, ?)) AS total FROM board_recorded
     WHERE connection_id = ? AND external_id = ? AND until_ms > ? AND from_ms < ?`);
-  const answered = projects.map(({ itemId, name, ref, named }) => {
-    if (!named) return { itemId, name, named };
+  const answered = projects.map(({ itemId, name, ref, named, overLimit }) => {
+    if (!named) return { itemId, name, named, overLimit };
     const recordedMs = Math.min(windowMs, Number(recordedOf.get(nowMs, sinceMs, ref.connectionId, ref.externalId, sinceMs, nowMs)?.total ?? 0));
     return { itemId, name, named, recordedMs, recordedPercent: Math.floor(recordedMs * 100 / windowMs), entries: open.get(refKey(ref))! };
   });

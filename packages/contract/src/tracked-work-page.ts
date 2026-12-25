@@ -530,6 +530,8 @@ export type ReviewTokensList = zod.output<typeof reviewTokensListSchema>;
 export type ReviewTokenRow = ReviewTokensList["rows"][number];
 
 export const BOARD_WINDOW_DAYS = 7;
+/** A project the setting lists but the limit cuts, in the words the setting and the answer share. */
+export const BOARD_OVER_LIMIT_WORDS = "Over the limit";
 export const BOARD_RECORD_LIMITS_TEXT = "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.";
 
 /** The host's step, stop and action names, which it checks against these three tables. */
@@ -648,7 +650,7 @@ const boardListSchema = zod.object({
   /** Item IDs the setting names that are no longer on the board. */
   skipped: zod.array(zod.string()),
   projects: zod.array(zod.discriminatedUnion("named", [
-    zod.object({ ...boardProjectFields, named: zod.literal(false) }).strict(),
+    zod.object({ ...boardProjectFields, named: zod.literal(false), overLimit: zod.boolean() }).strict(),
     zod.object({ ...boardProjectFields, named: zod.literal(true), recordedMs: milliseconds, recordedPercent: count, entries: zod.array(boardEntrySchema), leftOut: count }).strict(),
   ])),
   /** Stops of the window by group, the most frequent type first. */
@@ -664,7 +666,7 @@ const BOARD_GROUP_WORDS: Readonly<Record<string, string>> = { waits: "Waits", de
 
 function boardProjectLines(project: BoardList["projects"][number], formatTime: (timestamp: string) => string): string[] {
   const title = `${project.name} (${project.itemId})`;
-  if (!project.named) return [title, "  The board setting does not name this project"];
+  if (!project.named) return [title, `  ${project.overLimit ? BOARD_OVER_LIMIT_WORDS : "The board setting does not name this project"}`];
   const rows = project.entries.map(({ ticket, kind, name, action, since }) => {
     const what = kind === "step" ? `Step: ${wordsFor(BOARD_STEP_WORDS, name)}` : `Stop: ${wordsFor(BOARD_STOP_WORDS, name)}`;
     const clear = action === null ? "" : `. To clear: ${wordsFor(BOARD_ACTION_WORDS, action)}`;
@@ -672,7 +674,7 @@ function boardProjectLines(project: BoardList["projects"][number], formatTime: (
   });
   return [
     title,
-    `  Recorded ${durationText(project.recordedMs)} of the last ${BOARD_WINDOW_DAYS} days (${project.recordedPercent}%)`,
+    `  Recorded ${durationText(project.recordedMs, "down")} of the last ${BOARD_WINDOW_DAYS} days (${project.recordedPercent}%)`,
     ...(rows.length === 0 && project.leftOut === 0 ? ["  No open step or stop recorded"] : rows),
     ...(project.leftOut === 0 ? [] : [`  ${project.leftOut} more left out`]),
   ];
@@ -774,11 +776,12 @@ const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional(
 export type BoardNumbers = zod.output<typeof boardNumbersSchema>;
 
 /** One decimal at most: "48 min", "3 h", "2.5 d". */
-function durationText(duration: number): string {
-  const minutes = Math.round(duration / 60_000);
+function durationText(duration: number, rounding: "nearest" | "down" = "nearest"): string {
+  const minutes = (rounding === "down" ? Math.floor : Math.round)(duration / 60_000);
   if (minutes < 60) return `${minutes} min`;
   const hours = minutes / 60;
-  return hours < 48 ? `${Number(hours.toFixed(1))} h` : `${Number((hours / 24).toFixed(1))} d`;
+  const tenths = (value: number) => (rounding === "down" ? Math.floor(value * 10) / 10 : Number(value.toFixed(1)));
+  return hours < 48 ? `${tenths(hours)} h` : `${tenths(hours / 24)} d`;
 }
 
 function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {

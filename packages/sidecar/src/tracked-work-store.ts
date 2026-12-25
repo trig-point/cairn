@@ -564,12 +564,12 @@ export class TrackedWorkStore {
       onError(error);
     });
     if (!settingRead) return { kind: "setting-not-read" };
-    const projects = (itemId === undefined ? setting.projects : [itemId]).flatMap((id) => {
+    const projects = (itemId === undefined ? setting.listed : [itemId]).flatMap((id) => {
       const item = this.item(id);
       if (item === undefined) return [];
       const read = this.readObservation(item.projectRef, { role: "project" });
       const name = ("latest" in read ? read.confirmed?.snapshot?.name : undefined) ?? item.words;
-      return [{ itemId: id, name, ref: item.projectRef, named: setting.projects.includes(id) }];
+      return [{ itemId: id, name, ref: item.projectRef, named: setting.projects.includes(id), overLimit: setting.listed.indexOf(id) >= setting.limit }];
     });
     if (itemId !== undefined && projects.length === 0) return { kind: "not-found" };
     return { kind: "read", draft: readBoardList(this.#database, {

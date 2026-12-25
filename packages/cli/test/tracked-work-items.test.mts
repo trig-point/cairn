@@ -4,6 +4,7 @@ import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
@@ -74,7 +75,7 @@ async function hostWithItem(context: TestContext, seed: (store: TrackedWorkStore
   context.after(async () => { await sidecar.close(); await rm(root, { recursive: true, force: true }); });
   const cairn = await member(context, `ws://127.0.0.1:${sidecar.connectorUplink!.address().port}`, secret);
   const toPort = (port: number) => writeFile(configPath, JSON.stringify({ ...input, sidecar: { ...input.sidecar, port } }), { mode: 0o600 });
-  return { cairn, onHost: runner(environment), toPort, itemId: registered.itemId };
+  return { cairn, onHost: runner(environment), toPort, itemId: registered.itemId, storePath: trackedWorkStorePath(statePath) };
 }
 
 // Purpose: list reads over the /lane uplink that cairn ask post uses, so a member config with no host token can read.
@@ -522,7 +523,8 @@ void test("tracked-work show prints the project's recorded stops, says how many 
   const leftOut = out.find(line => line.endsWith(" more left out"));
   assert.equal(Number(leftOut?.trim().split(" ")[0]), 1500 - rows.length);
   assert.ok(out.includes("    1500  Pull request is a draft"));
-  const json = JSON.parse((await cairn("show", itemId, "--json")).out[0]!) as { board: { projects: { named: boolean }[] } };
+  const json = JSON.parse((await cairn("show", itemId, "--json")).out[0]!) as { board: { note: string; projects: { named: boolean }[] } };
+  assert.equal(json.board.note, "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.");
   assert.deepEqual(json.board.projects.map(({ named }) => named), [true]);
   assert.equal((await onHost("board-setting", "--projects", "none")).code, 0);
   assert.equal((await cairn("show", itemId)).out.at(-1), "  The board setting does not name this project");
@@ -540,5 +542,21 @@ void test("tracked-work show keeps the item and says in one line that the next s
   const shown = await cairn("show", "tracker");
   assert.equal(shown.code, 0);
   assert.equal(shown.out.at(-1), "Next steps and stops: not read (Board setting could not be read)");
+  assert.ok(shown.out[0]?.startsWith("tracker  ") && shown.out.some(line => line.startsWith("Orchestrator: ")), shown.out.join("\n"));
   assert.equal((JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { boardNotRead: string }).boardNotRead, "Board setting could not be read");
+});
+
+// Purpose: a listed project the limit cuts reads as over the limit on the command, and an unread setting reaches it as an error.
+void test("tracked-work show says that a listed project is over the limit, and that a setting the host cannot read was not read", SOCKET, async context => {
+  let second = "";
+  const { cairn, storePath } = await hostWithItem(context, (store, first) => {
+    const registered = store.register({ projectRef: { connectionId: "linear-work", externalId: "ba9876543210" }, words: "Cut", tier: "now", doneCheck: { kind: "merged-prs" } });
+    if (registered.kind !== "registered") return assert.fail(registered.kind);
+    second = registered.itemId;
+    assert.equal(store.changeBoardSetting({ projects: [first, second], limit: 1 }, { kind: "host-command" }).kind, "saved");
+  });
+  assert.equal((await cairn("show", second)).out.at(-1), "  Over the limit");
+  const database = new DatabaseSync(storePath);
+  try { database.exec("ALTER TABLE board_settings RENAME TO gone"); } finally { database.close(); }
+  assert.equal((await cairn("show", second)).out.at(-1), "Next steps and stops: not read (Board setting could not be read)");
 });
