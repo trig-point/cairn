@@ -406,7 +406,7 @@ void test("a correction takes a missing pull request and start from the rounds i
   chain({ pr: 1, verdict: "HOLD", seats: [{ id: "codex", start: at(10) }] }, { seats: [{ id: "codex", start: at(11) }], recordedAt: at(15) }, last);
   add({ pr: 1, commit: "second", verdict: "SHIP", seats: [{ id: "codex", start: at(12) }] });
   chain({ pr: 2, recordedAt: at(13) }, { pr: 3, recordedAt: at(14) }, last);
-  chain({ pr: 4, seats: [{ id: "codex", start: at(10) }] }, last);
+  chain({ pr: 4, seats: [{ id: "codex", start: at(10) }] }, { seats: [{ id: "codex", start: at(11) }] }, last);
   const round = (hour: number) => ({ number: 1, result: "SHIP", commit: "last", at: at(hour), worst: "medium", touches: ["money"] });
   const cases: [string, number, unknown][] = [
     ["the corrected first round stays before the second", 1, { number: 2, result: "SHIP", commit: "second", at: at(12), worst: "none", touches: [] }],
