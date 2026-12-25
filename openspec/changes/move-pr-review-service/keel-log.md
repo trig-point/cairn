@@ -51,3 +51,6 @@
 - 2026-12-25 | 10.112 | added | missed | The test failed once in CI on Dec 24 and passed on the rerun.
 - 2026-12-25 | 10.113 | added | operator | The operator wants the review service on every machine, Windows included; approach reviews were still refused there.
 - 2026-12-25 | 10.79 | dependency | other | Its condition is met: member-b runs 258054e9, and the place of the broken-off round there is free.
+- 2026-12-25 | 10.114 | added | bug | Full reviews on native Windows broke off six times in two days: a clean receipt was thrown away, and one unproven exit stopped every reviewer.
+- 2026-12-25 | 10.115 | added | bug | The panel stood still for 18 seconds while reviewers searched, longer than a helper waits for its answer.
+- 2026-12-25 | 10.79 | dependency | bug | Its first full review broke off after 43 seconds; it waits for 10.114 and 10.115.
