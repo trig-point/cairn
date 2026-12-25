@@ -9,7 +9,7 @@ import { loadItemEvidence } from "./tracked-work-read.ts";
 import { newestConfirmed, refKey } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
-/** What the host hands in. Every source is only read. */
+/** What the host hands in. Every source is read-only. */
 export type BoardPassReaders = Pick<BoardSources, "sessions" | "starts"> & Readonly<{ fleet: () => FleetReading; questions: () => BoardSources["questions"] }>;
 type BoardPassOptions = BoardPassReaders & Readonly<{ store: TrackedWorkStore; now?: () => number; diagnostics?: (message: unknown) => void }>;
 
@@ -84,7 +84,7 @@ export class BoardPasses {
     this.#counted = run.counted;
   }
 
-  /** An error in one project keeps back no other. */
+  /** An error in one project does not block the others. */
   #tryProject(item: TrackedItem, staleAfterMs: (connectionId: string) => number | null | undefined, memory: Memory, run: Run): void {
     let isWhole = false;
     try {
