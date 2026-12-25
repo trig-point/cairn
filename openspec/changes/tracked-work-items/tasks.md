@@ -306,6 +306,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.8, which reads it. The operator, with a command on the host, and the named director change it, and each change is kept with who made it. It is never permission to act. Tests: no project by default; each refused caller; each field that cannot be read; a change without a restart; a restore after a change.
 - [ ] 9.26 The board's facts count a ticket or pull request read as unknown when it is older than the last work on it (CAI-7040)
   Split from 9.8: its approach check found old reads that would become wrong steps in the record. Tests: merged, and the ticket not read since; a lane that worked after the last read; two pull requests with one old read; a cancelled ticket.
+- [ ] 9.27 The board's next steps have a record that survives a restart (CAI-7046)
+  Split from 9.8, which writes to it. The storage only: nothing calls it yet, and it starts, sends or merges nothing. Tests: a stop that ended without being cleared and comes back; a write that fails halfway; a damaged entry; a gap in the recorded time; entries older than 90 days; a guarded restore after a write.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -445,7 +447,7 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.5", "ticket": "CAI-6967", "noPr": null, "dependsOn": ["9.4"], "complexity": "standard", "gate": "none" },
     { "task": "9.6", "ticket": "CAI-6968", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.7", "ticket": "CAI-6969", "noPr": null, "dependsOn": ["9.3", "9.6", "9.10", "9.15", "9.16"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7", "9.12", "9.13", "9.14", "9.17", "9.23", "9.25", "9.26"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7", "9.12", "9.13", "9.14", "9.17", "9.23", "9.25", "9.26", "9.27"], "complexity": "judgment", "gate": "none" },
     { "task": "9.9", "ticket": "CAI-6971", "noPr": null, "dependsOn": ["9.4", "9.8", "9.18"], "complexity": "standard", "gate": "none" },
     { "task": "9.10", "ticket": "CAI-6973", "noPr": null, "dependsOn": ["9.6"], "complexity": "judgment", "gate": "none" },
     { "task": "9.11", "ticket": "CAI-6978", "noPr": null, "dependsOn": ["9.6"], "complexity": "standard", "gate": "none" },
@@ -463,7 +465,8 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.23", "ticket": "CAI-7016", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
     { "task": "9.24", "ticket": "CAI-7021", "noPr": null, "dependsOn": ["9.20", "9.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.25", "ticket": "CAI-7039", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "9.26", "ticket": "CAI-7040", "noPr": null, "dependsOn": ["9.23"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.26", "ticket": "CAI-7040", "noPr": null, "dependsOn": ["9.23"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.27", "ticket": "CAI-7046", "noPr": null, "dependsOn": ["9.23"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
