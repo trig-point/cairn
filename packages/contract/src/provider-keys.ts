@@ -22,7 +22,7 @@ export function otherProvidersKey(balancer: "gemini" | "claude", key: string): "
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);
 const reason = z.enum([
   "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
-  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key",
+  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "google-account",
 ]);
 
 /** A paid key's row in TeamClaude is this and the operator's name for it, so no account row can pass as one. */
@@ -61,6 +61,7 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
   "name-hidden": "Choose another name",
   "not-google-key": "This is not a Google key",
   "not-anthropic-key": "This is not an Anthropic key",
+  "google-account": "Remove the Google account first",
 };
 
 /** Sends no Authorization header: the route takes only a Cloudflare Access operator. */
