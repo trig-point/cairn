@@ -1,6 +1,7 @@
 import { accessSync, constants } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+import { recordApproachWithin } from "./approach-checks.ts";
 import { inspectReviewHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
@@ -178,6 +179,11 @@ function writeReceipted(
           ...patch,
           ...(patch.dismissalExpiresAt == null ? {} : { dismissalExpiresAt: new Date(patch.dismissalExpiresAt).toISOString() }),
         }, timestamp, storedRepoCounts(database)));
+    }
+    case "approach-check": {
+      const { input } = request;
+      verifyWriterSchema(database);
+      return recordReviewReceipt(database, identity, operation, input, () => recordApproachWithin(database, input));
     }
     case "legacy-reactivate": {
       const { targetBatchId } = request;

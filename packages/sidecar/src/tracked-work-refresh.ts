@@ -27,7 +27,7 @@ import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tra
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
-import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
+import { deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
 import { LinearWebhookRegistry, readsWebhooks } from "./linear-webhook-registry.ts";
@@ -1129,15 +1129,21 @@ export class TrackedWorkRefresher {
   }
 
   /**
-   * The pull requests the board has open, read one project per turn of the event loop; none once the refresher stops. An
+   * What the review store is asked for, read one project per turn of the event loop; nothing once the refresher stops.
+   * Tickets are the open ones whose class was read as judgment. Pull requests are those the board has open: an
    * unfinished ticket's counts until it is read as merged or closed, a finished one's only when it was read as open.
    */
-  async #openPullRequests(): Promise<ReviewsInput["pullRequests"]> {
+  async #reviewsToRead(): Promise<ReviewsInput> {
     const statusOf = (ref: ExternalRef) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
     const open: ExternalRef[] = [];
+    const tickets = new Set<string>();
     for (const item of this.#store.listItems()) {
       await yieldToEventLoop();
-      if (this.#shutdown.signal.aborted) return [];
+      if (this.#shutdown.signal.aborted) return { pullRequests: [], tickets: [] };
+      const membership = this.#store.readObservation(item.projectRef, { role: "membership" });
+      for (const member of "latest" in membership && membership.confirmed?.outcome === "read" ? membership.confirmed.snapshot.members : []) {
+        if (member.presence === "present" && isOpen(member.category) && member.classLabels?.includes("judgment")) tickets.add(member.identifier);
+      }
       open.push(...[...this.#linkedPrs([item]).values()].map(({ ref }) => ref).filter((ref) => (statusOf(ref) ?? "open") === "open"));
       for (const { prRef, scopes } of this.#mergeGroups(item.projectRef).values()) {
         const states = scopes.flatMap((scope) => {
@@ -1149,7 +1155,8 @@ export class TrackedWorkRefresher {
       }
     }
     const asked = new Map(open.map(({ externalId }) => [externalId.toLowerCase(), PULL_REQUEST_REF.exec(externalId)]));
-    return [...asked.values()].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]);
+    return { tickets: [...tickets],
+      pullRequests: [...asked.values()].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]) };
   }
 
   /** On its own timer, since the status timer stops with the last active project. The next wait starts when a read ends, so two never overlap. */
@@ -1161,12 +1168,12 @@ export class TrackedWorkRefresher {
 
   /** Not among the reads `stop` waits for: an answer after the stop is dropped before the store is touched. */
   async #refreshReviews(read: HostReviewRead): Promise<void> {
-    const pullRequests = await this.#openPullRequests();
-    if (pullRequests.length === 0) return;
+    const asked = await this.#reviewsToRead();
+    if (asked.pullRequests.length === 0 && asked.tickets.length === 0) return;
     const startedAt = this.#now().toISOString();
-    const result = await readReviews(read, { pullRequests }, this.#now);
+    const result = await readReviews(read, asked, this.#now);
     if (this.#shutdown.signal.aborted) return;
-    if (result.outcome === "failed") this.#diagnostics(`Tracked work: review rounds: ${result.failure}.`);
+    if (result.outcome === "failed") this.#diagnostics(`Tracked work: review rounds and approach checks: ${result.failure}.`);
     const begun = this.#begin(REVIEWS_SUBJECT, { role: "reviews" }, startedAt);
     if (begun.kind === "begun") this.#commit(begun.ticket, result);
   }

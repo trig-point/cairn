@@ -1,8 +1,8 @@
 /**
- * Asks for one day's review report, and for the last rounds of 1,000 pull requests, the way the host's sidecar does, over a throwaway uplink and a copy of a review store.
+ * Asks for one day's review report, and for the last rounds of 1,000 pull requests with the last approach checks of 1,000 tickets, the way the host's sidecar does, over a throwaway uplink and a copy of a review store.
  * From the checkout root, after `pnpm install` and `pnpm build`:
  *   node packages/sidecar/smoke/review-report-proof.mts <path to reviews.db>
- * The store is only read. The output holds counts and outcomes, never review text. The temp folder is removed at the end;
+ * It also stores one approach check in the copy. The store itself is only read. The output holds counts and outcomes, never review text. The temp folder is removed at the end;
  * if the process is killed, delete the folder it printed first, which holds a copy of the store.
  */
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
@@ -13,7 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createReviewHistoryHost, FleetConnector } from "@cairn/connector";
 import type { CairnConfig } from "@cairn/contract/config";
 import type { HostReviewOperation } from "@cairn/contract/fleet";
-import { MAX_REVIEWS_PULL_REQUESTS } from "@cairn/contract/review-history-tools";
+import { MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS } from "@cairn/contract/review-history-tools";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { scriptedFeedSource, uplinkUrlFor } from "../test/connector-uplink-harness.mts";
@@ -54,11 +54,11 @@ async function ask(server: ConnectorUplinkServer, label: string, operation: Host
   let rounds = "-";
   if (reply.outcome === "tool-result") {
     const text = reply.result.content[0]?.text;
-    const body = JSON.parse(typeof text === "string" ? text : "{}") as { code?: unknown; day?: { rounds?: unknown }; pullRequests?: { round: unknown }[] };
+    const body = JSON.parse(typeof text === "string" ? text : "{}") as { code?: unknown; day?: { rounds?: unknown }; pullRequests?: { round: unknown }[]; tickets?: { check: unknown }[] };
     // Only the error code and the round count leave the reply.
     if (reply.result.isError === true) outcome = `tool-result isError ${String(body.code)}`;
     if (typeof body.day?.rounds === "number") rounds = String(body.day.rounds);
-    if (body.pullRequests !== undefined) rounds = `${body.pullRequests.filter(({ round }) => round !== null).length} of ${body.pullRequests.length} pull requests`;
+    if (body.pullRequests !== undefined) rounds = `${body.pullRequests.filter(({ round }) => round !== null).length} of ${body.pullRequests.length} pull requests, checks=${body.tickets?.filter(({ check }) => check !== null).length} of ${body.tickets?.length} tickets`;
   }
   console.log(`${label}: outcome=${outcome} rounds=${rounds} replyBytes=${Buffer.byteLength(JSON.stringify(reply))} elapsedMs=${elapsed}`);
 }
@@ -94,7 +94,13 @@ async function main(source: string): Promise<void> {
     await until(() => server.hasControlLeg(dataHost.nodeId), "the data host connection");
     const report: HostReviewOperation = { name: "review_report", arguments: { date: DATE } };
     await ask(server, "connected", report);
-    const reviews: HostReviewOperation = { name: "host_reviews", arguments: { pullRequests: pullRequestsOf(databasePath) } };
+    const started = performance.now();
+    const stored = await connector.callReviewHistory({ name: "approach_record", operationId: "proof-approach", arguments: { tickets: ["PROOF-1", "PROOF-2"],
+      runId: "proof-approach", round: "R2", complete: true, endedAt: `${DATE}T12:00:00.000Z`, seats: [{ seatId: "codex", word: "APPROVE" }] } });
+    const written = stored.outcome === "tool-result" ? stored.result.isError === true ? "refused" : "stored" : stored.outcome;
+    console.log(`approach check: outcome=${written} elapsedMs=${Math.round(performance.now() - started)}`);
+    const tickets = Array.from({ length: MAX_REVIEWS_TICKETS }, (_, index) => `PROOF-${index + 1}`);
+    const reviews: HostReviewOperation = { name: "host_reviews", arguments: { pullRequests: pullRequestsOf(databasePath), tickets } };
     for (const label of ["last rounds, first read", "last rounds, second read"]) await ask(server, label, reviews);
     await connector.stop();
     await until(() => !server.hasControlLeg(dataHost.nodeId), "the data host to leave");

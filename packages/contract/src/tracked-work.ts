@@ -303,9 +303,21 @@ const reviewRoundSchema = zod.object({
   at: timestamp,
 }).strict();
 export type ReviewRound = zod.output<typeof reviewRoundSchema>;
-/** The review store's answer: every pull request it was asked for, with its last round or null for none. */
+/** The word an approach check's seat ends with. */
+export const APPROACH_WORDS = ["APPROVE", "APPROVE WITH REQUIREMENTS", "REVISE", "REJECT"] as const;
+/** A ticket's last approach check. `approved` counts the asked seats that approved, with requirements or without. */
+const approachCheckSchema = zod.object({
+  runId: zod.string().min(1),
+  result: zod.enum(["approved", "approved-with-requirements", "not-approved"]),
+  approved: nonNegative,
+  asked: sequence,
+  at: timestamp,
+}).strict();
+export type ApproachCheck = zod.output<typeof approachCheckSchema>;
+/** The review store's answer: every pull request and ticket it was asked for, with its last round or check, or null for none. */
 const reviewsSnapshotSchema = zod.object({
   pullRequests: zod.array(zod.object({ repository: zod.string().min(1), number: sequence, round: reviewRoundSchema.nullable() }).strict()),
+  tickets: zod.array(zod.object({ ticket: zod.string().min(1), check: approachCheckSchema.nullable() }).strict()),
 }).strict();
 const openLinksSnapshotSchema = zod.object({ links: zod.array(linkInputSchema) }).strict().superRefine(checkLinks);
 
@@ -339,7 +351,8 @@ export const storedSnapshotSchemas = {
   keel: keelSnapshotSchema,
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
-  reviews: reviewsSnapshotSchema,
+  /** A row stored before approach checks were read has no tickets. */
+  reviews: reviewsSnapshotSchema.partial({ tickets: true }),
 } as const;
 
 export type SourceSnapshot<Role extends EvidenceRole> = zod.output<(typeof sourceSnapshotSchemas)[Role]>;
@@ -455,28 +468,46 @@ export type Observation<Role extends EvidenceRole> =
     lastGood: GoodResult<Role> | null;
   }>;
 
-type KnownReview = Readonly<{ state: "none" }> | Readonly<{ state: "round"; round: ReviewRound; judged: "current-commit" | "other-commit" | "current-commit-unknown" }>;
 /** `lastGood` is null when no read has ever succeeded. */
-export type PullRequestReview = KnownReview | Readonly<{ state: "not-read" }>
-  | Readonly<{ state: "failed"; failure: string; lastGood: Readonly<{ review: KnownReview; ageMs: number }> | null }>;
+type FromLastRead<Known> = Known | Readonly<{ state: "not-read" }>
+  | Readonly<{ state: "failed"; failure: string; lastGood: Readonly<{ review: Known; ageMs: number }> | null }>;
+type KnownReview = Readonly<{ state: "none" }> | Readonly<{ state: "round"; round: ReviewRound; judged: "current-commit" | "other-commit" | "current-commit-unknown" }>;
+export type PullRequestReview = FromLastRead<KnownReview>;
+export type TicketApproach = FromLastRead<Readonly<{ state: "none" }> | Readonly<{ state: "check"; check: ApproachCheck }>>;
 
-/**
- * What the stored review read says about one pull request, for every surface that shows or acts on it. `head` is the
- * confirmed head commit, or null when none is known. A pull request the last good read was not asked for is `not-read`,
- * also while later reads fail.
- */
-export function pullRequestReview(evidence: Observation<"reviews">, pullRequest: Readonly<{ repository: string; number: number }>, head: string | null, now: number): PullRequestReview {
+/** What the last good read says through `find`, and whether a later read failed. What that read was not asked for is `not-read`, also while later reads fail. */
+function fromLastRead<Known>(evidence: Observation<"reviews">, now: number, find: (snapshot: StoredSnapshot<"reviews">) => Known | undefined): FromLastRead<Known> {
   if (!("latest" in evidence)) return { state: "not-read" };
   const { latest, lastGood } = evidence;
   const failure = latest.outcome === "failed" ? latest.failure ?? "unknown" : null;
   if (lastGood === null) return failure === null ? { state: "not-read" } : { state: "failed", failure, lastGood: null };
-  const repository = pullRequest.repository.toLowerCase();
-  const entry = lastGood.snapshot.pullRequests.find((asked) => asked.number === pullRequest.number && asked.repository.toLowerCase() === repository);
-  if (entry === undefined) return { state: "not-read" };
-  const { round } = entry;
-  const review: KnownReview = round === null ? { state: "none" }
-    : { state: "round", round, judged: head === null ? "current-commit-unknown" : round.commit === head ? "current-commit" : "other-commit" };
+  const review = find(lastGood.snapshot);
+  if (review === undefined) return { state: "not-read" };
   return failure === null ? review : { state: "failed", failure, lastGood: { review, ageMs: Math.max(0, now - Date.parse(lastGood.readAt)) } };
+}
+
+/**
+ * What the stored review read says about one pull request, for every surface that shows or acts on it. `head` is the
+ * confirmed head commit, or null when none is known.
+ */
+export function pullRequestReview(evidence: Observation<"reviews">, pullRequest: Readonly<{ repository: string; number: number }>, head: string | null, now: number): PullRequestReview {
+  const repository = pullRequest.repository.toLowerCase();
+  return fromLastRead<KnownReview>(evidence, now, ({ pullRequests }) => {
+    const entry = pullRequests.find((asked) => asked.number === pullRequest.number && asked.repository.toLowerCase() === repository);
+    if (entry === undefined) return undefined;
+    const { round } = entry;
+    return round === null ? { state: "none" }
+      : { state: "round", round, judged: head === null ? "current-commit-unknown" : round.commit === head ? "current-commit" : "other-commit" };
+  });
+}
+
+/** What the stored review read says about one ticket's last approach check. A ticket whose class was not read as judgment was not asked for, so it is `not-read`, never `none`. */
+export function ticketApproach(evidence: Observation<"reviews">, ticket: string, now: number): TicketApproach {
+  return fromLastRead(evidence, now, ({ tickets }) => {
+    const entry = tickets?.find((asked) => asked.ticket === ticket);
+    if (entry === undefined) return undefined;
+    return entry.check === null ? { state: "none" as const } : { state: "check" as const, check: entry.check };
+  });
 }
 
 /** Board states. Missing is a confirmed absence; Not read yet means a required project or membership read was never confirmed. */

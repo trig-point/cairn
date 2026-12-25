@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { format, inspect } from "node:util";
 import type { CairnConfig } from "@cairn/contract/config";
-import { REVIEWS_SUBJECT, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { REVIEWS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { CredentialVault } from "../src/credential-vault.ts";
 import type { OwnerAccess } from "../src/github-access.ts";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
@@ -577,8 +577,8 @@ function githubFetch(fake: { calls: { owner: string; numbers: number[] }[]; stat
   };
 }
 
-type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started" | "unstarted"; prs: string[]; project: string };
-const present = ({ id, completedAt, category }: Linked) => ({ issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`,
+type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started" | "unstarted"; prs: string[]; project: string; classLabels?: ("judgment" | "standard")[] };
+const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...classLabels && { classLabels }, issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`,
   title: id, url: `https://linear.app/cairn/issue/${id}`, teamId: "team", workflowStateId: "state", workflowStateName: category, category, priorityRank: null, transitions: [] as never[],
   blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
@@ -713,17 +713,19 @@ function statusReply(rollup: string, draft = false, headOid = "a".repeat(40), st
 /** A review store that answers when the test says so, and records which pull requests each request named. */
 function heldReviews() {
   const asked: number[][] = [];
+  const tickets: string[][] = [];
   const waiting: ((reply: Awaited<ReturnType<HostReviewRead>>) => void)[] = [];
   const read: HostReviewRead = (operation) => {
-    const pullRequests = operation.name === "host_reviews" ? operation.arguments.pullRequests : assert.fail(operation.name);
-    asked.push(pullRequests.map(({ number }) => number));
+    const wanted = operation.name === "host_reviews" ? operation.arguments : assert.fail(operation.name);
+    asked.push(wanted.pullRequests.map(({ number }) => number));
+    tickets.push(wanted.tickets);
     return new Promise((resolve) => waiting.push(resolve));
   };
   // Every step after an answer is a microtask, so one turn of the event loop ends the read.
   const answer = async (reply: Awaited<ReturnType<HostReviewRead>>) => { waiting.shift()!(reply); await nextTick(); };
-  const rounds = (...numbers: number[]) => ({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ pullRequests: numbers.map((number) => (
+  const rounds = (...numbers: number[]) => ({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: (tickets.at(-1) ?? []).map((ticket) => ({ ticket, check: null })), pullRequests: numbers.map((number) => (
     { repository: "trig-point/cairn", number, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: NOW.toISOString() } })) }) }] } }) as const;
-  return { asked, read, answer, rounds };
+  return { asked, tickets, read, answer, rounds };
 }
 
 void test("the review store is asked every five minutes, one request at a time, while the board has an open pull request, also with no active project", async () => {
@@ -751,6 +753,23 @@ void test("the review store is asked every five minutes, one request at a time, 
   await reviews.answer(reviews.rounds(1, 2));
   assert.ok(!run.pending.some(({ delayMs }) => delayMs === 5 * MINUTE), "nothing is armed after the stop");
   assert.deepEqual(run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }), before, "the late answer is not stored");
+});
+
+void test("open tickets whose class was read as judgment start the review read on their own, and one with an unread class reads not read yet", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  for (const [id, category, label] of [["1", "unstarted", "judgment"], ["2", "started", "judgment"], ["3", "started", "standard"], ["4", "completed", "judgment"], ["5", "started", undefined]] as const) {
+    run.link(id, [], X, category);
+    if (label !== undefined) run.members.at(-1)!.classLabels = [label];
+  }
+  await run.refresher.start();
+  run.fireDue(5);
+  await nextTick();
+  await reviews.answer(reviews.rounds());
+  await run.refresher.stop();
+  assert.deepEqual([reviews.asked, reviews.tickets], [[[]], [["CAI-1", "CAI-2"]]]);
+  const row = run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
+  assert.deepEqual(["CAI-1", "CAI-5"].map((ticket) => ticketApproach(row, ticket, NOW.getTime()).state), ["none", "not-read"]);
 });
 
 void test("a stop while the pull requests to ask for are listed sends no request and stores nothing", async () => {

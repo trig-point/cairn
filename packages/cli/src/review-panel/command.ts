@@ -13,12 +13,13 @@ import {
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
+import { storeApproachCheck } from "../review-request.ts";
 import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
 import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, usesClaude, usesCodex, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
-import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
+import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, readApproachRun,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit } from "./round-stop.ts";
@@ -219,7 +220,9 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
 }
 
 type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
-  artifactRoot?: string; commits?: Commits; profile?: string };
+  artifactRoot?: string; commits?: Commits; profile?: string;
+  /** Stores an approach check and returns why it could not. */
+  storeApproach?: typeof storeApproachCheck };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void };
 
 function failure(error: unknown): ReviewRequestResult {
@@ -354,6 +357,16 @@ function emit(result: ReviewRequestResult, output: (text: string) => void): numb
   return result.exitCode;
 }
 
+/** Prints a finished run first and stores it after, so a store that cannot be reached never hides a verdict. */
+async function emitAndStore(result: ReviewRequestResult, output: (text: string) => void,
+  store: ((result: ReviewRequestResult) => Promise<string | undefined>) | undefined): Promise<number> {
+  const exitCode = emit(result, output);
+  const problem = await store?.(result).catch((error: unknown) => error instanceof Error ? error.message : String(error));
+  if (problem === undefined) return exitCode;
+  process.stderr.write(`cairn review-panel: Approach check not stored: ${problem}\nRepeat the same request to store it; no seat runs again.\n`);
+  return exitCode || 1;
+}
+
 async function prepareStart(options: StartOptions, prompt: string, billing: Billing["requested"] | undefined,
   routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig) {
   if (options.mode === "approach") {
@@ -361,7 +374,11 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     const approach = await prepareApproach(options, routes, options.briefHash, root);
     return {
       key: approach.key, fingerprint: () => approach.fingerprint,
-      verifyReplay: (result: ReviewRequestResult) => verifyApproachReplay(result, root, options),
+      verifyReplay: (result: ReviewRequestResult) => readApproachRun(result, root, options),
+      store: async (result: ReviewRequestResult) => {
+        const operation = execution.artifactRoot === undefined ? readApproachRun(result, root, options) : undefined;
+        return operation && await (execution.storeApproach ?? storeApproachCheck)(operation);
+      },
       patchRefusal: undefined,
       run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void): Promise<PanelRun> => ({
         result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
@@ -388,6 +405,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       return requestFingerprint(options, prompt, billing, routes, commits, login);
     },
     verifyReplay: undefined,
+    store: undefined,
     patchRefusal: (signal: AbortSignal) => patchRefusal(options, prompt, commits, profile, seatSetup, signal),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
       runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
@@ -474,7 +492,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
       if (recorded) {
         start.verifyReplay?.(recorded);
         process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
-        return emit(recorded, output);
+        return await emitAndStore(recorded, output, start.store);
       }
     }
     held = true;
@@ -485,7 +503,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     const activeAdmission = admission;
     const result = await finishPanelRun(run, options.mode === undefined && options.expectedHead !== undefined,
       result => activeAdmission.finish(runId, drained, execution.calibration === undefined ? result : undefined));
-    return emit(result, output);
+    return await emitAndStore(result, output, start.store);
   } finally {
     try { if (held) await admission?.finish(runId, drained); }
     finally {

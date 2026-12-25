@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { approachRecorded, type ApproachRecord } from "@cairn/contract/review-history-tools";
+import type { ApproachWriteResult } from "./approach-checks.ts";
 import { ReviewHistoryError } from "./history-path.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import type { ReviewRecordResult } from "./types.ts";
@@ -16,9 +18,10 @@ export interface ReviewOperationIdentity {
 export type ReceiptedReviewOperation =
   | { readonly operation: "round"; readonly input: ReviewRoundInput; readonly timestamp: string }
   | { readonly operation: "cluster-disposition"; readonly input: ClusterDispositionInput; readonly timestamp: string }
+  | { readonly operation: "approach-check"; readonly input: ApproachRecord; readonly timestamp: string }
   | { readonly operation: "legacy-reactivate"; readonly targetBatchId: number; readonly timestamp: string };
 
-export type ReceiptedReviewResult = ReviewRecordResult | ClusterDispositionResult | LegacyReactivationResult
+export type ReceiptedReviewResult = ReviewRecordResult | ClusterDispositionResult | LegacyReactivationResult | ApproachWriteResult
   | { readonly ok: false; readonly code: "OPERATION_CONFLICT" };
 
 type Operation = ReceiptedReviewOperation["operation"];
@@ -101,6 +104,8 @@ function isSuccess(operation: Operation, result: unknown): result is Success {
     case "cluster-disposition":
       return (result.status === "recorded" || result.status === "updated" || result.status === "already_recorded") &&
         disposition(result.disposition) && result.repo === result.disposition.repo && result.clusterKey === result.disposition.clusterKey;
+    case "approach-check":
+      return approachRecorded.safeParse(result).success;
     case "legacy-reactivate":
       return result.status === "reactivated" && integer(result.fromBatchId, 1) && integer(result.activeBatchId, 1);
   }
