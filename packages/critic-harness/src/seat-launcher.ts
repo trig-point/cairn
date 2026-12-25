@@ -52,7 +52,7 @@ export interface ReviewSeatLaunch {
   /** Runs the seat's Git off the caller's event loop, without the calibration limits a preparation gate brings. */
   readonly gitGate?: SeatProcessGate;
   /** Called as soon as a request's process cannot be verified to have ended, before the seat has a result. */
-  readonly unverifiedDrain?: () => void;
+  readonly unverifiedDrain?: (words: string) => void;
   readonly gitCommand?: string;
 }
 
@@ -396,7 +396,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
     let drainVerified = true;
     try {
       fetchProvider = openSeatTransport(input.route, endpoint, attemptSignal, input.processGate,
-        () => { drainVerified = false; input.unverifiedDrain?.(); }, input.preparationGate !== undefined, () => activity("provider"), windowsTransport,
+        words => { drainVerified = false; input.unverifiedDrain?.(words); }, input.preparationGate !== undefined, () => activity("provider"), windowsTransport,
         { ownerCeilingMs: input.ownerCeilingMs });
     } catch (error: unknown) {
       const reason = error instanceof SeatRouteUnavailable ? error.message : "Seat credential is inaccessible";
