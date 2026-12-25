@@ -8,6 +8,8 @@ const REASONS = new Map([
   ["review", "a review found it"],
   ["missed", "planning overlooked it"],
   ["moved", "it came from another project's plan"],
+  ["urgent", "it cannot wait for its turn"],
+  ["shared-files", "it touches the same files as running work"],
   ["other", "anything else"],
 ]);
 const CHANGES = new Map([
@@ -17,6 +19,7 @@ const CHANGES = new Map([
   ["dependency", "what a task depends on changed"],
   ["out-of-order", "a ticked task depends on one not ticked"],
   ["stalled", "work on a task stopped"],
+  ["order", "the tasks that go first changed"],
 ]);
 const REASON_PLACEHOLDER = "<reason>";
 const WORDS_PLACEHOLDER = "<words>";
@@ -24,10 +27,11 @@ const LIST_LINE = /^\s*(?:[-*+]|\d+[.)])(?:\s|$)/u;
 const ENTRY = /^- (\d{4}-\d{2}-\d{2}) \| ([^|]+) \| ([^|]+) \| ([^|]+) \| ([^|]{1,200})$/u;
 const TASK_LIST = /^\d[0-9a-z.-]*(?:, \d[0-9a-z.-]*)*$/u;
 
-type Task = Extract<KeelRead, { status: "read" }>["tasks"][number];
+type Plan = Extract<KeelRead, { status: "read" }>;
+type Task = Plan["tasks"][number];
 type Entry = Readonly<{ line: string; tasks: readonly string[]; what: string }>;
 
-type MissingKeelLine = Readonly<{ task: string; what: "added" | "removed" | "renumbered" | "dependency" | "out-of-order"; formerTask?: string }>;
+type MissingKeelLine = Readonly<{ task: string; what: "added" | "removed" | "renumbered" | "dependency" | "out-of-order" | "order"; formerTask?: string }>;
 
 export type KeelLogResult =
   | Readonly<{ status: "passed" }>
@@ -48,7 +52,7 @@ export function checkKeelLog({ before, after, oldLog, newLog }: KeelLogInput): K
   const base = before === null ? null : readKeel(before, null);
   // A base without a readable keel has nothing to compare with.
   if (base?.status !== "read") return { status: "passed" };
-  const missing = changesBetween(base.tasks, current.status === "read" ? current.tasks : []);
+  const missing = changesBetween(base, current.status === "read" ? current : { tasks: [], next: [] });
   const added = newEntries(log, oldLog ?? "");
   const unlogged = missing.filter(({ task, what, formerTask }) => !added.some(entry =>
     entry.what === what && (entry.tasks.includes(task) || (formerTask !== undefined && entry.tasks.includes(formerTask)))));
@@ -130,7 +134,9 @@ function outOfOrder(task: Task, tasks: ReadonlyMap<string, Task>): boolean {
   return task.checked && task.dependsOn.some(id => !tasks.get(id)!.checked);
 }
 
-function changesBetween(before: readonly Task[], after: readonly Task[]): readonly MissingKeelLine[] {
+function changesBetween(base: Pick<Plan, "tasks" | "next">, current: Pick<Plan, "tasks" | "next">): readonly MissingKeelLine[] {
+  const before = base.tasks;
+  const after = current.tasks;
   const pairs = pairTasks(before, after);
   const newId = new Map([...pairs].map(([task, old]) => [old.task, task.task]));
   const oldById = new Map(before.map(task => [task.task, task]));
@@ -145,7 +151,18 @@ function changesBetween(before: readonly Task[], after: readonly Task[]): readon
   }
   const kept = new Set(pairs.values());
   for (const task of before) if (!kept.has(task)) changes.push({ task: task.task, what: "removed" });
+  const reordered = firstReordered(base.next, current.next, newId, newById);
+  if (reordered !== undefined) changes.push({ task: reordered, what: "order" });
   return changes;
+}
+
+/** Only tasks still open and still in the plan count, so finishing or dropping one is not a new order. */
+function firstReordered(before: readonly string[], after: readonly string[], newId: ReadonlyMap<string, string>, tasks: ReadonlyMap<string, Task>): string | undefined {
+  const open = (ids: readonly string[]): readonly string[] => ids.filter(id => tasks.get(id)?.checked === false);
+  const earlier = open(before.flatMap(id => newId.get(id) ?? []));
+  const later = open(after);
+  const at = later.findIndex((id, index) => id !== earlier[index]);
+  return at === -1 ? earlier[later.length] : later[at];
 }
 
 /** Old dependencies are read under their new ids, so renumbering a task changes nobody's dependencies. */

@@ -411,6 +411,13 @@ void test("CAI-5426: a keel read is one GraphQL blob read of tasks.md at the def
   assert.deepEqual([record, result], [true, { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null, snapshot: KEEL_SNAPSHOT }]);
 });
 
+void test("CAI-6964: a plan with a next list is stored as the same plan without it", async () => {
+  const text = tasksFile(KEEL_ROWS).replace('"version": 1,', '"version": 1, "next": ["1.3", "1.2"],');
+  const { reader } = setup({ respond: () => Response.json(keelReply(blob(text))) });
+  const { result } = await readKeelFile(reader);
+  assert.deepEqual(result.outcome === "read" ? result.snapshot : result, KEEL_SNAPSHOT);
+});
+
 void test("CAI-5729: a keel source pinned to a branch or commit reads that ref, and one with no ref reads HEAD", async () => {
   const asked = async (source: typeof KEEL_SOURCE) => {
     const { reader, calls } = setup({ respond: () => Response.json(keelReply(blob())) });
