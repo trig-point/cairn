@@ -1252,7 +1252,8 @@ export class ActionExecutor {
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
     const argumentsRefused = reason.code === "daemon-refused"
       && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true, local.paidRefused === true);
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true, local.paidRefused === true,
+      "cause" in reason ? reason.cause : undefined);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.

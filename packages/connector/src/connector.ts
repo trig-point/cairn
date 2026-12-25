@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
-import { readHeldConversations } from "./gemini-lock.ts";
+import { readHeldConversations, readLockHeld } from "./gemini-lock.ts";
 import { readGeminiGatewayMark } from "./gemini-launch-env.ts";
 import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
@@ -116,6 +116,7 @@ import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { HerdrRun } from "./herdr-run.ts";
 import { RestartSweep } from "./restart-sweep.ts";
+import { geminiIsBack } from "./gemini-restart.ts";
 import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -1106,6 +1107,10 @@ export class FleetConnector {
       processInfo: async (paneId) =>
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
+      geminiMoved: (sessionId) => this.startAttempts?.geminiMoved(sessionId),
+      geminiBack: async (pane, info, sessionId) => await geminiIsBack({ attempts: this.startAttempts,
+        daemonIdentity: () => daemonClient.readSocketIdentity?.(), lock: this.geminiLockOptions() }, pane, info, sessionId),
+      geminiHeld: async (sessionId) => await readLockHeld(sessionId, this.geminiLockOptions()),
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
         ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
@@ -1128,6 +1133,14 @@ export class FleetConnector {
       run: this.herdrRun,
       log: (message, error) => this.onDiagnostic(message, error),
     });
+  }
+
+  private geminiHome(): string {
+    return this.options.transcript?.geminiHome ?? join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
+  }
+
+  private geminiLockOptions() {
+    return { geminiHome: this.geminiHome(), onDiagnostic: this.onDiagnostic };
   }
 
   private async readPaneShellTable(): Promise<ProcessTableRead> {
@@ -1831,7 +1844,7 @@ export class FleetConnector {
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
     if (daemon === undefined || (process.platform !== "darwin" && process.platform !== "linux")) return undefined;
     const { options } = this;
-    const geminiHome = options.transcript?.geminiHome ?? join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
+    const geminiHome = this.geminiHome();
     const bounds = () => ({ ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
       deadline: Deadline.after(5_000, options.actionClock ?? monotonicNowMs) });
     const read = (method: string, params: { pane_id: string }, expected: string) =>

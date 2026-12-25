@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { geminiPresenceFolder, readHeldConversations } from "../src/gemini-lock.ts";
+import { geminiPresenceFolder, readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
 
 const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
 const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
@@ -52,5 +52,27 @@ void test("a reading that fails is unknown, not an empty pane", { skip: process.
     assert.deepEqual([read.get(7), read.get(8)], [{ conversation: FIRST }, "unknown"]);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+void test("a conversation is held while any process has its lock open, and a failed reading is not an answer", {
+  skip: process.platform === "win32",
+}, async () => {
+  const geminiHome = await mkdtemp(join(tmpdir(), "gemini-held-"));
+  try {
+    assert.equal(await readLockHeld(FIRST, { geminiHome }), false, "no lock file");
+    await mkdir(geminiPresenceFolder(geminiHome), { recursive: true });
+    const file = join(geminiPresenceFolder(geminiHome), `${FIRST}.lock`);
+    await writeFile(file, "");
+    assert.equal(await readLockHeld(FIRST, { geminiHome }), false, "a file nobody holds");
+    const held = await open(file, "r");
+    try {
+      assert.equal(await readLockHeld(FIRST, { geminiHome }), true);
+    } finally {
+      await held.close();
+    }
+    assert.equal(await readLockHeld(FIRST, { geminiHome, platform: "darwin", lsofPath: join(geminiHome, "missing") }), undefined);
+  } finally {
+    await rm(geminiHome, { recursive: true, force: true });
   }
 });

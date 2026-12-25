@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readdir, readlink, realpath } from "node:fs/promises";
+import { readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -47,6 +47,62 @@ export async function readHeldConversations(
     const files = open.get(pid);
     return [pid, files === undefined ? "unknown" : heldIn(files, real)];
   }));
+}
+
+/**
+ * Whether anyone holds this conversation's lock, suspended or outside Herdr; undefined where it cannot
+ * be told. The caller's own children are left out: they are the connector's readers, not an agent.
+ */
+export async function readLockHeld(conversation: string, options: GeminiLockOptions = {}): Promise<boolean | undefined> {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "darwin" && platform !== "linux") return undefined;
+  try {
+    const file = await realpath(join(geminiPresenceFolder(options.geminiHome), `${conversation}.lock`));
+    return platform === "linux" ? await heldInProc(file, options) : await heldByLsof(file, options);
+  } catch (error: unknown) {
+    // No lock file, so nobody is in that conversation.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    options.onDiagnostic?.("Gemini conversation lock not read.", error);
+    return undefined;
+  }
+}
+
+async function heldByLsof(file: string, options: GeminiLockOptions): Promise<boolean> {
+  let output: string;
+  try {
+    ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-FpR", "--", file], {
+      timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, windowsHide: true,
+    }));
+  } catch (error: unknown) {
+    // Exit 1 with nothing printed means no process has the file open.
+    const { code, stdout, stderr } = error as { code?: unknown; stdout?: string; stderr?: string };
+    if (code !== 1 || stderr !== "" || stdout !== "") throw error;
+    return false;
+  }
+  return output.split(/^p/mu).slice(1).some((record) => Number(/^R(\d+)$/mu.exec(record)?.[1]) !== process.pid);
+}
+
+async function heldInProc(file: string, options: GeminiLockOptions): Promise<boolean> {
+  const root = options.procRoot ?? "/proc";
+  const gone = (error: unknown) => ["ENOENT", "ESRCH"].includes(String((error as NodeJS.ErrnoException).code));
+  for (const pid of (await readdir(root)).filter((name) => /^\d+$/u.test(name))) {
+    try {
+      // Another user's processes cannot be read, and cannot be in this user's conversation.
+      if ((await stat(join(root, pid))).uid !== process.getuid?.()) continue;
+      for (const entry of await readdir(join(root, pid, "fd"))) {
+        const target = await readlink(join(root, pid, "fd", entry)).catch((error: unknown) => {
+          if (gone(error)) return undefined;
+          throw error;
+        });
+        if (target !== file) continue;
+        const status = await readFile(join(root, pid, "status"), "utf8");
+        if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== process.pid) return true;
+      }
+    } catch (error: unknown) {
+      if (!gone(error)) throw error;
+    }
+  }
+  return false;
 }
 
 function heldIn(files: readonly string[], folder: string): HeldConversation {

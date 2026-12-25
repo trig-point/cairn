@@ -19,6 +19,7 @@ function pane() {
     busy: false, inFront: true, looks: 0,
   };
   const calls: string[] = [];
+  const rows = new Map<string, string>();
   const sync = new GeminiSessionSync({
     foreground: (): Promise<GeminiForeground | undefined> => {
       state.looks += 1;
@@ -41,6 +42,10 @@ function pane() {
       return Promise.resolve();
     },
     refresh: () => { calls.push("refresh"); },
+    moved: {
+      note: (listed, held, why) => { rows.set(listed, `${why} ${held}`); },
+      clear: (listed) => { rows.delete(listed); },
+    },
     folderStamp: () => String(state.folder),
     summariesStamp: () => String(state.summaries),
     onDiagnostic: () => {},
@@ -51,7 +56,7 @@ function pane() {
     return [...calls];
   };
   const cleared = () => { state.held = { conversation: SECOND }; state.folder += 1; };
-  return { state, sync, list, cleared };
+  return { state, sync, list, cleared, rows };
 }
 
 void test("a cleared agent's conversation is recorded on its route before Herdr hears of it", async () => {
@@ -163,6 +168,40 @@ void test("a pane listed as agy with no agy in front stops being looked at", asy
   const looks = state.looks;
   await list();
   assert.equal(state.looks, looks);
+});
+
+void test("a row stays while Herdr lists a conversation the agy has left, and goes once it is reported", async () => {
+  const { state, list, cleared, rows } = pane();
+  await list();
+  state.saved = false;
+  cleared();
+  await list();
+  assert.deepEqual([...rows], [[FIRST, `unsaved ${SECOND}`]]);
+  state.saved = true;
+  state.routed = false;
+  state.summaries += 1;
+  await list();
+  assert.deepEqual([...rows], [[FIRST, `refused ${SECOND}`]]);
+  state.routed = true;
+  state.takes = false;
+  cleared();
+  await list();
+  assert.deepEqual([...rows], [[FIRST, `pending ${SECOND}`]]);
+  state.takes = true;
+  await list();
+  assert.deepEqual([...rows], []);
+});
+
+void test("a row goes when the agy is back in the listed conversation", async () => {
+  const { state, list, cleared, rows } = pane();
+  await list();
+  state.saved = false;
+  cleared();
+  await list();
+  state.held = { conversation: FIRST };
+  state.folder += 1;
+  await list();
+  assert.deepEqual([...rows], []);
 });
 
 void test("a report Herdr ignored is sent again on the next list", async () => {

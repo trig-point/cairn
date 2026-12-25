@@ -43,4 +43,5 @@ export const AGENT_RESTARTS_REQUEST_MILLISECONDS = 30_000;
 /** A not-back entry with one of these reasons is still being worked on, so a later read can differ. */
 export const RESTARTING_REASON = "restarting";
 export const WAITING_REASON = "waiting";
-export const RESTART_UNFINISHED_REASONS: readonly string[] = [RESTARTING_REASON, WAITING_REASON];
+export const GATEWAY_UNREACHABLE_REASON = "gateway unreachable";
+export const RESTART_UNFINISHED_REASONS: readonly string[] = [RESTARTING_REASON, WAITING_REASON, GATEWAY_UNREACHABLE_REASON];

@@ -40,9 +40,13 @@ export class LocalResumeRefusal extends Error {
   /** The CLI would have stopped to ask the operator, so nothing was started. */
   public readonly asks: boolean;
   public readonly paid: boolean;
+  /** The refusal's own sentence, where it carried one. */
+  public readonly refusalCause: string | undefined;
 
-  public constructor(message: string, code: UplinkRefusalCode, unwritten: boolean, routeMissing = false, final = false, asks = false, paid = false) {
+  public constructor(message: string, code: UplinkRefusalCode, unwritten: boolean, routeMissing = false, final = false, asks = false, paid = false,
+    refusalCause?: string) {
     super(message);
+    this.refusalCause = refusalCause;
     this.code = code;
     this.unwritten = unwritten;
     this.routeMissing = routeMissing;

@@ -65,6 +65,9 @@ function agent(index: number, terminal = `new-${index}`, paneId = `w1:p${index}`
 const codexTuple = (index: number) => ({ agent: "codex", source: "herdr:codex", kind: "id", value: sessionOf(index) });
 const codex = (changes: Partial<AgentIdentityRecord> = {}) => record(1, { agentKind: "codex", tuple: codexTuple(1), ...changes });
 const codexPane = (changes: Partial<ListedPane> = {}) => pane(1, { session: codexTuple(1), ...changes });
+const geminiTuple = { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) };
+const gemini = () => record(1, { agentKind: "gemini", tuple: geminiTuple });
+const geminiPane = () => pane(1, { session: geminiTuple });
 /** A new Codex typed into the restored pane, which Herdr lists with the old session until its first turn. */
 const newCodex = { terminal_id: "new-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", agent: "codex", agent_session: codexTuple(1) } as const;
 const newCodexProcess = { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, name: "codex", argv: ["codex", "--no-daemon"] }] };
@@ -126,6 +129,9 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     claudeSessions: () => sessions.sessionsByProcess(),
     liveClaudeSessions: () => sessions.liveSessions(),
     commandLines: () => Promise.resolve([]),
+    geminiMoved: () => undefined,
+    geminiBack: () => Promise.resolve(false),
+    geminiHeld: () => Promise.resolve(false),
     checkProfile: () => Promise.resolve(),
     folderExists: () => Promise.resolve(true),
     allowBypass: true,
@@ -188,7 +194,11 @@ function without(field: "lastName" | "launchSettings"): AgentIdentityRecord {
 const two = record(2, { lastBoundTerminalId: "old-2" });
 const ROWS: readonly Row[] = [
   { name: "no pane", panes: [], reason: "no pane" },
-  { name: "a Gemini", records: [record(1, { agentKind: "gemini" })], reason: "not supported yet" },
+  { name: "a Gemini on Windows", records: [gemini()], panes: [geminiPane()], options: { platform: "win32" }, reason: "not started on Windows" },
+  ...([["unsaved", "cleared, nothing said since"], ["refused", "conversation refused"], ["pending", "conversation not yet known"]] as const).map(([why, reason]) => (
+    { name: `a Gemini that left the listed conversation (${why})`, records: [gemini()], panes: [geminiPane()], options: { geminiMoved: () => ({ held: sessionOf(9), why }) }, reason })),
+  { name: "a Gemini whose conversation is held", records: [gemini()], panes: [geminiPane()], options: { geminiHeld: () => Promise.resolve(true) }, reason: "running elsewhere" },
+  { name: "an agent of a kind the sweep does not start", records: [record(1, { agentKind: "muse" })], reason: "not supported yet" },
   { name: "a pinned Codex", records: [codex({ codexProfileDigest: "a".repeat(64) })], panes: [codexPane()], reason: "pinned profile" },
   { name: "a Codex on Windows", records: [codex()], panes: [codexPane()], options: { platform: "win32" }, reason: "not started on Windows" },
   {
@@ -248,6 +258,43 @@ void test("a lost agent is started once in its pane and is back only when its pr
   assert.equal(made.state.started.length, 1);
   assert.deepEqual(made.state.lines,
     ["restart sweep: pane w1:p1: restarting", "restart sweep: pane w1:p1: started but not seen", "restart sweep: pane w1:p1: back"]);
+});
+
+void test("a lost Gemini is started in its restored shell and is back only when its agy holds the lock", async (context) => {
+  let back = false;
+  const made = await rig(context, [gemini()], { geminiBack: () => Promise.resolve(back) });
+  // The restored shell still remembers another conversation, which is no other session.
+  const shell = [pane(1, { session: { ...geminiTuple, value: sessionOf(9) } })];
+  await made.list(shell);
+  assert.deepEqual(made.state.started.map((target) => [target.kind, target.sessionId]), [["gemini", sessionOf(1)]]);
+  const running = [{ ...agent(1), agent: "agy", agent_session: geminiTuple }];
+  await made.list([geminiPane()], running);
+  assert.deepEqual(made.reasons(), ["started but not seen"]);
+  back = true;
+  await made.list([geminiPane()], running);
+  assert.deepEqual(made.reasons(), []);
+});
+
+void test("a Gemini refusal that passes is tried again and a final one is named in its own words", async (context) => {
+  const refused = (code: LocalResumeRefusal["code"], cause: string | undefined) =>
+    () => Promise.reject(new LocalResumeRefusal("refused", code, true, false, false, false, false, cause));
+  for (const [code, cause, reason, retried] of [
+    ["gateway-unreachable", "Model gateway unreachable.", "gateway unreachable", true],
+    ["gateway-unreachable", "Gemini gateway port not ready.", "waiting", true],
+    ["launch-precondition-failed", "Herdr's restore setting could not be checked.", "waiting", true],
+    ["reader-unavailable", undefined, "waiting", true],
+    ["gateway-unreachable", "Gateway rejected this machine's key.", "Gateway rejected this machine's key.", false],
+    ["launch-precondition-failed", "This conversation has no recorded route.", "This conversation has no recorded route.", false],
+  ] as const) {
+    const made = await rig(context, [gemini()]);
+    made.state.answer = refused(code, cause);
+    await made.list([geminiPane()]);
+    await made.list([geminiPane()]);
+    assert.deepEqual(made.reasons(), [reason], cause ?? code);
+    made.state.now += 60_000;
+    await made.list([geminiPane()]);
+    assert.equal(made.state.started.length, retried ? 2 : 1, cause ?? code);
+  }
 });
 
 void test("a held upgrade lock starts nothing until it is free", async (context) => {
@@ -920,7 +967,6 @@ const TEXTS: readonly Text[] = [
   { reason: "no login route", answer: refusal("claude-signed-out"), command: false },
   { reason: "pinned profile", options: { checkProfile: () => Promise.reject(new Error("pinned")) }, command: false },
   { reason: "started but not seen", answer: () => Promise.reject(new Error("unconfirmed")), command: true },
-  { reason: "not supported yet", records: [record(1, { agentKind: "gemini" })], kind: "gemini", command: true },
   { reason: "waiting for you", records: [codex()], panes: [codexPane()], kind: "codex", command: true,
     answer: () => Promise.reject(new LocalResumeRefusal("refused", "launch-precondition-failed", true, false, false, true)) },
   { reason: "not started on Windows", records: [codex()], panes: [codexPane()], options: { platform: "win32" }, kind: "codex", command: true },
@@ -952,7 +998,7 @@ for (const row of TEXTS) {
 }
 
 void test("the reasons the page reads again on are the words the sweep sends", async (context) => {
-  assert.deepEqual(RESTART_UNFINISHED_REASONS, ["restarting", "waiting"]);
+  assert.deepEqual(RESTART_UNFINISHED_REASONS, ["restarting", "waiting", "gateway unreachable"]);
   const starting = await rig(context, [record(1)]);
   starting.state.answer = () => new Promise(() => undefined);
   starting.send([pane(1)]);

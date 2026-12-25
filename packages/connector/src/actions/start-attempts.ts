@@ -22,7 +22,7 @@ type LaunchCandidate = { id: string; marker: LaunchEvidence; process: ProcessIde
 type CandidateScope = { generation: number; leg: string } | { daemonIdentity: string };
 export type GeminiGatewayLane = LaunchProofTarget & Readonly<{ id: string; marker: LaunchMarker; currentDaemon: boolean }>;
 export type GeminiMovedWhy = "pending" | "unsaved" | "refused";
-export type GeminiMoved = Readonly<{ held: string; why: GeminiMovedWhy; writtenAtMs: number }>;
+export type GeminiMoved = Readonly<{ held: string; why: GeminiMovedWhy }>;
 
 const GATEWAY_LANE_ROWS = `
   FROM start_attempts AS attempts JOIN start_receipts USING (id)
@@ -149,7 +149,7 @@ export class StartAttempts {
         ) STRICT;
         CREATE TABLE IF NOT EXISTS gemini_moved (
           listed TEXT PRIMARY KEY NOT NULL, held TEXT NOT NULL,
-          why TEXT NOT NULL CHECK (why IN ('pending', 'unsaved', 'refused')), written_at INTEGER NOT NULL
+          why TEXT NOT NULL CHECK (why IN ('pending', 'unsaved', 'refused'))
         ) STRICT;
         CREATE TABLE IF NOT EXISTS bulk_move_hold (
           singleton INTEGER PRIMARY KEY CHECK (singleton = 1), operation_id TEXT NOT NULL
@@ -449,9 +449,9 @@ export class StartAttempts {
   /** An agy was in `held` while Herdr listed `listed`, so `listed` may not be resumed as that agent's own. */
   public noteGeminiMoved(listed: string, held: string, why: GeminiMovedWhy): void {
     this.open().prepare(`
-      INSERT INTO gemini_moved (listed, held, why, written_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT(listed) DO UPDATE SET held = excluded.held, why = excluded.why, written_at = excluded.written_at
-    `).run(listed, held, why, Date.now());
+      INSERT INTO gemini_moved (listed, held, why) VALUES (?, ?, ?)
+      ON CONFLICT(listed) DO UPDATE SET held = excluded.held, why = excluded.why
+    `).run(listed, held, why);
   }
 
   public clearGeminiMoved(listed: string): void {
@@ -459,9 +459,9 @@ export class StartAttempts {
   }
 
   public geminiMoved(listed: string): GeminiMoved | undefined {
-    const row = this.existingDatabase()?.prepare("SELECT held, why, written_at FROM gemini_moved WHERE listed = ?").get(listed);
+    const row = this.existingDatabase()?.prepare("SELECT held, why FROM gemini_moved WHERE listed = ?").get(listed);
     return row === undefined ? undefined
-      : { held: String(row.held), why: row.why as GeminiMovedWhy, writtenAtMs: Number(row.written_at) };
+      : { held: String(row.held), why: row.why as GeminiMovedWhy };
   }
 
   private writeReceipt(operation: (database: DatabaseSync) => boolean): boolean {
