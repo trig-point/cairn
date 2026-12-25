@@ -356,7 +356,7 @@ async function world(t: test.TestContext, options: Readonly<{
     agentProfileStateRoot: directory,
     paidConversationsPath: paidConversationsPath(directory),
     ownSignIn: () => follower.usesOwnSignIn(),
-    ...(options.causes === true ? { supportsStartRefusalCause: () => true } : {}),
+    supportsStartRefusalCause: () => options.causes === true,
     corpusMcpFlags: () => options.corpusMcpFlags ?? { accepted: true, flags: [] },
     ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true,
       processTable: shellProcessTable(daemon) }),

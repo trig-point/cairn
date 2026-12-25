@@ -3864,7 +3864,7 @@ export class ActionExecutor {
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
     const held = this.takeClaudeResume(entry, request);
-    if (account !== null && held !== undefined) throw this.paidRefusal(request.requestId);
+    this.refusePinnedPaid(account, held !== undefined, request.requestId);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
@@ -3883,10 +3883,7 @@ export class ActionExecutor {
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
     const route = gemini ?? await resolveRoute();
-    if (account !== null && (!route.accepted || route.gateway !== true)) {
-      if (route.accepted) route.release?.();
-      throw this.paidRefusal(request.requestId, route.accepted ? undefined : route);
-    }
+    this.requirePaidRoute(account, route, request.requestId);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
@@ -3948,6 +3945,17 @@ export class ActionExecutor {
       : relayed === true && listed !== null ? "Resume it in Cairn Web" : undefined;
     if (refusal !== undefined) throw new ActionRefusalError("launch-precondition-failed", refusal, refusal);
     return kind === "claude" ? listed : null;
+  }
+
+  private refusePinnedPaid(account: LaunchAccount, pinned: boolean, requestId: string): void {
+    if (account !== null && pinned) throw this.paidRefusal(requestId);
+  }
+
+  /** A paid launch goes through the gateway route or not at all. */
+  private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string): void {
+    if (account === null || (route.accepted && route.gateway === true)) return;
+    if (route.accepted) route.release?.();
+    throw this.paidRefusal(requestId, route.accepted ? undefined : route);
   }
 
   /** Marks a local resume, so the restart sweep can name why it stays closed. */
@@ -4572,7 +4580,7 @@ export class ActionExecutor {
       if (pinned !== undefined && resume !== undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
       finishGit = await this.githubWorktreeStep(async () => await github.worktree?.install());
       // Before Claude runs: a paid conversation the list misses would later resume on the subscriptions.
-      if (account !== null && resume === undefined) await this.recordPaid(identity.reportSession, account);
+      await this.recordPaidStart(account, resume, identity.reportSession);
       start = await this.writeAgentStart(entry, request, launch, [
         ...ownPane.process, ...identity.prefixArgs,
         ...run.flags, ...museTrustFlags(request.payload.kind, trustSeeded),
@@ -4611,7 +4619,8 @@ export class ActionExecutor {
     return { ...startResult, sessionId, ...grouping };
   }
 
-  private async recordPaid(sessionId: string | undefined, account: string): Promise<void> {
+  private async recordPaidStart(account: LaunchAccount, resume: ResumeTarget | undefined, sessionId: string | undefined): Promise<void> {
+    if (account === null || resume !== undefined) return;
     const path = this.paidConversationsPath;
     if (path === undefined || sessionId === undefined
       || !await recordPaidConversation(path, sessionId, account, (message, error) => this.onDiagnostic(message, error))) {

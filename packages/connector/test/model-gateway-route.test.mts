@@ -1438,12 +1438,15 @@ void test("only a plain port number in a regular file is taken back", posixOnly,
   }
 });
 
+/** Windows hands the key out only once its ACL has been judged private. */
+const privatePaths = (): WindowsPrivacy => fakePrivacy({ file: true, directory: true }, { files: [], directories: [] });
+
 void test("a paid lane's port names its key, keeps naming it after a restart, and records the lane's conversations", async (context) => {
   const paths = scratch(context);
   const upstream = await recordingUpstream(context);
   const list = paidConversationsPath(paths.root);
   const options = { ports: { claude: upstream.port }, clientKeyPath: paths.keyPath, claudeCaCertPath: paths.caPath,
-    claudeHome: paths.root, routeDirectory: paths.routeDirectory, paidConversationsPath: list };
+    claudeHome: paths.root, routeDirectory: paths.routeDirectory, paidConversationsPath: list, windowsPrivacy: privatePaths() };
   const first = new GatewayLaunchRoute(options);
   const paid = await first.launchArgs("work", "claude", "w1:p1");
   const plain = await first.launchArgs(null, "claude", "w1:p2");
@@ -1486,14 +1489,16 @@ void test("a paid lane's port names its key, keeps naming it after a restart, an
 
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
   const paths = scratch(context);
-  const first = routeFor(paths);
+  const options = { ports: { claude: 18456 }, clientKeyPath: paths.keyPath, claudeCaCertPath: paths.caPath,
+    claudeHome: paths.root, routeDirectory: paths.routeDirectory, windowsPrivacy: privatePaths() };
+  const first = new GatewayLaunchRoute(options);
   const paid = await first.launchArgs("work", "claude", "w1:p1");
   assert.ok(paid.accepted);
   const file = paid.flags[1] ?? "";
   const port = Number(new URL(settingsEnv(paid.flags)["HTTPS_PROXY"] ?? "").port);
   first.stop();
   writeFileSync(file, readFileSync(file, "utf8").replace('"work"', '"Not A Name"'));
-  const second = routeFor(paths);
+  const second = new GatewayLaunchRoute(options);
   context.after(() => second.stop());
   second.recover();
   await second.prepare();
