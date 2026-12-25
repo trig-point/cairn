@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { appendFile, readFile } from "node:fs/promises";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { macosTestPackages } from "./macos-test-packages.mts";
