@@ -1,4 +1,4 @@
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "@cairn/connector";
@@ -81,4 +81,22 @@ export async function putHerdrRestoreBack(paths: HerdrSettingPaths, platform: No
 export async function herdrRestoreKept(paths: HerdrSettingPaths): Promise<boolean> {
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
   return await herdrConfigFile(backup) !== undefined && isKeptHerdrBackup(await readHerdrConfig(backup) ?? "");
+}
+
+/** Why the restore cannot be turned off here, which leaves the whole switch unwritten; it never fails the install. */
+export async function herdrRestoreOffProblem(paths: HerdrSettingPaths): Promise<string | undefined> {
+  try {
+    const read = await readNativeRestore(paths);
+    if (read.native === undefined) return read.problem;
+    return herdrConfigWithRestoreOff(read.native.original ?? "") === undefined ? "The Herdr config cannot take the restore setting as a line edit." : undefined;
+  } catch (error) {
+    return (error instanceof Error ? error.message : String(error)).split("\n")[0];
+  }
+}
+
+/** Whether the file Herdr loads turns its restore off, read through a link; the error where that cannot be told. */
+export async function herdrRestoreReadsOff(paths: HerdrSettingPaths): Promise<boolean | Error> {
+  try {
+    return sessionTable(parse(await readFile(join(paths.herdr, "config.toml"), "utf8"), TOML_READ))?.resume_agents_on_restore === false;
+  } catch (error) { return error as Error; }
 }

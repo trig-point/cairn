@@ -11,10 +11,11 @@ import { openLaneStartJournal } from "../src/lane-start-journal.ts";
 import { identity, managed, pins, prepareManagedStarts, laneStartFixtureHooks } from "./support/lane-start-fixture.mts";
 
 const fixture = laneStartFixtureHooks(prepareManagedStarts);
+const savedByAnOlderCli = (keyed: unknown) => JSON.stringify(keyed).replace('"oneShot":false', '"keepOpen":false');
 
 void test("an overlapping invocation keeps the settled start ID", () => {
   const { brief, stateRoot } = fixture();
-  const request = { relay: 1, name: "overlapping", kind: "codex", workingDirectory: ".", keepOpen: false, firstPrompt: brief, placement: lanePlacement(undefined) } as const;
+  const request = { relay: 1, name: "overlapping", kind: "codex", workingDirectory: ".", oneShot: false, firstPrompt: brief, placement: lanePlacement(undefined) } as const;
   const acquire = (invokedAt = 10, ticket = "CAI-4200", source = "host") => openLaneStartJournal(stateRoot, source, request, ticket, invokedAt);
   const journals: ReturnType<typeof acquire>[] = [];
   const open = (...input: Parameters<typeof acquire>) => { const journal = acquire(...input); journals.push(journal); return journal; };
@@ -41,10 +42,10 @@ void test("an overlapping invocation keeps the settled start ID", () => {
 
 void test("a pre-send marker rejects legacy writes and remains replay-only", () => {
   const { brief, stateRoot } = fixture();
-  const request = { relay: 1, name: "protected-lane", kind: "codex", workingDirectory: ".", keepOpen: false, firstPrompt: brief, placement: lanePlacement(undefined) } as const;
+  const request = { relay: 1, name: "protected-lane", kind: "codex", workingDirectory: ".", oneShot: false, firstPrompt: brief, placement: lanePlacement(undefined) } as const;
   const acquire = () => openLaneStartJournal(stateRoot, "host", request, "CAI-4200", Date.now());
   const { startId, ...placement } = request.placement;
-  const intent = createHash("sha256").update(JSON.stringify(["host", { ...request, placement }])).digest("hex");
+  const intent = createHash("sha256").update(savedByAnOlderCli(["host", { ...request, placement }])).digest("hex");
   const journal = acquire();
   try { journal.mark(startId, identity); } finally { journal.close(); }
   const legacy = new DatabaseSync(join(stateRoot, "lane-starts.sqlite"));
@@ -61,10 +62,10 @@ void test("an unresolved legacy start cannot adopt a rotated profile", () => wit
   const { args, brief, parent, stateRoot, requests, hooks, lastPlacement, publishProfile, runCli, cache } = fixture();
   const command = args.map(value => value === "worker" ? "legacy-worker" : value);
   const request = parseSpawnRelayRequest(JSON.stringify({ relay: 1, name: "legacy-worker-cai-4200", kind: "codex", workingDirectory: "C:\\work",
-    firstPrompt: brief, ...pins, keepOpen: false, parentName: parent.name, placement: lanePlacement("member") }));
+    firstPrompt: brief, ...pins, oneShot: false, parentName: parent.name, placement: lanePlacement("member") }));
   assert.ok("placement" in request);
   const { startId, ...placement } = request.placement;
-  const intent = createHash("sha256").update(JSON.stringify(["host", { ...request, placement }])).digest("hex");
+  const intent = createHash("sha256").update(savedByAnOlderCli(["host", { ...request, placement }])).digest("hex");
   const legacy = new DatabaseSync(join(stateRoot, "lane-starts.sqlite"));
   try {
     legacy.prepare("INSERT INTO pending_starts (intent, start_id) VALUES (?, ?)").run(intent, startId);

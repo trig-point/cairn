@@ -19,7 +19,7 @@ import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, ser
 import { tryTakeRunLock } from "@cairn/host-service";
 import { trackedWorkHoldPath, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { openUplinkSocket } from "./connector-uplink-harness.mts";
-import { configSchema, resolveFleetStateLockPath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import {
   PaneFrameRing,
   type PaneFrame,
@@ -443,7 +443,7 @@ void test("browser machine names persist, fall back on clear and preserve a revo
   await useTemporaryStateHome(context);
   const directory = await mkdtemp(join(tmpdir(), "cairn-machine-name-"));
   const credentialPath = join(directory, "credential.json"), statePath = join(directory, "fleet.json");
-  const store = new DurableRevocationStore({ statePath, lockPath: resolveFleetStateLockPath(statePath) });
+  const store = new DurableRevocationStore({ statePath });
   let sidecar: Awaited<ReturnType<typeof composeSidecar>> | undefined;
   context.after(() => sidecar?.close()); // Releases the operator-asks database before removal.
   context.after(() => store.close().then(() => rm(directory, { recursive: true, force: true })));

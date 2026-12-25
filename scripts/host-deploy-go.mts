@@ -716,7 +716,7 @@ export async function publishAfterReadback(watchdog: WatchdogState, digest: stri
 
 function publishReleaseAndPages(target: string, rollback: string, record: (step: string, fields: Record<string, unknown>) => void): string {
   console.error("Publishing the GitHub release");
-  const command = (args: string[], input?: string) => run("gh", args, input);
+  const command = (args: string[], input?: string) => run("gh", args, input, args[0] === "release" ? BUILD_TRANSFER_TIMEOUT_MS : undefined);
   const tag = publishDeployRelease(target, rollback, command);
   record("github-release", { tag });
   const workflowRun = dispatchReleasePages(tag, command);

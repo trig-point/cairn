@@ -24,6 +24,8 @@ import {
   type RefinementCondition,
 } from "../src/index.ts";
 import { claudeSignInUrl, providerAccountsRequestSchema } from "../src/provider-accounts.ts";
+import { otherProvidersKey } from "../src/provider-keys.ts";
+import { googleSignInUrl } from "../src/provider-accounts.ts";
 import { LANE_TICKET_PATTERN } from "../src/fleet/lane-ticket.ts";
 
 function captureParseError(parseMessage: () => unknown): ZodError {
@@ -675,6 +677,7 @@ void test("the action capability list is exactly the connector actions the sidec
     "agent.parent.set",
     "agent.ticket.set",
     "agent.sessions.list",
+    "agent.sessions.tokens",
     "agent.restarts",
     "agent.settings.read",
     "agent.command.proof",
@@ -1037,4 +1040,24 @@ void test("a Claude sign-in link goes only to Anthropic with its own fields, and
   const refused = providerAccountsRequestSchema.safeParse({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made up code" });
   assert.equal(refused.success, false);
   assert.doesNotMatch(refused.error.message, /made up code/u);
+});
+
+void test("each key field refuses the other provider's key", () => {
+  const made = (...parts: string[]) => [...parts, "made", "up", "0123456789"].join("-");
+  for (const [shape, key, claude, gemini] of [
+    ["Anthropic", made("sk", "ant"), undefined, "not-google-key"],
+    ["another provider", made("sk"), "not-anthropic-key", "not-google-key"],
+    ["neither", made("google"), "not-anthropic-key", undefined],
+  ] as const) {
+    assert.deepEqual([otherProvidersKey("claude", key), otherProvidersKey("gemini", key)], [claude, gemini], shape);
+    assert.equal(otherProvidersKey("codex", key), shape === "another provider" ? undefined : "not-openai-key", shape);
+  }
+});
+
+void test("the Google sign-in link is Google's own address with its own redirect", () => {
+  const fields = { redirect_uri: "http://localhost:51121/oauth-callback", scope: "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/aicode", state: "made-up" };
+  const link = (change: Record<string, string> = {}, base = "https://accounts.google.com/o/oauth2/v2/auth") => `${base}?${new URLSearchParams({ ...fields, ...change }).toString()}`;
+  assert.equal(googleSignInUrl.safeParse(link()).success, true);
+  for (const refused of [link({}, "https://accounts.google.example/o/oauth2/v2/auth"), link({ redirect_uri: "http://localhost:51122/oauth-callback" }),
+    link({ extra: "1" }), link({ state: "a/b" }), `${link()}&state=again`]) assert.equal(googleSignInUrl.safeParse(refused).success, false, refused);
 });

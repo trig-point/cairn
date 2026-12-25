@@ -18,12 +18,14 @@ const account = z.strictObject({
   displayLabel: z.string().max(160).nullable(),
   fiveHour: window,
   weekly: window,
+  /** Present on an API key billed per use, which only a request that names it reaches while switched off. */
+  paidKey: z.strictObject({ switchedOn: z.boolean() }).optional(),
 });
 const reason = z.enum([
   "not-configured", "no-login", "wrong-machine", "port-mismatch", "login-file-unusable", "authentication-failed",
   "read-failed", "too-large", "invalid-inventory", "unreachable", "unsupported", "not-codex-lb", "not-teamclaude",
   "name-hidden", "unknown-account", "busy", "write-refused",
-  "sign-in-not-needed", "last-account", "paste-refused", "sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed",
+  "sign-in-not-needed", "unsafe-link", "key-present", "last-account", "paste-refused", "sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed",
 ]);
 
 /** The one link and code shape a page shows: codex-lb's device link, as probed on the pinned version. */
@@ -43,19 +45,36 @@ export const claudeSignInUrl = z.string().max(2048).refine((text) => {
     && url.searchParams.get("redirect_uri") === "https://console.anthropic.com/oauth/code/callback"
     && [...url.searchParams].every(([name, value]) => name === "redirect_uri" || /^[A-Za-z0-9_:. -]*$/u.test(value));
 });
+/** Google's sign-in address as the balancer builds it. Its scopes are addresses, so they hold "/". */
+export const googleSignInUrl = z.string().max(2048).refine((text) => {
+  if (!URL.canParse(text)) return false;
+  const url = new URL(text);
+  const fields = ["access_type", "client_id", "code_challenge", "code_challenge_method", "prompt", "redirect_uri", "response_type", "scope", "state"];
+  const names = [...url.searchParams.keys()];
+  return url.origin + url.pathname === "https://accounts.google.com/o/oauth2/v2/auth" && url.username === "" && url.password === "" && url.hash === ""
+    && new Set(names).size === names.length && names.every((name) => fields.includes(name))
+    && url.searchParams.get("redirect_uri") === GOOGLE_REDIRECT_URL
+    && [...url.searchParams].every(([name, value]) => name === "redirect_uri"
+      || (name === "scope" ? /^[A-Za-z0-9_:./ -]*$/u : /^[A-Za-z0-9_.-]*$/u).test(value));
+});
+/** Where Google sends the browser after the sign-in. Nothing listens there: the operator pastes the address. */
+export const GOOGLE_REDIRECT_URL = "http://localhost:51121/oauth-callback";
+
 /** What the operator pastes: printable ASCII with no space, a whole address at most. */
 export const claudeSignInCode = z.string().max(2048).regex(/^[\x21-\x7e]+$/u);
 
 const balancer = z.literal("codex");
-const either = z.enum(["claude", "codex"]);
+// A Google account has no name of the operator's to change.
+const renamed = z.enum(["claude", "codex"]);
+const either = z.enum(["claude", "codex", "gemini"]);
 export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({ balancer: either, op: z.literal("list") }),
-  z.strictObject({ balancer: either, op: z.literal("rename"), handle, label: z.string().min(1).max(160) }),
+  z.strictObject({ balancer: renamed, op: z.literal("rename"), handle, label: z.string().min(1).max(160) }),
   z.strictObject({ balancer: either, op: z.literal("remove"), handle }),
   z.strictObject({ balancer: either, op: z.literal("add") }),
   z.strictObject({ balancer: either, op: z.literal("sign-in"), handle }),
-  // TeamClaude's sign-in is finished by the pasted code. Its own operation, so a lost reply never reads as a poll.
-  z.strictObject({ balancer: z.literal("claude"), op: z.literal("sign-in-code"), attemptId, code: claudeSignInCode }),
+  // TeamClaude's and the Gemini balancer's sign-ins are finished by the pasted code. Its own operation, so a lost reply never reads as a poll.
+  z.strictObject({ balancer: z.enum(["claude", "gemini"]), op: z.literal("sign-in-code"), attemptId, code: claudeSignInCode }),
   z.strictObject({ balancer, op: z.literal("sign-in-status"), attemptId }),
 ]);
 export const providerAccountsResultSchema = z.discriminatedUnion("status", [
@@ -66,7 +85,7 @@ export const providerAccountsResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("code"), attemptId, url: z.literal(DEVICE_SIGN_IN_URL), code: deviceSignInCode }),
   z.strictObject({ status: z.literal("pending") }),
   // A refused paste of another account keeps the sign-in waiting, on a new link.
-  z.strictObject({ status: z.literal("link"), attemptId, url: claudeSignInUrl, wrongAccount: z.boolean() }),
+  z.strictObject({ status: z.literal("link"), attemptId, url: z.union([claudeSignInUrl, googleSignInUrl]), wrongAccount: z.boolean() }),
   z.strictObject({ status: z.literal("unconfirmed") }),
 ]);
 

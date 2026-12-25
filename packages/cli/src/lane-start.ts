@@ -12,7 +12,7 @@ import { SPAWN_PERSON_GATE_REASONS, isAgentRole, isLaneTicketKey, parseSpawnRela
 import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLocalResume, requestSpawnRelay, readVerifiedAgentProfile, readWritableDispatchRoster, roleForAgentName, type WritableDispatchRoster } from "@cairn/connector";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { agentKindAcceptsEffort, isGroupLeader, ONE_SHOT_NEEDS_PARENT, oneShotRefusal, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
@@ -32,7 +32,7 @@ import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
 import { runAgentCommandCommand } from "./agent-command.ts";
 import { LANE_NOT_BACK_USAGE, runLaneNotBackCommand } from "./lane-not-back.ts";
 
-export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
+export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--one-shot] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
   + "  --model and --effort are required unless --template sets them. --resume may omit both; with --ticket, an installed lane checker can ask for them.\n"
   + "  Gemini model IDs with an effort suffix can omit --effort.\n"
@@ -43,7 +43,7 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  For automatic placement, omit --machine and use a relative workspace in --cwd.\n"
   + "  Muse and Gemini (agy) use this machine when neither --machine nor --managed is given. Muse cannot use --bypass.\n"
   + "  Resume and Claude or Codex starts without --managed require --machine.\n"
-  + "  --keep-open keeps the lane open after its report is delivered.\n"
+  + "  --one-shot closes the lane after its DONE report reaches its parent.\n"
   + "  cairn lane resume <name> --kind claude|codex|gemini|agy --pane <id> --terminal <id> [--cwd <dir>] --session <uuid> [--permission-mode default|bypass]\n"
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
@@ -287,13 +287,20 @@ function parsePromptSpawnRequest(text: string) {
   return request;
 }
 
+/** Refuses a start whose lane could never be closed: it has nobody to report to or cannot be reopened. */
+function checkOneShot(kind: string | undefined, name: string, { "one-shot": oneShot, managed, standalone }: Readonly<{ "one-shot"?: boolean; managed?: boolean; standalone?: boolean }>): void {
+  if (oneShot !== true) return;
+  const refusal = oneShotRefusal({ kind, name, managed, hasParent: standalone !== true });
+  if (refusal !== undefined) throw new LaneStartRefusal(refusal);
+}
+
 export function parseLaneStartArguments(args: readonly string[], environment: NodeJS.ProcessEnv = process.env): LaneStartArguments {
   const { values, positionals, tokens } = parseArgs({
     args: [...args], strict: true, allowPositionals: true, tokens: true,
     options: { template: { type: "string" }, machine: { type: "string" }, kind: { type: "string" }, cwd: { type: "string" },
       brief: { type: "string" }, parent: { type: "string" }, "parent-machine": { type: "string" }, model: { type: "string" },
       effort: { type: "string" }, bypass: { type: "boolean" }, managed: { type: "boolean" }, standalone: { type: "boolean" }, ticket: { type: "string" }, resume: { type: "string" },
-      "keep-open": { type: "boolean" } },
+      "one-shot": { type: "boolean" } },
   });
   const options = tokens.filter(token => token.kind === "option");
   if (new Set(options.map(token => token.name)).size !== options.length
@@ -310,6 +317,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     || (values.managed === true && values.ticket === undefined)
     || (values.standalone === true && values.parent !== undefined)) throw new Error("lane-start-usage");
   checkLaneTicket(values.ticket, values.managed === true, values.parent, values.standalone === true);
+  checkOneShot(normalizedKind, positionals[1]!, values);
   if (normalizedKind === "muse" && values.bypass === true) throw new LaneStartRefusal("Muse does not support bypass");
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
     throw new LaneStartRefusal("lane start needs --model and --effort (pass both, or a --template that sets both)");
@@ -324,7 +332,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     ...(effort === undefined ? {} : { effort }),
     ...(values.resume === undefined ? {} : { resumeSessionId: values.resume }),
     ...(values.bypass === true ? { permissionMode: "bypass" } : {}),
-    keepOpen: values["keep-open"] === true,
+    oneShot: values["one-shot"] === true,
   }));
   const { relay, firstPrompt, profile, placement, ticket, ...launch } = { placement: undefined, ticket: undefined, ...request };
   void relay; void firstPrompt; void profile; void placement; void ticket;
@@ -466,6 +474,7 @@ function printStartedLane(reply: Extract<SpawnRelayReply, { agentId: string }>, 
   else print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply)}`);
   print(`Cairn agent ID ${reply.agentId}`);
   print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
+  if (reply.route !== undefined) print(`route: ${reply.route === "gateway" ? "gateway" : "own sign-in"}`);
   printLaunched(reply, print);
 }
 
@@ -851,6 +860,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
         const socket = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
         const send = (payload: SpawnRelayRequest, signal?: AbortSignal) =>
           requestSpawnRelay(socket, key, payload, signal === undefined ? undefined : () => signal);
+        if (command.oneShot && parentName === undefined) { options.warn(`cairn: ${ONE_SHOT_NEEDS_PARENT}`); return exitCode = 2; }
         if (managed && ticket !== undefined) {
           exitCode = await runGuardedLaneStart(command, ticket, firstPrompt, invokedAt, connector, credential, send,
             attempt => sendAfterStaleFence(socket, key, options, attempt), start, endLine, value => { stage = value; });

@@ -4,6 +4,7 @@ import {
   type ProviderAccountsRequest, type ProviderAccountsResult, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
 import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
+import { transportDebugEnabled } from "@cairn/host-service";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import type { AccessAssertionVerifier } from "./access/index.ts";
@@ -18,12 +19,13 @@ export type ProviderAccountsDispatch = (request: ProviderAccountsRequest, live: 
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
 
 /** Sends a request to the gateway machine's connector; undefined when the operator's session ended before the send. */
-export function createProviderAccountsDispatch({ relay, usage, authority, uplink, onAccountsAdded }: Readonly<{
+export function createProviderAccountsDispatch({ relay, usage, authority, uplink, onAccountsAdded, debugEnabled = transportDebugEnabled }: Readonly<{
   relay: CairnConfig["modelRelay"];
   usage: NonNullable<CairnConfig["sidecar"]["providerUsage"]>["codex"];
   authority: () => MachineAuthorityRegistry;
-  uplink: () => Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[] }> | undefined;
+  uplink: () => Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[]; takesGoogleSignIn?(nodeId: string): boolean }> | undefined;
   onAccountsAdded: (balancer: ProviderAccountsRequest["balancer"]) => void;
+  debugEnabled?: () => boolean;
 }>): ProviderAccountsDispatch {
   return async (request, live) => {
     if (relay === undefined || !relay.balancers.includes(request.balancer)) return unavailable("not-configured");
@@ -33,6 +35,9 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     const capabilities = uplink()?.actionCapabilitiesFor(gatewayNodeId) ?? [];
     // A machine that is away advertises nothing at all.
     if (!capabilities.includes("balancer.accounts")) return unavailable(capabilities.length === 0 ? "unreachable" : "unsupported");
+    // A Google paste holds a code: not with transport debug on here, and only to a connector that said it can take it.
+    const signsIn = request.balancer === "gemini" && request.op !== "list" && request.op !== "remove";
+    if (signsIn && (debugEnabled() || uplink()?.takesGoogleSignIn?.(gatewayNodeId) !== true)) return unavailable("unsafe-link");
     if (!live()) return undefined;
     const outcome = authority().dispatch(
       gatewayNodeId,

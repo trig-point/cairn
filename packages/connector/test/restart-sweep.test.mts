@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { RESTART_UNFINISHED_REASONS } from "@cairn/contract";
 import { parseConnectorFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -500,7 +501,7 @@ void test("nothing runs while Herdr may still restore agents itself", async (con
 
 void test("a refusal that will not pass by itself is named once and not tried again", async (context) => {
   for (const [code, reason] of [
-    ["session-not-found", "no saved conversation"],
+    ["session-not-found", "no saved conversation for its folder"],
     ["session-live", "another session"],
     ["name-taken", "start refused"],
   ] as const) {
@@ -599,7 +600,7 @@ void test("a refused agent that a person resumes by hand in its pane is no longe
   const made = await rig(context, [record(1)]);
   made.state.answer = refusal("session-not-found");
   await made.list([pane(1)]);
-  assert.deepEqual(made.reasons(), ["no saved conversation"]);
+  assert.deepEqual(made.reasons(), ["no saved conversation for its folder"]);
   made.state.processes.set("w1:p1", resumed(sessionOf(1)));
   await made.list([pane(1)], [agent(1)]);
   assert.deepEqual(made.reasons(), []);
@@ -759,6 +760,26 @@ void test("an old session already on the new terminal in a run's first list is l
   assert.deepEqual([made.sweep.entries().map((entry) => entry.cairnAgentId), made.state.started], [[idOf(1)], []]);
 });
 
+void test("a new connection forgets the gate's refusal, one still being checked included", async (context) => {
+  const asked = Promise.withResolvers<void>();
+  let held = Promise.withResolvers<"herdr-config-unverified">();
+  const made = await rig(context, [record(1)], {
+    gate: { detail: "", generationChanged: () => undefined, verify: () => { asked.resolve(); return held.promise; } },
+  });
+  made.send([pane(1)]);
+  await asked.promise;
+  made.sweep.reset();
+  held.resolve("herdr-config-unverified");
+  await made.sweep.settled();
+  assert.deepEqual(await made.sweep.lastAnswer(), { state: "waiting" });
+  held = Promise.withResolvers();
+  held.resolve("herdr-config-unverified");
+  await made.list([pane(1)]);
+  assert.ok("refused" in await made.sweep.lastAnswer());
+  made.sweep.reset();
+  assert.deepEqual(await made.sweep.lastAnswer(), { state: "waiting" });
+});
+
 void test("once the restore check refuses within one connection, an agent that is back leaves and one that is not stays", async (context) => {
   let refuses = false;
   const made = await rig(context, [record(1), record(2)], {
@@ -905,10 +926,10 @@ const TEXTS: readonly Text[] = [
   { reason: "not started on Windows", records: [codex()], panes: [codexPane()], options: { platform: "win32" }, kind: "codex", command: true },
   { reason: "another Codex version", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("codex-version-mismatch") },
   { reason: "no login route", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("codex-signed-out") },
-  { reason: "no saved conversation", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("session-not-found") },
+  { reason: "no saved conversation for its folder", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("session-not-found") },
   { reason: "no name or settings recorded", records: [without("launchSettings")], command: true },
   { reason: "another session", records: [record(1, { attached: { cwd: FOLDER, working: true, otherSession: true } })], command: false },
-  { reason: "no saved conversation", answer: refusal("session-not-found"), command: false },
+  { reason: "no saved conversation for its folder", answer: refusal("session-not-found"), command: false },
   { reason: "start refused", answer: refusal("name-taken"), command: false },
   { reason: "pinned profile", records: [codex({ codexProfileDigest: "a".repeat(64) })], panes: [codexPane()], kind: "codex", command: false },
   { reason: "another session", records: [record(1, { agentKind: "codex" })], panes: [pane(1, { agent: "codex" })], kind: "codex", command: false },
@@ -929,6 +950,17 @@ for (const row of TEXTS) {
     }]);
   });
 }
+
+void test("the reasons the page reads again on are the words the sweep sends", async (context) => {
+  assert.deepEqual(RESTART_UNFINISHED_REASONS, ["restarting", "waiting"]);
+  const starting = await rig(context, [record(1)]);
+  starting.state.answer = () => new Promise(() => undefined);
+  starting.send([pane(1)]);
+  await starting.sweep.idle();
+  const held = await rig(context, [record(1)], { ready: () => false });
+  await held.list([pane(1)]);
+  assert.deepEqual([...starting.reasons(), ...held.reasons()], RESTART_UNFINISHED_REASONS);
+});
 
 void test("waiting for Herdr and an empty list are different answers, and the first-seen time outlasts a lost host link", async (context) => {
   const made = await rig(context, [record(1)]);
@@ -1113,4 +1145,12 @@ void test("a moved agent is listed with its command under the pane's new ID, and
   await answered(made, idOf(1));
   await made.list(moved, [], 2);
   assert.deepEqual([await answered(made), await marked(made, 1)], [[], false]);
+});
+
+void test("a paid conversation with no way to stay paid is refused once, not tried again", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, false, false, false, true));
+  await made.list([pane(1)]);
+  await made.list([pane(1)]);
+  assert.deepEqual([made.reasons(), made.state.started.length], [["paid key"], 1]);
 });

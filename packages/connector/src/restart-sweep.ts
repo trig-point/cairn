@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { isResumeSessionId, isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
+import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, WAITING_REASON } from "@cairn/contract";
 import type { AgentNotBack, AgentRestartsResult, RawAgentSnapshot, UplinkRefusalCode } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 import { shellCommandLine, type RunLock } from "@cairn/host-service";
@@ -66,7 +66,7 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
   ["profile-unverified", "pinned profile"],
   ["claude-signed-out", "no login route"],
   ["claude-never-opened", "no login route"],
-  ["session-not-found", "no saved conversation"],
+  ["session-not-found", "no saved conversation for its folder"],
   ["session-live", "another session"],
   ["codex-version-mismatch", "another Codex version"],
   ["codex-signed-out", "no login route"],
@@ -138,8 +138,12 @@ export class RestartSweep {
 
   /** `answer` for this machine's own caller, which also gets the last list after the host link dropped. */
   public async lastAnswer(): Promise<AgentRestartsResult> {
-    const { kept } = this;
-    if (this.worked || kept === undefined) return await this.answer();
+    const { kept, gateRefusal } = this;
+    if (this.worked || kept === undefined) {
+      const result = await this.answer();
+      // A waiting installer must tell a refusing gate from a pass that has not got there yet.
+      return gateRefusal === undefined ? result : { ...result, refused: `${gateRefusal} (${this.options.gate.detail})` };
+    }
     return this.listOf(await this.records(), kept);
   }
 
@@ -217,10 +221,11 @@ export class RestartSweep {
   /** A new connection to Herdr, or none: what it did about starts no longer holds. */
   public reset(): void {
     this.kept = undefined;
+    this.gateRefusal = undefined;
     // Whether a start in flight worked is no longer watched.
     const { missing } = this.options.run;
     for (const [cairnAgentId, entry] of missing ?? []) {
-      if (entry.reason === "restarting") missing?.set(cairnAgentId, { ...entry, reason: "started but not seen" });
+      if (entry.reason === RESTARTING_REASON) missing?.set(cairnAgentId, { ...entry, reason: "started but not seen" });
     }
     this.epoch += 1;
     this.lists = undefined;
@@ -288,7 +293,7 @@ export class RestartSweep {
       const entry = missing.get(record.cairnAgentId);
       if (entry === undefined) continue;
       if (!restoreOff) {
-        missing.set(record.cairnAgentId, { reason: "waiting" });
+        missing.set(record.cairnAgentId, { reason: WAITING_REASON });
         continue;
       }
       const found = await this.consider(record, entry, store!.records, lists, epoch);
@@ -331,6 +336,7 @@ export class RestartSweep {
 
   /** The gate forgets its answer when told of a generation, so it is told of each one only once. */
   private async restoreOff(generation: number): Promise<boolean> {
+    const epoch = this.epoch;
     if (this.gateGeneration !== generation) {
       this.gateGeneration = generation;
       this.gateAskAfter = 0;
@@ -338,6 +344,8 @@ export class RestartSweep {
     }
     if (this.options.now() < this.gateAskAfter) return false;
     const refusal = await this.options.gate.verify();
+    // A reset during the check already forgot the answer.
+    if (epoch !== this.epoch) return false;
     if (refusal !== undefined) {
       this.gateAskAfter = this.options.now() + GATE_RETRY_MS;
       if (refusal !== this.gateRefusal) this.options.log(`restart sweep: nothing restarts: ${refusal}${this.options.gate.detail && ` (${this.options.gate.detail})`}`);
@@ -361,17 +369,17 @@ export class RestartSweep {
     const pane = this.options.run.pane(cairnAgentId, lists.panes);
     if (pane === undefined) this.attempts.delete(cairnAgentId);
     const attempt = this.attempts.get(cairnAgentId);
-    if (attempt?.phase === "starting") return entry("restarting", pane?.paneId);
+    if (attempt?.phase === "starting") return entry(RESTARTING_REASON, pane?.paneId);
     if (attempt?.phase === "started") return entry("started but not seen", pane?.paneId);
     if (attempt?.phase === "refused") return entry(attempt.reason, pane?.paneId);
     // The list can put the old session on an agent that never resumed it, which the binder then follows.
     const bound = lists.panes.find((candidate) => candidate.terminalId === record.lastBoundTerminalId);
     if (bound !== undefined) {
       const occupied = lists.agents.some((agent) => agent.terminal_id === bound.terminalId);
-      return entry(occupied ? "another session" : before.reason ?? "waiting", bound.paneId);
+      return entry(occupied ? "another session" : before.reason ?? WAITING_REASON, bound.paneId);
     }
     const assessed = await this.assess(record, records, pane, lists);
-    if (epoch !== this.epoch) return entry("waiting", pane?.paneId);
+    if (epoch !== this.epoch) return entry(WAITING_REASON, pane?.paneId);
     if (assessed.kind === "reason") return entry(assessed.reason, assessed.paneId);
     return await this.startWhenEmpty(record, assessed.pane, attempt, epoch);
   }
@@ -383,17 +391,17 @@ export class RestartSweep {
     const { paneId, terminalId } = pane;
     const entry = (reason: RestartReason): RestartEntry => ({ cairnAgentId, paneId, reason });
     const paused = attempt?.phase === "paused" && this.options.now() < attempt.until;
-    if (paused || !this.options.ready() || this.inFlight >= STARTS_AT_ONCE) return entry("waiting");
+    if (paused || !this.options.ready() || this.inFlight >= STARTS_AT_ONCE) return entry(WAITING_REASON);
     const shell = await this.shellState(paneId);
     // A new connection during any read above: these lists no longer describe anything.
-    if (epoch !== this.epoch) return entry("waiting");
+    if (epoch !== this.epoch) return entry(WAITING_REASON);
     if (shell !== "empty") {
       if (shell === "not proved empty") this.attempts.set(cairnAgentId, this.pause(cairnAgentId, terminalId));
-      return entry("waiting");
+      return entry(WAITING_REASON);
     }
     if ((this.upgradeLock === undefined && !await this.takeUpgradeLock()) || epoch !== this.epoch) {
       this.freeUpgradeLock();
-      return entry("waiting");
+      return entry(WAITING_REASON);
     }
     this.attempts.set(cairnAgentId, { terminalId, phase: "starting" });
     this.inFlight += 1;
@@ -406,7 +414,7 @@ export class RestartSweep {
         this.run();
       });
     this.starts.set(started, cairnAgentId);
-    return entry("restarting");
+    return entry(RESTARTING_REASON);
   }
 
   /**
@@ -456,7 +464,7 @@ export class RestartSweep {
     if (record.attached?.tried === pane.terminalId || record.launchTerminalId === pane.terminalId) return reason("started but not seen");
     if (!await this.options.folderExists(record.attached!.cwd)) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
-    if (pane.cwd === undefined) return reason("waiting");
+    if (pane.cwd === undefined) return reason(WAITING_REASON);
     if (pane.cwd !== record.attached!.cwd) return reason("another folder");
     if (record.lastName === undefined || !isValidAgentName(record.lastName) || record.launchSettings === undefined) {
       return reason("no name or settings recorded");
@@ -546,6 +554,7 @@ export class RestartSweep {
       await this.markTried(cairnAgentId, undefined, terminalId);
       return { terminalId, phase: "refused", reason: "waiting for you" };
     }
+    if (error.paid) return { terminalId, phase: "refused", reason: "paid key" };
     if (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code)) {
       const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";
       return { terminalId, phase: "refused", reason };

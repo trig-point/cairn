@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
-import { LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, type AttemptRow, type LaneAttemptsResult, type OpenAttempt } from "@cairn/contract/fleet";
+import { isManagedLaneRow, LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, type AttemptRow, type LaneAttemptsResult, type OpenAttempt } from "@cairn/contract/fleet";
 
 type SourceIssue = Readonly<{ label: string; failed: boolean }>;
 export type LaneAttempts = { ended: AttemptRow[]; open: OpenAttempt[]; liveSessions: Set<string>; issue?: SourceIssue };
@@ -59,7 +59,7 @@ function parseAttemptRow(rowid: number, rawState: unknown): { row?: AttemptRow |
   return {
     row: { rowid, phase, machine, name, kind, sessionId, workingDirectory, endedAtMs,
       model: recordedText(reply?.model) ?? recordedText(replyFields?.model), effort: recordedText(reply?.effort) ?? recordedText(replyFields?.effort),
-      ...parent, managed: isRecord(parsed.placement) },
+      ...parent, managed: isManagedLaneRow(parsed) },
   };
 }
 

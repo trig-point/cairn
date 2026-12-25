@@ -3,6 +3,7 @@ import {
   SUPPORTED_AGENT_KINDS,
   type SupportedAgentKind,
 } from "@cairn/contract";
+import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 
 import type { MachineFeed, MachineLaunchEnvironment } from "../../shared/fleet/model.ts";
 import type { SpawnRouteOffer } from "./state.ts";
@@ -98,10 +99,15 @@ function cliLoginBilling(machine: string, cli: string, environment: MachineLaunc
   return { value: "Unknown", detail: "Per token if ANTHROPIC_API_KEY turns out to be set." };
 }
 
-/** Null until both a machine and a supported CLI are chosen. */
-export function launchRouteView(kind: string, machineFeed: MachineFeed | undefined): LaunchRouteView | null {
+function geminiRefusalSentence(kind: SupportedAgentKind, reason: string): string | undefined {
+  if (kind !== "gemini" || !Object.hasOwn(GEMINI_GATEWAY_REFUSALS, reason)) return undefined;
+  return GEMINI_GATEWAY_REFUSALS[reason as keyof typeof GEMINI_GATEWAY_REFUSALS];
+}
+
+/** Null until both a machine and a supported CLI are chosen, and for a resumed Gemini conversation, which keeps its own route. */
+export function launchRouteView(kind: string, machineFeed: MachineFeed | undefined, resumeSessionId?: string): LaunchRouteView | null {
   const agentKind = supportedKind(kind);
-  if (agentKind === undefined || machineFeed === undefined) {
+  if (agentKind === undefined || machineFeed === undefined || (agentKind === "gemini" && resumeSessionId !== undefined)) {
     return null;
   }
   const machine = machineFeed.machine;
@@ -121,7 +127,7 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
     case "none":
       return {
         routeState: "cli-login",
-        route: { value: "CLI login", detail: `${machine}'s own ${cli} login, settings and shell apply.` },
+        route: { value: agentKind === "gemini" ? "Own sign-in" : "CLI login", detail: `${machine}'s own ${cli} login, settings and shell apply.` },
         billing: cliLoginBilling(machine, cli, machineFeed.launchEnvironment, agentKind === "claude"),
         apiKey,
         refusal: null,
@@ -129,19 +135,21 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
     case "configured":
       return {
         routeState: "configured",
-        route: { value: reported.label, detail: `${machine} launches ${cli} through this route.` },
+        route: { value: agentKind === "gemini" ? "Gateway" : reported.label, detail: `${machine} launches ${cli} through this route.` },
         billing: { value: "Route account", detail: "Bills to the account behind the route." },
         apiKey,
         refusal: null,
       };
-    case "unusable":
+    case "unusable": {
+      const sentence = geminiRefusalSentence(agentKind, reported.reason);
       return {
         routeState: "unusable",
-        route: { value: `Unusable (${reported.reason})`, detail: `${machine} reported this route as unusable.` },
+        route: { value: sentence === undefined ? `Unusable (${reported.reason})` : `Unusable: ${sentence}`, detail: `${machine} reported this route as unusable.` },
         billing: { value: "None", detail: "Cairn will not fall back to the CLI login." },
         apiKey,
-        refusal: `${machine}'s route for ${cli} is unusable (${reported.reason}). Nothing was created.`,
+        refusal: sentence ?? `${machine}'s route for ${cli} is unusable (${reported.reason}). Nothing was created.`,
       };
+    }
   }
 }
 

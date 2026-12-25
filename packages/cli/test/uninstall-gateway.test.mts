@@ -254,9 +254,9 @@ void test("uninstall names the endpoints in the preview and before removal, only
   assert.equal(printed[0], named, printed.join("\n"));
   for (const [gateway, adapter, expected] of [
     [record("cliproxyapi-data", false), present, []], [record("codex-lb-data"), present, []],
-    [record("cliproxyapi-data"), gemini("", stored), []], [record("cliproxyapi-data"), gemini("cliproxyapi-data", "{}"), ["Any endpoints and their keys are deleted too."]],
+    [record("cliproxyapi-data"), gemini("", stored), []], [record("cliproxyapi-data"), gemini("cliproxyapi-data", "{}"), ["Any endpoints and paid OpenAI keys are deleted too."]],
     [record("cliproxyapi-data"), gemini("cliproxyapi-data", JSON.stringify({ "api-keys": {} })), []],
-    [record("cliproxyapi-data"), gemini("cliproxyapi-data", stored, 1), ["Any endpoints and their keys are deleted too."]],
+    [record("cliproxyapi-data"), gemini("cliproxyapi-data", stored, 1), ["Any endpoints and paid OpenAI keys are deleted too."]],
   ] as const) assert.deepEqual(mentions(await previewGateway(gateway, adapter)), expected);
 });
 

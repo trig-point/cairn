@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
-import type { ExternalRef } from "@cairn/contract/tracked-work";
+import { sourceSnapshotSchemas, type ExternalRef } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "../src/github-access.ts";
 import { RATE_LIMIT_FALLBACK_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "../src/tracked-work-limits.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
@@ -135,6 +135,24 @@ void test("the PR title is stored with the merge fields, and a title that fails 
     const { result } = outcomeOf(await read([cairn(2708)]), cairn(2708));
     assert.ok(result.outcome === "read" && result.snapshot.state === "merged");
     assert.equal(result.snapshot.title, stored);
+  }
+});
+
+void test("both reads store GitHub's opening time, and one that is missing or unusable is left out without failing the read", async () => {
+  const createdAt = "2026-12-07T20:00:00Z";
+  for (const [value, stored] of [["yesterday", undefined], [createdAt, "2026-12-07T20:00:00.000Z"], [7, undefined], [undefined, undefined]] as const) {
+    const { read, reader, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+      Object.assign(pull(body), { createdAt: value, isDraft: false, headRefOid: "a".repeat(40), commits: { nodes: [] } });
+      return body;
+    })) });
+    const target = cairn(2708);
+    const merge = outcomeOf(await read([target]), target).result;
+    assert.ok(merge.outcome === "read" && merge.snapshot.state === "merged");
+    assert.deepEqual([merge.snapshot.openedAt, merge.sourceChangedAt], [stored, "2026-12-07T23:35:06.000Z"]);
+    const status = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!.result;
+    assert.ok(status.outcome === "read" && status.snapshot.state === "merged");
+    assert.deepEqual([status.snapshot.openedAt, status.snapshot.mergedAt], [stored, "2026-12-07T23:35:06.000Z"]);
+    for (const { query } of calls) assert.match(query, /createdAt[^}]*mergedAt/u);
   }
 });
 
@@ -411,11 +429,12 @@ void test("CAI-5426: a keel read is one GraphQL blob read of tasks.md at the def
   assert.deepEqual([record, result], [true, { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null, snapshot: KEEL_SNAPSHOT }]);
 });
 
-void test("CAI-6964: a plan with a next list is stored as the same plan without it", async () => {
+void test("CAI-6964: a plan's next list is stored with it, and a snapshot stored without one still reads", async () => {
   const text = tasksFile(KEEL_ROWS).replace('"version": 1,', '"version": 1, "next": ["1.3", "1.2"],');
   const { reader } = setup({ respond: () => Response.json(keelReply(blob(text))) });
   const { result } = await readKeelFile(reader);
-  assert.deepEqual(result.outcome === "read" ? result.snapshot : result, KEEL_SNAPSHOT);
+  assert.deepEqual(result.outcome === "read" ? result.snapshot : result, { ...KEEL_SNAPSHOT, next: ["1.3", "1.2"] });
+  assert.deepEqual(sourceSnapshotSchemas.keel.parse(KEEL_SNAPSHOT), KEEL_SNAPSHOT);
 });
 
 void test("CAI-5729: a keel source pinned to a branch or commit reads that ref, and one with no ref reads HEAD", async () => {

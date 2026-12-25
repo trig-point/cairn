@@ -42,3 +42,12 @@
 - 2026-12-24 | 10.110 | added | bug | The first full round on the Windows host lost three of nine reviewers to a 5-second version check.
 - 2026-12-24 | 10.43 | dependency | other | The build with #777 is installed; the full round now waits for 10.110.
 - 2026-12-24 | 10.99 | dependency | other | The M1 now runs a release with the Codex judge.
+- 2026-12-25 | 10.79 | dependency | other | The full round on member-b broke off after 18 seconds; the reason must be known before the task is done.
+- 2026-12-25 | 10.45 | dependency | other | The calibration harness fails on a perfect machine in most tries, so each machine is proven with real reviews instead.
+- 2026-12-25 | 2.1 | dependency | other | Waits with 10.45 until a proven number turns out wrong.
+- 2026-12-25 | 3.2 | dependency | other | The proof with real reviews needs no harness and no measured record.
+- 2026-12-25 | 10.111 | added | bug | Sixth case of a review place that outlives its review; the piece is rewritten instead of patched.
+- 2026-12-25 | 3.2 | dependency | other | V1 needs one full panel at a time on every machine; it waits until a broken-off panel no longer blocks its machine.
+- 2026-12-25 | 10.112 | added | missed | The test failed once in CI on Dec 24 and passed on the rerun.
+- 2026-12-25 | 10.113 | added | operator | The operator wants the review service on every machine, Windows included; approach reviews were still refused there.
+- 2026-12-25 | 10.79 | dependency | other | Its condition is met: member-b runs 258054e9, and the place of the broken-off round there is free.

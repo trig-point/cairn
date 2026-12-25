@@ -1,3 +1,4 @@
+import { REVIEW_TOUCHES } from "@cairn/contract/tracked-work";
 import { findingAssessment, isObject } from "./format.ts";
 import type { EventVerdict, ReviewRoundInput } from "./format.ts";
 
@@ -78,6 +79,8 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
       foundBy: finding.foundBy,
       corroboratedBy: sortedStrings(finding.corroboratedBy),
       assessment: findingAssessment(finding),
+      ...(finding.critical === undefined ? {} : { critical: finding.critical }),
+      ...(finding.touches === undefined ? {} : { touches: REVIEW_TOUCHES.filter((touch) => finding.touches?.includes(touch)) }),
     })),
     adjudicator: round.adjudicator ?? "claude-code",
     ...(round.warnedFamilyIds === undefined

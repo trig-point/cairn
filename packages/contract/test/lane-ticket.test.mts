@@ -6,7 +6,7 @@ import { isLaneTicketKey } from "../src/fleet/lane-ticket.ts";
 import { agentStateSchema } from "../src/generated/validators.ts";
 import { parseSidecarFrame } from "../src/fleet/uplink-wire.ts";
 
-const relayRequest = { relay: 1, name: "lane", kind: "claude", workingDirectory: ".", keepOpen: false, firstPrompt: "brief",
+const relayRequest = { relay: 1, name: "lane", kind: "claude", workingDirectory: ".", oneShot: false, firstPrompt: "brief",
   placement: { mode: "explicit", version: "1", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", nodeId: "target" } } as const;
 
 function startPayload(ticket: unknown): unknown {

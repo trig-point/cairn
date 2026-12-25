@@ -10,7 +10,7 @@ import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
-import {decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
@@ -263,8 +263,11 @@ function boardRequest(project: string | null) {
 	return {type: "tracked-work.summary.get", requestId: randomUUID(), version: "1", request: request.value} as const;
 }
 
+const boardError = (reply: Extract<ServerMessage, {type: "error"}>): LocalCode | HostCode =>
+	reply.code === "too-soon" ? "too-many-reads" : reply.code === "internal" || reply.code === "not-configured" ? "unavailable" : "refused";
+
 function boardOf(reply: ServerMessage): TrackedWorkSummary | LocalCode | HostCode {
-	if (reply.type === "error") return reply.code === "too-soon" ? "too-many-reads" : reply.code === "internal" || reply.code === "not-configured" ? "unavailable" : "refused";
+	if (reply.type === "error") return boardError(reply);
 	const summary = reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummaryTolerant(reply.summary) : undefined;
 	return summary?.ok === true ? summary.value : "invalid-reply";
 }
@@ -292,7 +295,8 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, nam
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
-	if (name === undefined) return line(JSON.stringify({sources, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
+	const {numbers} = board;
+	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];
@@ -303,11 +307,22 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, nam
 		if (entry === undefined || read.selection.kind !== "project") return failure(read.selection.kind === "too-large" ? "project-too-large" : "invalid-reply");
 		projects.push(ticketsOf(entry, read.selection.detail));
 	}
-	return line(JSON.stringify({sources, projects}));
+	return line(JSON.stringify({sources, numbers, projects}));
 }
 
 const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
 	boardRequest(null), (reply, link) => readyAnswer(reply, link, name));
+
+function readReviewTokens(options: DirectorToolOptions) {
+	const request = encodeTrackedWorkSliceRequest({list: "review-tokens"});
+	if (!request.ok) throw new Error("the list request does not fit the contract");
+	const message = {type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value} as const;
+	return readHost(options, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, REPLY_MILLISECONDS, message, reply => {
+		if (reply.type === "error") return failure(boardError(reply));
+		const list = reply.type === "tracked-work.slice.snapshot" ? decodeReviewTokensListTolerant(reply.slice) : undefined;
+		return list?.ok === true ? line(JSON.stringify(list.value)) : failure("invalid-reply");
+	});
+}
 
 const DONE: Readonly<Record<Exclude<ProviderEndpointsWrite["op"], "remove">, string>> = {rename: "Renamed", on: "Turned on", off: "Turned off"};
 
@@ -474,10 +489,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
 			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
-			"then the tickets that cannot be judged, each with the reason. Times are in UTC.",
-		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).partial(),
+			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
+			`Both answers carry numbers, over every project for the last ${String(NUMBERS_WINDOW_DAYS)} days: openToMerge is how long merged pull requests took from opening to merge, ` +
+			"reviewTokens the median tokens their reviews took, buildTokens the median tokens of the sessions that worked on their tickets. " +
+			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read.`,
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend(reviewTokensListRequestSchema.shape).partial(),
 		annotations: {readOnlyHint: true},
-	}, ({name}) => readReady(options, name));
+	}, ({name, list}) => list === undefined ? readReady(options, name) : readReviewTokens(options));
 	registrar.registerTool("directed_crews_read", {
 		roles: ROLES,
 		title: "Read the directed crews",
@@ -560,7 +578,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Read whether a lane may start on a ticket",
 		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
 			"kind is ready, already-started, finished, waits-for-task, waits-for-event, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
-			"not-read says nothing about the ticket.",
+			"not-read says nothing about the ticket. On ready, first names a ticket the board would start before this one.",
 		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));

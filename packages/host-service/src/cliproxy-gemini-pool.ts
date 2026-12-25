@@ -1,4 +1,4 @@
-import { providerKey } from "@cairn/contract";
+import { otherProvidersKey, PROVIDER_KEYS_REASON_TEXT, providerKey } from "@cairn/contract";
 import { GEMINI_GATEWAY_MODELS, isGatewayKeyFingerprint } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { CLIPROXY_GEMINI_POOL_PATH, CLIPROXY_HELPER_FAILURE, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "./cliproxy-management.ts";
@@ -41,6 +41,8 @@ export function createCliproxyGeminiPool(manage: CliproxyManagement) {
       const target = change.action === "add" ? undefined : change.fingerprint;
       if (target !== undefined && !isGatewayKeyFingerprint(target)) throw new Error("Invalid Gemini key fingerprint.");
       if (change.action !== "remove" && !validUpstreamKey(change.key)) throw new Error("Invalid Gemini API key.");
+      const wrong = change.action === "remove" ? undefined : otherProvidersKey("gemini", change.key);
+      if (wrong !== undefined) throw new Error(PROVIDER_KEYS_REASON_TEXT[wrong]);
       const { keys, etag } = await readPool(manage, signal);
       if (target !== undefined && !keys.has(target)) throw geminiKeyNotFound();
       const fingerprint = change.action === "remove" ? change.fingerprint : machineSecretHash(change.key);
