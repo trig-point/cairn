@@ -985,6 +985,7 @@ void test("a ticket that waits for an earlier task is never next, and ready tick
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-3", "CAI-1"]) }), "CAI-1 1");
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-3"]) }), "CAI-3 0", "a ticket somebody is on is not in the waits");
   assert.equal(nextOf(members, { plan, next: ["1.1"] }), "CAI-3 listed");
+  assert.equal(nextOf(members, { plan, next: ["1.3"] }), "CAI-1 1", "listing a ticket that waits does not make it ready");
 });
 
 void test("a next step that could not be checked names no ticket", () => {
@@ -1003,6 +1004,8 @@ void test("with nothing ready the next step names what the first open task waits
   const members = [member("CAI-1", "doing"), member("CAI-2", "todo"), member("CAI-3", "todo")];
   const chain = planOf(["6.50", "CAI-1"], ["6.51", "CAI-2", ["6.50"]]);
   assert.deepEqual(nextOf(members, { plan: chain, ready: answer([]) }), { state: "nothing-ready", task: "6.51", after: ["6.50"] });
+  const between = planOf(["6.50", "CAI-1"], ["6.49", "CAI-4", ["6.50"]], ["6.51", "CAI-2", ["6.49"]]);
+  assert.deepEqual(nextOf([...members, member("CAI-4", "done")], { plan: between, ready: answer([]) }), { state: "nothing-ready", task: "6.51", after: ["6.50"] }, "behind a finished task");
   const event = planOf(["6.50", "CAI-1"], ["6.51", "CAI-2", [], { waitsFor: "three green nights" }]);
   assert.deepEqual(nextOf(members, { plan: event, ready: answer([]) }), { state: "nothing-ready", task: "6.51", after: [], event: "three green nights" });
   assert.equal(nextOf(members, { plan: chain, ready: answer([]), claims: [claim("CAI-2", "working")] }), null, "every open task is being worked on");
