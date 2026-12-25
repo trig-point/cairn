@@ -24,7 +24,7 @@ import type { TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, type SliceDraft } from "./tracked-work-page.ts";
-import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
+import { loadStartedPrReads, openLinksFor, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { HOST_START_MS } from "./tracked-work-status.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
@@ -432,6 +432,7 @@ export function createTrackedWorkDispositions(
     const fleet = reading ?? NO_FLEET;
     const issueOf = ticketIndex(items);
     const asks = readAsks(context, issueOf);
+    const ready = access!.readyTickets?.() ?? new Set<string>();
     return {
       request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
       claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
@@ -442,6 +443,8 @@ export function createTrackedWorkDispositions(
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
         : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
+      openTicketReads: (issueRef: ExternalRef) => ({ ready: ready.has(refKey(issueRef)), links: store.readObservation(issueRef, { role: "open-links" }),
+        pullRequests: openLinksFor(store, issueRef).map(({ prRef }) => ({ prRef, row: store.readObservation(prRef, { role: "pr-status" }) })) }),
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
       ...asks === undefined ? {} : { asks },

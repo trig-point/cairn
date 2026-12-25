@@ -292,7 +292,8 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, nam
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
-	if (name === undefined) return line(JSON.stringify({sources, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
+	const {numbers} = board;
+	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];
@@ -303,7 +304,7 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, nam
 		if (entry === undefined || read.selection.kind !== "project") return failure(read.selection.kind === "too-large" ? "project-too-large" : "invalid-reply");
 		projects.push(ticketsOf(entry, read.selection.detail));
 	}
-	return line(JSON.stringify({sources, projects}));
+	return line(JSON.stringify({sources, numbers, projects}));
 }
 
 const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
@@ -474,7 +475,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
 			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
-			"then the tickets that cannot be judged, each with the reason. Times are in UTC.",
+			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
+			"Both answers carry numbers, over every project for the last seven days: openToMerge is how long merged pull requests took from opening to merge.",
 		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).partial(),
 		annotations: {readOnlyHint: true},
 	}, ({name}) => readReady(options, name));

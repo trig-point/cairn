@@ -21,7 +21,8 @@
   color: var(--color-ink-2);
 }
 
-.tracked-work__silent {
+.tracked-work__silent,
+.tracked-work__numbers {
   margin: 0;
   padding: var(--spacing-3) var(--spacing-5);
   list-style: none;

@@ -239,6 +239,20 @@ void test("tracked-work show prints one line for each owner without access", SOC
   assert.deepEqual(shown.out.filter(line => line.startsWith("No access")), ["No access to acme on GitHub", "No access to example-org on GitHub"], shown.err.join("\n"));
 });
 
+// Purpose: show ends with the number above the page's projects and its reasons, and --json carries its values.
+void test("tracked-work show prints how long pull requests took to merge and why some are left out, plain and --json", SOCKET, async context => {
+  const numbers = { openToMerge: { state: "measured", medianMs: 2_880_000, slowestTenthMs: 10_800_000, measured: 41, total: 46, noOpeningTime: 5, timesNotKnown: 0, notRead: 0, incomplete: false, oldestReadAt: "2026-12-25T18:06:00.000Z" } };
+  const secret = randomBytes(32).toString("base64url");
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: JSON.stringify({ ...JSON.parse(hostileSummary()) as object, numbers }) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  assert.deepEqual((await cairn("show", "tracker")).out.slice(-2), ["Opening to merge: 48 min median, 3 h slowest tenth (41 of 46)",
+    "  Last 7 days, pull requests linked to a ticket. Left out: 5 no opening time. Oldest read Dec 25, 1:06 PM ET"]);
+  const parsed = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { numbers: object };
+  assert.deepEqual(parsed.numbers, numbers);
+});
+
 // Purpose: a collaborator-edited Linear or GitHub title cannot steer the terminal, split a printed row, or break the JSON text.
 void test("tracked-work escapes control, format and line-separator characters in every printed field, plain and --json", SOCKET, async context => {
   const secret = randomBytes(32).toString("base64url");

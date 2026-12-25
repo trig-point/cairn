@@ -3,7 +3,7 @@ import test from "node:test";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { EvidenceRole, ExternalRef, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
 import { encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type NotReportingReason, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, plannedTickets, readyTickets, type ConnectionPolicy } from "../src/tracked-work-page.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, plannedTickets, readyTickets, type ConnectionPolicy, type PageInput } from "../src/tracked-work-page.ts";
 import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
 import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
@@ -1025,4 +1025,70 @@ void test("with nothing ready the next step names what the first open task waits
 
 void test("a project without a plan names its next step by priority, with no reason", () => {
   assert.equal(nextOf([step("CAI-1", 4), step("CAI-2", 1)], { plan: [], tracked: item("a"), ready: answer(["CAI-1"]) }), "CAI-2 undefined");
+});
+
+const cairnRepo = ref("trig-point/cairn", "github");
+const DAY = 24 * 60;
+type DonePull = Readonly<{ pr: string; took?: number; merged?: number }>;
+/** A project with one done ticket for each pull request, merged `merged` minutes from now after `took` minutes; without `took` it has no opening time. */
+function delivered(itemId: string, pulls: readonly DonePull[], open: readonly Member[] = []): Readonly<{ item: TrackedItem; evidence: ItemEvidence }> {
+  const ids = pulls.map((_pull, index) => `${itemId}-${index}`);
+  const rows = evidence([...ids.map((id) => member(id, "done")), ...open], pulls.map(({ pr }, index) => [ids[index]!, [pr]]));
+  const merges = pulls.map(({ pr, took, merged = -60 }, index) => {
+    const { completion } = member(ids[index]!, "done");
+    const read = row<"merge">({ role: "merge", memberRef: ref(ids[index]!), completion: completion!, linkGeneration: 1 },
+      { repositoryRef: cairnRepo, state: "merged", deliveredRevision: "r1", ...(took === undefined ? {} : { openedAt: iso(merged - took) }) });
+    return { subject: ref(pr, "github"), rows: [{ ...read, confirmed: { ...read.confirmed!, sourceChangedAt: iso(merged) } }] };
+  });
+  return { item: item(itemId), evidence: { ...rows, merges } };
+}
+const pulls = (many: number, first = 1): DonePull[] => Array.from({ length: many }, (_slot, index) => ({ pr: `trig-point/cairn#${first + index}`, took: 10 * (index + 1) }));
+function statusRow(state: "open" | "closed" | "merged", times: Readonly<{ openedAt?: string; mergedAt?: string }> = {}, readMinute = 0): StoredObservation<"pr-status"> {
+  const read = row<"pr-status">({ role: "pr-status" }, { repositoryRef: cairnRepo, state, draft: false, checks: "none", headOid: "a".repeat(40), ...times });
+  return { ...read, latest: { ...read.latest, readAt: iso(readMinute) }, confirmed: { ...read.confirmed!, readAt: iso(readMinute) } };
+}
+
+void test("opening to merge counts each merged pull request of every project once, and says what it could not count", () => {
+  const started = [member("open-1", "doing")];
+  const ofOpen = (status: StoredObservation<"pr-status">, pr = "trig-point/cairn#90"): Partial<PageInput> => ({ openTicketReads: () => ({ ready: false,
+    links: row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref(pr, "github") }] }), pullRequests: [{ prRef: ref(pr, "github"), row: status }] }) });
+  const failedProject = projectHolding("failed", []);
+  const [membership] = failedProject.evidence.membership;
+  const failed = { ...failedProject, evidence: { ...failedProject.evidence, membership: [{ ...membership!, latest: { ...membership!.latest, outcome: "failed", failure: "timeout" } as const, confirmed: null, lastGood: null }] } };
+  const minutes = (median: number, slowest: number) => ({ state: "measured", medianMs: median * 60_000, slowestTenthMs: slowest * 60_000 });
+  const nineAndOpen = [delivered("a", pulls(9), started)];
+  const cases: readonly [string, PageInput["items"], Partial<PageInput>, object][] = [
+    ["an even number of durations", [delivered("a", pulls(10))], {}, { ...minutes(55, 90), measured: 10, total: 10, incomplete: false, oldestReadAt: iso(0) }],
+    ["over two projects", [delivered("a", pulls(5)), delivered("b", pulls(6, 6))], {}, { ...minutes(30, 50), measured: 11, total: 11 }],
+    ["fewer than ten", [delivered("a", pulls(9))], {}, { state: "too-few", measured: 9, total: 9 }],
+    ["none merged", [delivered("a", [], started)], ofOpen(statusRow("open")), { state: "none-merged", total: 0, incomplete: false }],
+    ["a failed membership read", [delivered("a", pulls(10)), failed], {}, { ...minutes(55, 90), measured: 10, total: 10, incomplete: true }],
+    ["nothing but a failed membership read", [failed], {}, { state: "not-read", total: 0, incomplete: true, oldestReadAt: null }],
+    ["one without an opening time", [delivered("a", [...pulls(10), { pr: "trig-point/cairn#50" }])], {}, { state: "measured", measured: 10, total: 11, noOpeningTime: 1 }],
+    ["a merged one of an open ticket", nineAndOpen, ofOpen(statusRow("merged", { openedAt: iso(-160), mergedAt: iso(-60) })), { ...minutes(55, 90), measured: 10, total: 10 }],
+    ["one that two tickets link, once with a capital letter", [delivered("a", [...pulls(10), { pr: "Trig-Point/Cairn#1", took: 10 }])], {}, { ...minutes(55, 90), measured: 10, total: 10 }],
+    ["one read as merged at two times", [delivered("a", [...pulls(10), { pr: "Trig-Point/Cairn#1", took: 10, merged: -61 }])], {}, { state: "too-few", measured: 9, total: 10, timesNotKnown: 1 }],
+    ["one read as open and as merged", nineAndOpen, ofOpen(statusRow("open"), "trig-point/cairn#1"), { state: "too-few", measured: 9, total: 9, notRead: 0 }],
+    ["merged exactly seven days ago", [delivered("a", [...pulls(9), { pr: "trig-point/cairn#50", took: 100, merged: -7 * DAY }])], {}, { ...minutes(55, 90), measured: 10, total: 10 }],
+    ["merged a minute before that", [delivered("a", [...pulls(9), { pr: "trig-point/cairn#50", took: 100, merged: -7 * DAY - 1 }])], {}, { state: "too-few", measured: 9, total: 9 }],
+    ["a merged row stored without times", nineAndOpen, ofOpen(statusRow("merged")), { state: "too-few", measured: 9, total: 10, timesNotKnown: 1 }],
+    ["a merged row without times, read before the window", nineAndOpen, ofOpen(statusRow("merged", {}, -8 * DAY)), { state: "too-few", measured: 9, total: 9, timesNotKnown: 0 }],
+    ["last read open, too long ago", nineAndOpen, { ...ofOpen(statusRow("open", {}, -21)), policyFor: () => ({ ...policy, staleAfterMs: 10 * 60_000 }) }, { state: "too-few", measured: 9, total: 10, notRead: 1, incomplete: true, oldestReadAt: iso(-21) }],
+  ];
+  const input = { request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], mergeReader: true };
+  for (const [name, items, options, expected] of cases) {
+    const built = buildTrackedWorkSummary({ ...input, items, ...options });
+    assert.partialDeepStrictEqual(built.numbers?.openToMerge, expected, name);
+    assert.equal(encodeTrackedWorkSummary(built).ok, true, name);
+  }
+  assert.equal(buildTrackedWorkSummary({ ...input, items: [delivered("a", pulls(10))], mergeReader: false }).numbers, undefined, "nothing reads GitHub");
+});
+
+void test("a stored opening time never enters the page's merge object", () => {
+  for (const pull of [{ pr: "trig-point/cairn#1", took: 10 }, { pr: "trig-point/cairn#1" }]) {
+    const built = page([delivered("a", [pull])]);
+    assert.deepEqual(detail(built).pullRequests[0]?.merge, { repositoryRef: cairnRepo, state: "merged", deliveredRevision: "r1" });
+    const encoded = encodeTrackedWorkPage(built);
+    assert.equal(encoded.ok, true, encoded.ok ? "" : encoded.detail);
+  }
 });

@@ -439,6 +439,50 @@ export const projectDetailSchema = zod.object({
 }).strict();
 export type ProjectDetail = zod.output<typeof projectDetailSchema>;
 
+/** Under this many durations a percentile says nothing, so none is given. */
+export const NUMBER_MIN_DURATIONS = 10;
+export const NUMBERS_WINDOW_DAYS = 7;
+const milliseconds = zod.number().int().nonnegative();
+/** `measured` of `total` pull requests have a duration; the three reasons add up to the rest. `oldestReadAt` leaves out reads that are final. */
+const openToMergeFields = {
+  measured: count, total: count, noOpeningTime: count, timesNotKnown: count, notRead: count,
+  incomplete: zod.boolean(), oldestReadAt: timestamp.nullable(),
+};
+const openToMergeSchema = zod.discriminatedUnion("state", [
+  zod.object({ state: zod.literal("measured"), medianMs: milliseconds, slowestTenthMs: milliseconds, ...openToMergeFields }).strict(),
+  zod.object({ state: zod.enum(["too-few", "none-merged", "not-read"]), ...openToMergeFields }).strict(),
+]);
+export type OpenToMerge = zod.output<typeof openToMergeSchema>;
+/** The numbers above the projects, over every tracked project. One optional key for each; a number with no source has none. */
+const boardNumbersSchema = zod.object({ openToMerge: openToMergeSchema.optional() }).strict();
+export type BoardNumbers = zod.output<typeof boardNumbersSchema>;
+
+/** One decimal at most: "48 min", "3 h", "2.5 d". */
+function durationText(duration: number): string {
+  const minutes = Math.round(duration / 60_000);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = minutes / 60;
+  return hours < 48 ? `${Number(hours.toFixed(1))} h` : `${Number((hours / 24).toFixed(1))} d`;
+}
+
+function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+  const coverage = ` (${number.measured} of ${number.total}${number.incomplete ? ", incomplete" : ""})`;
+  const value = number.state === "measured" ? `${durationText(number.medianMs)} median, ${durationText(number.slowestTenthMs)} slowest tenth${coverage}`
+    : number.state === "too-few" ? `too few to tell${coverage}` : number.state === "none-merged" ? "none merged" : "not read";
+  const rest = ([[number.noOpeningTime, "no opening time"], [number.timesNotKnown, "times not known"], [number.notRead, "not read"]] as const)
+    .flatMap(([left, reason]) => left === 0 ? [] : [`${left} ${reason}`]);
+  return { line: `Opening to merge: ${value}`, detail: [
+    `Last ${NUMBERS_WINDOW_DAYS} days, pull requests linked to a ticket`,
+    ...(rest.length === 0 ? [] : [`Left out: ${rest.join(", ")}`]),
+    ...(number.incomplete ? ["Some reads are missing or old"] : []),
+    ...(number.oldestReadAt === null ? [] : [`Oldest read ${formatTime(number.oldestReadAt)}`]),
+  ].join(". ") };
+}
+
+/** One line for each number, in the words the page and the command share; `detail` is the page's tooltip and the command's second line. */
+export const boardNumberLines = (numbers: BoardNumbers | undefined, formatTime: (timestamp: string) => string): readonly Readonly<{ line: string; detail: string }>[] =>
+  numbers?.openToMerge === undefined ? [] : [openToMergeText(numbers.openToMerge, formatTime)];
+
 const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   request: trackedWorkPageRequestSchema,
   readAt: timestamp,
@@ -461,6 +505,8 @@ const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   linearUpdatesPaused: zod.array(linearConnectionNameSchema).max(LINEAR_VAULT_MAX_ROWS).optional(),
   /** Lane admission headroom for planning across connected machines; each start still goes through placement. Absent reads as unknown. */
   freeLanes: freeLanesSchema.optional(),
+  /** Absent when no number has a source yet; an older page skips it. */
+  numbers: boardNumbersSchema.optional(),
 });
 
 export const trackedWorkPageSchema = zod.object(pageShape(projectDetailSchema)).strict();
