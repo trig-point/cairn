@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { claudeSignInCode } from "@cairn/contract";
+import { claudeSignInCode, type ProviderAccount } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { accountStateText } from "../../usage/index.tsx";
 import { AccountActions, labels, reasonText, type Shown } from "./CodexAccounts.tsx";
@@ -16,13 +16,30 @@ const words: Words = {
   done: (_request, flow) => flow?.handle === undefined ? "Added" : "Signed in",
 };
 
+function GoogleRow({ row, account, name, only }: Readonly<{
+  row: ReturnType<typeof usePastedSignIn>; account: ProviderAccount; name: string; only: boolean;
+}>): React.JSX.Element {
+  const { open, pending } = row;
+  const state = account.accountState === "refused" ? "Google blocked it" : accountStateText[account.accountState];
+  return (
+    <li className="grid justify-items-start gap-2 rounded border border-border p-4">
+      <h4 className="m-0 break-words text-step-0 font-semibold">{name}</h4>
+      <p className={state === null ? "m-0 text-step--1 text-ink-2" : "m-0 text-step--1 text-caution"}>{state ?? "Running"}</p>
+      {only && open?.handle === account.handle && open.op === "remove" ? <p className="m-0 break-words">Gemini stops on every machine</p> : null}
+      <AccountActions balancer="gemini" account={account} name={name} open={open} pending={pending} starting={false}
+        onOpen={row.setOpen} onWrite={(request) => void row.change(request)}
+        onSignIn={() => void row.send({ balancer: "gemini", op: "sign-in", handle: account.handle }, `Sign in again: ${name}`, account.handle)} />
+    </li>
+  );
+}
+
 /** The Gemini balancer's Google accounts, and below them its keys. A key is not offered while an account is listed. */
 export function GeminiRow({ operator }: { readonly operator: boolean }): React.JSX.Element {
   const [shownLabels] = useState<Shown>(() => new Map());
   const client = useQueryClient();
   const row = usePastedSignIn({ balancer: "gemini", queryKey, words, operator, readBeforeNext: true,
     onChanged: () => void client.resetQueries({ queryKey: ["settings", "provider-keys", "gemini"] }) });
-  const { live, unread, flow, pending, open } = row;
+  const { live, unread, flow, pending } = row;
   const read = live.isError ? undefined : live.data;
   const available = read?.status === "available" ? read : undefined;
   const accounts = available?.accounts ?? [];
@@ -49,21 +66,7 @@ export function GeminiRow({ operator }: { readonly operator: boolean }): React.J
             <>
               {accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (
                 <ul aria-label="Gemini accounts" className="m-0 grid list-none gap-2 p-0">
-                  {accounts.map((account, index) => {
-                    const name = names[index] ?? "";
-                    const state = account.accountState === "refused" ? "Google blocked it" : accountStateText[account.accountState];
-                    const last = accounts.length === 1 && open?.handle === account.handle && open.op === "remove";
-                    return (
-                      <li key={account.handle} className="grid justify-items-start gap-2 rounded border border-border p-4">
-                        <h4 className="m-0 break-words text-step-0 font-semibold">{name}</h4>
-                        <p className={state === null ? "m-0 text-step--1 text-ink-2" : "m-0 text-step--1 text-caution"}>{state ?? "Running"}</p>
-                        {last ? <p className="m-0 break-words">Gemini stops on every machine</p> : null}
-                        <AccountActions balancer="gemini" account={account} name={name} open={open} pending={pending} starting={false}
-                          onOpen={row.setOpen} onWrite={(request) => void row.change(request)}
-                          onSignIn={() => void row.send({ balancer: "gemini", op: "sign-in", handle: account.handle }, `Sign in again: ${name}`, account.handle)} />
-                      </li>
-                    );
-                  })}
+                  {accounts.map((account, index) => <GoogleRow key={account.handle} row={row} account={account} name={names[index] ?? ""} only={accounts.length === 1} />)}
                 </ul>
               )}
               {row.adding ? (

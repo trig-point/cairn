@@ -22,6 +22,28 @@ function notice(result: ProviderKeysResult | undefined, reasons: Record<Provider
   return result?.status === "unavailable" ? reasons[result.reason] : "Not confirmed";
 }
 
+/** What the gateway holds, and the field for one more. */
+function KeyList({ balancer, fingerprints, accountListed, onSubmit }: Readonly<{
+  balancer: Balancer; fingerprints: readonly string[]; accountListed: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}>): React.JSX.Element {
+  const view = views[balancer];
+  return (
+    <>
+          {balancer === "claude" ? <p className="m-0 text-step--1 text-ink-2">Set the spending limit at Anthropic</p>
+            : fingerprints.length === 0 ? accountListed ? null : <p className="m-0 text-ink-2">No keys. Paste a Google API key to add one.</p> : (
+            <ul aria-label="Gemini key fingerprints" className="m-0 grid list-none gap-1 p-0">
+              {fingerprints.map((fingerprint) => <li key={fingerprint}><code className="break-all">{fingerprint}</code></li>)}
+            </ul>
+          )}
+          {accountListed ? null : <form className="flex flex-wrap gap-2" onSubmit={onSubmit}>
+            {balancer === "claude" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
+            <Input type="password" name="key" aria-label={view.field} autoComplete="new-password" required />
+            <Button type="submit" variant="outline">{view.add}</Button>
+          </form>}
+    </>
+  );
+}
+
 /**
  * A field that sends a key to one balancer, shown only once the host has said a key may be sent. The key lives only in
  * that field until then. Gemini's keys are listed here by fingerprint; paid keys are rows of the accounts list.
@@ -94,21 +116,8 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, accountListe
       {told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{told}</p>}
       {pending ? <p role="status" className="m-0 text-step--1 text-ink-2">Adding</p> : null}
       {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{reason}</p>}
-      {available === undefined ? null : (
-        <>
-          {balancer === "claude" ? <p className="m-0 text-step--1 text-ink-2">Set the spending limit at Anthropic</p>
-            : available.fingerprints.length === 0 ? accountListed ? null : <p className="m-0 text-ink-2">No keys. Paste a Google API key to add one.</p> : (
-            <ul aria-label="Gemini key fingerprints" className="m-0 grid list-none gap-1 p-0">
-              {available.fingerprints.map((fingerprint) => <li key={fingerprint}><code className="break-all">{fingerprint}</code></li>)}
-            </ul>
-          )}
-          {accountListed ? null : <form className="flex flex-wrap gap-2" onSubmit={submit}>
-            {balancer === "claude" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
-            <Input type="password" name="key" aria-label={view.field} autoComplete="new-password" required />
-            <Button type="submit" variant="outline">{view.add}</Button>
-          </form>}
-        </>
-      )}
+      {available === undefined ? null
+        : <KeyList balancer={balancer} fingerprints={available.fingerprints} accountListed={accountListed} onSubmit={submit} />}
     </section>
   );
 }
