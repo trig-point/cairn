@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, linkSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -137,6 +137,22 @@ void test("expiry removes all of an old launch's files once neither process runs
   for (const id of [endedId, halfId, unreadableId]) assert.deepEqual(await launchFiles(root, id), []);
   assert.ok((await launchFiles(root, runningId)).length > 0);
   assert.ok((await readdir(root)).includes("notes.txt"));
+});
+
+void test("expiry leaves a launch whose starter takes it during the sweep", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const launch = prepare();
+  const id = launch.marker.script.slice(root.length + 1, -".args.json".length);
+  await writeFile(launch.marker.record!, JSON.stringify({ processId: AGENT_PID }));
+  const nowMs = Date.now();
+  await age(root, nowMs);
+  // The sweep asks for this process between its listing and its own claim, so the starter wins right there.
+  context.mock.method(process, "kill", () => {
+    linkSync(launch.marker.script, join(root, `${id}.taken`));
+    throw Object.assign(new Error("ended"), { code: "ESRCH" });
+  });
+  await expireGeminiLaunches(root, 60_000, nowMs, assert.ifError);
+  assert.ok((await readdir(root)).includes(`${id}.args.json`));
 });
 
 void test("expiry goes on past a name it can't remove, and keeps a launch whose process can't be checked", bounded, async context => {

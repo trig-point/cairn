@@ -187,7 +187,9 @@ export async function expireGeminiLaunches(root: string, maxAgeMs: number, nowMs
       })));
       if (nowMs - Math.max(...modified) <= maxAgeMs || await launchState(root, id, undefined, onError) === "running") continue;
       // Taken before it is removed, so a starter running now either wins the file or gets nothing.
-      await takeGeminiArguments(join(root, `${id}.args.json`));
+      const taken = await takeGeminiArguments(join(root, `${id}.args.json`));
+      // Taken by its starter since the listing: the launch is live, and the next sweep decides.
+      if (!taken && names.includes(`${id}.args.json`) && !names.includes(`${id}.taken`)) continue;
       await removeLaunchFiles(root, id);
     } catch (error) { onError?.(error); }
   }
