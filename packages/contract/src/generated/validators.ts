@@ -948,6 +948,8 @@ export const trackedWorkDirectorRequestSchema = zod.object({
     "name": zod.string().nullable(),
   }).strict(), zod.object({
     "action": zod.literal("directed-crews"),
+  }).strict(), zod.object({
+    "action": zod.literal("paid-agents"),
   }).strict()]),
 }).strict();
 export const trackedWorkDirectorResultSchema = zod.object({
@@ -970,6 +972,13 @@ export const trackedWorkDirectorResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("directed-crews"),
     "crews": zod.array(zod.string().regex(new RegExp("^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$", "u"))),
+  }).strict(), zod.object({
+    "kind": zod.literal("paid-agents"),
+    "agents": zod.array(zod.object({
+      "machine": zod.string().min(1),
+      "agent": zod.string().min(1),
+      "paidKey": zod.string().min(1),
+    }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address", "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable"]),
@@ -1282,6 +1291,7 @@ export const agentSpawnSchema = zod.object({
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
   "oneShot": zod.boolean().optional(),
   "setupCheck": zod.boolean().optional(),
+  "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
 }).strip();
 export const agentSpawnManagedSchema = zod.object({
   "type": zod.literal("agent.spawn.managed"),
@@ -2221,6 +2231,7 @@ export const agentStateSchema = zod.object({
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "livePermissionMode": zod.enum(["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"]).optional(),
   "geminiRoute": zod.enum(["gateway"]).optional(),
+  "paidKey": zod.string().min(1).optional(),
   "ticket": zod.discriminatedUnion("status", [zod.object({
     "status": zod.literal("known"),
     "key": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),
@@ -2538,6 +2549,7 @@ export const agentSessionsListedSchema = zod.object({
     "lastActiveAt": zod.string().min(1),
     "profileStatus": zod.enum(["pinned", "unpinned", "unavailable"]).optional(),
     "paidKey": zod.string().min(1).optional(),
+    "paidRecord": zod.enum(["unreadable"]).optional(),
   }).strip()),
   "olderCount": zod.number().int().min(0),
   "complete": zod.boolean(),

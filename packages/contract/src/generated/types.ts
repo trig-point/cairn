@@ -989,6 +989,8 @@ export type TrackedWorkDirectorRequestMessage = {
     name: string | null;
   } | {
     action: "directed-crews";
+  } | {
+    action: "paid-agents";
   });
 };
 
@@ -1012,6 +1014,13 @@ export type TrackedWorkDirectorResultMessage = {
   } | {
     kind: "directed-crews";
     crews: Array<string>;
+  } | {
+    kind: "paid-agents";
+    agents: Array<{
+      machine: string;
+      agent: string;
+      paidKey: string;
+    }>;
   } | {
     kind: "error";
     code: "pane-not-found" | "not-the-director" | "no-director-named" | "not-signed-in-as-lane" | "invalid-project-address" | "workspace-not-connected" | "invalid-name" | "project-not-found" | "busy" | "unavailable";
@@ -1337,6 +1346,7 @@ export type AgentSpawnMessage = {
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
   setupCheck?: boolean | undefined;
+  paidKey?: string | undefined;
 };
 
 export type AgentSpawnManagedMessage = {
@@ -2132,6 +2142,7 @@ export type AgentStateMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
   geminiRoute?: "gateway" | undefined;
+  paidKey?: string | undefined;
   ticket?: ({
     status: "known";
     key: string;
@@ -2365,6 +2376,7 @@ export type AgentSessionsListedMessage = {
     lastActiveAt: string;
     profileStatus?: "pinned" | "unpinned" | "unavailable" | undefined;
     paidKey?: string | undefined;
+    paidRecord?: "unreadable" | undefined;
   }>;
   olderCount: number;
   complete: boolean;
