@@ -8,10 +8,11 @@ import { easternTime } from "../../shared/easternTime.ts";
 import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
 import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
+import { agentRoleRefs } from "../../shared/fleet/agent-roles.ts";
 import { applyFeeds, dropUnreachable, useFleetSnapshot } from "../../features/fleet/index.ts";
 import type { FleetSnapshot } from "../../shared/fleet/model.ts";
 import { AskCommand } from "./AskCommand.tsx";
-import { listOrchestrators, parentReference } from "../../features/parent/state.ts";
+import { listOrchestrators } from "../../features/parent/state.ts";
 import { orchestratorNames } from "../../features/tracked-work/index.ts";
 import { AskStopLane } from "./AskStopLane.tsx";
 import { preparedAnswer, runEnded } from "./askCommandModel.ts";
@@ -164,16 +165,14 @@ type SetDirector = Extract<AskOperation, { action: "set-director" | "set-directe
 function directorCrew(fleet: FleetSnapshot | undefined, designation: DirectorSnapshot["designation"]) {
   const agents = fleet === undefined ? [] : applyFeeds(fleet).agents;
   const key = designation && fleetParentRefKey(fleetParentRefFromWire(designation.ref));
-  const isNamed = (row: (typeof agents)[number]) => {
-    const ref = parentReference(row);
-    return ref !== undefined && fleetParentRefKey(ref) === key;
-  };
+  const isNamed = (row: (typeof agents)[number]) =>
+    agentRoleRefs(row).some(ref => fleetParentRefKey(fleetParentRefFromWire(ref)) === key);
   // A restart leaves the designation on the old session, so the role marks the director too.
   const others = agents.filter(row => row.role !== "director" && !isNamed(row));
   return {
     names: orchestratorNames(listOrchestrators(others), others),
     complete: fleet !== undefined && (agents.length > 0 || fleet.feeds.length > 0)
-      && fleet.feeds.every(feed => feed.feed === "live") && !agents.some(agent => agent.rosterPending === true),
+      && fleet.feeds.every(feed => feed.feed === "live" && feed.rosterComplete !== false) && !agents.some(agent => agent.rosterPending === true),
     directorName: agents.find(isNamed)?.name,
   };
 }

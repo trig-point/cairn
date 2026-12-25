@@ -577,6 +577,7 @@ function reduceFeedStatus(
     ...(message.machineName === undefined ? {} : { machineName: message.machineName }),
     feed,
     since,
+    ...(message.rosterComplete === false ? { rosterComplete: false } : {}),
     ...(message.unavailable === undefined ? {} : { unavailable: message.unavailable }),
     ...(message.versionMismatch === undefined
       ? {}

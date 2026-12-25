@@ -211,6 +211,15 @@ void test("the director is not in its own crew list, by its ref or by its role",
   assert.deepEqual(listed(crewMarkup(director, fleet)), [["open-orch", false]]);
 });
 
+void test("a director chosen under its session is still matched once it has a Cairn ID", () => {
+  const ref = { kind: "session" as const, node: "mac", value: JSON.stringify(["claude", "session-chosen"]) };
+  const director = { ...unsetDirector, state: "Live" as const, designation: { ref, label: "old-label", updatedAt: "revision" } };
+  const bound = crewRow("new-name", { sessionId: "session-chosen", cairnAgentId: "agent-1", cairnAgentIdStatus: "bound" });
+  const markup = crewMarkup(director, crewFleet([bound, crewRow("open-orch")]));
+  assert.match(markup, /Director · <\/strong>new-name · mac/);
+  assert.deepEqual(listed(markup), [["open-orch", false]]);
+});
+
 void test("the director line shows the agent's present name, and the stored label once its row is gone", () => {
   const ref = { kind: "session" as const, node: "mac", value: JSON.stringify(["claude", "session-chosen"]) };
   const director = { ...unsetDirector, state: "Live" as const, designation: { ref, label: "old-label", updatedAt: "revision" } };
@@ -228,6 +237,7 @@ void test("only a complete, empty list says no orchestrators are open", () => {
     crewFleet([crewRow("open-orch", { rosterPending: true })]),
     crewFleet([crewRow("open-orch")], "dropped"),
     crewFleet([], "unreachable"),
+    { ...crewFleet([]), feeds: [{ machine: "mac", feed: "live" as const, since: null, rosterComplete: false as const }] },
   ];
   for (const fleet of loading) {
     const markup = crewMarkup(unsetDirector, fleet);
