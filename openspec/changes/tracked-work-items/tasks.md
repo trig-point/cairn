@@ -264,8 +264,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   The answer stays "ready". It uses the function from 9.3.
 - [ ] 9.5 agent-config: a lane start that passes over the next ticket is noted and goes on (CAI-6967)
   Nothing is refused for the order in this section.
-- [ ] 9.6 The board shows each pull request's last review round (CAI-6968)
-  Round, result and the commit it judged, from the records reviews write today. Tests: a result for an older commit says so; "could not be read" stays apart from "no review yet".
+- [ ] 9.6 The host reads each pull request's last review round and keeps the answer (CAI-6968)
+  Round, result and the commit it judged, from the records reviews write today, for the host only and without review text. Tests: a corrected round 1 recorded after round 2 is not the last round; "could not be read" stays apart from "no review yet"; an existing store keeps its data.
 - [ ] 9.7 One function names the next step or the stop for each ticket on the board (CAI-6969)
   One next step or one stop of a fixed type, from stored facts only. A judgment ticket without an approved approach check gets that check as its next step. What the list does not cover is a stop of its own type. A look at comparable tools comes before its approach check.
 - [ ] 9.8 The host records the board's next steps for the projects a live setting names (CAI-6970)
@@ -273,7 +273,11 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
 - [ ] 9.9 The page, the command and a director tool show the board's next steps and how often they matched (CAI-6971)
   Stops are counted by type for seven days. Each step is compared with what then happened to the ticket.
 - [ ] 9.10 The result of an approach check is stored with its ticket, where the board can read it (CAI-6973)
-  Split from 9.6: today the result stays in a folder on the machine where the check ran. It takes the route that review rounds take. An approach check comes before the build. Tests: a missing seat is not an approval; a result that could not be stored is an error.
+  Split from 9.6: today the result stays in a folder on the machine where the check ran. It takes the route that review rounds take and builds on the read of 9.6. Approved with an approach check on Dec 24. Tests: a missing seat is not an approval; a result that could not be stored is an error.
+- [ ] 9.11 The board shows each pull request's last review round (CAI-6978)
+  Split from 9.6: the page and the command, and the old empty field goes. Tests: a result for an older commit says so; "not read yet", "no review yet" and "could not be read" are three texts.
+- [ ] 9.12 agent-config: an approach check sends its result to Cairn (CAI-6979)
+  Split from 9.10: the skill that runs the checks never calls Cairn today, so the table would stay empty.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -413,9 +417,11 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.5", "ticket": "CAI-6967", "noPr": null, "dependsOn": ["9.4"], "complexity": "standard", "gate": "none" },
     { "task": "9.6", "ticket": "CAI-6968", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.7", "ticket": "CAI-6969", "noPr": null, "dependsOn": ["9.3", "9.6", "9.10"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7", "9.12"], "complexity": "judgment", "gate": "none" },
     { "task": "9.9", "ticket": "CAI-6971", "noPr": null, "dependsOn": ["9.4", "9.8"], "complexity": "standard", "gate": "none" },
-    { "task": "9.10", "ticket": "CAI-6973", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "9.10", "ticket": "CAI-6973", "noPr": null, "dependsOn": ["9.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.11", "ticket": "CAI-6978", "noPr": null, "dependsOn": ["9.6"], "complexity": "standard", "gate": "none" },
+    { "task": "9.12", "ticket": "CAI-6979", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
