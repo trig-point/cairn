@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
 import { typeTerminalTask, waitForDesktop } from "../support/install-macos-terminal.mts";
 import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } from "../support/install-failure-evidence.mts";
-import { exportCloudMemberEvidence, readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
+import { readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
 import { forcedBrowserFailureLine, inspectInstalledOutput } from "../support/install-access.mts";
 import { selectInstallBuild } from "../support/install-build.mts";
 import { captureNodeId, captureResults, finishCapture, LEFTOVER_UNRESOLVED, recoverCaptureDns, requireLocalCaptureCommand, TUNNEL_UNCONFIRMED } from "../support/install-macos-capture.mts";
@@ -24,7 +24,7 @@ import { harnessRoot } from "../support/driver-entry.mts";
 import { approveMacMember, balancerSkipped, EVIDENCE, installedAgents, keepMachineCheck, macHostInstallStages, runBrowserCases, writeRunEvidence } from "../support/install-macos.mts";
 import { keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "../support/install-run-files.mts";
 import { createNightlyRepository, deleteNightlyRepository, githubKeys, previousAnswers, previousCommit, previousKeysRemoved, previousReceipt, previousReleaseMode, previousRepositoryOwner, requireLegacyTasks, requirePreviousArchive, savePreviousReceipt } from "../support/install-previous-release.mts";
-import { publishWindowsInstallEvidence, setupCommandLogEvidence, skipPreviousWindowsStep, verifyWindowsFilesInstall, windowsAccountEvidenceSecrets, windowsFilesInstallResult, windowsSignInPaths, windowsStepRows } from "../support/install-windows.mts";
+import { publishWindowsInstallEvidence, setupCommandLogEvidence, skipPreviousWindowsStep, windowsAccountEvidenceSecrets, windowsSignInPaths, windowsStepRows } from "../support/install-windows.mts";
 import { BACKUP_GITHUB_SSH_HOST, resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
 import { resolveHostInstallPaths, SNAPSHOT_PRODUCER_LABEL } from "@cairn/contract/install-config";
 import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
@@ -41,30 +41,6 @@ const guestTool = fileURLToPath(new URL("../support/install-guests.mts", import.
 const config = { root: "/tart", image: "example/macos@sha256:abc", namePrefix: "cai3840-host-", home: "/guest-home",
   workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", gh: "/opt/homebrew/bin/gh", codex: "/usr/local/bin/codex",
   claude: "/usr/local/bin/claude", store: "/signins", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/guest-home/.local/bin:/usr/bin:/bin", provision: [] };
-
-void test("Windows files and services reports its own candidate result", () => {
-  const expected = { build: "a".repeat(40), releaseRoot: "C:\\candidate", nodeId: "test-host", corpusRoot: "C:\\attempt\\authoring" };
-  const services = Object.fromEntries(["cairn.herdr", "cairn.sidecar", "cairn.connector"].map(taskName => [taskName, {
-    adopted: false, target: { kind: "windows-task", taskName }, recorded: [{}],
-  }]));
-  const proof = {
-    config: { daemon: { nodeId: expected.nodeId } },
-    parts: { version: 1, parts: { install: { build: expected.build } } },
-    record: { version: 1, releaseRoot: expected.releaseRoot, services },
-    corpus: { version: 3, phase: "complete", completed: true, writeLockInitialized: true, root: expected.corpusRoot, nodeId: expected.nodeId, device: "1", inode: "2" },
-    corpusFolder: { device: "1", inode: "2" },
-    runningTasks: Object.keys(services).map(task => `\\${task}`),
-  };
-  assert.doesNotThrow(() => verifyWindowsFilesInstall(proof, expected));
-  assert.throws(() => verifyWindowsFilesInstall({ ...proof, runningTasks: proof.runningTasks.slice(1) }, expected), /Local service is not running: cairn.herdr/u);
-  assert.throws(() => verifyWindowsFilesInstall(proof, { ...expected, build: "b".repeat(40) }), /candidate build/u);
-  assert.throws(() => verifyWindowsFilesInstall({ ...proof, record: null }, expected), /ownership record/u);
-  assert.throws(() => verifyWindowsFilesInstall({ ...proof, corpusFolder: undefined }, expected), /corpus does not belong/u);
-  assert.throws(() => verifyWindowsFilesInstall({ ...proof, corpus: { ...proof.corpus, inode: "3" } }, expected), /corpus does not belong/u);
-  assert.equal(windowsFilesInstallResult({ "files-install": "success", install: "failure" }, expected.build), `Windows files and services: success (${expected.build})\n`);
-  assert.equal(windowsFilesInstallResult({ "files-install": "failure", install: "success" }), "Windows files and services: failure\n");
-  assert.equal(windowsFilesInstallResult({}), "Windows files and services: not tested\n");
-});
 
 void test("capture export diagnostics retain the OS error without exception text", () => {
   const denied = { operation: "locate capture folder", category: "PermissionDenied", type: "UnauthorizedAccessException", hresult: -2147024891, message: "private original exception" };
@@ -94,87 +70,6 @@ void test("Windows evidence screens the Cloudflare certificate and refuses an un
   assert.deepEqual(await windowsAccountEvidenceSecrets(), [""]);
 });
 
-function memberEvidenceFixture(context: TestContext, fault: "short-stage" | "read-stage" | "copy-log") {
-  const temp = join("fixture", "runner-temp"), stage = join(temp, "stage");
-  const upload = join(temp, "cairn-windows-member-evidence-12-3");
-  const directory = join(homedir(), ".local", "state", "cairn-nightly-windows-member", "12-3");
-  const environment = { RUNNER_TEMP: temp, GITHUB_RUN_ID: "12", GITHUB_RUN_ATTEMPT: "3", GH_TOKEN: "fixture-job-token", CAIRN_DEPLOYED_JOURNEY_SIGN_IN: "" };
-  const previous = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
-  Object.assign(process.env, environment);
-  delete process.env.CAIRN_DEPLOYED_JOURNEY_SIGN_IN;
-  const files = new Map([[join(directory, "install.log"), "install output"], [join(directory, "uninstall.log"), "uninstall output"]]);
-  const faultAt = (code: string) => Object.assign(new Error("fixture " + code), { code });
-  context.mock.method(fileSystem, "mkdtemp", () => Promise.resolve(stage));
-  context.mock.method(fileSystem, "lstat", (path: string) => {
-    if (path !== directory) return Promise.reject(faultAt("ENOENT"));
-    return Promise.resolve({ isDirectory: () => true });
-  });
-  context.mock.method(fileSystem, "readdir", (path: string, options?: { withFileTypes?: boolean }) => {
-    if (path === stage && fault === "read-stage") return Promise.reject(faultAt("EACCES"));
-    const names = [...files.keys()].filter(file => dirname(file) === path).map(file => basename(file));
-    const visible = path === stage && fault === "short-stage" ? names.slice(0, 1) : names;
-    return Promise.resolve(options?.withFileTypes ? visible.map(name => ({ name, isFile: () => true })) : visible);
-  });
-  context.mock.method(fileSystem, "copyFile", (from: string, to: string) => {
-    files.set(to, files.get(from)!);
-    if (fault === "copy-log" && basename(from) === "install.log") return Promise.reject(faultAt("EACCES"));
-    return Promise.resolve();
-  });
-  context.mock.method(fileSystem, "readFile", (path: string) => {
-    const contents = files.get(path);
-    if (contents === undefined) return Promise.reject(faultAt("ENOENT"));
-    return Promise.resolve(Buffer.from(contents));
-  });
-  context.mock.method(fileSystem, "mkdir", () => Promise.resolve());
-  context.mock.method(fileSystem, "writeFile", (path: string, contents: Uint8Array) => {
-    files.set(path, Buffer.from(contents).toString());
-    return Promise.resolve();
-  });
-  context.mock.method(fileSystem, "rename", (from: string, to: string) => {
-    files.set(to, files.get(from)!);
-    files.delete(from);
-    return Promise.resolve();
-  });
-  context.mock.method(fileSystem, "rm", (path: string) => {
-    files.delete(path);
-    if (path === stage) for (const file of files.keys()) if (dirname(file) === stage) files.delete(file);
-    return Promise.resolve();
-  });
-  syncBuiltinESMExports();
-  context.after(() => {
-    context.mock.restoreAll();
-    syncBuiltinESMExports();
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-  return {
-    denyStageRead: () => { fault = "read-stage"; },
-    uploaded: () => [...files.keys()].filter(file => dirname(file) === upload).map(file => basename(file)),
-  };
-}
-
-void test("cloud member evidence counts published files and fails when staging cannot be read", async context => {
-  const fixture = memberEvidenceFixture(context, "short-stage");
-  process.env.CAIRN_DEPLOYED_JOURNEY_SIGN_IN = "1";
-  await assert.rejects(exportCloudMemberEvidence(), /Evidence secret check unavailable/u);
-  assert.deepEqual(fixture.uploaded(), []);
-  delete process.env.CAIRN_DEPLOYED_JOURNEY_SIGN_IN;
-  assert.match(await exportCloudMemberEvidence(), /exported: 1 files/u);
-  assert.deepEqual(fixture.uploaded(), ["install.log"]);
-  fixture.denyStageRead();
-  await assert.rejects(exportCloudMemberEvidence(), { code: "EACCES" });
-});
-
-void test("cloud member evidence names an unreadable file and publishes the rest", async context => {
-  const fixture = memberEvidenceFixture(context, "copy-log");
-  const result = await exportCloudMemberEvidence();
-  assert.match(result, /exported: 1 files/u);
-  assert.match(result, /Skipped: install\.log/u);
-  assert.deepEqual(fixture.uploaded(), ["uninstall.log"]);
-});
-
 void test("Windows install uploads checked diagnostics even when required evidence is missing", async context => {
   const root = await mkdtemp(join(tmpdir(), "cairn-windows-evidence-"));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -182,8 +77,9 @@ void test("Windows install uploads checked diagnostics even when required eviden
   await mkdir(staging);
   await writeFile(join(staging, EVIDENCE.stepTimes), "setup failed\n");
   const publish = (secrets: string[], base?: string, captures?: { directory: string; required: boolean }) =>
-    publishWindowsInstallEvidence(staging, upload, output, secrets, undefined, [], captures, base);
+    publishWindowsInstallEvidence(staging, upload, output, secrets, undefined, captures, base);
   await assert.rejects(publish([""]), /secret check could not run/u);
+  await assert.rejects(publishWindowsInstallEvidence(join(root, "absent"), upload, output, ["synthetic-secret"]), { code: "ENOENT" });
   await assert.rejects(readFile(output), { code: "ENOENT" });
   await assert.rejects(publish(["synthetic-secret"]), /Install evidence incomplete: .*defender\.txt is missing/u);
   assert.equal(await readFile(output, "utf8"), "upload_ready=true\n");
@@ -223,7 +119,7 @@ async function windowsCaptureFixture(root: string) {
   await mkdir(staging);
   for (const name of [EVIDENCE.stepTimes, EVIDENCE.defender, EVIDENCE.services, EVIDENCE.processes, EVIDENCE.errors]) await writeFile(join(staging, name), "fixture");
   return { upload, output, base, receipt: join(root, failureReceipt), publish: (panes?: string) =>
-    publishWindowsInstallEvidence(staging, upload, output, ["synthetic-secret"], undefined, [], { directory: root, required: true }, panes) };
+    publishWindowsInstallEvidence(staging, upload, output, ["synthetic-secret"], undefined, { directory: root, required: true }, panes) };
 }
 
 void test("Windows browser evidence requires final desktops and names receipt write failures", async context => {
@@ -259,10 +155,10 @@ void test("Windows evidence publishes only validated capture receipt metadata", 
   await writeFile(fixture.receipt, JSON.stringify({ ...row, unreviewed: true, results: [{ ...row.results[0], unreviewed: true }] }) + "\n");
   await fixture.publish();
   assert.equal(await readFile(join(fixture.upload, failureReceipt), "utf8"), JSON.stringify(row) + "\n");
-  await context.test("Windows evidence publishes health and files-install capture receipts", async () => {
-    for (const label of ["health", "files-install"]) await saveCapture(root, label, { "desktop.png": file => writeFile(file, "desktop") });
+  await context.test("Windows evidence publishes health capture receipts", async () => {
+    await saveCapture(root, "health", { "desktop.png": file => writeFile(file, "desktop") });
     await fixture.publish();
-    assert.match(await readFile(join(fixture.upload, failureReceipt), "utf8"), /"label":"health"[\s\S]*"label":"files-install"/u);
+    assert.match(await readFile(join(fixture.upload, failureReceipt), "utf8"), /"label":"health"/u);
   });
 });
 
