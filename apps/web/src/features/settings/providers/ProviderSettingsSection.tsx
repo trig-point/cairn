@@ -82,7 +82,12 @@ export function ProviderSettingsSection({ accessToken, accessSession = false, us
                   </select>
                 </div>
                 {note ? <p id={noteId} className="m-0 text-step--1 text-ink-2">Key entry comes in a later update.</p> : null}
-                {provider === "codex" ? <CodexAccounts operator={accessSession} snapshot={accounts} listLabel="Codex accounts" />
+                {provider === "codex" ? (
+                  <>
+                    <CodexAccounts operator={accessSession} snapshot={accounts} listLabel="Codex accounts" />
+                    <GeminiKeys operator={accessSession} balancer="codex" />
+                  </>
+                )
                   : provider === "claude" ? <ClaudeAccounts operator={accessSession} snapshot={accounts} listLabel="Claude accounts" />
                   : accounts === undefined ? null : <ProviderAccounts provider={accounts} listLabel={`${providerNames[provider]} accounts`} />}
               </li>

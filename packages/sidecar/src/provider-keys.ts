@@ -30,7 +30,7 @@ export function createProviderKeysDispatch({ relay, authority, uplink, debugEnab
   debugEnabled?: () => boolean;
 }>): ProviderKeysDispatch {
   return async (request, live) => {
-    if (relay === undefined || !relay.balancers.includes(request.balancer)) return unavailable("not-configured");
+    if (relay === undefined || !relay.balancers.includes(request.balancer === "codex" ? "gemini" : request.balancer)) return unavailable("not-configured");
     // With transport debug on, Node prints what this host sends and receives.
     if (debugEnabled()) return unavailable("debug-on");
     const wrong = request.op === "add" ? otherProvidersKey(request.balancer, request.key) : undefined;
