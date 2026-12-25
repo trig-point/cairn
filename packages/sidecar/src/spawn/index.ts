@@ -1514,8 +1514,10 @@ export class SpawnHandler {
     if (message.kind === "muse" && route?.route === "configured") {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Muse requires its own login") };
     }
-    if (message.kind === "gemini" && route?.route === "configured" &&
-      (!isGeminiGatewayRoute(requester.expectedRoute?.route) || route.label !== requester.expectedRoute?.route.label)) {
+    // A caller that names no route leaves a gateway machine to apply the saved mode itself.
+    if (message.kind === "gemini" && route?.route === "configured" && (requester.expectedRoute === undefined
+      ? route.label !== "Gemini gateway"
+      : !isGeminiGatewayRoute(requester.expectedRoute.route) || route.label !== requester.expectedRoute.route.label)) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
     }
     const routeRefusal = this.routeRefusal(message, route);
@@ -1555,7 +1557,8 @@ export class SpawnHandler {
   }
 
   private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
-    return route?.route === "unusable"
+    // A recorded Gemini conversation keeps its own route, so what a new start does says nothing about it.
+    return route?.route === "unusable" && !(message.kind === "gemini" && message.resumeSessionId !== undefined)
       ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`
       : this.#accountRefusalFor(message.nodeId, message.kind);
   }

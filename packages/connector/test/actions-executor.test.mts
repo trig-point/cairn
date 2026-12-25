@@ -4555,6 +4555,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
   await until(() => replies(world.link).length > 0);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
   assert.deepEqual(client.calls.map(({ method, params }) => [method, params.kind]), [["agent.start", "agy"]]);
+  assert.equal((replies(world.link)[0] as { result?: { route?: string } }).result?.route, "own-login");
 });
 
 void test("a local Gemini gateway resume verifies the marked child and checks the pane and route at the write", {

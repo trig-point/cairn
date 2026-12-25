@@ -1599,3 +1599,23 @@ void test("a pane closes while another agent's lease is held, and not while its 
     else await assert.rejects(close, /not-authorized/u, held);
   }
 });
+
+void test("a gateway machine's Gemini route refuses no caller that names none, and no resume", async () => {
+  const gateway = { route: "configured", label: "Gemini gateway" } as const;
+  const unusable = { route: "unusable", reason: "Provider mode cannot be read." } as const;
+  for (const [name, route, resume, spawned] of [
+    ["gateway", gateway, false, true],
+    ["operator key route", { route: "configured", label: "gemini key" } as const, false, false],
+    ["unusable", unusable, false, false],
+    ["unusable resume", unusable, true, true],
+  ] as const) {
+    const harness = spawnHarness();
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+      directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+      launchRouteFor: () => route, resumeFor: () => true });
+    await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null,
+      ...(resume ? { resumeSessionId: "22222222-2222-4222-8222-222222222222" } : {}) },
+      { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
+    assert.equal(harness.dispatcher.actions.includes("agent.start"), spawned, name);
+  }
+});

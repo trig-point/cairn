@@ -166,3 +166,13 @@ void test("a Gemini mode this build cannot read arrives as unreadable, never as 
   assert.deepEqual([undefined, "cli", "api", "unreadable", "gateway", 7].map(read),
     [undefined, "cli", "api", "unreadable", "unreadable", "unreadable"]);
 });
+
+void test("a start's route survives the reply's parse and no other value passes for one", () => {
+  const reply = (route: string) => JSON.stringify({ type: "connector.action.reply", requestId: "request", fence: 3, outcome: "ok",
+    action: "agent.start", result: { agentId: "term", paneId: "pane", sessionId: null, route } });
+  for (const route of ["gateway", "own-login"]) {
+    const frame = parseConnectorFrame(reply(route)) as unknown as { result: { route?: string } };
+    assert.equal(frame.result.route, route);
+  }
+  assert.throws(() => parseConnectorFrame(reply("key")), UplinkWireError);
+});

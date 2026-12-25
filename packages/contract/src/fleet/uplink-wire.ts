@@ -1420,6 +1420,8 @@ export type AgentStartActionResult = Readonly<{
   identityReason?: AgentIdentityUnrecordedReason;
   /** Present exactly when identity is kept: the resumed conversation's existing Cairn agent ID. */
   cairnAgentId?: string;
+  /** Present on a Gemini start or resume: the route it was really launched on. */
+  route?: "gateway" | "own-login";
 }>;
 
 export type PaneOccupancyActionResult = Readonly<{
@@ -4092,8 +4094,13 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
   if ((identity === "unrecorded") !== (identityReason !== undefined)) {
     throw new UplinkWireError("Uplink agent.start result carries identityReason exactly when identity is unrecorded");
   }
+  const route = result.route;
+  if (route !== undefined && route !== "gateway" && route !== "own-login") {
+    throw new UplinkWireError("Uplink agent.start result field route is not known");
+  }
   const keptId = keptCairnAgentIdOf(result, identity);
   return {
+    ...(route === undefined ? {} : { route }),
     agentId: requiredString(result, "agentId"),
     sessionId,
     paneId: requiredString(result, "paneId"),

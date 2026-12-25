@@ -1,7 +1,8 @@
 import { missingGatewayBalancer } from "./model-gateway/index.ts";
 import { readFileSync } from "node:fs";
 import type { CairnConfig } from "@cairn/contract/config";
-import { MODEL_BALANCER_IDS, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_REFUSALS, MODEL_BALANCER_IDS, type LaunchRoutes, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
+import type { LaunchRoute } from "@cairn/contract";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import { geminiRefusal } from "./gemini-refusal.ts";
 import type { DurableWrite } from "./durable-write.ts";
@@ -66,6 +67,16 @@ export class FleetGatewayFollower {
 
   public geminiMode(): ConnectorHelloAckFrame["geminiMode"] {
     return this.#geminiMode;
+  }
+
+  /** The Gemini entry says what a new start does now; with no saved mode the route table's entry stands. */
+  public launchRoutes(routes: LaunchRoutes, gatewayReading: () => LaunchRoute | undefined, platform: NodeJS.Platform): LaunchRoutes {
+    if (this.#geminiMode === undefined) return routes;
+    if (this.#geminiMode === "cli") return { ...routes, gemini: { route: "none" } };
+    const refusal = this.#geminiMode === "unreadable" ? "mode-unreadable"
+      : this.#geminiRefusalReason() ?? (platform === "win32" ? "marked-launch-unavailable" as const : undefined);
+    const gemini = refusal === undefined ? gatewayReading() : undefined;
+    return { ...routes, gemini: gemini ?? { route: "unusable", reason: GEMINI_GATEWAY_REFUSALS[refusal ?? "route-missing"] } };
   }
 
   public acknowledged(fleet: FleetModelGateway | undefined, geminiMode?: ConnectorHelloAckFrame["geminiMode"]): void {

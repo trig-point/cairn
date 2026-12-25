@@ -374,3 +374,23 @@ void test("a client's gateway attribution guards Codex too, including changed ac
   follower.acknowledged(gatewayFleet("gateway-b"));
   assert.equal((await launch("codex")).accepted, false);
 }));
+
+void test("the reported Gemini route is what a new start does under the saved mode", () => scratch(async directory => {
+  const route = { ...clientRoute(join(directory, "ca.pem")), gemini: { port: 18317 } };
+  writeGatewayCaFile(join(directory, "ca.pem"), { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+  await writeRecord(fleetModeRecordPath(directory), gatewayFleet("gateway-a"));
+  const table = { claude: { route: "none" }, gemini: { route: "none" } } as const;
+  const gateway = { route: "configured", label: "Gemini gateway" } as const;
+  const reported = (mode: "cli" | "api" | "unreadable" | undefined, member: Route | undefined, platform: NodeJS.Platform = "linux") => {
+    const follower = follow(directory, member, { now: () => CA_A_EXPIRED - 2_000 });
+    follower.acknowledged({ ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] }, mode);
+    return follower.launchRoutes(table, () => gateway, platform);
+  };
+  const unusable = (reason: string) => ({ ...table, gemini: { route: "unusable", reason } });
+  assert.deepEqual(reported(undefined, route), table);
+  assert.deepEqual(reported("cli", route), table);
+  assert.deepEqual(reported("api", route), { ...table, gemini: gateway });
+  assert.deepEqual(reported("api", undefined), unusable("Gateway route missing."));
+  assert.deepEqual(reported("api", route, "win32"), unusable("Gemini gateway marked launch unavailable"));
+  assert.deepEqual(reported("unreadable", route), unusable("Provider mode cannot be read."));
+}));

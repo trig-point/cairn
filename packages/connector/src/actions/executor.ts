@@ -4594,6 +4594,7 @@ export class ActionExecutor {
       ...resumedLaunchReply(request.payload),
       ...identity.result,
       ...repositoryField(repo),
+      ...(request.payload.kind === "gemini" ? { route: route.childEnv === undefined ? "own-login" as const : "gateway" as const } : {}),
     };
     if (request.payload.attempt !== undefined) {
       this.startAttempts!.settleStart(request.payload.attempt.id, startResult);
