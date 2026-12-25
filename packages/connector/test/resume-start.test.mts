@@ -2972,6 +2972,18 @@ void test("a paid key is not taken from a record of the conversation that anothe
   }
 });
 
+void test("a record's key follows what its conversation was last seen running on", async (context) => {
+  for (const [key, billed] of [[null, false], ["work", true]] as const) {
+    const harness = await paidWorld(context);
+    await recordLaunch(harness.path, "claude", key === null ? "work" : undefined);
+    await rewriteIdentityHints(harness.path, [{ cairnAgentId: KEPT_ID, paidSeen: { tuple: tupleOf("claude", SESSION), key } }]);
+    const resumed = harness.resume({ ...claudeResumeTarget(harness.directory), unasked: true as const, name: "lane" }, 0);
+    if (billed) await resumed;
+    else await assert.rejects(resumed, /resume it in Cairn Web/u);
+    assert.deepEqual(await harness.launchedKeys(), billed ? ["work"] : []);
+  }
+});
+
 void test("a paid agent comes back on its key after a second restart too", async (context) => {
   const harness = await paidWorld(context);
   await recordLaunch(harness.path, "claude", "work");

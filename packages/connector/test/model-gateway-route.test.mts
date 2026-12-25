@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { PaidPaneReader } from "../src/model-gateway/paid-panes.ts";
 import { recordedPaidKey, paidConversationsPath, writePaidHook } from "../src/paid-conversations.ts";
 import { Worker } from "node:worker_threads";
 import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
@@ -1885,61 +1886,46 @@ void test("a paid lane's port names its key only while its marker is there, also
   assert.equal(existsSync(join(`${paths.routeDirectory}.ran`, basename(resumed.flags[1] ?? ""))), false);
 });
 
-void test("the feed marks a Claude as paid from its pane's settings and its recorded session, and no other", async (context) => {
+void test("a row is paid only where the process in its pane now was started on the recorded key", async (context) => {
   const paths = scratch(context);
-  const open = paidRoute(context, paths, 18456);
-  let route = open();
-  const paid = await route.launchArgs("work", "claude", "w1:p1");
-  assert.ok(paid.accepted);
-  assert.ok((await route.launchArgs(null, "claude", "w1:p2")).accepted);
-  const marker = join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? ""));
   const recorded = "11111111-1111-4111-8111-111111111111";
-  mkdirSync(paidConversationsPath(paths.root), { recursive: true });
-  writeFileSync(join(paidConversationsPath(paths.root), recorded), "work");
-  const marks = () => {
-    const rows = [["w1:p1", recorded], ["w1:p1", "22222222-2222-4222-8222-222222222222"], ["w1:p2", recorded]] as const;
-    const listed: RawFeedEvent = { event: "agent.list", agents: rows.map(([pane, value]) =>
-      ({ ...agentIn(pane), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value } })) };
-    let carried: (string | undefined)[] = [];
-    route.tapFeed({ nodeId: "node-a", subscribe: (listener) => { listener(listed); return () => undefined; } }).subscribe((event) => {
-      if (event.event === "agent.list") carried = event.agents.map((agent) => agent.paid_key ?? agent.paid_record);
-    }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
-    return carried;
+  const conversations = paidConversationsPath(paths.root);
+  mkdirSync(conversations, { recursive: true });
+  writeFileSync(join(conversations, recorded), "work");
+  const settings = (name: string, content: object) => {
+    writeFileSync(join(paths.root, name), JSON.stringify(content));
+    return join(paths.root, name);
   };
-  assert.deepEqual(marks(), ["work", undefined, "unmatched"], "before its marker: the record alone says which key");
-  mkdirSync(dirname(marker), { recursive: true });
-  writeFileSync(marker, "");
-  assert.deepEqual(marks(), ["work", undefined, "unmatched"]);
-
-  paid.settle?.();
-  for (const held of [true, false]) {
-    route.stop();
-    const holder = createServer().listen(portOf(paid.flags), "127.0.0.1");
-    await once(holder, "listening");
-    if (!held) await new Promise((done) => holder.close(done));
-    route = open();
-    route.recover();
-    await route.prepare();
-    assert.deepEqual(marks(), ["work", undefined, "unmatched"], held ? "a port that cannot reopen keeps its key" : "reopened");
-    if (held) await new Promise((done) => holder.close(done));
-  }
-});
-
-void test("a paid lane whose marker is gone and whose record cannot be read is listed as unreadable", async (context) => {
-  const paths = scratch(context);
-  const route = paidRoute(context, paths, 18457)();
-  const paid = await route.launchArgs("work", "claude", "w1:p1");
-  assert.ok(paid.accepted);
-  const session = "11111111-1111-4111-8111-111111111111";
-  mkdirSync(paidConversationsPath(paths.root), { recursive: true });
-  writeFileSync(join(paidConversationsPath(paths.root), session), "not a key name!");
-  const listed: RawFeedEvent = { event: "agent.list", agents: [{ ...agentIn("w1:p1"),
-    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: session } }] };
-  let carried: unknown[] = [];
-  route.tapFeed({ nodeId: "node-a", subscribe: (listener) => { listener(listed); return () => undefined; } }).subscribe((event) => {
-    if (event.event === "agent.list") carried = event.agents.map((agent) => [agent.paid_key, agent.paid_record]);
-  }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
-  assert.deepEqual(carried, [[undefined, "unreadable"]]);
+  const paid = settings("paid.json", { cairnPaidKey: "work", cairnPaidMarker: join(paths.root, "marker") });
+  const ordinary = settings("ordinary.json", {});
+  const leader = (pid: number, argv: readonly string[]) => ({ shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, argv }] });
+  const codex = (...flags: string[]) => leader(20, ["codex", "resume", recorded, ...flags]);
+  let info: unknown;
+  const reader = new PaidPaneReader({ conversations, readProcessInfo: () => Promise.resolve(info), onDiagnostic: () => undefined });
+  /** The row and the record's key after a list that has seen this process. */
+  const listed = async (kind: "claude" | "codex", process: unknown) => {
+    info = process;
+    const event: RawFeedEvent = { event: "agent.list", agents: [{ ...agentIn("w1:p1"), agent: kind, cairn_agent_id: "bound-agent",
+      cairn_agent_id_status: "bound", agent_session: { source: `herdr:${kind}`, agent: kind, kind: "id", value: recorded } }] };
+    reader.apply(event);
+    await new Promise((done) => setImmediate(done));
+    const stamped = reader.apply(event);
+    await new Promise((done) => setImmediate(done));
+    assert.ok(stamped.event === "agent.list");
+    return [stamped.agents[0]?.paid_key ?? stamped.agents[0]?.paid_record, reader.seen(stamped.agents)[0]?.paidSeen.key];
+  };
+  const claude = (pid: number, ...flags: string[]) => leader(pid, ["C:\\Tools\\claude.exe", ...flags]);
+  const rows: readonly (readonly [string, "claude" | "codex", unknown, readonly unknown[]])[] = [
+    ["the paid agent", "claude", claude(20, "--settings", paid), ["work", "work"]],
+    ["an ordinary agent in its pane, on its conversation", "claude", claude(30, "--settings", ordinary), ["unmatched", null]],
+    ["a claude typed by hand in its terminal", "claude", claude(40), ["unmatched", null]],
+    ["a shim's shell in front, naming the paid file", "claude", leader(50, ["cmd.exe", "/c", "claude", "--settings", paid]), ["unmatched", null]],
+    ["a settings file that is gone", "claude", claude(60, "--settings", join(paths.root, "gone.json")), ["unreadable", undefined]],
+    ["no argument list", "claude", { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20 }] }, ["unreadable", undefined]],
+    ["a paid Codex", "codex", codex("-c", "model_provider='cairn-gateway-paid'", "-m", "paid-work/gpt-5.5"), [undefined, "work"]],
+    ["an ordinary Codex on a paid conversation", "codex", codex(), [undefined, null]],
+  ];
+  for (const [name, kind, process, expected] of rows) assert.deepEqual(await listed(kind, process), expected, name);
 });
 
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {

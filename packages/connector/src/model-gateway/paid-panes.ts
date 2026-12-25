@@ -1,91 +1,111 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import { errorText } from "../durable-write.ts";
-import { recordedPaidKey } from "../paid-conversations.ts";
-import { paidKeyName } from "@cairn/contract";
-import { AGENT_RECORD, settingsFilePane } from "./claude-settings-files.ts";
+import { recordedPaidKey, type LaunchAccount } from "../paid-conversations.ts";
+import { PAID_KEY_PREFIX, paidKeyName } from "@cairn/contract";
+import { PAID_CODEX_PROVIDER } from "./codex-default.ts";
+import { agentProcessId, flagValues, harnessArgv, programName, settingsFilePath } from "../launch-readback.ts";
+import type { PaidSeenUpdate } from "../agent-identities.ts";
 
 /** Names a paid key in a lane's settings file, outside `env`, so a restarted connector knows the lane is paid. */
 export const PAID_KEY_SETTING = "cairnPaidKey";
 export const PAID_MARKER_SETTING = "cairnPaidMarker";
 
+/** Claude Code by name, or by the version its Mac binary is installed as. */
+const CLAUDE_PROGRAM = /^(?:claude|\d+(?:\.\d+)+)$/u;
+
 export type PaidPort = Readonly<{ key: string; marker: string }>;
 
 /**
- * What a pane runs on, as far as this machine's files say: a key, unreadable, or (undefined) no paid key.
- * Unmatched is a conversation recorded on a key that the pane was not started on.
+ * What a row runs on: a key, unreadable (the conversation's record or the pane's process can't be read),
+ * unmatched (a paid conversation in a process not started on its key), or (undefined) no paid key.
  */
-export type PaidPane = Readonly<{ key: string }> | "unreadable" | "unmatched" | undefined;
+type PaidPane = Readonly<{ key: string }> | "unreadable" | "unmatched" | undefined;
 
-type AgentRecord = Readonly<{ terminalId?: unknown; sessionId?: unknown; paneId?: unknown }>;
+/** The key the process that ran in a pane was started on, for the conversation it listed when it was read. */
+type Reading = Readonly<{ paneId: string; session: string; key: LaunchAccount }>;
 
-/** Reads the paid mark from the files a connector keeps, so its own rows and the host's local ones agree. */
+export type PaidPaneReaderOptions = Readonly<{
+  conversations: string;
+  /** The daemon's `pane.process_info` result for one pane. */
+  readProcessInfo: (paneId: string) => Promise<unknown>;
+  onDiagnostic: (message: string) => void;
+}>;
+
+/**
+ * Reads what a pane runs on from the arguments of the process in it now, never from its pane, terminal or
+ * conversation. Only panes with a recorded paid conversation are read, on every list, so a reading is at
+ * most one list behind a change of process.
+ */
 export class PaidPaneReader {
-  readonly #folder: string;
-  readonly #conversations: string;
-  readonly #onDiagnostic: (message: string) => void;
-  /** A settings file is written once under a new name, so what it says is read once. */
-  #settings = new Map<string, PaidPort | null>();
+  readonly #options: PaidPaneReaderOptions;
+  readonly #readings = new Map<string, Reading>();
+  readonly #pending = new Set<string>();
   readonly #said = new Set<string>();
 
-  public constructor(folder: string, conversations: string, onDiagnostic: (message: string) => void) {
-    this.#folder = folder;
-    this.#conversations = conversations;
-    this.#onDiagnostic = onDiagnostic;
+  public constructor(options: PaidPaneReaderOptions) {
+    this.#options = options;
   }
 
+  /** Stamps each Claude row with a recorded conversation, and reads its process for the next list. */
   public apply(event: RawFeedEvent): RawFeedEvent {
     if (event.event !== "agent.list") return event;
-    const paid = this.read(event.agents);
-    return { ...event, agents: event.agents.map((agent, index) => {
-      const mark = paid[index];
+    const recorded = this.#recorded();
+    const listed = new Set<string>();
+    const agents = event.agents.map((agent) => {
+      const session = openSession(agent);
+      if (session === undefined || recorded !== "unknown" && !recorded.has(session)) return agent;
+      listed.add(agent.terminal_id);
+      this.#read(agent, session);
+      const mark = agent.agent === "claude" ? this.#mark(agent, session) : undefined;
       if (mark === undefined) return agent;
       return typeof mark === "string" ? { ...agent, paid_record: mark } : { ...agent, paid_key: mark.key };
-    }) };
-  }
-
-  /** One answer for each agent, in the order given. */
-  public read(agents: readonly RawAgentSnapshot[]): readonly PaidPane[] {
-    const held = this.#held(agents);
-    const recorded = this.#recorded();
-    return agents.map((agent, index) => held[index] ?? this.#unmatched(agent, recorded));
-  }
-
-  /** What the settings of each agent's pane say. */
-  #held(agents: readonly RawAgentSnapshot[]): readonly PaidPane[] {
-    let names: readonly string[];
-    try {
-      names = readdirSync(this.#folder);
-    } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return agents.map(() => undefined);
-      this.#report("the paid lanes could not be listed", error);
-      return agents.map((agent) => agent.agent === "claude" ? "unreadable" : undefined);
-    }
-    const known = this.#settings;
-    this.#settings = new Map();
-    const paneFiles = names.flatMap((file) => {
-      const pane = settingsFilePane(file);
-      return pane === undefined ? [] : [{ file, pane, paid: this.#paid(file, known) }];
-    }).filter(({ paid }) => paid !== null);
-    const records = new Map(paneFiles.map(({ file }) => [file, this.#record(file)]));
-    return agents.map((agent) => {
-      if (agent.agent !== "claude") return undefined;
-      let answer: PaidPane;
-      for (const { file, pane, paid } of paneFiles) {
-        if (!runsIn(agent, pane, records.get(file))) continue;
-        const mark = paid === "unreadable" ? paid : this.#mark(paid!, agent);
-        if (mark === "unreadable") return mark;
-        answer ??= mark;
-      }
-      return answer;
     });
+    for (const terminalId of this.#readings.keys()) {
+      if (!listed.has(terminalId)) this.#readings.delete(terminalId);
+    }
+    return { ...event, agents };
+  }
+
+  /** What the processes of these bound agents were last seen on, for their records. */
+  public seen(agents: readonly RawAgentSnapshot[]): readonly PaidSeenUpdate[] {
+    return agents.flatMap((agent) => {
+      const { cairn_agent_id: cairnAgentId, cairn_agent_id_status: status, agent_session: session } = agent;
+      const reading = this.#current(agent);
+      if (status !== "bound" || !cairnAgentId || reading === undefined || session?.kind !== "id") return [];
+      const key = reading.key !== null && reading.key === this.#conversationKey(session.value) ? reading.key : null;
+      return [{ cairnAgentId, paidSeen: { tuple: session, key } }];
+    });
+  }
+
+  #mark(agent: RawAgentSnapshot, session: string): PaidPane {
+    const conversation = this.#conversationKey(session);
+    if (conversation === undefined) return "unreadable";
+    if (conversation === null) return undefined;
+    const reading = this.#current(agent);
+    if (reading === undefined) return "unreadable";
+    return reading.key === conversation ? { key: conversation } : "unmatched";
+  }
+
+  #current(agent: RawAgentSnapshot): Reading | undefined {
+    const reading = this.#readings.get(agent.terminal_id);
+    return reading !== undefined && reading.paneId === agent.pane_id && reading.session === openSession(agent) ? reading : undefined;
+  }
+
+  /** Undefined is a record that cannot be read. */
+  #conversationKey(session: string): LaunchAccount | undefined {
+    try {
+      return recordedPaidKey(this.#options.conversations, session);
+    } catch (error: unknown) {
+      this.#report("a paid conversation's record could not be read", error);
+      return undefined;
+    }
   }
 
   /** The conversations on record, listed once so that a pane with another one costs no read. */
   #recorded(): ReadonlySet<string> | "unknown" {
     try {
-      return new Set(readdirSync(this.#conversations));
+      return new Set(readdirSync(this.#options.conversations));
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
       this.#report("the paid conversations could not be listed", error);
@@ -93,52 +113,30 @@ export class PaidPaneReader {
     }
   }
 
-  // A switch resumes by the record, so it would move this agent onto the key.
-  #unmatched(agent: RawAgentSnapshot, recorded: ReadonlySet<string> | "unknown"): PaidPane {
-    const session = agent.agent_session;
-    if (agent.agent !== "claude" || session?.kind !== "id" || recorded !== "unknown" && !recorded.has(session.value)) return undefined;
-    try {
-      return recordedPaidKey(this.#conversations, session.value) === null ? undefined : "unmatched";
-    } catch (error: unknown) {
-      this.#report("a paid conversation's record could not be read", error);
-      return "unreadable";
-    }
+  #read(agent: RawAgentSnapshot, session: string): void {
+    const { terminal_id: terminalId, pane_id: paneId, agent: kind } = agent;
+    if (this.#pending.has(terminalId)) return;
+    this.#pending.add(terminalId);
+    void this.#options.readProcessInfo(paneId).then((info) => {
+      const key = this.#startedOn(kind, info);
+      if (key === undefined) this.#readings.delete(terminalId);
+      else this.#readings.set(terminalId, { paneId, session, key });
+    }).catch((error: unknown) => {
+      this.#readings.delete(terminalId);
+      this.#report("a paid conversation's process could not be read", error);
+    }).finally(() => this.#pending.delete(terminalId));
   }
 
-  #paid(file: string, known: ReadonlyMap<string, PaidPort | null>): PaidPort | "unreadable" | null {
-    let paid = known.get(file);
-    if (paid === undefined) {
-      try {
-        paid = settingsPaid(join(this.#folder, file)) ?? null;
-      } catch (error: unknown) {
-        // Removed since the folder was listed.
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-        this.#report("a lane's settings could not be read", error);
-        return "unreadable";
-      }
-    }
-    this.#settings.set(file, paid);
-    return paid;
-  }
-
-  #record(file: string): AgentRecord | undefined {
-    try {
-      return JSON.parse(readFileSync(join(this.#folder, `${file}${AGENT_RECORD}`), "utf8")) as AgentRecord;
-    } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.#report("a paid lane's saved terminal could not be read", error);
-      return undefined;
-    }
-  }
-
-  #mark(paid: PaidPort, agent: RawAgentSnapshot): PaidPane {
-    // The record alone says so: the paid hook removes the marker when it cannot read it.
-    if (agent.agent_session?.kind !== "id") return undefined;
-    try {
-      return recordedPaidKey(this.#conversations, agent.agent_session.value) === paid.key ? { key: paid.key } : undefined;
-    } catch (error: unknown) {
-      this.#report("a paid conversation's record could not be read", error);
-      return "unreadable";
-    }
+  /** Undefined where no process, or nothing about it, can be read. */
+  #startedOn(kind: string | undefined | null, info: unknown): LaunchAccount | undefined {
+    const argv = harnessArgv(info);
+    if (argv === undefined || argv.length === 0) return undefined;
+    if (kind === "codex") return agentProcessId(info) === undefined ? undefined : paidCodexKey(argv);
+    // A shim's shell or node in front of Claude shows nothing about what Claude was started with.
+    if (agentProcessId(info) === undefined || !CLAUDE_PROGRAM.test(programName(argv[0] ?? ""))) return null;
+    // Only the file's content tells: an ordinary routed Claude has one from the same folder.
+    const path = settingsFilePath(argv);
+    return path === undefined ? null : settingsPaid(path)?.key ?? null;
   }
 
   /** Said once for each cause, or every listing would repeat it. */
@@ -146,16 +144,27 @@ export class PaidPaneReader {
     const message = `model gateway: ${what} (${errorText(error)})`;
     if (this.#said.has(message)) return;
     this.#said.add(message);
-    this.#onDiagnostic(message);
+    this.#options.onDiagnostic(message);
   }
 }
 
-/** By terminal, which a move keeps; else by pane, unless the saved record names another conversation. */
-function runsIn(agent: RawAgentSnapshot, namePane: string, record: AgentRecord | undefined): boolean {
-  if (record === undefined) return agent.pane_id === namePane;
-  if (agent.terminal_id === record.terminalId) return true;
-  if (agent.pane_id !== (record.paneId ?? namePane)) return false;
-  return record.sessionId === undefined || (agent.agent_session?.value ?? record.sessionId) === record.sessionId;
+function openSession(agent: RawAgentSnapshot): string | undefined {
+  const session = agent.agent_session;
+  return (agent.agent === "claude" || agent.agent === "codex") && session?.kind === "id" ? session.value : undefined;
+}
+
+/** Null unless the process was started on Cairn's paid provider; undefined where its model names no key. */
+function paidCodexKey(argv: readonly string[]): LaunchAccount | undefined {
+  const config = new Map<string, string>();
+  for (const override of flagValues(argv, ["-c", "--config"])) {
+    const at = override.indexOf("=");
+    if (at > 0) config.set(override.slice(0, at).trim(), override.slice(at + 1).trim().replace(/^(["'])(.*)\1$/u, "$2"));
+  }
+  if (config.get("model_provider") !== PAID_CODEX_PROVIDER) return null;
+  const model = flagValues(argv, ["-m", "--model"]).at(-1) ?? config.get("model") ?? "";
+  const [prefixed = ""] = model.split("/");
+  const name = prefixed.startsWith(PAID_KEY_PREFIX) ? paidKeyName.safeParse(prefixed.slice(PAID_KEY_PREFIX.length)) : undefined;
+  return name?.success ? name.data : undefined;
 }
 
 export function settingsPaid(path: string): PaidPort | undefined {

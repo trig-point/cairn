@@ -121,7 +121,10 @@ export type IdentityHintUpdate = Readonly<{
   lastName?: string;
 }>;
 
-export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate;
+/** The paid key the record's conversation was last seen running on, read from its process; null is none. */
+export type PaidSeenUpdate = Readonly<{ cairnAgentId: string; paidSeen: Readonly<{ tuple: ProviderTuple; key: string | null }> }>;
+
+export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate | PaidSeenUpdate;
 
 /** What one complete list changes, worked out from the records read under the store's lock. */
 export type IdentityDecision = (records: readonly AgentIdentityRecord[]) => readonly IdentityUpdate[];
@@ -412,6 +415,14 @@ export async function rewriteIdentityHints(
   }, () => undefined);
 }
 
+function seenOn(record: StoredRecord, { tuple, key }: PaidSeenUpdate["paidSeen"]): StoredRecord | undefined {
+  const { launchSettings } = record;
+  if (launchSettings === undefined || !sameProviderTuple(record.tuple, tuple) || (launchSettings.paidKey ?? null) === key) return undefined;
+  const { paidKey, ...settings } = launchSettings;
+  void paidKey;
+  return { ...record, launchSettings: { ...(settings as SavedLaunchSettings), ...(key === null ? {} : { paidKey: key }) } };
+}
+
 /** A launch process is written once, and not to a record that was relaunched since it was read. */
 function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRecord | undefined {
   if ("launchProcess" in update) {
@@ -421,6 +432,7 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
       || !sameProviderTuple(current.tuple, update.tuple);
     return stale ? undefined : { ...current, launchProcess: { ...update.launchProcess } };
   }
+  if ("paidSeen" in update) return seenOn(current, update.paidSeen);
   if ("attached" in update) {
     if (update.attached !== null) return { ...current, attached: { ...update.attached } };
     const unmarked = { ...current };

@@ -2,6 +2,7 @@ import type { StarterRecordPrivacy } from "./gemini-agent-proof.ts";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
+import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
@@ -356,6 +357,8 @@ export type FleetConnectorOptions = Readonly<{
   parentLinks?: AgentParentLinks;
   /** When absent, every agent is forwarded without a model or effort read from its pane. */
   launchReadback?: LaunchReadback;
+  /** Marks each row whose conversation is recorded on a paid key, and tells its record what it runs on. */
+  paidPanes?: PaidPaneReader;
   livePermissionMode?: LivePermissionModeReader;
   slashCommands?: SlashCommandReader;
   /** Absent where this machine cannot read Claude Code's session files; the hello then says nothing. */
@@ -2279,8 +2282,7 @@ export class FleetConnector {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
       identities: { apply: (list) => stampGeminiRoute(this.stampIdentities(list, panes), this.startAttempts, this.onDiagnostic) },
-      // The gateway route marks its own rows, in the feed tap it wraps around this one.
-      paidPanes: undefined,
+      paidPanes: this.options.paidPanes === undefined ? undefined : { apply: (list) => this.stampPaid(list) },
       laneTickets: tickets === undefined ? undefined
         : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
       dispatchRoster: this.dispatchRoster,
@@ -2291,6 +2293,15 @@ export class FleetConnector {
       slashCommands: this.options.slashCommands,
       activeRuns: this.options.activeRuns,
     });
+  }
+
+  private stampPaid(event: RawFeedEvent): RawFeedEvent {
+    const reader = this.options.paidPanes;
+    if (reader === undefined) return event;
+    const stamped = reader.apply(event);
+    const seen = stamped.event === "agent.list" ? reader.seen(stamped.agents) : [];
+    if (seen.length > 0) this.options.agentIdentities?.hintWriter.write(seen);
+    return stamped;
   }
 
   /** Only a fresh list passes its panes; a republished one changes no attached mark. */

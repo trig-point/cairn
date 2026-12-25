@@ -4,15 +4,14 @@ import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
 import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason,
   type ManagedRoute } from "@cairn/contract/fleet";
-import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PAID_KEY_PREFIX, paidModel, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
-import { PAID_KEY_SETTING, PAID_MARKER_SETTING, PaidPaneReader, settingsPaid, type PaidPort } from "./paid-panes.ts";
-import { PAID_HOOK_WAIT_MILLISECONDS, paidConversationsPath, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
+import { PAID_KEY_SETTING, PAID_MARKER_SETTING, settingsPaid, type PaidPort } from "./paid-panes.ts";
+import { PAID_HOOK_WAIT_MILLISECONDS, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
 import { hookCommand } from "../claude-profile-probe.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
@@ -32,11 +31,6 @@ const LOCAL_PROXY_BYPASS = "localhost,127.0.0.1,::1";
 const PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] as const;
 /** The state-root folder where standalone Claude profile launches keep their files. */
 export const PROFILE_LAUNCH_FOLDER = "claude-profile-launch";
-
-/** The paid mark for a process that holds no ports: the host, for the panes on its own machine. */
-export function paidPaneReader(stateRoot: string, onDiagnostic: (message: string) => void): PaidPaneReader {
-  return new PaidPaneReader(gatewayRouteDirectories(stateRoot).connector, paidConversationsPath(stateRoot), onDiagnostic);
-}
 
 /** One Claude review round's way through the pool: the seats' environment, or why there is none. */
 export type ReviewClaudeRoute =
@@ -138,7 +132,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   private windowsKeyVerdict: Readonly<{ identity: string; private: boolean }> | undefined;
   private windowsKeyCheck: Promise<void> | undefined;
   private readonly reopening: Promise<void>[] = [];
-  private readonly paidPanes: PaidPaneReader | undefined;
   private codexIngress: Promise<LaneIngress> | undefined;
   private geminiIngress: Promise<LaneIngress> | undefined;
   private claudeIngress: Promise<LaneIngress> | undefined;
@@ -149,8 +142,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   public constructor(options: GatewayLaunchRouteOptions) {
     super(options);
     this.gatewayOptions = options;
-    this.paidPanes = options.paidConversationsPath === undefined ? undefined
-      : new PaidPaneReader(options.routeDirectory, options.paidConversationsPath, (message) => options.onDiagnostic?.(message));
     this.gatewayPlatform = options.platform ?? process.platform;
     this.readKey = options.readKey ?? ((path) => readClientKey(path, this.gatewayPlatform));
   }
@@ -200,11 +191,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const key = this.readKey(this.gatewayOptions.clientKeyPath);
     if (key.kind === "read") await this.windowsKeyIsPrivate(key.identity);
     await Promise.all(this.reopening.splice(0));
-  }
-
-  /** A listed Claude is marked as paid as its files say: which key its conversation is on, whether or not the port works. */
-  protected override marked(event: RawFeedEvent): RawFeedEvent {
-    return this.paidPanes?.apply(event) ?? event;
   }
 
   public override recover(): void {

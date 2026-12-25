@@ -135,7 +135,6 @@ export function useRestartTransport(): RestartTransportContextValue {
   return value;
 }
 
-/** The agent a switch names: its launch and its session, which picks the lease. */
 export interface AgentRestartControl {
   readonly record: RestartRecord | undefined;
   readonly notice: string | null;
