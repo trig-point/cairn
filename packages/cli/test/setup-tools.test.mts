@@ -9,7 +9,7 @@ import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { exposeToolDirectory, toolDirectoryExposed } from "../src/setup-tool-platform.ts";
 import fc from "fast-check";
 import { CLOUDFLARED_ASSETS, cloudflaredAsset, HERDR_ASSETS, herdrAsset, SetupToolConflict, type SetupToolContext, type SetupToolRuntime } from "../src/setup-tool-spec.ts";
-import { HERDR_VERSION } from "../src/setup-tool-spec.ts";
+import { HERDR_RELEASE, HERDR_VERSION } from "../src/setup-tool-spec.ts";
 import { checkSetupTool, installSetupTool, selectedSetupTools, createSetupToolSteps } from "../src/setup-tools.ts";
 
 const context: SetupToolContext = { platform: "darwin", architecture: "arm64", environment: { HOME: "/fixture/user" }, signal: new AbortController().signal };
@@ -293,11 +293,11 @@ void test("a receipt that cannot be rewritten does not ask for a PATH line that 
 });
 
 /** A home whose install record holds a launchd Herdr job running `program`, with a manager that answers its live definition. */
-async function managedHome(testContext: TestContext, live: "as recorded" | "changed") {
+async function managedHome(testContext: TestContext, live: "as recorded" | "changed", programName = "herdr") {
   const home = await mkdtemp(join(tmpdir(), "setup-kept-"));
   testContext.after(() => rm(home, { recursive: true, force: true }));
   const environment = { HOME: home };
-  const program = join(home, "herdr");
+  const program = join(home, programName);
   const definition = { path: join(home, "job.plist"), text: `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>${program}</string><string>server</string></array></dict></plist>` };
   const recordPath = resolveHostInstallPaths(environment, "").recordPath;
   await mkdir(dirname(recordPath), { recursive: true });
@@ -341,6 +341,12 @@ void test("a recorded Herdr program that is gone or gives no version refuses wit
     const managed = await managedHome(testContext, "as recorded");
     if (content !== undefined) await writeFile(managed.program, content, { mode: 0o700 });
     const reading = await recordedHerdr({ platform: "darwin", environment: managed.environment }, managed.manager);
-    assert.deepEqual(reading, { state: "broken", reason: `The Herdr service runs ${managed.program}, and no version can be read from it.` }, String(content));
+    const cause = content === undefined ? " (ENOENT)" : "";
+    assert.deepEqual(reading, { state: "broken", reason: `The Herdr service runs ${managed.program}, and no version can be read from it${cause}. Put that file back, or run the same command again with --restart-herdr, which takes the herdr found on PATH.` }, String(content));
   }
+});
+
+void test("a recorded copy of the pinned release that is gone is looked for as before, so setup can put it back", POSIX_PROFILES, async (testContext) => {
+  const managed = await managedHome(testContext, "as recorded", join(".local", "share", "cairn", "tools", `herdr-${HERDR_RELEASE}`, "herdr"));
+  assert.equal(await recordedHerdr({ platform: "darwin", environment: managed.environment }, managed.manager), undefined);
 });

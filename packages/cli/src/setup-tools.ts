@@ -10,7 +10,8 @@ import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { HERDR_VERSION, herdrAsset, SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupTool, type SetupToolCheck, type SetupToolContext, type SetupToolRuntime, type TakeBack } from "./setup-tool-spec.ts";
 import { readInstallRecord } from "./host-install-record.ts";
-import { createLaunchdServiceManager, createWindowsTaskServiceManager, type ServiceManager } from "@cairn/host-service";
+import { createWindowsTaskServiceManager, type ServiceManager } from "@cairn/host-service";
+import { createCairnLaunchdManager } from "./install-launchd.ts";
 import { keptHerdrLine, recordedHerdr, type HerdrVersionReader } from "./recorded-herdr.ts";
 
 type ToolSelection = Readonly<{ role: "host" | "member"; agents: readonly ("claude" | "codex")[] }>;
@@ -86,7 +87,7 @@ export function createSetupToolSteps<Answers>(select: (answers: Answers) => Tool
 function defaultToolManager(context: SetupToolContext): Pick<ServiceManager, "inspect"> {
   return context.platform === "win32"
     ? createWindowsTaskServiceManager({ launcherDirectory: win32.join(resolveHostInstallPaths(context.environment, "").cairnState, "launchers") })
-    : createLaunchdServiceManager();
+    : createCairnLaunchdManager({});
 }
 
 async function externalHerdrTool(environment: NodeJS.ProcessEnv): Promise<SetupToolCheck | undefined> {
