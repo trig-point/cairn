@@ -138,8 +138,12 @@ export class RestartSweep {
 
   /** `answer` for this machine's own caller, which also gets the last list after the host link dropped. */
   public async lastAnswer(): Promise<AgentRestartsResult> {
-    const { kept } = this;
-    if (this.worked || kept === undefined) return await this.answer();
+    const { kept, gateRefusal } = this;
+    if (this.worked || kept === undefined) {
+      const result = await this.answer();
+      // A waiting installer must tell a refusing gate from a pass that has not got there yet.
+      return gateRefusal === undefined ? result : { ...result, refused: `${gateRefusal} (${this.options.gate.detail})` };
+    }
     return this.listOf(await this.records(), kept);
   }
 
