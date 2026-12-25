@@ -198,7 +198,9 @@ has none or could not be read. `cairn tracked-work show <item id>` prints the sa
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
 - The keel block can carry an optional `next` list beside `tasks`: the task numbers that go first,
-  such as `"next": ["6.2", "6.1"]`. The board does not use it yet.
+  such as `"next": ["6.2", "6.1"]`. **Next step** names a ready
+  ticket with nobody on it: the listed tasks first, then the one with the most tasks waiting behind
+  it, then the larger class, then plan order. It names none when that could not be checked.
 - In Issues, a ready ticket that nobody works on says since when. See
   [Tracked work states](tracked-work-states.md#ready-tickets-with-nobody-on-them).
 
@@ -301,6 +303,12 @@ freed, or is a start that has ended because its terminal closed. An ended start 
 day and holds nothing. From a terminal, `cairn lane starts list --machine <node>` lists them, marking
 ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
 has not ended.
+
+After a Herdr restart, the home page shows, for each machine, the agents that did not come back, each
+with its reason, **Dismiss**, and the command that resumes it where there is one. While a machine is
+still working, it reads `Restarting agents`. `No answer` means the machine did not answer the last read.
+`Not dismissed` beside an agent means its dismissal did not happen. A machine that is not set to resume
+agents shows nothing.
 
 After a Herdr restart, `cairn lane not-back` lists the agents on this machine that did not come back,
 each with its reason and, where one can be given, the command that resumes it on that machine. Add
