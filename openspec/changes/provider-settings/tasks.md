@@ -538,7 +538,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Second half of 7.43, whose patch was over the review's size limit. Comes before 7.40, which is the first way to choose a paid key.
 
-- [ ] 7.52 The Gemini balancer's install writes the Google model names, turns paid credits off, and refuses a key beside a Google account (CAI-7017)
+- [x] 7.52 The Gemini balancer's install writes the Google model names, turns paid credits off, and refuses a key beside a Google account (CAI-7017)
 
   Second half of 7.50, whose patch was over the review's size limit. It writes only when something differs and keeps every other entry. Adding or rotating a key is refused while an account is there or the list cannot be read; removing one stays possible. A run on the pinned image comes before the merge, which waits for the public cutover.
 
