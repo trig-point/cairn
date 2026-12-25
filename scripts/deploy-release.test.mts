@@ -1,13 +1,87 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
 import { test } from "node:test";
 import fc from "fast-check";
+import { archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
 import { dispatchReleasePages, publicReleases, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 
 const target = "a".repeat(40);
 const rollback = "b".repeat(40);
 const previous = "c".repeat(40);
 const buildRelease = { tag_name: "build-" + previous, target_commitish: previous, draft: false, prerelease: true, body: "" };
+
+const names = [archiveName(target), bootstrapName(target)].flatMap(name => [name, name + ".sha256"]);
+const built = (name: string) => name.endsWith(".sha256")
+  ? checksumLine(Buffer.from("bytes of " + name.slice(0, -7)), name.slice(0, -7)) : "bytes of " + name;
+const uploaded = (name: string, content = built(name)) =>
+  ({ name, state: "uploaded", digest: "sha256:" + createHash("sha256").update(content).digest("hex") });
+
+/** Answers the release file calls as GitHub does, and passes every other call to `rest`. */
+function withReleaseFiles(rest: (args: string[], input?: string) => string, attached: ReturnType<typeof uploaded>[] = [],
+  { build = built, drop = "", alter = "" } = {}) {
+  const calls: string[][] = [];
+  const folders: string[] = [];
+  const attach = (paths: string[]) => attached.push(...paths.filter(path => basename(path) !== drop)
+    .map(path => uploaded(basename(path), basename(path) === alter ? "altered on the way" : readFileSync(path, "utf8"))));
+  const command = (args: string[], input?: string): string => {
+    const [first, second] = args;
+    if (first === "api" && args.at(-1)!.includes("/releases/tags/")) return JSON.stringify({ assets: attached });
+    if (first !== "release") return rest(args, input);
+    calls.push(args);
+    if (second === "download") {
+      const folder = args[args.indexOf("--dir") + 1]!;
+      folders.push(folder);
+      for (const name of names) writeFileSync(join(folder, name), build(name));
+      return "";
+    }
+    const paths = args.slice(3, args.indexOf("--repo"));
+    if (second === "create") rest(args, input);
+    assert.ok(paths.every(path => dirname(path) === folders.at(-1)));
+    attach(paths);
+    return "";
+  };
+  return { command, attached, calls, folders };
+}
+
+/** GitHub with one published release of the target, confirmed as Latest. */
+const released = (args: string[]): string => {
+  const endpoint = args.at(-1)!;
+  if (endpoint.endsWith("releases?per_page=100")) return JSON.stringify([[{ tag_name: "v0.24.1", target_commitish: target, draft: false, prerelease: false }]]);
+  if (endpoint.endsWith("/commits/v0.24.1")) return target;
+  if (endpoint.endsWith("/releases/latest")) return "v0.24.1";
+  assert.fail(JSON.stringify(args));
+};
+
+void test("a retried release gets only its missing installer files and keeps a different one", () => {
+  const partial = withReleaseFiles(released, [uploaded(names[0]!), uploaded(names[1]!)]);
+  assert.equal(publishDeployRelease(target, rollback, partial.command), "v0.24.1");
+  const uploads = partial.calls.filter(args => args[1] === "upload");
+  assert.deepEqual(uploads.map(args => args.slice(3, args.indexOf("--repo")).map(path => basename(path))), [names.slice(2)]);
+  assert.ok(!uploads[0]!.includes("--clobber"));
+  assert.equal(publishDeployRelease(target, rollback, partial.command), "v0.24.1");
+  assert.equal(partial.calls.filter(args => args[1] === "upload").length, 1);
+
+  for (const wrong of [uploaded(names[2]!, "other bytes"), { ...uploaded(names[2]!), state: "starter" }]) {
+    const different = withReleaseFiles(released, [wrong]);
+    assert.throws(() => publishDeployRelease(target, rollback, different.command), new RegExp(`different or unfinished ${names[2]} .*Delete this file from the release, then run the deploy again with --publish-only$`, "u"));
+    assert.deepEqual(different.calls.map(args => args[1]), ["download"]);
+  }
+  assert.ok(partial.folders.every(folder => !existsSync(folder)));
+});
+
+void test("a release is never reported with a missing or unchecked installer file", () => {
+  const short = withReleaseFiles(released, [], { drop: names[3]! });
+  assert.throws(() => publishDeployRelease(target, rollback, short.command), new RegExp("is missing " + names[3]!.replaceAll(".", "\\.") + "$", "u"));
+  const altered = withReleaseFiles(released, [], { alter: names[3]! });
+  assert.throws(() => publishDeployRelease(target, rollback, altered.command), new RegExp("different or unfinished " + names[3], "u"));
+  const corrupt = withReleaseFiles(released, [], { build: name => name === names[2] ? "torn" : built(name) });
+  assert.throws(() => publishDeployRelease(target, rollback, corrupt.command), /does not match its checksum file/u);
+  assert.deepEqual(corrupt.calls.map(args => args[1]), ["download"]);
+  assert.ok([...short.folders, ...corrupt.folders].every(folder => !existsSync(folder)));
+});
 
 void test("stable tags sort by numeric SemVer precedence across release pages", () => {
   const component = fc.integer({ min: 0, max: 999 });
@@ -34,7 +108,7 @@ void test("a verified target gets one Latest patch release with grouped notes an
   const creates: string[][] = [];
   let tagWrites = 0;
   let refuseRelease = true;
-  const command = (args: string[], input?: string): string => {
+  const { command, attached } = withReleaseFiles((args, input) => {
     const endpoint = args.at(-1)!;
     if (endpoint.endsWith("releases?per_page=100")) return JSON.stringify([releases]);
     if (endpoint.includes("/commits/")) return refs.get(endpoint.split("/").at(-1)!) ?? "";
@@ -54,13 +128,14 @@ void test("a verified target gets one Latest patch release with grouped notes an
       return "";
     }
     assert.fail(JSON.stringify(args));
-  };
+  });
   assert.throws(() => publishDeployRelease(target, rollback, command), /Release service unavailable/u);
   refuseRelease = false;
   assert.equal(publishDeployRelease(target, rollback, command), "v0.24.1");
   assert.equal(publishDeployRelease(target, rollback, command), "v0.24.1");
   assert.equal(tagWrites, 1);
   assert.equal(creates.length, 1);
+  assert.deepEqual(attached.map(asset => asset.name), names);
   assert.ok(creates[0]!.includes("--latest"));
   assert.ok(creates[0]!.includes("--verify-tag"));
   assert.ok(!creates[0]!.includes("--prerelease"));
@@ -83,7 +158,7 @@ void test("a later deployment publishes past a tag pinned by an interrupted rele
   const tag = "v0.24.2";
   const refs = new Map([["v0.24.0", previous], ["v0.24.1", rollback]]);
   const writes: string[] = [];
-  const command = (args: string[]): string => {
+  const { command } = withReleaseFiles(args => {
     const endpoint = args.at(-1)!;
     if (endpoint.endsWith("releases?per_page=100")) {
       return JSON.stringify([[{ tag_name: "v0.24.0", target_commitish: previous, draft: false, prerelease: false }]]);
@@ -109,7 +184,7 @@ void test("a later deployment publishes past a tag pinned by an interrupted rele
     }
     if (endpoint.endsWith("/releases/latest")) return tag;
     assert.fail(JSON.stringify(args));
-  };
+  });
   assert.equal(publishDeployRelease(target, rollback, command), tag);
   assert.deepEqual(writes, [tag, tag]);
   assert.equal(refs.get("v0.24.1"), rollback);
@@ -118,7 +193,7 @@ void test("a later deployment publishes past a tag pinned by an interrupted rele
 void test("an existing release is reused only after GitHub confirms its tag is Latest", () => {
   const tag = "v0.24.1";
   let latest = "v0.24.0";
-  const command = (args: string[]): string => {
+  const { command } = withReleaseFiles(args => {
     const endpoint = args.at(-1)!;
     if (endpoint.endsWith("releases?per_page=100")) {
       return JSON.stringify([[{ tag_name: tag, target_commitish: target, draft: false, prerelease: false }]]);
@@ -126,7 +201,7 @@ void test("an existing release is reused only after GitHub confirms its tag is L
     if (endpoint.endsWith("/commits/" + tag)) return target;
     if (endpoint.endsWith("/releases/latest")) return latest;
     assert.fail(JSON.stringify(args));
-  };
+  });
   assert.throws(() => publishDeployRelease(target, rollback, command), /did not confirm/u);
   latest = tag;
   assert.equal(publishDeployRelease(target, rollback, command), tag);
@@ -134,7 +209,7 @@ void test("an existing release is reused only after GitHub confirms its tag is L
 
 void test("the first deploy release publishes with a note that there is nothing to compare with", () => {
   const releases = [buildRelease];
-  const command = (args: string[], input?: string): string => {
+  const { command } = withReleaseFiles((args, input) => {
     const endpoint = args.at(-1)!;
     if (endpoint.endsWith("releases?per_page=100")) return JSON.stringify([releases]);
     if (endpoint.includes("/git/matching-refs/tags/v0.1.")) return "[[]]";
@@ -146,7 +221,7 @@ void test("the first deploy release publishes with a note that there is nothing 
     if (endpoint.endsWith("/commits/v0.1.0")) return target;
     if (endpoint.endsWith("/releases/latest")) return "v0.1.0";
     assert.fail(JSON.stringify(args));
-  };
+  });
   const unreadable = (args: string[], input?: string): string => {
     if (args.at(-1)!.endsWith("releases?per_page=100")) throw new Error("HTTP 502");
     return command(args, input);

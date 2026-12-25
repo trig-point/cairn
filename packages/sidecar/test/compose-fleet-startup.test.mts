@@ -542,6 +542,38 @@ void test("a second sidecar on one state directory refuses to start and names th
   });
 });
 
+void test("a left-over text lock that names a live foreign process does not stop the start, and the start deletes it", async () => {
+  await withFleetWorld(async (world) => {
+    const textLockPath = `${world.statePath}.lock`;
+    await mkdir(join(world.statePath, ".."), { recursive: true });
+    await writeFile(textLockPath, `pid ${process.ppid} boot previous-boot\n`);
+    const composed = await composeSidecar(world, world.configWith([world.rowA]), {
+      onDiagnostic: (message) => world.diagnostics.push(message),
+    });
+    try {
+      await assert.rejects(readFile(textLockPath, "utf8"), /ENOENT/u);
+    } finally {
+      await composed.close();
+    }
+  });
+});
+
+void test("an old lock file that cannot be deleted is reported and the start still serves", async () => {
+  await withFleetWorld(async (world) => {
+    const textLockPath = `${world.statePath}.lock`;
+    await mkdir(textLockPath, { recursive: true });
+    const composed = await composeSidecar(world, world.configWith([world.rowA]), {
+      onDiagnostic: (message) => world.diagnostics.push(message),
+    });
+    try {
+      assert.notEqual(composed.connectorUplink, undefined);
+      assert.ok(world.diagnostics.some((message) => String(message).includes(`could not delete the old lock file ${textLockPath}`)));
+    } finally {
+      await composed.close();
+    }
+  });
+});
+
 void test("a start that fails after the fleet-state lock opens reports its own error and releases the lock", async () => {
   await withFleetWorld(async (world) => {
     // No XDG_STATE_HOME or HOME: the gateway folder cannot resolve, a step after the lock and lane store open.

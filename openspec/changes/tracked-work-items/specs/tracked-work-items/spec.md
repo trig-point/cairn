@@ -574,6 +574,35 @@ The line SHALL say how many of the pull requests it could measure, and why the o
 - **WHEN** a ticket done inside the window links a pull request whose repository refused every read
 - **THEN** the pull request is counted as "in a repository without access" and the line is not incomplete because of it
 
+### Requirement: The board shows what the reviews of merged pull requests took
+
+The second line above the projects SHALL be the review tokens of the pull requests that merged in the last seven days, the same pull requests that the opening to merge number takes as merged. It SHALL give three medians and never one sum: new input, cached input and output. New input SHALL be the stored input without its cached part, and SHALL be unknown for a seat run without a stored pool. Every finished review round of the pull request SHALL count, also one from before the window, and a round that a later record replaced SHALL count once. When a median rests on a pull request with an unknown run, the line SHALL say "at least" once, before the three medians, and the JSON SHALL mark each of them. The line SHALL say on how many of the pull requests it rests, and its detail SHALL give why the others are left out, how many more have no known merge because their repository gives no access or because they are not read, how many of the seat runs were counted, how many rounds of the window in those repositories name no pull request, and what is never counted: the judge, Claude's cache writes, seats without a meter, and builds. The page, `cairn tracked-work show`, its JSON and the director's board read SHALL carry the same values.
+
+The host SHALL ask the review store for them in requests of their own, at most 200 pull requests each and one at a time, and SHALL store the answer apart from the last rounds of the open pull requests, whose read SHALL NOT fail, wait or lose its answer because of this one. It SHALL read the whole window again every hour, and at the next five-minute check when a merged pull request has no answer or a part of the last read failed, also when no pull request is open. Opening the page SHALL send no request to the review store or to GitHub.
+
+`cairn tracked-work review-tokens`, with `--json` too, and the director's board read SHALL list the merged pull requests, newest merge first and at most 200, with the number left out, each with its three counts, its counted and uncounted runs and its gap. The list SHALL say when some merges could not be read, also when it is empty. The page's summary SHALL never carry this list.
+
+#### Scenario: A count is not known
+
+- **WHEN** the store does not know the repository, or a pull request has no round, or none of its runs has token counts
+- **THEN** the pull request is left out of the medians under that reason, and none of the three reads 0
+
+#### Scenario: One of a pull request's seats reported no tokens
+
+- **WHEN** the other seats of its rounds have counts
+- **THEN** its counts enter the medians, the line reads "at least" once, and the JSON marks all three medians
+
+#### Scenario: A part of the read fails
+
+- **WHEN** one request of a read fails and another is answered
+- **THEN** the pull requests of the failed one keep their last good answer, and the line says that it is incomplete
+
+#### Scenario: Few pull requests, or no answer yet
+
+- **WHEN** fewer than ten merged pull requests have all three counts
+- **THEN** the line says that there are too few to tell and gives no median
+- **AND** before the review store was ever asked, the board shows no such line
+
 ### Requirement: The host keeps each open pull request's last review round
 
 While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
@@ -637,6 +666,42 @@ From the agent lists it already holds, the host SHALL store one row per machine,
 
 - **WHEN** the host restarts and the same session is listed with the same ticket
 - **THEN** its row goes on, and no second row begins
+
+### Requirement: A machine answers how many tokens a session used in given times
+
+On the host's request, a machine SHALL count the tokens that named Claude and Codex sessions used inside given time spans, and change nothing. The answer SHALL have one entry for each session, in the order asked. An entry SHALL hold new input, cached input and output as three numbers, never as one sum, with the time the session's files were last written, or else one reason why there is no count: no reader for this kind, file missing, file unreadable, no use recorded, or not reached. A file that records no use SHALL never count as 0. A count that may lack use, because a sub-agent's file or folder could not be read or because a use line at the end of a file was cut off, SHALL be marked as partial; a file whose only use line was cut off SHALL read "file unreadable". No text of a conversation and no path SHALL leave the machine.
+
+A Claude message SHALL count once, from the last line that carries its ID, and the session's sub-agents SHALL count by the same spans, at any depth below the session's own folder and without following a linked folder. A Codex session SHALL count as its running total at the end of a span less the total at its start. Its sub-agents and `codex exec` runs are sessions of their own, and a total that a sub-agent took over from its parent SHALL NOT count as its use.
+
+#### Scenario: A session worked on a ticket twice
+
+- **WHEN** the host asks for a session with two spans, and the session was also used before, between and after them
+- **THEN** only the use inside the two spans counts
+
+#### Scenario: Nothing was used inside the spans
+
+- **WHEN** a session's file records use, but none inside the spans
+- **THEN** the count is 0
+
+#### Scenario: A sub-agent's file cannot be read
+
+- **WHEN** a Claude session's own file can be read and the file of one of its sub-agents cannot
+- **THEN** the entry has the count of the files that could be read and is marked as partial
+
+#### Scenario: A sub-agent's file lies in a deeper folder
+
+- **WHEN** a Claude session has one sub-agent file in its sub-agent folder and one in a folder below that
+- **THEN** both count
+
+#### Scenario: The last use line was cut off
+
+- **WHEN** the last line of a session's file is a use line that was cut off, and nothing else was used inside the span
+- **THEN** the count is 0 and is marked as partial
+
+#### Scenario: The time runs out
+
+- **WHEN** the request's time ends while a session's file is being read
+- **THEN** the sessions counted before it keep their numbers, and it and those after it read "not reached"
 
 ### Requirement: The review store keeps each approach check with its tickets
 

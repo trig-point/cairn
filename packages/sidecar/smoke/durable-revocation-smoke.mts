@@ -19,7 +19,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createTcpServer, connect as connectTcp } from "node:net";
 import { createServer as createUnixServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -32,6 +32,8 @@ import {
   SIDECAR_WEBSOCKET_PATH,
   type ServerMessage,
 } from "@cairn/contract";
+import { resolveFleetStateLockPaths } from "@cairn/contract/config";
+import { tryTakeRunLock } from "@cairn/host-service";
 import type { CairnConfigInput } from "@cairn/contract/config";
 import {
   CONNECTOR_REVOKED_EXIT_CODE,
@@ -447,6 +449,7 @@ async function main(): Promise<void> {
   const credentialsDirectory = join(root, "credentials");
   await mkdir(credentialsDirectory, { recursive: true });
   const statePath = join(root, "state", "fleet-revocation.json");
+  const { runLockPath } = resolveFleetStateLockPaths(statePath);
   const rowA: MachineRow = {
     nodeId: MACHINE_A.nodeId,
     credentialPath: join(credentialsDirectory, "machine-a.json"),
@@ -533,6 +536,7 @@ async function main(): Promise<void> {
     const spawned = spawnWithConfig(label, sidecarEntryPoint, sidecarConfigHome);
     running.push(spawned);
     await waitForPort(sidecarPort, `${label} to listen`);
+    assert.equal((await tryTakeRunLock(runLockPath)).kind, "busy", "the serving sidecar holds its state lock");
     return spawned;
   };
 
@@ -543,9 +547,11 @@ async function main(): Promise<void> {
       settle(15_000).then(() => "timed out" as const),
     ]);
     assert.notEqual(exitCode, "timed out", "the sidecar exited on SIGTERM");
-    // The lock must be gone, or the next start refuses. Proving it here is what makes the restart
+    // The lock must be free, or the next start refuses. Proving it here is what makes the restart
     // below a test of revocation rather than an accidental test of the lock.
-    await assert.rejects(readFile(`${statePath}.lock`, "utf8"), "the sidecar released its state lock");
+    const attempt = await tryTakeRunLock(runLockPath);
+    assert.equal(attempt.kind, "held", "the sidecar released its state lock");
+    if (attempt.kind === "held") attempt.lock.release();
   };
 
   try {
