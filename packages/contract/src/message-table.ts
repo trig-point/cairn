@@ -2733,7 +2733,7 @@ export const wireMessageTable = {
       livePermissionMode: { kind: "enum", values: LIVE_PERMISSION_MODES, optional: true },
       // Sent only for a Gemini lane on the gateway, which cannot switch permissions.
       geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
-      // The name of the paid key that the agent's open port bills.
+      // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.
       paidKey: { ...nonEmptyStringField, optional: true },
       // The paid record cannot be read, so the key is not known and a switch is refused.
       paidRecord: { kind: "enum", values: ["unreadable"], optional: true },
