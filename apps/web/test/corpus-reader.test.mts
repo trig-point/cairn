@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 
 import type {
   CorpusStateStore as CorpusStateStoreType,
@@ -196,6 +196,53 @@ void test("the ported browser renders the listing as desktop document rows", () 
   // The desktop row shows the basename in its label and the parent directory beside
   // the title; it never prints the full relative path the rewritten subset showed.
   assert.match(markup, /aria-label="Read architecture\.md"/u);
+});
+
+interface ReaderHarness {
+  readonly mountCorpusReader: (container: Element, path: string, content: string) => void;
+}
+
+async function withOpenDocument(width: number, run: (page: Page) => Promise<void>): Promise<void> {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`);
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/corpus-reader-browser-harness.js`) as unknown as ReaderHarness;
+      harness.mountCorpusReader(document.body.appendChild(document.createElement("div")), "docs/open.md", "Open text.");
+    }, sharedWebTestServerUrl());
+    await page.getByText("Open text.").waitFor();
+    await run(page);
+  } finally {
+    await browser.close();
+  }
+}
+
+void test("at phone width an open document has no list beside it", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await withOpenDocument(390, async (page) => {
+    const list = page.getByLabel("Docs minimap");
+    const handle = page.getByRole("separator", { name: "Resize document minimap" });
+    assert.equal(await list.count() + await handle.count(), 0);
+    await page.setViewportSize({ width: 640, height: 800 });
+    await list.waitFor();
+    await handle.waitFor();
+  });
+});
+
+void test("a visit at phone width keeps the chosen list width", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  await withOpenDocument(1440, async (page) => {
+    const handle = page.getByRole("separator", { name: "Resize document minimap" });
+    const initial = await handle.getAttribute("aria-valuenow");
+    await handle.press("ArrowRight");
+    const chosen = await handle.getAttribute("aria-valuenow");
+    assert.notEqual(chosen, initial);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await handle.waitFor({ state: "detached" });
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await handle.waitFor();
+    assert.equal(await handle.getAttribute("aria-valuenow"), chosen);
+  });
 });
 
 const waitingPath = "notes/new-choice.md";
