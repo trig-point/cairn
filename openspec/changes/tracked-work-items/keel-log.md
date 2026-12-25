@@ -42,3 +42,4 @@
 - 2026-12-25 | 9.8 | dependency | split | It runs the function on the facts that 9.23 gathers.
 - 2026-12-25 | 9.24 | added | split | Split from 9.22: the machine's answer and the host's use of it are two pull requests.
 - 2026-12-25 | 9.22 | dependency | split | The machine's answer needs nothing from the page's line, so it can be built now.
+- 2026-12-25 | 9.17 | dependency | other | The Cairn release it waited for is installed.
