@@ -247,7 +247,7 @@ await test("CAI-6940 answers mode starts an installed gateway that does not run,
       if (args[0] === "container" && args[1] === "ls") return Promise.resolve({ exitCode: 0, stdout: "teamclaude" });
       if (args[0] === "container" && args[1] === "inspect") {
         return Promise.resolve({ exitCode: 0, stdout: [containerId, TEAMCLAUDE_IMAGE, "unless-stopped", "bridge", ports, mounts,
-          "true", "false", command, entrypoint, ports, `sha256:${"a".repeat(64)}`, "null", "running"].join("|") });
+          "false", "false", command, entrypoint, ports, `sha256:${"a".repeat(64)}`, "null", "exited"].join("|") });
       }
       if (args[0] === "image" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: `${entrypoint}|${command}|${JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest])}` });
       assert.fail(`Unexpected Docker call: ${args.join(" ")}`);
@@ -262,7 +262,7 @@ await test("CAI-6940 answers mode starts an installed gateway that does not run,
     }) });
   const result = await runSetupSteps(steps.filter(step => step.id === "host-gateway"), context, { mode: "answers", isTTY: false, print });
   assert.equal(installs, 1);
-  assert.deepEqual([result.exitCode, result.reason], [1, "A gateway is not running. Start it, then rerun install.sh."]);
+  assert.deepEqual([result.exitCode, result.reason], [1, "A gateway is not ready. Restart its container, then rerun install.sh."]);
   assert.ok(calls.some(([command, subcommand]) => command === "container" && subcommand === "inspect"));
   assert.ok(calls.every(([command, subcommand]) =>
     command === "container" && (subcommand === "ls" || subcommand === "inspect") || command === "image" && subcommand === "inspect"));

@@ -5147,6 +5147,27 @@ for (const helper of ["", ", also beside a left login container"]) void test(`CA
   assert.ok(host.output.includes(TEAMCLAUDE_UNREAD), host.output.join("\n"));
 }));
 
+void test("CAI-6940 an install waits until a TeamClaude it started is healthy, and does not wait for one that already is", async () => withTemporaryDirectory(async (directory) => {
+  const adapter = new FakeDockerAdapter();
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  let waited = 0;
+  const healthPolling = { now: () => waited, wait: (milliseconds: number) => { waited += milliseconds; return Promise.resolve(); } };
+  const start = async (...statuses: string[]) => {
+    adapter.containers.get("teamclaude")!.running = false;
+    adapter.healthStatuses = statuses; waited = 0;
+    const host = unaskedInstall({ adapter, record, directory }, { balancers: ["claude"], healthPolling });
+    return { problem: await host.run(), waited, last: host.output.at(-1) };
+  };
+  const running = "Gateways running. Add accounts with: cairn model-gateway login";
+  assert.deepEqual(await start("starting", "starting", "healthy"), { problem: undefined, waited: 1_000, last: running });
+  const again = unaskedInstall({ adapter, record, directory }, { balancers: ["claude"], healthPolling });
+  assert.deepEqual([await again.run(), waited, again.output.at(-1)], [undefined, 1_000, running]);
+  const failed = await start("starting", "unhealthy");
+  assert.equal(failed.problem, "TeamClaude server is unhealthy.");
+  assert.notEqual(failed.last, running);
+}));
+
 for (const status of ["dead", "removing"]) for (const asks of [false, true])
 void test(`CAI-6731 a login container that Docker reports as ${status} does not end ${asks ? "a sign-in" : "a host install"}`, async () => withTemporaryDirectory(async (directory) => {
   const adapter = new FakeDockerAdapter();

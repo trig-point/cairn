@@ -2,6 +2,7 @@ import { createAgentCliResolver, systemPowerShell, withServiceCommandPolicy, ser
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { hasCode } from "./setup-tool-platform.ts";
 import type { SetupToolContext } from "./setup-tool-spec.ts";
+import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS } from "./outside-command-limits.ts";
 import { runOutsideCommand, withOutsideCommandStep, LOCAL_TOOL_HANG_CEILING_MS, withOutsideCommandStepFallback } from "./outside-command.ts";
 import { createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput } from "./model-gateway-install.ts";
 import { configuredGatewayDockerEndpoint } from "./gateway-docker-endpoint.ts";
@@ -97,7 +98,7 @@ export function createLoggedDockerAdapter(context: SetupToolContext, runners = {
   return createModelGatewayDockerAdapter(context.platform, async (program, args, mode, caller) =>
     (await runOutsideCommand({ ...context, signal: caller === undefined ? context.signal : AbortSignal.any([context.signal, caller]) },
       // Container logs can carry secrets such as codex-lb's bootstrap token, so only their size is logged.
-      { tool: program, arguments: args, kind: "local", ...(args.includes("logs") ? { stderr: "bytes" as const } : {}) },
+      { tool: program, arguments: args, kind: "local", ...(args[0] === "pull" ? { limitMs: GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS } : {}), ...(args.includes("logs") ? { stderr: "bytes" as const } : {}) },
       (signal, record) => runners.run(program, args, mode, signal, result => record({ exitCode: result.exitCode, stderr: result.stderr ?? "" })))).value,
     undefined, (program, args, input, caller, output) => runners.withInput(program, args, input, caller === undefined ? context.signal : AbortSignal.any([context.signal, caller]), output),
     (program, args, mode, cleanup = new AbortController().signal) => withOutsideCommandStep({ signal: cleanup, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now }, async () =>

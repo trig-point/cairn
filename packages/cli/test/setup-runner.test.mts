@@ -118,7 +118,7 @@ await test("CAI-6940 the gateway step stops without a read-back on an unconfirme
     gatewayCheck: () => Promise.resolve(absent), install: () => Promise.reject(failure) });
   let checks = 0;
   const result = await runSetupSteps([{ id: "host-gateway", applies: () => true, check: () => { checks += 1; return Promise.resolve(absent); },
-    action: (_input, _handoffs, signal) => host.gateway!.finish(request, signal) }], setup, quiet);
+    action: (_input, _handoffs, signal) => host.gateway!.finish(request, () => host.install(request, () => undefined, signal), signal) }], setup, quiet);
   assert.deepEqual([result.exitCode, result.reason, checks], [1, failure.message, 1]);
 });
 await test("installer refusals reach setup output without replaying credentials or suggesting a blind retry", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {

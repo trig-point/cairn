@@ -7,7 +7,7 @@ export const GATEWAY_MOVE_LABEL = "cairn.move";
 /** The old container's name while the new one has its name. */
 export const previousGatewayName = (name: string) => `${name}-previous`;
 export const GATEWAY_MOVE_OPEN = "A TeamClaude update is not finished. Run: cairn model-gateway update";
-/** A member's setup reads these two lines from the install's output. */
+/** A member's setup finds this line, and the one of `gatewayPartlyCheckedLine`, in the install's output. */
 export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
 export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
 
@@ -29,13 +29,14 @@ export function isGatewayPartlyCheckedLine(line: string): boolean {
 
 const version = (reference: string) => reference.slice(reference.lastIndexOf(":") + 1);
 
+export const gatewayName = (kind: ModelBalancerId): string => kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
+
 /** The line for a balancer whose image is a pin an earlier release named; nothing for any other image. */
 export function earlierGatewayPinLine(kind: ModelBalancerId, image: unknown): string | undefined {
   const pin = findGatewayPin(kind, image);
   const current = MODEL_GATEWAY_IMAGES[kind].reference;
   if (pin === undefined || pin.reference === current) return undefined;
-  const name = kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
-  const line = `${name} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
+  const line = `${gatewayName(kind)} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
   return kind === "claude" ? `${line} Update with: cairn model-gateway update` : line;
 }
 

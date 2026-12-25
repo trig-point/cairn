@@ -17,7 +17,7 @@ import { checkHostReadiness } from "./host-install-readiness.ts";
 import { inspectGatewayContainers, recordHoldsGemini } from "./model-gateway-install.ts";
 import type { ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { checkHostGatewayKey, checkSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
-import { waitForGatewayKey } from "./model-gateway-dashboard.ts";
+import { waitForGatewayKey, type GatewayKeyReading } from "./model-gateway-dashboard.ts";
 import { ADD_ACCOUNTS_WITH } from "./model-gateway-record.ts";
 import { GATEWAY_KINDS_DIFFER } from "./setup-gateway.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
@@ -279,7 +279,8 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   };
   const isLocal = (request: HostInstallRequest) => request.modelGatewayMachine === request.nodeId;
   const command = setupCommandName(context.platform, context.deferLauncher);
-  const keyAccepted = (signal: AbortSignal) => (operations.keyCheck ?? checkHostGatewayKey)(context, signal);
+  const readKey = (signal: AbortSignal) => (operations.keyCheck ?? checkHostGatewayKey)(context, signal);
+  const keyFailure = (reading: Exclude<GatewayKeyReading, { accepted: true }>) => `${reading.reason} Rerun ${command}${reading.final === true ? "" : " in a few minutes"}.`;
   const install: SetupHostRuntime["install"] = async (request, ready, signal, phases) => {
       signal.throwIfAborted();
       const outcome = await (operations.install ?? runInstall)(request, { ...installContext, ...commandOptions(signal), onHostReady: ready, userEnvironment: windowsUserEnvironment, ...(phases === undefined ? {} : { phases }),
@@ -292,19 +293,21 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
     check: async (request, signal, withoutKey) => {
       const reading = await installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
       if (reading.state !== "done-and-ours" || withoutKey === true || !isLocal(request)) return reading;
-      return { state: await keyAccepted(signal) ? "done-and-ours" : "absent" };
+      const key = await readKey(signal);
+      if (key.accepted) return { state: "done-and-ours" };
+      return key.final === true ? { state: "unknown", reason: keyFailure(key) } : { state: "absent" };
     },
-    finish: async (request, signal) => {
+    finish: async (request, installMissing, signal) => {
       for (let installed = false; ; installed = true) {
         const reading = await gateway.check(request, signal, true);
         if (reading.state === "done-and-ours") break;
         if ("reason" in reading) throw new SetupStepFailed(reading.reason);
-        if (installed) throw new SetupStepFailed(`A gateway is not running. Start it, then rerun ${command}.`);
-        await install(request, () => undefined, signal);
+        if (installed) throw new SetupStepFailed(`A gateway is not ready. Restart its container, then rerun ${command}.`);
+        await installMissing();
       }
       const clock = operations.clock ?? admissionClock;
-      const made = await installWait({ ...installContext, signal }, "waiting for the gateway key", clock, () => waitForGatewayKey(clock, signal, keyAccepted), (ready) => ready);
-      if (!made) throw new SetupStepFailed(`The gateways have no key yet. Rerun ${command} in a few minutes.`);
+      const key = await installWait({ ...installContext, signal }, "waiting for the gateway key", clock, () => waitForGatewayKey(clock, signal, readKey), (reading) => reading.accepted);
+      if (!key.accepted) throw new SetupStepFailed(keyFailure(key));
     },
   };
   return {

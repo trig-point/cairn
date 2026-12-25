@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { createModelGatewayDockerAdapter, dockerAvailable, runDockerProgram } from "../src/model-gateway-install.ts";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
+import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS, LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
 
 function mockDockerSpawn(context: TestContext, implementation: typeof childProcess.spawn) {
   return context.mock.method(childProcess, "spawn", implementation);
@@ -68,6 +69,15 @@ void test("logged container logs keep the codex-lb bootstrap token out of the se
       assert.ok(row.stderrBytes > token.length, platform);
     } finally { observer.mock.restore(); syncBuiltinESMExports(); }
   }
+});
+
+void test("CAI-6940 an image download may take longer than other Docker commands", async () => {
+  const lines: string[] = [];
+  const adapter = createLoggedDockerAdapter({ platform: "darwin", architecture: "arm64", environment: {}, signal: new AbortController().signal, commandLog: line => { lines.push(line); } },
+    { run: () => Promise.resolve({ exitCode: 0, stdout: "27.0\n" }), withInput: () => assert.fail() });
+  for (const args of [["pull", "fixture:1"], ["container", "ls"]]) await adapter.run(args, "capture");
+  const limits = lines.map(line => JSON.parse(line) as { arguments: string[]; limit: { milliseconds: number } }).filter(row => ["pull", "container"].includes(row.arguments[0]!)).map(row => [row.arguments[0], row.limit.milliseconds]);
+  assert.deepEqual(limits, [["pull", GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS], ["container", LOCAL_TOOL_HANG_CEILING_MS]]);
 });
 
 void test("real native spawn reports the CLI off PATH without running Docker", async (context) => {

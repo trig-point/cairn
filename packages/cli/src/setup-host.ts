@@ -6,6 +6,7 @@ import { SETUP_STEP_CEILING_MS, type SetupContext, type SetupStep } from "./setu
 import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
 import { HERDR_RESTORE_CEILING_MILLISECONDS } from "./member-herdr-restore.ts";
 import { GATEWAY_KEY_WAIT_MILLISECONDS } from "./model-gateway-dashboard.ts";
+import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS } from "./outside-command-limits.ts";
 import { createSetupHostRuntime, HOST_NAME_WAIT_MILLISECONDS } from "./setup-host-runtime.ts";
 import { SetupStepFailed, setupCommandName } from "./setup-types.ts";
 import type { SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
@@ -69,6 +70,11 @@ type SetupHostStepOptions = {
   timing?: (line: string) => void;
 } & SetupRuntimeChoice<SetupHostRuntime>;
 
+/** The gateway step reads the gateways before and after the install, and can start a last key check at the end of the wait. */
+const GATEWAY_READINGS_MILLISECONDS = 60_000;
+
+const hasLocalGateway = ({ answers }: SetupContext<SetupAnswers>) => answers.destination.modelGatewayMachine === answers.nodeId;
+
 function hostStepParts(options: SetupHostStepOptions) {
   const runtimes = new WeakMap<SetupContext<SetupAnswers>, SetupHostRuntime>();
   const runtime = (context: SetupContext<SetupAnswers>): SetupHostRuntime => {
@@ -81,38 +87,41 @@ function hostStepParts(options: SetupHostStepOptions) {
     ...setupHostRequest(context.answers, options.withoutCloudflare === true ? undefined : await options.hostInstallArguments(signal)),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
   });
-  return { runtime, applies, request, timing: options.timing,
-    ceiling: options.restartHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {} };
+  // The read-back sees files, services and containers, so it would pass a gateway install that refused.
+  const gatewayFailures = new WeakMap<SetupContext<SetupAnswers>, Error>();
+  const requireNoRefusal = (context: SetupContext<SetupAnswers>): void => {
+    const failure = gatewayFailures.get(context);
+    if (failure !== undefined) throw failure;
+  };
+  const install = async (id: string, context: SetupContext<SetupAnswers>, selected: HostInstallRequest, signal: AbortSignal): Promise<void> => {
+    signal.throwIfAborted();
+    const phases = options.timing === undefined ? undefined : installPhases(`setup ${id}:`, options.timing);
+    let exit = "error";
+    try {
+      await runtime(context).install(selected, () => { signal.throwIfAborted(); }, signal, phases);
+      exit = "0";
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error("Host install did not finish.", { cause: error });
+      if (hasLocalGateway(context)) gatewayFailures.set(context, failure);
+      throw failure;
+    } finally { phases?.end(exit); }
+  };
+  const ceiling = (context: SetupContext<SetupAnswers>) => (options.restartHerdr === true ? SETUP_RESTART_STEP_CEILING_MS : SETUP_STEP_CEILING_MS)
+    + (hasLocalGateway(context) ? GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS : 0);
+  return { runtime, applies, request, timing: options.timing, install, requireNoRefusal, ceiling };
 }
 
 function hostInstallStep(id: string, parts: ReturnType<typeof hostStepParts>): SetupStep<SetupAnswers> {
   const { runtime, applies, request, timing, ceiling } = parts;
-  // The read-back sees files, services and containers, so it would pass a gateway install that refused.
-  const gatewayFailures = new WeakMap<SetupContext<SetupAnswers>, Error>();
   return {
-    id, applies, ...ceiling,
+    id, applies, actionCeilingMs: ceiling,
     check: async (context, signal) => {
-      const failure = gatewayFailures.get(context);
-      if (failure !== undefined) throw failure;
+      parts.requireNoRefusal(context);
       const phases = timing === undefined ? undefined : installPhases(`setup ${id}:`, timing);
       return runtime(context).check(await request(context, signal), signal, phases);
     },
     // The runner starts an action only after this step's check read absent, so the action does not check again.
-    action: async (context, _handoffs, signal) => {
-      const host = runtime(context);
-      const selected = await request(context, signal);
-      signal.throwIfAborted();
-      const phases = timing === undefined ? undefined : installPhases(`setup ${id}:`, timing);
-      let exit = "error";
-      try {
-        await host.install(selected, () => { signal.throwIfAborted(); }, signal, phases);
-        exit = "0";
-      } catch (error) {
-        const failure = error instanceof Error ? error : new Error("Host install did not finish.", { cause: error });
-        if (selected.modelGatewayMachine === selected.nodeId) gatewayFailures.set(context, failure);
-        throw failure;
-      } finally { phases?.end(exit); }
-    },
+    action: async (context, _handoffs, signal) => parts.install(id, context, await request(context, signal), signal),
   };
 }
 
@@ -177,8 +186,9 @@ export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (ans
       await handoffs.human("Wait for the host tunnel to connect.", () => host.reachable(context.answers, selected, signal));
     },
   }, {
-    id: "host-gateway", actionCeilingMs: () => (parts.ceiling.actionCeilingMs?.() ?? SETUP_STEP_CEILING_MS) + GATEWAY_KEY_WAIT_MILLISECONDS, applies: (context) => applies(context) && context.answers.destination.modelGatewayMachine !== null,
+    id: "host-gateway", actionCeilingMs: (context) => parts.ceiling(context) + GATEWAY_KEY_WAIT_MILLISECONDS + GATEWAY_READINGS_MILLISECONDS, applies: (context) => applies(context) && context.answers.destination.modelGatewayMachine !== null,
     check: async (context, signal) => {
+      parts.requireNoRefusal(context);
       const host = runtime(context);
       const selected = await request(context, signal);
       const installed = await host.check(selected, signal);
@@ -187,9 +197,10 @@ export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (ans
     },
     action: async (context, handoffs, signal) => {
       const host = runtime(context);
-      if (context.answers.destination.modelGatewayMachine === context.answers.nodeId) {
+      if (hasLocalGateway(context)) {
         if (host.gateway === undefined) throw new Error("Cannot check gateway readiness.");
-        await host.gateway.finish(await request(context, signal), signal);
+        const selected = await request(context, signal);
+        await host.gateway.finish(selected, () => parts.install("host-gateway", context, selected, signal), signal);
       } else {
         const selected = await request(context, signal);
         options.printJoin(context.answers);

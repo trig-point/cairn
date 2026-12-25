@@ -6,6 +6,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { setupHostSteps, setupHostRequest } from "../src/setup-host.ts";
+import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS } from "../src/outside-command-limits.ts";
+import type { GatewayKeyReading } from "../src/model-gateway-dashboard.ts";
+import { SetupStepFailed } from "../src/setup-types.ts";
+import type { KeyVerdict } from "@cairn/connector";
 import { checkHostGatewayKey } from "../src/setup-gateway-runtime.ts";
 import { createSetupHostRuntime } from "../src/setup-host-runtime.ts";
 import { runSetupSteps, type SetupCheck } from "../src/setup-runner.ts";
@@ -52,8 +56,9 @@ await test("CAI-6940 a host's setup from saved answers installs its gateway with
   assert.deepEqual([waited, joins, finishes], [true, 1, 1]);
 });
 
+const noKey: GatewayKeyReading = { accepted: false, reason: "The gateways have no key yet." };
 /** Setup's real host runtime with stand-ins for the installer, the gateway's reading and the key's probe. */
-async function gatewayRuntime(testContext: TestContext, readings: SetupCheck[], accepted: (look: number) => boolean) {
+async function gatewayRuntime(testContext: TestContext, readings: SetupCheck[], look: (count: number) => GatewayKeyReading) {
   const context = await scratchContext(testContext);
   await writeInstallRecord(resolveHostInstallPaths(context.environment, "host").recordPath, gatewayRecord(context.environment.HOME));
   const lines: string[] = [], asked: unknown[] = [], clock = new SteppedAdmissionClock();
@@ -61,13 +66,15 @@ async function gatewayRuntime(testContext: TestContext, readings: SetupCheck[], 
   const runtime = createSetupHostRuntime(context, (line) => { lines.push(line); }, { clock,
     install: (_request, installation) => { installs += 1; asked.push(installation.modelGatewayRuntime?.loginPrompt, installation.modelGatewayRuntime?.dashboardBrowser);
       installation.print?.("Gateways running. Add accounts with: cairn model-gateway login"); return Promise.resolve({ status: "written", configPath: "/fixture", role: "host", nodeId: "host" }); },
-    gatewayCheck: () => Promise.resolve(readings.length > 1 ? readings.shift()! : readings[0]!), keyCheck: () => Promise.resolve(accepted(looks += 1)) });
-  return { gateway: runtime.gateway!, request: setupHostRequest(answers, cloud), lines, asked, clock, counts: () => ({ installs, looks }) };
+    gatewayCheck: () => Promise.resolve(readings.length > 1 ? readings.shift()! : readings[0]!), keyCheck: () => Promise.resolve(look(looks += 1)) });
+  const request = setupHostRequest(answers, cloud);
+  const finish = (cancel = signal) => runtime.gateway!.finish(request, () => runtime.install(request, () => undefined, cancel), cancel);
+  return { gateway: runtime.gateway!, request, finish, lines, asked, clock, counts: () => ({ installs, looks }) };
 }
 
 await test("CAI-6940 setup starts a missing gateway, then waits past a minute for its key", options, async (testContext) => {
-  const host = await gatewayRuntime(testContext, [{ state: "absent" }, done], (look) => look > 40);
-  await host.gateway.finish(host.request, signal);
+  const host = await gatewayRuntime(testContext, [{ state: "absent" }, done], (look) => look > 40 ? { accepted: true } : noKey);
+  await host.finish();
   assert.deepEqual(host.counts(), { installs: 1, looks: 41 });
   assert.equal(host.clock.now(), 80_000);
   assert.deepEqual([host.asked, host.lines], [[undefined, undefined], []]);
@@ -75,30 +82,71 @@ await test("CAI-6940 setup starts a missing gateway, then waits past a minute fo
 });
 
 await test("CAI-6940 a gateway without a key is not ready, and setup says what to do when the wait ends", options, async (testContext) => {
-  const host = await gatewayRuntime(testContext, [done], () => false);
+  const host = await gatewayRuntime(testContext, [done], () => noKey);
   assert.deepEqual(await host.gateway.check(host.request, signal), { state: "absent" });
-  await assert.rejects(host.gateway.finish(host.request, signal), { message: "The gateways have no key yet. Rerun cairn setup in a few minutes." });
+  await assert.rejects(host.finish(), { message: "The gateways have no key yet. Rerun cairn setup in a few minutes." });
   assert.ok(host.clock.now() >= 180_000 && host.clock.now() < 190_000, String(host.clock.now()));
   assert.equal(host.counts().installs, 0);
   const cancelled = new AbortController(); cancelled.abort();
-  await assert.rejects(host.gateway.finish(host.request, cancelled.signal), { name: "AbortError" });
+  await assert.rejects(host.finish(cancelled.signal), { name: "AbortError" });
+});
+
+await test("CAI-6940 a key file that cannot be used ends the wait at once", options, async (testContext) => {
+  const reason = "Cannot use the gateway key file /fixture/client-key. Delete it.";
+  const host = await gatewayRuntime(testContext, [done], (count) => count < 3 ? noKey : { accepted: false, final: true, reason });
+  await assert.rejects(host.finish(), { message: `${reason} Rerun cairn setup.` });
+  assert.deepEqual([host.counts().looks, host.clock.now()], [3, 4_000]);
+  assert.deepEqual(await host.gateway.check(host.request, signal), { state: "unknown", reason: `${reason} Rerun cairn setup.` });
+});
+
+await test("CAI-6940 an unexpected error while waiting is not reported as a missing key", options, async (testContext) => {
+  const host = await gatewayRuntime(testContext, [done], () => { throw new Error("fixture config error"); });
+  await assert.rejects(host.finish(), { message: "fixture config error" });
+  assert.equal(host.clock.now(), 0);
+});
+
+await test("CAI-6940 a refused install in the gateway step fails setup though the gateways run", options, async (testContext) => {
+  const context = await scratchContext(testContext);
+  let refused = false;
+  const steps = setupHostSteps({ print: () => undefined, printJoin: () => undefined, hostInstallArguments: () => Promise.resolve(cloud), runtime: () => ({
+    check: () => Promise.resolve(done), install: () => { refused = true; return Promise.reject(new SetupStepFailed("fixture refusal")); }, reachable: () => Promise.resolve(done),
+    gateway: { check: () => Promise.resolve(refused ? done : { state: "absent" }), finish: (_request, install) => install() },
+  }) }).filter((step) => step.id === "host-gateway");
+  const result = await runSetupSteps(steps, context, { mode: "answers", isTTY: false, print: () => undefined });
+  assert.deepEqual([refused, result.exitCode, result.reason], [true, 1, "fixture refusal"]);
+});
+
+await test("CAI-6940 a step that installs this host's gateway has time to download its images", options, async (testContext) => {
+  const local = await scratchContext(testContext);
+  const remote = { ...local, answers: { ...answers, destination: { ...answers.destination, modelGatewayMachine: "gateway-member" } } };
+  const limits = (context: typeof local, restartHerdr: boolean) => {
+    const steps = setupHostSteps({ print: () => undefined, printJoin: () => undefined, hostInstallArguments: () => Promise.resolve(cloud), restartHerdr, docker: ABSENT_DOCKER });
+    return ["host-install", "host-connect", "host-gateway"].map((id) => steps.find((step) => step.id === id)!.actionCeilingMs?.(context));
+  };
+  const download = GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS, key = 180_000, readings = 60_000;
+  assert.equal(download, 1_200_000);
+  assert.deepEqual(limits(local, false), [600_000 + download, 600_000 + download, 600_000 + download + key + readings]);
+  assert.deepEqual(limits(local, true), [900_000 + download, 900_000 + download, 900_000 + download + key + readings]);
+  assert.deepEqual(limits(remote, false).slice(0, 2), [600_000, 600_000]);
 });
 
 for (const { label, readings, message, installs } of [
-  { label: "still does not run after the install", readings: [{ state: "absent" }], message: "A gateway is not running. Start it, then rerun cairn setup.", installs: 1 },
+  { label: "is still not ready after the install", readings: [{ state: "absent" }], message: "A gateway is not ready. Restart its container, then rerun cairn setup.", installs: 1 },
   { label: "is not this host's", readings: [{ state: "conflicting", reason: "Gateway container ownership differs." }], message: "Gateway container ownership differs.", installs: 0 },
 ] satisfies { label: string; readings: SetupCheck[]; message: string; installs: number }[]) await test(`CAI-6940 setup does not wait for the key of a gateway that ${label}`, options, async (testContext) => {
   const host = await gatewayRuntime(testContext, readings, () => assert.fail("looked for a key"));
-  await assert.rejects(host.gateway.finish(host.request, signal), { message });
+  await assert.rejects(host.finish(), { message });
   assert.equal(host.counts().installs, installs);
 });
 
-for (const { label, key = "fixture-client-key\n", mode = "gateway", refuses, expected } of [
-  { label: "every gateway accepts", expected: true },
-  { label: "one gateway refuses", refuses: "codex", expected: false },
-  { label: "is not there yet", key: "", expected: false },
-  { label: "belongs to a machine without its own gateway", mode: "client", expected: false },
-] as { label: string; key?: string; mode?: string; refuses?: string; expected: boolean }[]) await test(`CAI-6940 the key check with a key that ${label}`, options, async (testContext) => {
+for (const { label, key = "fixture-client-key\n", mode = "gateway", codex = "accepted", reason, final } of [
+  { label: "every gateway accepts" },
+  { label: "one gateway refuses", codex: "rejected", reason: () => "codex-lb does not accept its key yet." },
+  { label: "one gateway does not answer", codex: "unknown", reason: () => "codex-lb did not answer the key check." },
+  { label: "is not there yet", key: "", reason: () => "The gateways have no key yet." },
+  { label: "cannot be used", key: "two words\n", reason: (path) => `Cannot use the gateway key file ${path}. Delete it.`, final: true },
+  { label: "belongs to a machine without its own gateway", mode: "client", reason: () => "The Cairn config does not name every gateway here.", final: true },
+] as { label: string; key?: string; mode?: string; codex?: KeyVerdict; reason?: (keyPath: string) => string; final?: true }[]) await test(`CAI-6940 the key check with a key that ${label}`, options, async (testContext) => {
   // The key file's own check depends on the machine the test runs on.
   const context = { ...await scratchContext(testContext), platform: process.platform };
   const keyPath = join(context.repositoryRoot, "client-key"), configPath = resolveHostInstallPaths(context.environment, "host").configPath;
@@ -109,9 +157,10 @@ for (const { label, key = "fixture-client-key\n", mode = "gateway", refuses, exp
   await writeFile(configPath, JSON.stringify({ ...base, connector: { ...base.connector, modelGateway: { mode, relayUrl: ["wss://relay", "example", "test"].join("."), clientKeyPath: keyPath,
     claude: { port: 4001, caCertPath: join(context.repositoryRoot, "ca.pem") }, codex: { port: 4002 } } } }), { mode: 0o600 });
   const asked: unknown[] = [];
-  const probe = (kind: string) => (port: number, sent: string) => { asked.push([kind, port, sent]); return Promise.resolve(kind === refuses ? "rejected" as const : "accepted" as const); };
+  const probe = (kind: string) => (port: number, sent: string) => { asked.push([kind, port, sent]); return Promise.resolve(kind === "codex" ? codex : "accepted" as const); };
   const selected = { ...context, answers: { ...answers, gatewayKinds: ["claude" as const, "codex" as const] } };
-  assert.equal(await checkHostGatewayKey(selected, signal, { claude: probe("claude"), codex: probe("codex"), gemini: probe("gemini") }), expected);
-  if (key !== "" && mode === "gateway") assert.deepEqual(asked, [["claude", 4001, "fixture-client-key"], ["codex", 4002, "fixture-client-key"]]);
+  assert.deepEqual(await checkHostGatewayKey(selected, signal, { claude: probe("claude"), codex: probe("codex"), gemini: probe("gemini") }),
+    reason === undefined ? { accepted: true } : { accepted: false, reason: reason(keyPath), ...(final === undefined ? {} : { final }) });
+  if (final === undefined && key !== "") assert.deepEqual(asked, [["claude", 4001, "fixture-client-key"], ["codex", 4002, "fixture-client-key"]]);
   else assert.deepEqual(asked, []);
 });

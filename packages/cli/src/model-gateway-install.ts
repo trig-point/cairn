@@ -952,13 +952,19 @@ function teamClaudeLine({ askForSignIn }: Pick<ModelGatewayResourceInputs, "askF
   return askForSignIn ? "TeamClaude is serving." : "TeamClaude is running.";
 }
 
-/** Creates or starts the server and saves its certificate, which waits for a healthy server unless it is already known. */
+/** Creates or starts the server, waits until a started one is healthy, and saves its certificate. */
 async function startTeamClaude(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
   known: string | undefined, leaves: boolean): Promise<EnsuredContainer | Readonly<{ reason: string }>> {
   const container = await installWait(inputs, "starting TeamClaude server", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaude, server, plan.publicCaPath, endLine, leaves));
   if ("reason" in container) return container;
-  const read = known === undefined ? await readTeamClaudeCa(inputs.adapter, container.id, inputs.healthPolling ?? SYSTEM_HEALTH_POLLING, !leaves, inputs) : { certificate: known };
+  const polling = inputs.healthPolling ?? SYSTEM_HEALTH_POLLING;
+  const read = known === undefined ? await readTeamClaudeCa(inputs.adapter, container.id, polling, !leaves, inputs) : { certificate: known };
   if ("reason" in read) return { reason: read.reason };
+  // Reading the certificate waits for health itself.
+  if (known !== undefined) {
+    const unhealthy = await installWait(inputs, "waiting for model gateway", inputs.clock ?? admissionClock, () => waitForTeamClaudeHealth(inputs.adapter, container.id, polling));
+    if (unhealthy !== undefined) return { reason: unhealthy };
+  }
   const problem = await installWait(inputs, "saving gateway certificate", inputs.clock ?? admissionClock, () => keepTeamClaudeCa(plan.publicCaPath, read.certificate));
   return problem === undefined ? container : { reason: problem };
 }

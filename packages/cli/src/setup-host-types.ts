@@ -9,8 +9,8 @@ export interface SetupHostRuntime {
   gateway?: {
     /** `withoutKey` reads only whether the gateways run. */
     check(request: HostInstallRequest, signal: AbortSignal, withoutKey?: boolean): Promise<SetupCheck>;
-    /** Starts what is missing of this host's own gateway, then waits for its client key. */
-    finish(request: HostInstallRequest, signal: AbortSignal): Promise<void>;
+    /** Runs `install` when this host's own gateway is not ready, then waits for its client key. */
+    finish(request: HostInstallRequest, install: () => Promise<void>, signal: AbortSignal): Promise<void>;
   };
   check(request: HostInstallRequest, signal: AbortSignal, phases?: InstallPhases): Promise<SetupCheck>;
   prepare?(request: HostInstallRequest, signal: AbortSignal, phases?: InstallPhases): Promise<void>;

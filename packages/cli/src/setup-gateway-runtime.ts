@@ -7,10 +7,11 @@ import { admissionClock } from "./admission-probe.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import { observeGatewayFeed } from "./host-install-readiness.ts";
 import { configuredCodexGatewayImage, configuredLocalGateway } from "./gateway-docker-endpoint.ts";
-import { inspectGatewayBalancer, terminalLoginPrompt } from "./model-gateway-install.ts";
+import { inspectGatewayBalancer } from "./model-gateway-install.ts";
 import { checkLocalSetupGateway, checkMemberSetupGateway } from "./setup-gateway.ts";
-import type { ModelGatewayDockerAdapter, ModelGatewayRuntime } from "./model-gateway-runtime.ts";
-import { createLoggedSetupBrowser } from "./setup-command-runner.ts";
+import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import type { GatewayKeyReading } from "./model-gateway-dashboard.ts";
+import { gatewayName } from "./model-gateway-record.ts";
 import type { HostInstallRequest } from "./install-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupCheck, SetupContext } from "./setup-runner.ts";
@@ -21,7 +22,7 @@ const KEY_PROBE_MILLISECONDS = 5_000;
 /** Only the CLI entry and the smokes pass the real Docker adapter; tests pass a fake (CAI-3172). */
 export type SetupDockerContext = SetupContext<SetupAnswers> & Readonly<{ docker: ModelGatewayDockerAdapter }>;
 
-export function setupGatewayTools(context: SetupDockerContext, signal: AbortSignal): Readonly<{ adapter: ModelGatewayDockerAdapter }> & Required<Pick<ModelGatewayRuntime, "loginPrompt" | "dashboardBrowser" | "signal">> {
+export function setupGatewayTools(context: SetupDockerContext, signal: AbortSignal): Readonly<{ adapter: ModelGatewayDockerAdapter; signal: AbortSignal }> {
   const adapter = context.docker;
   return {
     signal,
@@ -31,24 +32,32 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
       signal.throwIfAborted();
       return result;
     }, runCleanup: (args, mode, inner) => (adapter.runCleanup ?? adapter.run)(args, mode, inner), ...(adapter.runWithInput === undefined ? {} : { runWithInput: (args, input, inner, output) => adapter.runWithInput!(args, input, inner === undefined ? signal : AbortSignal.any([signal, inner]), output) }) },
-    loginPrompt: (question, inner) => terminalLoginPrompt(question, inner === undefined ? signal : AbortSignal.any([signal, inner])),
-    dashboardBrowser: createLoggedSetupBrowser({ platform: context.platform, environment: context.environment }, process.stdout.isTTY === true),
   };
 }
 
 /** Whether every selected gateway accepts this host's client key, which the host's service makes about once a minute. */
-export async function checkHostGatewayKey(context: SetupContext<SetupAnswers>, signal: AbortSignal, probes = systemKeyVerdictProbes): Promise<boolean> {
+export async function checkHostGatewayKey(context: SetupContext<SetupAnswers>, signal: AbortSignal, probes = systemKeyVerdictProbes): Promise<GatewayKeyReading> {
   const gateway = configuredLocalGateway(context.environment);
-  if (gateway === undefined) return false;
+  if (gateway === undefined || context.answers.gatewayKinds.some((kind) => gateway[kind] === undefined)) {
+    return { accepted: false, final: true, reason: "The Cairn config does not name every gateway here." };
+  }
   // The connector checks who can read the file. Asking Windows here would start PowerShell at every look.
-  const reading = readClientKey(gateway.clientKeyPath, context.platform);
-  if (reading.kind !== "read") return false;
+  const read = () => readClientKey(gateway.clientKeyPath, context.platform);
+  let reading = read();
+  // A file that is replaced during the read looks unusable once.
+  if (reading.kind !== "read" && reading.reason === "gateway-key-unsafe") reading = read();
+  if (reading.kind !== "read") {
+    return reading.reason === "gateway-key-missing" ? { accepted: false, reason: "The gateways have no key yet." }
+      : { accepted: false, final: true, reason: `Cannot use the gateway key file ${gateway.clientKeyPath}. Delete it.` };
+  }
   for (const kind of context.answers.gatewayKinds) {
     signal.throwIfAborted();
-    const port = gateway[kind]?.port;
-    if (port === undefined || await probes[kind](port, reading.key, KEY_PROBE_MILLISECONDS) !== "accepted") return false;
+    const verdict = await probes[kind](gateway[kind]!.port, reading.key, KEY_PROBE_MILLISECONDS);
+    if (verdict !== "accepted") {
+      return { accepted: false, reason: `${gatewayName(kind)} ${verdict === "rejected" ? "does not accept its key yet" : "did not answer the key check"}.` };
+    }
   }
-  return true;
+  return { accepted: true };
 }
 
 /** A step gets either its runtime or the Docker adapter the default runtime needs. */
