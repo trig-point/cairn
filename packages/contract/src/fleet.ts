@@ -21,7 +21,7 @@ export { GATEWAY_HEALTH_TTL_MS, type GatewayHealth } from "./fleet/gateway-healt
 export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 export { isNativeGeminiRoute, isNativeMuseRoute, sameManagedRoute, type ManagedRoute, type ManagedRoutes, MAX_SPAWN_RELAY_BYTES, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS, type SpawnStartupReason, parseSpawnRelayRequest, parseSpawnRelayReply, type SpawnRelayRequest, type SpawnRelayReply, type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame } from "./fleet/spawn-relay.ts";
 export { isProfileSpawnRefusal, spawnProfileRefusal, spawnRelayReplyForLegacyPeer, type ProfileSpawnRefusal, type SpawnProfile } from "./fleet/spawn-relay.ts";
-export { LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsResultSchema, localLaneAttemptsRequestSchema,
+export { isManagedLaneRow, LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsResultSchema, localLaneAttemptsRequestSchema,
   type AttemptRow, type OpenAttempt, type LaneAttemptsResult, type LaneAttemptsRequestFrame, type LaneAttemptsReplyFrame } from "./fleet/lane-attempts.ts";
 export { isAgentRole } from "./agent-role.ts";
 export { effectiveFleetRole, fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew, memberAdmissionRefusal, sameFleetAssignment, type FleetNodeRole } from "./fleet/registry-role.ts";
@@ -117,9 +117,10 @@ export {
   CONNECTOR_PROTOCOL_VERSION,
   MCP_LIST_REFUSAL_CAUSES,
   START_REFUSAL_CAUSES,
+  GEMINI_GATEWAY_REFUSALS,
+  type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,
   GIT_LONG_PATHS_OFF_CAUSE,
-  GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
   type StartRefusalCause,
   projectConnectorAgentReport,
   managedStartForeground,
@@ -149,6 +150,9 @@ export {
   type AgentSettingsReadResult,
   type AgentCommandProof,
   type AgentSessionsListActionResult,
+  type AgentSessionsTokensActionResult,
+  type SessionTokens,
+  type SessionTokensQuery,
   CONVERSATION_CHECKS,
   type ConversationCheck,
   CAIRN_AGENT_ID_PATTERN,
@@ -160,6 +164,7 @@ export {
   parseMemberQualification,
   type MemberQualification,
   type MemberLaunchReadiness,
+  type FleetGeminiMode,
   type MemberLaunchVersions,
   parseAgentParentLink,
   parseSidecarFrame,

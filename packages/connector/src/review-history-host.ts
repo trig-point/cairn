@@ -181,7 +181,7 @@ export function createReviewHistoryHost(
         queryJudgeRoutingCounts: (roundKey) => read((reader) => reader.queryJudgeRoutingCounts(roundKey)),
         queryScorecard: (filters) => read((reader) => reader.queryScorecard(filters)),
         queryReport: (date, now) => read((reader) => reader.queryReport(date, now)),
-        queryLastRounds: (input) => read((reader) => reader.queryLastRounds(input)),
+        queryLastReviews: (input) => read((reader) => reader.queryLastReviews(input)),
         write(request) {
           const operationId = reviewHistoryOperationId(operation);
           if (operationId === undefined) throw new Error("Review history write requires an operation ID");

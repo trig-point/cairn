@@ -121,7 +121,7 @@ const promptRelaySchema = schema.union([
   managedGeminiPayloadSchema.extend(relayFields).strict(),
 ]).refine(validLaunch);
 const requestSchema = schema.union([startOnlyRelaySchema, promptRelaySchema]);
-const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded,
+const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded, route: agentSpawnedSchema.shape.route,
   groupingStatus: schema.enum(["grouped", "ungrouped"]).optional(), groupingReason: schema.string().min(1).max(4096).optional(),
   model: identifier.optional(), effort: identifier.optional() }).strict();
 const replySchema = schema.union([

@@ -260,38 +260,48 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   The list only overrides the order the board works out in 9.3. Tests: a task twice or a task not in the plan is refused; a changed order without a line is refused; a tick needs none.
 - [x] 9.3 The board works out which ready ticket comes next (CAI-6965) (merged: #820)
   First the list, then the ticket with the longest chain of unfinished tasks waiting behind it, then the larger class, then the plan's own order. It does not wait for a whole wave to finish. The chain is counted in tasks: with measured durations, counting hours gave the same result. Tests: a ticket that waits for an earlier task is never next; an unreadable plan names no ticket.
-- [ ] 9.4 The check before a lane start also says when another ticket comes first (CAI-6966)
+- [x] 9.4 The check before a lane start also says when another ticket comes first (CAI-6966)
   The answer stays "ready". It uses the function from 9.3.
-- [ ] 9.5 agent-config: a lane start that passes over the next ticket is noted and goes on (CAI-6967)
+- [x] 9.5 agent-config: a lane start that passes over the next ticket is noted and goes on (CAI-6967)
   Nothing is refused for the order in this section.
 - [x] 9.6 The host reads each pull request's last review round and keeps the answer (CAI-6968) (merged: #822)
   Round, result and the commit it judged, from the records reviews write today, for the host only and without review text. Tests: a corrected round 1 recorded after round 2 is not the last round; "could not be read" stays apart from "no review yet"; an existing store keeps its data.
-- [ ] 9.7 One function names the next step or the stop for each ticket on the board (CAI-6969)
+- [x] 9.7 One function names the next step or the stop for each ticket on the board (CAI-6969)
   One next step or one stop of a fixed type, from stored facts only. A judgment ticket with no recorded approach check gets that check as its next step; a check that did not approve is a stop. What the list does not cover is a stop of its own type. Approved with an approach check on Dec 24, which moved two of its inputs to 9.13 and 9.14; until they land, the function reads them as "not recorded". Tests: one for each rule, and a replay of twelve tickets of Dec 24.
 - [ ] 9.8 The host records the board's next steps for the projects a live setting names (CAI-6970)
   The setting holds the project names, the highest number of them, and the review round from which the operator is always asked. A change counts without a restart. Tests: no project by default; one record per change, not per poll.
 - [ ] 9.9 The page, the command and a director tool show the board's next steps and how often they matched (CAI-6971)
   Stops are counted by type for seven days. Each step is compared with what then happened to the ticket.
-- [ ] 9.10 The result of an approach check is stored with its ticket, where the board can read it (CAI-6973)
+- [x] 9.10 The result of an approach check is stored with its ticket, where the board can read it (CAI-6973)
   Split from 9.6: today the result stays in a folder on the machine where the check ran. It takes the route that review rounds take and builds on the read of 9.6. Approved with an approach check on Dec 24. Tests: a missing seat is not an approval; a result that could not be stored is an error.
-- [ ] 9.11 The board shows each pull request's last review round (CAI-6978)
+- [x] 9.11 The board shows each pull request's last review round (CAI-6978)
   Split from 9.6: the page and the command, and the old empty field goes. Tests: a result for an older commit says so; "not read yet", "no review yet" and "could not be read" are three texts.
-- [ ] 9.12 agent-config: an approach check sends its result to Cairn (CAI-6979)
+- [x] 9.12 agent-config: an approach check sends its result to Cairn (CAI-6979)
   Split from 9.10: the skill that runs the checks never calls Cairn today, so the table would stay empty.
 - [x] 9.13 A lane start that nobody confirmed can be found by its ticket (CAI-6986) (merged: #830)
   Split from 9.7: the host keeps the start but not its ticket, so the board could start a second lane. Tests: a start without an answer is found after a restart; a late confirmation lifts it; an old row reads "ticket not recorded".
-- [ ] 9.14 The host reads whether a ticket holds the requirements of its approach check (CAI-6987)
+- [x] 9.14 The host reads whether a ticket holds the requirements of its approach check (CAI-6987)
   Split from 9.7: a heading in the ticket names the check, and the host stores only whether it is there. Tests: another check's heading, an empty list and a failed read are three different answers.
-- [ ] 9.15 With lanes set up, a ready ticket that no tracked project holds can be the next step, and a lane on it is seen (CAI-6997)
+- [x] 9.15 With lanes set up, a ready ticket that no tracked project holds can be the next step, and a lane on it is seen (CAI-6997)
   Found by the second review of 9.3: today such a ticket is passed over and a later one is named. Tests: it is named; a lane holds it; it could not be read.
-- [ ] 9.16 A review round's answer carries its worst open finding, critical included, and what the open findings touch (CAI-7002)
+- [x] 9.16 A review round's answer carries its worst open finding, critical included, and what the open findings touch (CAI-7002)
   A split SHIP with an open security finding must not read as clear to merge. Tests: a critical round; a finding judged false positive; one without a judgment; a round from before the change.
 - [ ] 9.17 agent-config: recording a review round sends whether it was critical and what each finding touches (CAI-7007)
   The recorder checks its input against the installed release, so it comes after 9.16. Tests: each value; an unknown value; a missing field.
-- [ ] 9.18 The page shows pull request to merge time and tokens for each merged pull request (CAI-7003)
-  Two of the four numbers the operator wants in front during stage A; 9.9 adds stops by type and the director's waiting time. Tests: too few pull requests; a number that could not be read; a part that is not counted.
-- [ ] 9.19 An approach check stores how many numbered requirements each seat gave (CAI-7006)
+- [x] 9.18 The page shows how long merged pull requests took from opening to merge (CAI-7003)
+  The first of the four numbers the operator wants in front during stage A, and the place for all of them. 9.20 and 9.22 add the tokens, 9.9 the stops by type and the director's waiting time. Tests: too few pull requests; a merge that could not be read; a merged pull request of an open ticket.
+- [x] 9.19 An approach check stores how many numbered requirements each seat gave (CAI-7006)
   So 9.14 can see that every requirement was copied, without reading prose. Tests: a gap in the numbers; none at all; a check from before the change.
+- [x] 9.20 The page shows the review tokens of each merged pull request (CAI-7010)
+  Split from 9.18. The counts are already in the review records on the host. Tests: a seat without a count; cached input apart from new input; a review whose record is missing.
+- [x] 9.21 The host stores which session worked on which ticket, and from when to when (CAI-7011)
+  Split from 9.18, and early, because older sessions cannot be added later. Tests: a session that changes its ticket; a moved session; a host restart.
+- [x] 9.22 A machine answers how many tokens a Claude or Codex session used in a given time (CAI-7012)
+  Split from 9.18; the host's side is 9.24. Tests, with captured session files: a message written on three lines; a sub-agent; a session with two spans; an empty file.
+- [x] 9.23 The host gathers the facts that the board's rule function needs for each ticket of a project (CAI-7016)
+  Split from 9.7, which keeps the function. Tests: a silent machine; an unread review row; a lane start that nobody confirmed; each stored row is read once.
+- [ ] 9.24 The tokens line also counts the build lanes of each merged pull request (CAI-7021)
+  Split from 9.22, which keeps the machine's side. Tests: a session with two tickets; a session that goes on after the merge; a machine that is off and comes back.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -431,18 +441,23 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.5", "ticket": "CAI-6967", "noPr": null, "dependsOn": ["9.4"], "complexity": "standard", "gate": "none" },
     { "task": "9.6", "ticket": "CAI-6968", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.7", "ticket": "CAI-6969", "noPr": null, "dependsOn": ["9.3", "9.6", "9.10", "9.15", "9.16"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7", "9.12", "9.13", "9.14", "9.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-6970", "noPr": null, "dependsOn": ["9.7", "9.12", "9.13", "9.14", "9.17", "9.23"], "complexity": "judgment", "gate": "none" },
     { "task": "9.9", "ticket": "CAI-6971", "noPr": null, "dependsOn": ["9.4", "9.8", "9.18"], "complexity": "standard", "gate": "none" },
     { "task": "9.10", "ticket": "CAI-6973", "noPr": null, "dependsOn": ["9.6"], "complexity": "judgment", "gate": "none" },
     { "task": "9.11", "ticket": "CAI-6978", "noPr": null, "dependsOn": ["9.6"], "complexity": "standard", "gate": "none" },
-    { "task": "9.12", "ticket": "CAI-6979", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" },
+    { "task": "9.12", "ticket": "CAI-6979", "noPr": null, "dependsOn": ["9.10", "9.19"], "complexity": "standard", "gate": "none" },
     { "task": "9.13", "ticket": "CAI-6986", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.14", "ticket": "CAI-6987", "noPr": null, "dependsOn": ["9.10", "9.19"], "complexity": "standard", "gate": "none" },
     { "task": "9.15", "ticket": "CAI-6997", "noPr": null, "dependsOn": ["9.3"], "complexity": "standard", "gate": "none" },
     { "task": "9.16", "ticket": "CAI-7002", "noPr": null, "dependsOn": ["9.6", "9.10"], "complexity": "judgment", "gate": "none" },
     { "task": "9.17", "ticket": "CAI-7007", "noPr": null, "dependsOn": ["9.16"], "complexity": "standard", "gate": "none", "waitsFor": "A Cairn release with CAI-7002 is installed" },
     { "task": "9.18", "ticket": "CAI-7003", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "9.19", "ticket": "CAI-7006", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" }
+    { "task": "9.19", "ticket": "CAI-7006", "noPr": null, "dependsOn": ["9.10"], "complexity": "standard", "gate": "none" },
+    { "task": "9.20", "ticket": "CAI-7010", "noPr": null, "dependsOn": ["9.18"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.21", "ticket": "CAI-7011", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.22", "ticket": "CAI-7012", "noPr": null, "dependsOn": ["9.21"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.23", "ticket": "CAI-7016", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.24", "ticket": "CAI-7021", "noPr": null, "dependsOn": ["9.20", "9.22"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

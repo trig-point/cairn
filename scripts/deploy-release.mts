@@ -1,5 +1,9 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
+import { TAG_PREFIX, archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
 
 const repository = "trig-point/cairn";
 const apiRoot = "repos/" + repository;
@@ -83,6 +87,64 @@ function nextReleaseTag(latest: string | undefined, target: string, command: Com
   }
 }
 
+type BuildFiles = ReadonlyMap<string, string>;
+
+/** Runs `use` on the four installer files of `build-<target>` (name to path), each checked against its checksum file. */
+function withBuildFiles<T>(target: string, command: Command, use: (files: BuildFiles) => T): T {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-release-files-"));
+  try {
+    const archives = [archiveName(target), bootstrapName(target)];
+    const names = archives.flatMap(name => [name, name + ".sha256"]);
+    command(["release", "download", TAG_PREFIX + target, "--repo", repository, "--dir", folder, ...names.flatMap(name => ["--pattern", name])]);
+    for (const name of archives) {
+      if (readFileSync(join(folder, name + ".sha256"), "utf8") !== checksumLine(readFileSync(join(folder, name)), name)) {
+        throw new Error(`${name} from ${TAG_PREFIX}${target} does not match its checksum file`);
+      }
+    }
+    return use(new Map(names.map(name => [name, join(folder, name)])));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+type Asset = { name: string; state: string; digest?: string | null };
+
+function releaseAssets(tag: string, command: Command): Asset[] {
+  return (JSON.parse(command(["api", apiRoot + "/releases/tags/" + tag])) as { assets: Asset[] }).assets;
+}
+
+function sameFile(asset: Asset, path: string): boolean {
+  return asset.state === "uploaded" && asset.digest === "sha256:" + createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/** Never overwritten or deleted here: a person removes it, then publication is retried. */
+function differentFile(tag: string, asset: Asset): string {
+  return `Release ${tag} has a different or unfinished ${asset.name} (state ${asset.state}). `
+    + "Delete this file from the release, then run the deploy again with --publish-only";
+}
+
+/** Adds the files an existing release lacks. */
+function addMissingFiles(tag: string, files: BuildFiles, command: Command): void {
+  const attached = releaseAssets(tag, command);
+  const missing: string[] = [];
+  for (const [name, path] of files) {
+    const asset = attached.find(candidate => candidate.name === name);
+    if (asset === undefined) missing.push(path);
+    else if (!sameFile(asset, path)) throw new Error(differentFile(tag, asset));
+  }
+  if (missing.length > 0) command(["release", "upload", tag, ...missing, "--repo", repository]);
+}
+
+function confirmFiles(tag: string, files: BuildFiles, command: Command): void {
+  const attached = releaseAssets(tag, command);
+  const problems = [...files].flatMap(([name, path]) => {
+    const asset = attached.find(candidate => candidate.name === name);
+    if (asset === undefined) return [`Release ${tag} is missing ${name}`];
+    return sameFile(asset, path) ? [] : [differentFile(tag, asset)];
+  });
+  if (problems.length > 0) throw new Error(problems.join("; "));
+}
+
 export function publishDeployRelease(target: string, rollback: string, command: Command): string {
   const releases = publicReleases(command);
   const latest = releases[0]?.tag_name;
@@ -93,10 +155,18 @@ export function publishDeployRelease(target: string, rollback: string, command: 
     }
     return tag;
   };
+  const completeExisting = (tag: string): string => {
+    confirmLatest(tag);
+    withBuildFiles(target, command, files => {
+      addMissingFiles(tag, files, command);
+      confirmFiles(tag, files, command);
+    });
+    return tag;
+  };
   const existing = releases.find(release => release.target_commitish === target && taggedCommit(release.tag_name) === target);
-  if (existing) return confirmLatest(existing.tag_name);
+  if (existing) return completeExisting(existing.tag_name);
   const base = latest === undefined ? undefined : taggedCommit(latest);
-  if (latest !== undefined && base === target) return confirmLatest(latest);
+  if (latest !== undefined && base === target) return completeExisting(latest);
   if (base !== undefined && (!/^[a-f0-9]{40}$/u.test(base) || command(["api", "--jq", ".status", apiRoot + "/compare/" + base + "..." + target]).trim() !== "ahead")) {
     throw new Error("Deploy target does not advance " + latest);
   }
@@ -111,9 +181,14 @@ export function publishDeployRelease(target: string, rollback: string, command: 
     history = ["- Previous release commit: " + base, "- Compare: " + webRoot + "/compare/" + latest + "..." + tag, "", "## Changes", "", groupedNotes(generated)];
   }
   const body = ["- Live commit: " + target, "- Kept rollback commit: " + rollback, ...history].join("\n");
-  if (!pinned) command(["api", "--method", "POST", "-f", "ref=" + ref, "-f", "sha=" + target, apiRoot + "/git/refs"]);
-  command(["release", "create", tag, "--repo", repository, "--target", target, "--verify-tag", "--latest", "--title", tag, "--notes-file", "-"], body);
-  return confirmLatest(tag);
+  // Downloaded before the tag is written, so a build with a bad or missing file leaves nothing behind.
+  return withBuildFiles(target, command, files => {
+    if (!pinned) command(["api", "--method", "POST", "-f", "ref=" + ref, "-f", "sha=" + target, apiRoot + "/git/refs"]);
+    // With files, gh uploads them to a draft and publishes it last.
+    command(["release", "create", tag, ...files.values(), "--repo", repository, "--target", target, "--verify-tag", "--latest", "--title", tag, "--notes-file", "-"], body);
+    confirmFiles(tag, files, command);
+    return confirmLatest(tag);
+  });
 }
 
 export async function releasePublication(mode: string, exitCode: number, outcome: string | undefined, publish: () => string | Promise<string>): Promise<{ tag: string } | { error: string } | undefined> {

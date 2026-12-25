@@ -56,3 +56,13 @@
 - 2026-12-25 | 7.49 | dependency | split | It is the page and starts after 7.50.
 - 2026-12-25 | 4.53 | added | bug | An update of the host Mac gave it no Gemini route and did not say so.
 - 2026-12-25 | 4.54 | added | bug | Two connector tests failed by chance in the CI of another change.
+- 2026-12-25 | 7.51 | added | split | The patch of 7.43 was over the review's size limit.
+- 2026-12-25 | 7.52 | added | split | The patch of 7.50 was over the review's size limit.
+- 2026-12-25 | 7.40 | dependency | split | It starts after 7.51.
+- 2026-12-25 | 7.49 | dependency | split | It starts after 7.52.
+- 2026-12-25 | 6.10 | dependency | other | The record it compares with is on main.
+- 2026-12-25 | 4.48 | dependency | other | It shows accounts too, and 7.50 reads them.
+- 2026-12-25 | 7.6 | dependency | other | It needs the lasting account handle of 7.48.
+- 2026-12-25 | 4.55 | added | bug | A moved pane lost its gateway connection.
+- 2026-12-25 | 6.11, 6.12 | added | split | The Windows start of Gemini is too big for one pull request.
+- 2026-12-25 | 6.9 | dependency | split | It comes after 6.12.

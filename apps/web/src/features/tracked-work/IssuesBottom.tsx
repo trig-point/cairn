@@ -291,7 +291,7 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
 type PullRequestName = { task: string | null; identifier: string };
 
 function PullRequestRow({ pullRequest, name, mergeSetUp }: { pullRequest: PullRequest; name: PullRequestName; mergeSetUp: boolean }): React.JSX.Element {
-  const { merge, review } = pullRequest;
+  const { merge } = pullRequest;
   return (
     <tr>
       <td>
@@ -302,7 +302,7 @@ function PullRequestRow({ pullRequest, name, mergeSetUp }: { pullRequest: PullRe
       </td>
       <td>{name.task ?? name.identifier}</td>
       {mergeSetUp && <td>{merge === null ? NOT_READ : MERGE_WORDS[merge.state]}</td>}
-      <td>{review === null ? "None" : <a href={review.url} target="_blank" rel="noopener noreferrer">Round {review.round}</a>}</td>
+      <td>{pullRequest.reviewRound}</td>
     </tr>
   );
 }

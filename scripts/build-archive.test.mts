@@ -170,6 +170,28 @@ void test("pruning deletes releases past the newest 20 without reading any insta
     ...[2, 1, 0].map(index => `release delete build-${sha(index)} --repo owner/repo --cleanup-tag --yes`)]);
 });
 
+void test("pruning keeps the builds of the 30 newest published releases", context => {
+  context.mock.method(process.stdout, "write", () => true);
+  const sha = (index: number) => index.toString(16).padStart(40, "0");
+  const builds = Array.from({ length: 33 }, (_, index) => ({ tag_name: `build-${sha(index)}`, published_at: "2026-11-01T00:00:00Z", author: { login: "github-actions[bot]" } }));
+  const release = (index: number, commit = sha(index), flags = {}) => ({ tag_name: `v1.0.${index}`, target_commitish: commit, draft: false, prerelease: false, published_at: null, author: null, ...flags });
+  // Releases 1 to 30 are the newest 30; 0 is older, and a draft and a pre-release pin nothing.
+  const releases = [...Array.from({ length: 31 }, (_, index) => release(index)), release(40, sha(31), { draft: true }), release(41, sha(32), { prerelease: true })];
+  const prune = (extra: ReturnType<typeof release>[]) => {
+    const deleted: string[] = [];
+    const command = (argumentsList: readonly string[]): string => {
+      if (argumentsList[0] === "api") return JSON.stringify([[...builds, ...releases, ...extra]]);
+      deleted.push(argumentsList[2]!);
+      return "";
+    };
+    return { run: () => pruneReleases("owner/repo", 0, command, Date.parse("2026-12-01T00:00:00Z")), deleted };
+  };
+  assert.deepEqual(prune([]).run().toSorted(), [0, 31, 32].map(index => `build-${sha(index)}`));
+  const unreadable = prune([release(50, "main")]);
+  assert.throws(unreadable.run, /Nothing pruned: release v1\.0\.50 names no full commit id \(main\)/u);
+  assert.deepEqual(unreadable.deleted, []);
+});
+
 void test("pruning accepts an already removed release and still fails on every other delete error", context => {
   const tags = ["a", "b"].map(letter => `build-${letter.repeat(40)}`);
   const releases = tags.map(tag_name => ({ tag_name, published_at: "2026-11-13T00:00:00Z", author: { login: "github-actions[bot]" } }));

@@ -83,6 +83,7 @@ const FLAG_OFFERED_ACTIONS: readonly string[] = [
   "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list", "terminal.close",
   // Test contract corrected because: CAI-6525 offers the two run actions by the terminalRun hello flag.
   "terminal.run", "terminal.run.read", "agent.restarts", "agent.command.proof", "agent.settings.read",
+  "agent.sessions.tokens",
 ];
 // Test contract corrected because: the past-conversation list is offered only by a connector with a
 // session lister, which these connectors are not (CAI-2459).
@@ -699,4 +700,52 @@ void test("a key of another provider reaches neither store", async () => {
     }
     assert.equal(added, 0);
   } finally { await connector.stop(); }
+});
+
+void test("a pasted Google address goes to the Gemini sign-in, never to Claude's", async () => {
+  const taken: unknown[] = [];
+  const refuse = () => Promise.reject(new Error("unused"));
+  const port = (name: string) => ({ list: refuse, write: refuse, signIn: (request: unknown) => { taken.push([name, request]); return Promise.resolve({ status: "unconfirmed" as const }); } });
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+    undefined, undefined, undefined, { providerAccounts: { claude: port("claude"), gemini: port("gemini") } });
+  const payload = { balancer: "gemini", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up-pasted-address" };
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    socket.receive(JSON.stringify({ type: "connector.action.request", requestId: "google-paste", nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
+      fence: 0, daemonGeneration: 1, action: "balancer.accounts", payload }));
+    assert.ok(await waitUntil(() => socket.sent.some((text) => text.includes("google-paste")), CONNECTOR_TEST_HANG_CEILING_MS), "the paste was not answered");
+    assert.deepEqual(taken, [["gemini", payload]]);
+  } finally { await connector.stop(); }
+});
+
+void test("a Google sign-in is offered in the hello only over TLS or loopback with debug off, and an unsafe link refuses it", async (context) => {
+  const before = process.env.NODE_DEBUG;
+  context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
+  for (const [uplinkUrl, debug, offered, reached] of [
+    ["wss://host.example/connector", "", true, true], ["ws://127.0.0.1:1/connector", "", true, true],
+    ["ws://host.example/connector", "", false, false], ["wss://host.example/connector", "stream", false, true],
+  ] as const) {
+    process.env.NODE_DEBUG = debug;
+    let taken = false;
+    const refuse = () => Promise.reject(new Error("unused"));
+    const gemini = { list: refuse, write: refuse, signIn: () => { taken = true; return Promise.resolve({ status: "unconfirmed" as const }); } };
+    const socket = fakeSocket();
+    const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+      undefined, undefined, undefined, { uplinkUrl, providerAccounts: { gemini } });
+    try {
+      connector.start();
+      socket.open();
+      const hello = parseConnectorFrame(socket.sent[0] ?? "");
+      assert.ok(hello.type === "connector.hello");
+      assert.equal(hello.googleSignIn === true, offered, `${uplinkUrl} ${debug}`);
+      socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+      socket.receive(JSON.stringify({ type: "connector.action.request", requestId: "google-add", nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
+        fence: 0, daemonGeneration: 1, action: "balancer.accounts", payload: { balancer: "gemini", op: "add" } }));
+      assert.ok(await waitUntil(() => socket.sent.some((text) => text.includes("google-add")), CONNECTOR_TEST_HANG_CEILING_MS), "the request was not answered");
+      assert.equal(taken, reached, `${uplinkUrl} ${debug}`);
+    } finally { await connector.stop(); }
+  }
 });

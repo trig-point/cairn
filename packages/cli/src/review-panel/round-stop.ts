@@ -35,11 +35,13 @@ export function roundStop(kind: string, from: { seat?: string | undefined; error
   return new RoundStop(`${kind}${seat === undefined ? "" : ` for seat ${seat}`}${detail}`, seat, refused, error);
 }
 
+export const timedOut = ({ aborted, reason }: AbortSignal): boolean => aborted && reason instanceof DOMException && reason.name === "TimeoutError";
+
 export function roundStopReason(signal: AbortSignal): string | undefined {
   if (!signal.aborted) return undefined;
   const reason: unknown = signal.reason;
   if (reason instanceof RoundStop) return reason.message;
-  return reason instanceof DOMException && reason.name === "TimeoutError" ? "Review budget expired" : "Review round was cancelled";
+  return timedOut(signal) ? "Review budget expired" : "Review round was cancelled";
 }
 
 /** The round's first words about an unproven exit. An abort keeps its first reason, so the saved one takes them here. */

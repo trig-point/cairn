@@ -1,8 +1,10 @@
 import { missingGatewayBalancer } from "./model-gateway/index.ts";
 import { readFileSync } from "node:fs";
 import type { CairnConfig } from "@cairn/contract/config";
-import { MODEL_BALANCER_IDS, type ConnectorHelloAckFrame, type ModelBalancerId } from "@cairn/contract/fleet";
+import { MODEL_BALANCER_IDS, type LaunchRoutes, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
+import type { LaunchRoute } from "@cairn/contract";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
+import { geminiRefusal } from "./gemini-refusal.ts";
 import type { DurableWrite } from "./durable-write.ts";
 import { readFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
 import {
@@ -57,12 +59,29 @@ export class FleetGatewayFollower {
   readonly #options: FleetGatewayFollowerOptions;
   readonly #logged = new Set<string>();
   #acknowledgedGateway: FleetModelGateway | undefined;
+  #geminiMode: ConnectorHelloAckFrame["geminiMode"];
 
   public constructor(options: FleetGatewayFollowerOptions) {
     this.#options = options;
   }
 
-  public acknowledged(fleet: FleetModelGateway | undefined): void {
+  public geminiMode(): ConnectorHelloAckFrame["geminiMode"] {
+    return this.#geminiMode;
+  }
+
+  /** The Gemini entry says what a new start does now; with no saved mode the route table's entry stands. */
+  public launchRoutes(routes: LaunchRoutes, gatewayReading: () => LaunchRoute | undefined, platform: NodeJS.Platform): LaunchRoutes {
+    if (this.#geminiMode === undefined) return routes;
+    if (this.#geminiMode === "cli") return { ...routes, gemini: { route: "none" } };
+    const refusal = this.#geminiMode === "unreadable" ? "mode-unreadable"
+      : this.#geminiRefusalReason() ?? (platform === "win32" ? "gemini-marked-platform-unsupported" as const : undefined);
+    const gemini = refusal === undefined ? gatewayReading() : undefined;
+    // The wire takes the table's key; who shows it looks the sentence up.
+    return { ...routes, gemini: gemini ?? { route: "unusable", reason: refusal ?? "route-missing" } };
+  }
+
+  public acknowledged(fleet: FleetModelGateway | undefined, geminiMode?: ConnectorHelloAckFrame["geminiMode"]): void {
+    this.#geminiMode = geminiMode;
     try { this.#acknowledge(fleet); }
     catch (error) { this.#options.onDiagnostic(`model gateway: the acknowledgment's gateway choice was not applied (${error instanceof Error ? error.message : String(error)})`); }
   }
@@ -71,13 +90,30 @@ export class FleetGatewayFollower {
   public launchRoute(inner: LaunchRouteFunction): LaunchRouteFunction {
     return (kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
       const model = kind === "claude" || kind === "codex";
+      if (kind === "gemini" && requireGateway === true) {
+        const reason = this.#geminiRefusalReason();
+        if (reason === undefined) return inner(kind, paneId, waitMs, workingDirectory, managed, requireGateway);
+        this.#options.onDiagnostic(`Gemini gateway start refused: ${reason}`);
+        return geminiRefusal(reason);
+      }
       if (model && this.#gatewayRouteMissing(requireGateway)) return refusal(NO_ROUTE, gatewayRouteRequired(kind));
-      if (kind === "gemini" && requireGateway === true && this.#options.route?.gemini === undefined) return refusal(NO_ROUTE);
       const problem = this.#spawnProblem(kind, requireGateway === true);
       return problem === undefined
         ? inner(kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)
         : refusal(problem);
     };
+  }
+
+  #geminiRefusalReason(): GeminiGatewayRefusalReason | undefined {
+    if (this.#options.route?.gemini === undefined) return "route-missing";
+    const reading = this.#readRecord();
+    if (reading.kind === "invalid") return "record-unreadable";
+    if (reading.kind === "record" && reading.record.mode === "pending") return "record-pending";
+    const fleet = this.#acknowledgedGateway;
+    if (fleet?.mode === "gateway" && fleet.balancers !== undefined && !fleet.balancers.includes("gemini")) return "model-not-served";
+    const problem = this.#spawnProblem("gemini", true);
+    if (problem === undefined) return undefined;
+    return problem === ROUTE_MISMATCH ? "route-mismatch" : "route-missing";
   }
 
   /** True only on a machine known to use its own logins; pending, gateway or unread state never is. */

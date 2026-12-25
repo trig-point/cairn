@@ -12,6 +12,7 @@ import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
 import type { KeelLink, ProjectLinkReads, TicketRead } from "./linear-ticket-lookup.ts";
 import type { OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
+import type { DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
@@ -94,6 +95,7 @@ const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `in
 const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "trashed project { id }", variables: "", size: LIGHT_BATCH };
 const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!", size: LIGHT_BATCH };
 const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: "id identifier url trashed state { name type }", variables: "", size: LIGHT_BATCH };
+const DESCRIPTION_BATCH_SHAPE: BatchShape = { name: "IssueDescriptions", fields: "description", variables: "", size: DETAIL_BATCH };
 const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "", size: DETAIL_BATCH };
 
@@ -543,6 +545,15 @@ export class LinearDriver implements TrackerDriver {
    */
   readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
     return this.#readNow(TICKET_BATCH_SHAPE, keys, (reply) => ({ kind: "answered", ticket: outsideTicket(reply) } as const), signal);
+  }
+
+  /** Ticket descriptions by issue id, under the same limits as `readTickets`. */
+  readDescriptions(issueIds: readonly string[], signal: AbortSignal): Promise<DescriptionReads> {
+    return this.#readNow(DESCRIPTION_BATCH_SHAPE, issueIds, (reply) => {
+      if (reply instanceof ReadFailure) throw reply;
+      if (reply === MISSING) return { kind: "answered", found: false, description: null } as const;
+      return { kind: "answered", found: true, description: reply.description === null ? null : typeof reply.description === "string" ? reply.description : malformed() } as const;
+    }, signal);
   }
 
   /** Where each project's Keel link points now, under the same limits as `readTickets`. */

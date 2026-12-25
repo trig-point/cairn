@@ -16,6 +16,8 @@ export const DEPLOY_RECORD_CONNECTION_ID = "host-deploy-record";
 
 /** The one subject of the host's review store read, which covers every project's pull requests. */
 export const REVIEWS_SUBJECT: ExternalRef = { connectionId: "host-review-history", externalId: "reviews" };
+/** The one subject of the read of what the reviews of merged pull requests took, kept apart so neither read can lose the other's answer. */
+export const REVIEW_TOKENS_SUBJECT: ExternalRef = { connectionId: "host-review-history", externalId: "review-tokens" };
 
 /** The only V1 done check: every PR linked to the completed members is merged or closed, with at least one merged. */
 export const doneCheckSchema = zod.object({ kind: zod.literal("merged-prs") }).strict();
@@ -122,7 +124,7 @@ export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   version: number;
 }>;
 
-export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews"]);
+export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens"]);
 export type EvidenceRole = zod.output<typeof evidenceRoleSchema>;
 
 export const workflowCategorySchema = zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]);
@@ -245,11 +247,9 @@ export const KEEL_NOT_FOUND = "keel-not-found";
 /** A PR read as anything but open is never read again under the same scope, so the read is final. */
 export const isFinalMergeSnapshot = (snapshot: Readonly<{ state: "open" | "closed-unmerged" | "superseded-unmerged" | "merged" }>): boolean => snapshot.state !== "open";
 
-/** What a merge read stores: the agreement plus the PR title, which is display only and never part of the agreement. */
-const storedMergeSchema = zod.discriminatedUnion("state", [
-  unmergedSnapshot.extend({ title: label(1000).optional() }),
-  mergedSnapshot.extend({ title: label(1000).optional() }),
-]);
+/** Stored beside the agreement and never part of it: the PR title, and when GitHub says the PR was opened. */
+const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional() };
+const storedMergeSchema = zod.discriminatedUnion("state", [unmergedSnapshot.extend(besideMerge), mergedSnapshot.extend(besideMerge)]);
 
 /** Provisional until the host deploy record exists; ancestry is answered by the deploy reader and stored as `contained`. */
 const deploySnapshotSchema = zod.object({
@@ -296,18 +296,76 @@ const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
   firstFailureAt: timestamp.optional(),
+  openedAt: timestamp.optional(),
+  mergedAt: timestamp.optional(),
 }).strict();
-/** `at` is when the round's first seat started, or when the round was recorded if no start is known. */
+/** What a review finding can touch, in the order every answer lists them. Words are only ever added: stored rounds and board rows parse strictly. */
+export const REVIEW_TOUCHES = ["security", "keys", "money", "concurrency", "data-migration"] as const;
+export type ReviewTouch = (typeof REVIEW_TOUCHES)[number];
+const NOT_RECORDED = "not-recorded";
+/**
+ * `at` is when the round's first seat started, or when the round was recorded if no start is known; a correction without
+ * a start takes it from the rounds it replaced. `worst` and `touches` describe the open findings of this one round at its
+ * commit and clear nothing by themselves: "none" and an empty list mean checked and nothing found, and a round without a
+ * recorded result never clears an earlier one.
+ */
 const reviewRoundSchema = zod.object({
   number: sequence,
   result: zod.enum(["SHIP", "HOLD", "not-recorded"]),
   commit: zod.string().min(1),
   at: timestamp,
+  worst: zod.enum(["critical", "high", "medium", "low", "none", NOT_RECORDED]),
+  touches: zod.array(zod.enum([...REVIEW_TOUCHES, NOT_RECORDED])),
 }).strict();
 export type ReviewRound = zod.output<typeof reviewRoundSchema>;
-/** The review store's answer: every pull request it was asked for, with its last round or null for none. */
+/** A row stored before the open findings were read says so for both. */
+const storedReviewRoundSchema = reviewRoundSchema.extend({
+  worst: reviewRoundSchema.shape.worst.default(NOT_RECORDED),
+  touches: reviewRoundSchema.shape.touches.default([NOT_RECORDED]),
+});
+/** The word an approach check's seat ends with. */
+export const APPROACH_WORDS = ["APPROVE", "APPROVE WITH REQUIREMENTS", "REVISE", "REJECT"] as const;
+/** A ticket's last approach check. `approved` counts the asked seats that approved, with requirements or without. */
+const approachCheckSchema = zod.object({
+  runId: zod.string().min(1),
+  result: zod.enum(["approved", "approved-with-requirements", "not-approved"]),
+  approved: nonNegative,
+  asked: sequence,
+  at: timestamp,
+  /** The seats that approved with requirements; absent when none did, and on reads stored before counts were kept. */
+  requirements: zod.array(zod.object({ seatId: zod.string().min(1), count: zod.union([sequence, zod.enum(["not-numbered", "not-recorded"])]) }).strict()).optional(),
+}).strict();
+export type ApproachCheck = zod.output<typeof approachCheckSchema>;
+const reviewedPullRequest = <Round extends zod.ZodType>(round: Round) =>
+  zod.object({ repository: zod.string().min(1), number: sequence, round: round.nullable() }).strict();
+/** The review store's answer: every pull request and ticket it was asked for, with its last round or check, or null for none. */
 const reviewsSnapshotSchema = zod.object({
-  pullRequests: zod.array(zod.object({ repository: zod.string().min(1), number: sequence, round: reviewRoundSchema.nullable() }).strict()),
+  pullRequests: zod.array(reviewedPullRequest(reviewRoundSchema)),
+  tickets: zod.array(zod.object({ ticket: zod.string().min(1), check: approachCheckSchema.nullable() }).strict()),
+}).strict();
+/**
+ * What the seats of one pull request's review rounds took. `rounds` is null when the store does not know the repository.
+ * A count is null when no run has it, never 0. A run is `uncounted` without token counts, and `withoutPool` with counts
+ * but no stored pool, so its new input is not known.
+ */
+export const reviewTokenCountsSchema = zod.object({
+  repository: zod.string().min(1),
+  number: sequence,
+  rounds: nonNegative.nullable(),
+  counted: nonNegative,
+  uncounted: nonNegative,
+  withoutPool: nonNegative,
+  newInput: nonNegative.nullable(),
+  cachedInput: nonNegative.nullable(),
+  output: nonNegative.nullable(),
+}).strict();
+export type ReviewTokenCounts = zod.output<typeof reviewTokenCountsSchema>;
+const reviewTokensSnapshotSchema = zod.object({
+  pullRequests: zod.array(reviewTokenCountsSchema),
+  /** Rounds since the asked time that name no pull request, for each repository of the asked ones. */
+  unnamedRounds: zod.array(zod.object({ repository: zod.string().min(1), rounds: nonNegative }).strict()),
+  /** Set by the host when a part of the read failed; the pull requests of that part keep their last good answer. */
+  failure: label(500).optional(),
 }).strict();
 const openLinksSnapshotSchema = zod.object({ links: zod.array(linkInputSchema) }).strict().superRefine(checkLinks);
 
@@ -324,6 +382,7 @@ export const sourceSnapshotSchemas = {
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
   reviews: reviewsSnapshotSchema,
+  "review-tokens": reviewTokensSnapshotSchema,
 } as const;
 
 /** What the store holds and returns: membership members carry their completion observation and retained history, links their generation. */
@@ -341,7 +400,9 @@ export const storedSnapshotSchemas = {
   keel: keelSnapshotSchema,
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
-  reviews: reviewsSnapshotSchema,
+  /** A row stored before approach checks were read has no tickets. */
+  reviews: reviewsSnapshotSchema.partial({ tickets: true }).extend({ pullRequests: zod.array(reviewedPullRequest(storedReviewRoundSchema)) }),
+  "review-tokens": reviewTokensSnapshotSchema,
 } as const;
 
 export type SourceSnapshot<Role extends EvidenceRole> = zod.output<(typeof sourceSnapshotSchemas)[Role]>;
@@ -394,6 +455,7 @@ export const refreshScopeSchema = zod.discriminatedUnion("role", [
   zod.object({ role: zod.literal("open-links") }).strict(),
   zod.object({ role: zod.literal("pr-status") }).strict(),
   zod.object({ role: zod.literal("reviews") }).strict(),
+  zod.object({ role: zod.literal("review-tokens") }).strict(),
   zod.object({ role: zod.literal("links"), completion: completionObservationSchema }).strict(),
   zod.object({
     role: zod.literal("merge"),
@@ -457,28 +519,46 @@ export type Observation<Role extends EvidenceRole> =
     lastGood: GoodResult<Role> | null;
   }>;
 
-type KnownReview = Readonly<{ state: "none" }> | Readonly<{ state: "round"; round: ReviewRound; judged: "current-commit" | "other-commit" | "current-commit-unknown" }>;
 /** `lastGood` is null when no read has ever succeeded. */
-export type PullRequestReview = KnownReview | Readonly<{ state: "not-read" }>
-  | Readonly<{ state: "failed"; failure: string; lastGood: Readonly<{ review: KnownReview; ageMs: number }> | null }>;
+type FromLastRead<Known> = Known | Readonly<{ state: "not-read" }>
+  | Readonly<{ state: "failed"; failure: string; lastGood: Readonly<{ review: Known; ageMs: number }> | null }>;
+type KnownReview = Readonly<{ state: "none" }> | Readonly<{ state: "round"; round: ReviewRound; judged: "current-commit" | "other-commit" | "current-commit-unknown" }>;
+export type PullRequestReview = FromLastRead<KnownReview>;
+export type TicketApproach = FromLastRead<Readonly<{ state: "none" }> | Readonly<{ state: "check"; check: ApproachCheck }>>;
 
-/**
- * What the stored review read says about one pull request, for every surface that shows or acts on it. `head` is the
- * confirmed head commit, or null when none is known. A pull request the last good read was not asked for is `not-read`,
- * also while later reads fail.
- */
-export function pullRequestReview(evidence: Observation<"reviews">, pullRequest: Readonly<{ repository: string; number: number }>, head: string | null, now: number): PullRequestReview {
+/** What the last good read says through `find`, and whether a later read failed. What that read was not asked for is `not-read`, also while later reads fail. */
+function fromLastRead<Known>(evidence: Observation<"reviews">, now: number, find: (snapshot: StoredSnapshot<"reviews">) => Known | undefined): FromLastRead<Known> {
   if (!("latest" in evidence)) return { state: "not-read" };
   const { latest, lastGood } = evidence;
   const failure = latest.outcome === "failed" ? latest.failure ?? "unknown" : null;
   if (lastGood === null) return failure === null ? { state: "not-read" } : { state: "failed", failure, lastGood: null };
-  const repository = pullRequest.repository.toLowerCase();
-  const entry = lastGood.snapshot.pullRequests.find((asked) => asked.number === pullRequest.number && asked.repository.toLowerCase() === repository);
-  if (entry === undefined) return { state: "not-read" };
-  const { round } = entry;
-  const review: KnownReview = round === null ? { state: "none" }
-    : { state: "round", round, judged: head === null ? "current-commit-unknown" : round.commit === head ? "current-commit" : "other-commit" };
+  const review = find(lastGood.snapshot);
+  if (review === undefined) return { state: "not-read" };
   return failure === null ? review : { state: "failed", failure, lastGood: { review, ageMs: Math.max(0, now - Date.parse(lastGood.readAt)) } };
+}
+
+/**
+ * What the stored review read says about one pull request, for every surface that shows or acts on it. `head` is the
+ * confirmed head commit, or null when none is known.
+ */
+export function pullRequestReview(evidence: Observation<"reviews">, pullRequest: Readonly<{ repository: string; number: number }>, head: string | null, now: number): PullRequestReview {
+  const repository = pullRequest.repository.toLowerCase();
+  return fromLastRead<KnownReview>(evidence, now, ({ pullRequests }) => {
+    const entry = pullRequests.find((asked) => asked.number === pullRequest.number && asked.repository.toLowerCase() === repository);
+    if (entry === undefined) return undefined;
+    const { round } = entry;
+    return round === null ? { state: "none" }
+      : { state: "round", round, judged: head === null ? "current-commit-unknown" : round.commit === head ? "current-commit" : "other-commit" };
+  });
+}
+
+/** What the stored review read says about one ticket's last approach check. A ticket whose class was not read as judgment was not asked for, so it is `not-read`, never `none`. */
+export function ticketApproach(evidence: Observation<"reviews">, ticket: string, now: number): TicketApproach {
+  return fromLastRead(evidence, now, ({ tickets }) => {
+    const entry = tickets?.find((asked) => asked.ticket === ticket);
+    if (entry === undefined) return undefined;
+    return entry.check === null ? { state: "none" as const } : { state: "check" as const, check: entry.check };
+  });
 }
 
 /** Board states. Missing is a confirmed absence; Not read yet means a required project or membership read was never confirmed. */
