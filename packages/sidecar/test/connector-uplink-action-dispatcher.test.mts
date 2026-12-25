@@ -1029,7 +1029,8 @@ void test("a connector with a token reader offers it in its hello and answers ov
     register(() => connector.stop());
     connector.daemonGenerationChanged(7);
     connector.start();
-    await waitForUplinkCondition(() => server.actionCapabilitiesFor(nodeId).includes("agent.sessions.tokens"), "the token count offered");
+    await waitForUplinkCondition(() => authority.controlReadiness(nodeId).acknowledgedFence !== undefined, "the connector admitted");
+    assert.ok(server.actionCapabilitiesFor(nodeId).includes("agent.sessions.tokens"), "the hello offers the token count");
     const caller = { ownerId: "tokens", epoch: 0, sessionKey: { nodeId, sessionId: "tokens" } };
     const outcome = authority.dispatch(nodeId, caller, "agent.sessions.tokens", { sessions },
       { deadline: Deadline.after(5_000, Date.now), mutation: false });
