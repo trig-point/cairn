@@ -377,7 +377,7 @@ void test("an unreachable host connector is named above the open document, which
 
 /** One step of a link's life, as the stores see it; each yields "<requests sent>: <reader text>". */
 type LinkedStep =
-  | "open" | "close" | "not-found" | "live-failed" | "live-forbidden" | "listed" | "listed-changed" | "listed-empty"
+  | "open" | "close" | "not-found" | "live-document" | "live-failed" | "live-forbidden" | "listed" | "listed-changed" | "listed-empty"
   | "list-refused" | "list-forbidden" | "list-lost" | "drop" | "sign-out" | "machine-gone" | "machine-back";
 
 async function runLinked(scripts: readonly (readonly LinkedStep[])[]): Promise<string[][]> {
@@ -436,6 +436,12 @@ async function runLinked(scripts: readonly (readonly LinkedStep[])[]): Promise<s
           open: () => { path = entry.promotesTo; render(); },
           close: () => { path = null; render(); },
           "not-found": () => readError("not-found"),
+          "live-document": () => {
+            store.receive({
+              type: "corpus.document", requestId: readId, relativePath: entry.promotesTo, content: "Live text.",
+              source: "host-folder", readAt: entry.modifiedAt ?? "",
+            });
+          },
           "live-failed": () => readError("internal"),
           "live-forbidden": () => readError("operator-session-required"),
           listed: () => listed([entry]),
@@ -485,7 +491,14 @@ void test("an open link's text is replaced only by an answer about the document"
   await assertLinked({
     "the machine goes and comes back": [
       ...opened, ["machine-gone", text], ["drop", "read: Text that waits."], ["not-found", text],
-      ["machine-back", "inbox: Text that waits."], ["listed", text],
+      ["machine-back", "read: Text that waits."], ["not-found", "inbox: Text that waits."], ["listed", text],
+    ],
+    "approved while the machine was gone": [
+      ...opened, ["machine-gone", text], ["machine-back", "read: Text that waits."], ["live-document", ": Live text."],
+    ],
+    "removed while the machine was gone": [
+      ...opened, ["machine-gone", text], ["machine-back", "read: Text that waits."],
+      ["not-found", "inbox: Text that waits."], ["listed-empty", ": Not found: new-choice"],
     ],
     "the list is refused": [...opened, ...reread, ["list-refused", text]],
     "the list is lost": [...opened, ...reread, ["list-lost", text]],
@@ -506,12 +519,12 @@ void test("a link that could not be looked for asks again when the machine comes
   await assertLinked({
     "no machine at the first opening": [
       ["machine-gone", ": "], ["open", "read: Opening new-choice"], ["not-found", ": Couldn't open new-choice"],
-      ["machine-back", "inbox: Opening new-choice"], ["listed", text],
+      ["machine-back", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"], ["listed", text],
     ],
     "the machine refused on its way out": [
       ["open", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"],
       ["list-refused", ": Couldn't open new-choice"], ["machine-gone", ": Couldn't open new-choice"],
-      ["machine-back", "inbox: Opening new-choice"], ["listed", text],
+      ["machine-back", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"], ["listed", text],
     ],
   });
 });

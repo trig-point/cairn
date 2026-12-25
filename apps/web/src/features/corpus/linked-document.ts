@@ -91,15 +91,17 @@ export function useLinkedDocument(
       return;
     }
     const read = `${nodeId}\u0000${path}`;
-    if (readFor.current === read && !unasked) return;
-    readFor.current = read;
+    // A machine that left is owed a fresh live read on its return, before its list is asked.
+    const left = `${read}\u0000left`;
+    const away = machine.known && machine.nodeId === undefined;
+    const asked = readFor.current === read || (away && readFor.current === left);
+    readFor.current = away ? left : read;
+    if (asked && !unasked) return;
     askedFor.current = null;
     readDocument(nodeId, path);
-  }, [wanted, unasked, path, nodeId, readDocument]);
+  }, [wanted, unasked, path, nodeId, readDocument, machine.known, machine.nodeId]);
 
   useLayoutEffect(() => {
-    // A machine that left is asked again when it returns: it may have refused on its way out.
-    if (machine.nodeId === undefined) askedFor.current = null;
     if (!absent || !inboxReady || machine.nodeId === undefined) return;
     // The render's answer may be the earlier visit's, which the effect above has just asked again.
     if (!isNotFound(corpus.store.getDocument(nodeId, path))) return;
