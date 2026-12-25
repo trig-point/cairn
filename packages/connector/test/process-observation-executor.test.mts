@@ -1384,7 +1384,7 @@ void test("Windows Gemini proof accepts only the process of the starter's record
   assert.equal(await prove(11, 11_201), false);
   // The start time kept beside it does not stand in for a removed record.
   await rm(marker.record);
-  assert.equal(await prove(11, 11_200), false);
+  assert.equal(await prove(11, 11_200), undefined);
   const shell = row(10, 5, "pwsh.exe");
   assert.equal(windowsHerdrIdentity([row(5, 1, "herdr.exe"), shell], 10), "windows:5:5000");
   assert.equal(windowsHerdrIdentity([row(5, 1, "other.exe", 10_001), shell], 10), undefined);

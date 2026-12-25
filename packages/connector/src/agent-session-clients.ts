@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { agentCliExecutableFor } from "@cairn/contract";
 import { readReleaseBuild, type CairnConfig } from "@cairn/contract/config";
 import { AGY_PATH_KEY } from "@cairn/host-service";
+import { childEnvironment } from "./child-environment.ts";
 import type { GeminiGatewayLaunchRoute } from "./actions/launch-flags.ts";
 import { GEMINI_ACP_FOLDER_ARGUMENT, GEMINI_ACP_FOLDER_OPTION, prepareGeminiAcpFolder, readAgyAcpHelp } from "./gemini-acp-folder.ts";
 import { GeminiGatewayAcpRefusal } from "./gemini-launch-env.ts";
@@ -86,8 +87,7 @@ export async function createGeminiAcpClient(
     if (refusal !== undefined) throw new GeminiGatewayAcpRefusal(refusal);
     executablePath = target.executable;
   }
-  const env = route === undefined ? environment : { ...environment, ...route.childEnv.set };
-  for (const name of route?.childEnv.unset ?? []) delete env[name];
+  const env = route === undefined ? environment : childEnvironment(environment, route.childEnv.set, route.childEnv.unset);
   if (route !== undefined) await requireGatewayFolder(executablePath, env, onDiagnostic, seams.readHelp ?? readAgyAcpHelp);
   // agy takes the route's flags only ahead of the subcommand, and the folder only after it.
   const commandArgs = route === undefined ? ["acp"] : [...route.flags, "acp", GEMINI_ACP_FOLDER_ARGUMENT];
