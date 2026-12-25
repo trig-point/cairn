@@ -1650,8 +1650,14 @@ export class ActionExecutor {
       });
       if (kind !== "claude") return result;
       const listed = result.entries.map((session) => {
-        const paidKey = paidAccount(this.paidConversationsPath, session.sessionId);
-        return paidKey === null ? session : { ...session, paidKey };
+        try {
+          const paidKey = paidAccount(this.paidConversationsPath, session.sessionId);
+          return paidKey === null ? session : { ...session, paidKey };
+        } catch (error: unknown) {
+          // The list still shows; a resume of this one is refused with the cause.
+          this.onDiagnostic(`paid record unreadable for ${session.sessionId}`, error);
+          return session;
+        }
       });
       if (this.agentProfileStateRoot === undefined) return { ...result, entries: listed };
       const entries = [];

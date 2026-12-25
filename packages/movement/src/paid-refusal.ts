@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { paidConversationsPath, readPaidConversations } from "@cairn/connector/paid-conversations";
+import { paidAccount, paidConversationsPath } from "@cairn/connector/paid-conversations";
 import { ConfigResolutionError, loadConfig } from "@cairn/contract/config";
 
 /** A moved conversation leaves this machine's paid list behind, so it would resume on the subscriptions. */
@@ -14,9 +14,8 @@ export async function refusePaidMove(sessionId: string, environment: NodeJS.Proc
     throw error;
   }
   if (stateRoot === undefined) return;
-  const list = readPaidConversations(paidConversationsPath(stateRoot));
-  if (list.kind === "unreadable") throw new Error(`The paid conversation list is unreadable: ${list.reason}`);
-  if (list.keys.has(sessionId)) throw new Error("This conversation runs on a paid key and cannot be moved.");
+  // Throws on a record that cannot be read, which refuses the move too.
+  if (paidAccount(paidConversationsPath(stateRoot), sessionId) !== null) throw new Error("This conversation runs on a paid key and cannot be moved.");
 }
 
 export async function bundleSessionId(bundle: string): Promise<string> {

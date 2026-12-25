@@ -244,6 +244,19 @@ async function readRecordSources(config: CairnConfig, environment: NodeJS.Proces
   return { records, attempts, rosterNames: roster.names, herdrEnded: ended.endedBySession, issues } as const;
 }
 
+/** A reopen is relayed, which a paid conversation refuses; a record that cannot be read refuses it too. */
+function reopenLine(lane: EndedLane, config: CairnConfig, warn: (line: string) => void): string {
+  const folder = lane.machine === config.daemon.nodeId && config.connector !== undefined
+    ? paidConversationsPath(config.connector.paths.stateRoot) : undefined;
+  try {
+    if (paidAccount(folder, lane.sessionId) !== null) return "   paid key: Resume it in Cairn Web";
+  } catch (error: unknown) {
+    warn(error instanceof Error ? error.message : String(error));
+    return "   paid key: Resume it in Cairn Web";
+  }
+  return `   reopen template: ${reopenCommand(lane)}`;
+}
+
 export async function runLaneRecentCommand(args: readonly string[], options: LaneRecentOptions): Promise<number> {
   if (args.length === 2 && args[0] === "recent" && args[1] === "--help") { options.print(LANE_RECENT_USAGE); return 0; }
   if (args.length !== 1 || args[0] !== "recent") { options.warn(LANE_RECENT_USAGE); return 2; }
@@ -277,10 +290,7 @@ export async function runLaneRecentCommand(args: readonly string[], options: Lan
     options.print(`${index + 1}. ${lane.name}  ${lane.kind}  ${lane.machine}  ${lane.endedAt ?? "-"}`);
     options.print(`   folder:          ${lane.workingDirectory ?? "-"}`);
     options.print(`   session:         ${lane.sessionId}`);
-    // A reopen is relayed, which a paid conversation refuses.
-    options.print(lane.machine === config.daemon.nodeId && config.connector !== undefined
-      && paidAccount(paidConversationsPath(config.connector.paths.stateRoot), lane.sessionId) !== null
-      ? "   paid key: Resume it in Cairn Web" : `   reopen template: ${reopenCommand(lane)}`);
+    options.print(reopenLine(lane, config, options.warn));
   }
   return 0;
 }

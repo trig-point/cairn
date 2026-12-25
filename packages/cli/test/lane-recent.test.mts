@@ -274,8 +274,8 @@ void test("cairn lane recent sends a paid conversation to Cairn Web instead of a
   writeAttemptsDb(sandbox.attemptsPath, []);
   const config = await loadConfig({ environment: sandbox.environment });
   const stateRoot = config.connector?.paths.stateRoot ?? assert.fail("no connector");
-  await mkdir(stateRoot, { recursive: true });
-  await writeFile(paidConversationsPath(stateRoot), JSON.stringify({ version: 1, conversations: { [paidId]: "work" } }), "utf8");
+  await mkdir(paidConversationsPath(stateRoot), { recursive: true });
+  await writeFile(join(paidConversationsPath(stateRoot), paidId), "work", "utf8");
   const output: string[] = [];
   assert.equal(await runLaneRecentCommand(["recent"], { environment: sandbox.environment, print: (line) => output.push(line), warn: assert.fail, readLiveAgents: emptyLive }), 0);
   assert.deepEqual(output.slice(-2), [`   session:         ${paidId}`, "   paid key: Resume it in Cairn Web"]);

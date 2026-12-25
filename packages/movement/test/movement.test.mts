@@ -1682,21 +1682,23 @@ void test("CLI emits rewrite, hash, model, and resume output", async () => {
   });
 });
 
-void test("cairn-move refuses a paid conversation, and any conversation while the list cannot be read", async (context) => {
+void test("cairn-move refuses a paid conversation, and one whose record cannot be read", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "paid-move-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "xdg-state") };
-  await refusePaidMove("session-a", environment);
+  await refusePaidMove("11111111-1111-4111-8111-111111111111", environment);
   const configPath = resolveConfigFilePath(environment);
   const config = buildInstallConfig({ role: "member", nodeId: "node-alpha", uplinkUrl: "ws://127.0.0.1:1/uplink", environment });
   await mkdir(dirname(configPath), { recursive: true });
   await writeFile(configPath, serializeConfig(config, configPath), "utf8");
   const stateRoot = config.connector?.paths.stateRoot ?? assert.fail("no connector");
   await mkdir(stateRoot, { recursive: true });
-  const list = paidConversationsPath(stateRoot);
-  await writeFile(list, JSON.stringify({ version: 1, conversations: { "session-a": "work" } }), "utf8");
-  await assert.rejects(refusePaidMove("session-a", environment), /runs on a paid key and cannot be moved/u);
-  await refusePaidMove("session-b", environment);
-  await writeFile(list, "{", "utf8");
-  await assert.rejects(refusePaidMove("session-b", environment), /paid conversation list is unreadable/u);
+  const records = paidConversationsPath(stateRoot);
+  const [paid, other] = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"] as const;
+  await mkdir(records, { recursive: true });
+  await writeFile(join(records, paid), "work", "utf8");
+  await assert.rejects(refusePaidMove(paid, environment), /runs on a paid key and cannot be moved/u);
+  await refusePaidMove(other, environment);
+  await writeFile(join(records, other), "Not A Name", "utf8");
+  await assert.rejects(refusePaidMove(other, environment), /holds no paid key name/u);
 });
