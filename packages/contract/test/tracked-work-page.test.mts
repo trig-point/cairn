@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, type ExternalRef, type Observation, type RefreshScope, type StoredSnapshot } from "../src/tracked-work.ts";
+import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, type ExternalRef, type Observation, type PullRequestReview, type RefreshScope, type StoredSnapshot } from "../src/tracked-work.ts";
 import { trackedWorkOrchestratorSetSchema } from "../src/generated/validators.ts";
 import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
 import {
@@ -10,6 +10,7 @@ import {
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   READY_DOUBT_TEXT,
   TRACKED_WORK_NOT_REPORTING_REASONS,
+  reviewRoundText,
   TRACKED_WORK_PAGE_MAX_BYTES,
   TRACKED_WORK_REQUEST_MAX_BYTES,
   TRACKED_WORK_SECTIONS,
@@ -230,12 +231,31 @@ void test("CAI-5519: a page the size of the real 1,190-ticket Web V1 project enc
   const template = detailOf(sample);
   const sized = <Row,>(build: (padding: string) => Row, bytes: number) => build("x".repeat(bytes - byteLength(JSON.stringify(build("")))));
   const member = sized((title) => ({ ...template.members![0]!, title: `T${title}` }), 497 - 1);
-  const pullRequest = sized((name) => ({ prRef: linear("PR"), issueRef: member.issueRef, name: `P${name}`, url: null, merge: null, review: null }), 232 - 1);
+  const pullRequest = sized((name) => ({ prRef: linear("PR"), issueRef: member.issueRef, name: `P${name}`, url: null, merge: null }), 232 - 1);
   const note = sized((externalId) => ({ code: "linked-pr-missing", subject: { connectionId: "linear", externalId: `N${externalId}` } }), 199);
   const detail = { ...template, members: Array(1190).fill(member), pullRequests: Array(1196).fill(pullRequest), notes: Array(726).fill(note) };
   const encoded = encodeTrackedWorkPage({ ...sample, selection: { kind: "project", detail } });
   assert.ok(encoded.ok, encoded.ok ? "" : encoded.detail);
   assert.ok(byteLength(encoded.value) > 1_000_000, `${byteLength(encoded.value)} bytes, the measured reply was 1,015,463`);
+});
+
+void test("the words for a pull request's last review round, for each state of the read and each judged commit", () => {
+  const round = (judged: "current-commit" | "other-commit" | "current-commit-unknown", number = 2, result: "SHIP" | "HOLD" | "not-recorded" = "SHIP") =>
+    ({ state: "round", judged, round: { number, result, commit: "a".repeat(40), at: "2026-12-06T10:00:00.000Z", worst: "none", touches: [] as [] } }) as const;
+  const failed = (review: ReturnType<typeof round> | { state: "none" } | null) =>
+    ({ state: "failed", failure: "offline", lastGood: review === null ? null : { review, ageMs: 600_000 } }) as const;
+  const cases: readonly (readonly [PullRequestReview, string])[] = [
+    [{ state: "not-read" }, "Not read yet"],
+    [{ state: "none" }, "No review yet"],
+    [failed(null), "Could not be read"],
+    [failed(round("current-commit")), "Round 2: SHIP (could not be read again)"],
+    [failed({ state: "none" }), "No review yet (could not be read again)"],
+    [round("current-commit"), "Round 2: SHIP"],
+    [round("other-commit", 1, "HOLD"), "Round 1: HOLD, not the current commit"],
+    [round("current-commit-unknown"), "Round 2: SHIP, current commit unknown"],
+    [round("current-commit", 3, "not-recorded"), "Round 3: result not recorded"],
+  ];
+  assert.deepEqual(cases.map(([review]) => reviewRoundText(review)), cases.map(([, words]) => words));
 });
 
 void test("CAI-5467: a reply decodes with or without notSetUp, and an unknown section or field is still refused", () => {

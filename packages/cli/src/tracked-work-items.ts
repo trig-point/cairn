@@ -120,6 +120,11 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     ...(state === "not-read" || state === "not-found" ? [`Task ${printable(task)}  ${ticket ? `${printable(ticket.identifier)}  ` : ""}${state === "not-found" ? "Not found" : "Not read"}${notRead === undefined ? "" : `: ${KEEL_NOT_READ_WORDS[notRead]}`}`] : []),
     ...(afterUnread === undefined ? [] : [`Task ${printable(task)}  After ${afterUnread.map(before => `${printable(before.ticket)} (${before.state.replace("-", " ")})`).join(", ")}`]),
   ]);
+  const started = (detail.members ?? []).flatMap(member => member.pullRequests ?? []);
+  const startedNames = new Set(started.map(({ name }) => name));
+  // A pull request both kinds of ticket link reads as the started row does, which knows its head.
+  const rounds = new Map([...started, ...(detail.openPullRequests ?? []).filter(({ name }) => !startedNames.has(name))]
+    .flatMap(({ name, reviewRound }) => reviewRound === undefined ? [] : [[name, `${printable(name)}  ${printable(reviewRound)}`] as const]));
   return [
     `${entry.itemId}  ${statusText(entry.status)}`,
     `${nameOf(entry)} (${printable(entry.tier)})`,
@@ -134,6 +139,7 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
     ...(detail.completed === null ? [] : [`Completed: ${detail.completed.count}`]),
     ...(detail.pullRequests === null ? [] : [`Pull requests: ${detail.pullRequests.distinct}`]),
+    ...rounds.values(),
     ...boardNumberLines(summary.numbers, formatEastern).flatMap(({ line, detail: rest }) => [line, `  ${rest}`]),
   ];
 }

@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
-import { externalRefSchema, keelSourceSchema, registrationSchema, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { externalRefSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
@@ -89,10 +89,12 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
   };
 }
 
+const storedPrStatus = (store: TrackedWorkStore) => (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" });
+
 /** How the page's numbers and the refresher look up an unfinished ticket's links and a pull request's status. */
 export const storedPullReads = (store: TrackedWorkStore, ready: ReadonlySet<string>) => ({
   openTicketReads: (issueRef: ExternalRef) => ({ ready: ready.has(refKey(issueRef)), links: store.readObservation(issueRef, { role: "open-links" }) }),
-  prStatusOf: (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" }),
+  prStatusOf: storedPrStatus(store),
 });
 
 export type RepositorySources = Readonly<{ fleet: () => FleetReading; tracked: () => TrackedWorkAccess | undefined }>;
@@ -454,6 +456,7 @@ export function createTrackedWorkDispositions(
       reviewTokens: store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }),
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
+      reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
       ...asks === undefined ? {} : { asks },
     };
   }
@@ -494,7 +497,9 @@ export function createTrackedWorkDispositions(
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
       if (request.list === "review-tokens") return readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context));
       const item = store.item(request.project);
-      const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) } });
+      const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
+        reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
+        prStatusOf: storedPrStatus(store) });
       return fitSlice(requestId, draft);
     });
   }

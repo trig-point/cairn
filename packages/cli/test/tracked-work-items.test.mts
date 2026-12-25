@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test";
 import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
+import { decodeTrackedWorkSummary, encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 import { buildHostInstallConfig, buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { composeSidecar, TrackedWorkStore, trackedWorkStorePath } from "@cairn/sidecar";
@@ -258,6 +258,24 @@ void test("tracked-work review-tokens prints each merged pull request and how ma
     assert.deepEqual((await cairn("review-tokens")).out, out);
   }
   assert.deepEqual(asked, Array(4).fill('{"list":"review-tokens"}'));
+});
+
+// Purpose: show prints one line for each open pull request's last review round, in the words the page shows.
+void test("tracked-work show prints one line for each open pull request's last review round", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  const decoded = decodeTrackedWorkSummary(hostileSummary());
+  if (!decoded.ok || decoded.value.selection.kind !== "project") return assert.fail("no sample summary");
+  const { detail } = decoded.value.selection;
+  const prRef = { connectionId: "github", externalId: "trig-point/cairn#12" };
+  const pull = { prRef, name: prRef.externalId, url: null, state: "open" as const, draft: false, checks: "none" as const, reviewRound: "Round 1: HOLD, not the current commit" };
+  const encoded = encodeTrackedWorkSummary({ ...decoded.value, selection: { kind: "project", detail: { ...detail,
+    members: [{ ...detail.members![0]!, pullRequests: [pull] }], openPullRequests: [{ name: prRef.externalId, reviewRound: "Round 1: HOLD, current commit unknown" }, { name: "trig-point/cairn#13", reviewRound: "No review yet" }] } } });
+  if (!encoded.ok) return assert.fail(encoded.detail);
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: encoded.value }] });
+  context.after(plane.close);
+  const { out } = await (await member(context, plane.endpoint.url, secret))("show", "tracker");
+  assert.deepEqual(out.filter(line => line.startsWith("trig-point/")), ["trig-point/cairn#12  Round 1: HOLD, not the current commit", "trig-point/cairn#13  No review yet"]);
 });
 
 // Purpose: show ends with the number above the page's projects and its reasons, and --json carries its values.

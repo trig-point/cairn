@@ -23,6 +23,7 @@ import {
   type EvidenceRole,
   type ExternalRef,
   type Observation,
+  type PullRequestReview,
   type RefreshScope,
   type ScopeFor,
 } from "./tracked-work.ts";
@@ -273,11 +274,30 @@ const classChangesSchema = zod.object({
 }).strict();
 export type PageClassChanges = zod.output<typeof classChangesSchema>;
 
+/** The words for a pull request's last review round, on the page and in the command. They hold no age, so a list's revision stays still. */
+export function reviewRoundText(review: PullRequestReview): string {
+  switch (review.state) {
+    case "not-read": return "Not read yet";
+    case "none": return "No review yet";
+    case "failed": return review.lastGood === null ? "Could not be read" : `${reviewRoundText(review.lastGood.review)} (could not be read again)`;
+    case "round": {
+      const { number, result } = review.round;
+      const judged = { "current-commit": "", "other-commit": ", not the current commit", "current-commit-unknown": ", current commit unknown" }[review.judged];
+      return `Round ${number}: ${result === "not-recorded" ? "result not recorded" : result}${judged}`;
+    }
+  }
+}
+/** Present only on an open pull request. */
+const reviewRound = label(100).optional();
+
 export const MAX_MEMBER_PULL_REQUESTS = 3;
 const memberPullRequestSchema = prStatusFields.extend({
   prRef: externalRefSchema,
   name: label(200),
   url: webLink.nullable(),
+  reviewRound,
+  /** `#12`, with the repository's name in front when it is not the plan's. Beside `reviewRound` only. */
+  shortName: label(120).optional(),
 }).strict();
 
 const memberSchema = zod.object({
@@ -374,7 +394,7 @@ const pullRequestSchema = zod.object({
   title: label(1000).optional(),
   url: webLink.nullable(),
   merge: zod.union([mergeSnapshotSchema, zod.object({ state: zod.literal("missing") }).strict()]).nullable(),
-  review: zod.object({ round: zod.number().int().positive(), url: webLink }).strict().nullable(),
+  reviewRound,
 }).strict();
 
 /**
@@ -599,6 +619,8 @@ const listSchema = zod.object({ rows: count, revision: revisionSchema }).strict(
  */
 export const summaryDetailSchema = projectDetailSchema.omit({ members: true, keelNotes: true, pullRequests: true, notes: true }).extend({
   members: zod.array(memberSchema).nullable(),
+  /** The open pull requests of finished tickets, each once, which the summary's lists otherwise leave to the slices. Absent when there are none. */
+  openPullRequests: zod.array(zod.object({ name: label(200), reviewRound }).strict()).optional(),
   /** Null exactly when members is null. `count` is done keel tasks plus `list.rows`, the completed members outside the keel. */
   completed: zod.object({
     count,

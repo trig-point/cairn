@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { LINEAR_WEB_ORIGIN, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { readKeel } from "@cairn/contract/keel";
-import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, REVIEW_TOKENS_SUBJECT, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPage,
   decodeTrackedWorkSlice,
@@ -736,6 +736,28 @@ const pullRequestsOf = (reply: Reply) => {
   return decoded.value.selection.detail.pullRequests.map((row) => [row.prRef.externalId, row.merge?.state ?? null]);
 };
 const projectPage = (call: ReturnType<typeof harness>["call"], itemId: string) => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: itemId }));
+
+void test("the page and a slice read the stored review rounds and the status reads beside them", (t) => {
+  const { register, call, store } = harness(t, { ...SEEDED, mergeReader: true });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const prs = ["trig-point/cairn#1", "trig-point/cairn#2"];
+  seed(store, [{ id: "CAI-1", title: "One", open: false, minute: 1 }], new Map([["CAI-1", prs]]), new Map(prs.map((pr) => [pr, "open"] as const)));
+  const commit = (subject: ExternalRef, scope: RefreshScope, snapshot: object) => {
+    const begun = store.beginRefresh(subject, scope, at(0));
+    assert.ok(begun.kind === "begun");
+    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", snapshot, readAt: at(2000), sourceChangedAt: null } as never).kind, "accepted");
+  };
+  commit(REVIEWS_SUBJECT, { role: "reviews" }, { pullRequests: [1, 2].map((number) => ({ repository: "trig-point/cairn", number, round: { number: 3, result: "HOLD", commit: "a".repeat(40), at: at(0), worst: "none", touches: [] } })), tickets: [] });
+  commit({ connectionId: "github", externalId: prs[1]! }, { role: "pr-status" }, { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state: "merged", draft: false, checks: "none", headOid: "a".repeat(40) });
+  const expected = [[prs[0], "Round 3: HOLD, current commit unknown"], [prs[1], undefined]];
+  const { detail } = selectedDetail(projectPage(call, registered.itemId));
+  assert.deepEqual(detail.pullRequests.map(({ name, reviewRound }) => [name, reviewRound]), expected);
+  const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId })));
+  assert.ok(summary.selection.kind === "project");
+  const sliced = sliceOf(call("tracked-work.slice.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId, list: "pull-requests", revision: summary.selection.detail.pullRequests!.list.revision })));
+  assert.deepEqual(sliced.kind === "pull-requests" ? sliced.rows.map(({ name, reviewRound }) => [name, reviewRound]) : sliced.kind, expected);
+});
 
 void test("CAI-5522: removing the project an issue moved out of leaves its merged PR on the destination project's page", (t) => {
   const { register, remove, call, store } = harness(t, SEEDED);
