@@ -56,3 +56,4 @@
 - 2026-12-25 | 7.49 | dependency | split | It is the page and starts after 7.50.
 - 2026-12-25 | 4.53 | added | bug | An update of the host Mac gave it no Gemini route and did not say so.
 - 2026-12-25 | 4.54 | added | bug | Two connector tests failed by chance in the CI of another change.
+- 2026-12-25 | 7.50 | out-of-order | other | 4.45 is the live switch the operator makes. The gateway code does not wait for it.

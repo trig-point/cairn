@@ -700,3 +700,22 @@ void test("a key of another provider reaches neither store", async () => {
     assert.equal(added, 0);
   } finally { await connector.stop(); }
 });
+
+void test("a pasted Google address goes to the Gemini sign-in, never to Claude's", async () => {
+  const taken: unknown[] = [];
+  const refuse = () => Promise.reject(new Error("unused"));
+  const port = (name: string) => ({ list: refuse, write: refuse, signIn: (request: unknown) => { taken.push([name, request]); return Promise.resolve({ status: "unconfirmed" as const }); } });
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+    undefined, undefined, undefined, { providerAccounts: { claude: port("claude"), gemini: port("gemini") } });
+  const payload = { balancer: "gemini", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up-pasted-address" };
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    socket.receive(JSON.stringify({ type: "connector.action.request", requestId: "google-paste", nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
+      fence: 0, daemonGeneration: 1, action: "balancer.accounts", payload }));
+    assert.ok(await waitUntil(() => socket.sent.some((text) => text.includes("google-paste")), CONNECTOR_TEST_HANG_CEILING_MS), "the paste was not answered");
+    assert.deepEqual(taken, [["gemini", payload]]);
+  } finally { await connector.stop(); }
+});

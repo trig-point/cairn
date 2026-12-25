@@ -24,7 +24,7 @@ function balancer(held: Entry[] = [geminiKey]) {
     cancel: 200, now: 0, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
   };
   let links = 0;
-  const manage: CliproxyManagement = async (request) => {
+  const answer = (request: Parameters<CliproxyManagement>[0]) => {
     const path = request.path.split("?")[0]!;
     world.calls.push(`${request.method} ${path}`);
     const ok = (body: unknown, status = 200) => ({ status, body: JSON.stringify(body) });
@@ -49,6 +49,7 @@ function balancer(held: Entry[] = [geminiKey]) {
     if (world.callback === 200 && world.statuses[0]!.status !== "error") world.files = [...world.files.filter((file) => file.name !== world.saves.name), world.saves];
     return ok({}, world.callback);
   };
+  const manage: CliproxyManagement = (request) => new Promise((resolve) => { resolve(answer(request)); });
   const port = createGoogleAccounts({ open: () => Promise.resolve(manage), onDiagnostic: (message) => world.logged.push(message),
     clock: () => world.now, pause: () => { world.now += 5_000; return Promise.resolve(); } });
   const rows = async () => {

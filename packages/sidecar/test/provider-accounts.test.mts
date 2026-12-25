@@ -294,3 +294,19 @@ void test("the host sends neither balancer a key of another provider", async () 
   assert.deepEqual(await dispatch({ balancer: "claude", op: "add", name: "work", key: "made-up-google-value-0123" }, () => true),
     { status: "unavailable", reason: "not-anthropic-key" });
 });
+
+void test("with debug output on, the host sends no Google sign-in and still lists and removes", async () => {
+  const sent: unknown[] = [];
+  const dispatch = createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never, usage: undefined, debugEnabled: () => true, onAccountsAdded: () => undefined,
+    authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "refused" }; } }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
+  });
+  for (const request of [{ balancer: "gemini", op: "add" }, { balancer: "gemini", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up-pasted-address" }] as const) {
+    assert.deepEqual(await dispatch(request, () => true), { status: "unavailable", reason: "unsafe-link" });
+  }
+  assert.deepEqual(sent, []);
+  await dispatch({ balancer: "gemini", op: "list" }, () => true);
+  await dispatch({ balancer: "gemini", op: "remove", handle: "h".repeat(43) }, () => true);
+  assert.equal(sent.length, 2);
+});
