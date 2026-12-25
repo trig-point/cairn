@@ -110,21 +110,18 @@ void test("a Claude conversation saved under /tmp is found from /private/tmp, as
   });
 });
 
-void test("a local Claude resume finds the one conversation moved under another key when it started in the folder", async () => {
-  const moved = { folder: claudeProjectKey("/srv/work/lane"), sessionId: SESSION, lines: [userRecord(CHOSEN, "hello")] };
-  const find = (claudeHome: string, movedClaude?: true) => createSessionLister({
+void test("a Claude resume finds the one file that holds the ID, under any project and whatever it records", async () => {
+  const moved = { folder: claudeProjectKey("/srv/work/lane"), sessionId: SESSION, lines: ["{never read"] };
+  const find = (claudeHome: string, sessionId = SESSION) => createSessionLister({
     claudeHome, platform: "darwin", codexServer: { call: () => Promise.reject(new Error("Expected a Claude lookup")) },
-  }).find({ kind: "claude", sessionId: SESSION, aliases: directoryAliases(CHOSEN, CHOSEN, "darwin"), resolvedDirectory: CHOSEN,
-    signal: new AbortController().signal, remainingMs: () => 1_000, gatewayRoute: undefined, ...(movedClaude === undefined ? {} : { movedClaude }) });
+  }).find({ kind: "claude", sessionId, aliases: directoryAliases(CHOSEN, CHOSEN, "darwin"), resolvedDirectory: CHOSEN,
+    signal: new AbortController().signal, remainingMs: () => 1_000, gatewayRoute: undefined });
   await withClaudeHome([moved], async (claudeHome) => {
-    assert.equal(await find(claudeHome, true), true);
-    assert.equal(await find(claudeHome), false, "not a local resume");
-  });
-  await withClaudeHome([{ ...moved, lines: [userRecord("/srv/work/other", "hello")] }], async (claudeHome) => {
-    assert.equal(await find(claudeHome, true), false, "first cwd conflicts");
+    assert.equal(await find(claudeHome), true);
+    assert.equal(await find(claudeHome, THREAD), false, "no file holds it");
   });
   await withClaudeHome([moved, { ...moved, folder: "-srv-work-copy" }], async (claudeHome) => {
-    await assert.rejects(find(claudeHome, true), SessionListRefusal, "saved more than once");
+    await assert.rejects(find(claudeHome), SessionListRefusal, "saved more than once");
   });
 });
 

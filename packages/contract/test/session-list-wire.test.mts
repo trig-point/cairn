@@ -40,6 +40,14 @@ void test("an agent.sessions.list request and reply round-trip through the parse
   assert.deepEqual(parseConnectorFrame(serializeFrame(listReply)), listReply);
 });
 
+void test("a question by session ID and its answer cross the uplink", () => {
+  const request = { ...listRequest, payload: { kind: "claude", workingDirectory: "/p", sessionId: "2186538d-088b-422f-986e-e12c20b01aaf" } };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(request)), request);
+  const reply = { ...listReply, result: { entries: [], olderCount: 0, complete: false, unreadable: 0, held: false } };
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(reply)), reply);
+  assert.throws(() => parseConnectorFrame(JSON.stringify({ ...reply, result: { ...reply.result, held: "no" } })));
+});
+
 void test("the browser pair carries the same list fields and refuses an unknown kind", () => {
   const request = { type: "agent.sessions.list", requestId: "r1", nodeId: "node-a", kind: "claude", workingDirectory: "/p" };
   assert.deepEqual(agentSessionsListSchema.parse(request), request);

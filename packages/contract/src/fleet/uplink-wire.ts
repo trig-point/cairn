@@ -1171,6 +1171,8 @@ export type AgentCommandProof = Readonly<{ state: "done"; entryId: string }>
 type AgentSessionsListActionPayload = Readonly<{
   kind: SessionListKind;
   workingDirectory: string;
+  /** Claude only: ask whether this one conversation can be resumed, instead of for the list. */
+  sessionId?: string;
 }>;
 
 export type CancelActionPayload = Readonly<{
@@ -1466,6 +1468,8 @@ export type AgentSessionsListActionResult = Readonly<{
   olderCount: number;
   complete: boolean;
   unreadable: number;
+  /** The answer to a payload's sessionId; the entries are then empty. */
+  held?: boolean;
 }>;
 
 export type DirectoryResolveActionResult = Readonly<{
@@ -3131,6 +3135,7 @@ function parseAgentSessionsListPayload(value: unknown): AgentSessionsListActionP
   return {
     kind: oneOf(payload, "kind", SESSION_LIST_KINDS, "Uplink agent.sessions.list payload"),
     workingDirectory: requiredString(payload, "workingDirectory"),
+    ...(payload.sessionId === undefined ? {} : { sessionId: requiredString(payload, "sessionId") }),
   };
 }
 
@@ -3451,6 +3456,7 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
     olderCount: requiredNonNegativeInteger(result, "olderCount"),
     complete: requiredBoolean(result, "complete"),
     unreadable: requiredNonNegativeInteger(result, "unreadable"),
+    ...(result.held === undefined ? {} : { held: requiredBoolean(result, "held") }),
   };
 }
 

@@ -140,6 +140,7 @@ import {
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
 import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, type SessionLister } from "../sessions/index.ts";
+import type { SessionFindRequest } from "../sessions/types.ts";
 import type {
   AgentIdentityRecord,
   AgentIdentityStoreRead,
@@ -1583,7 +1584,10 @@ export class ActionExecutor {
     if (request.action !== "agent.sessions.list" || sessionLister === undefined) {
       throw new ActionRefusalError("unsupported-action", "This connector lists no past conversations");
     }
-    const { kind, workingDirectory } = request.payload;
+    const { kind, workingDirectory, sessionId } = request.payload;
+    if (kind === "claude" && sessionId !== undefined) {
+      return await this.answerHeld(entry, sessionLister, sessionId, workingDirectory);
+    }
     if (kind === "muse" || kind === "gemini") {
       throw new ActionRefusalError("unsupported-action", `This connector lists no past ${kind} conversations`);
     }
@@ -5542,16 +5546,7 @@ export class ActionExecutor {
         await verifyGeminiRoute(gatewayRoute);
         this.assertRunnable(entry);
       }
-      found = await sessionLister.find({
-        kind,
-        sessionId,
-        aliases: directoryAliases(workingDirectory, workingDirectory, process.platform),
-        resolvedDirectory: workingDirectory,
-        signal: entry.abort.signal,
-        remainingMs: () => entry.deadline.remainingMs(),
-        gatewayRoute,
-        ...(kind === "claude" && this.localResumes.has(request.requestId) ? { movedClaude: true as const } : {}),
-      });
+      found = await this.findHeldSession(entry, sessionLister, { kind, sessionId, workingDirectory, gatewayRoute });
     } catch (error: unknown) {
       throw sessionFindFailure(error);
     }
@@ -5560,6 +5555,34 @@ export class ActionExecutor {
     }
     this.assertRunnable(entry);
     return { kind, sessionId };
+  }
+
+  /** Shared by a start and the question a switch asks before it closes the agent. */
+  private async findHeldSession(entry: PendingAction, sessionLister: SessionLister,
+    { kind, sessionId, workingDirectory, gatewayRoute }: Pick<SessionFindRequest, "kind" | "sessionId" | "gatewayRoute"> & { workingDirectory: string }): Promise<boolean> {
+    return await sessionLister.find({
+      kind,
+      sessionId,
+      aliases: directoryAliases(workingDirectory, workingDirectory, process.platform),
+      resolvedDirectory: workingDirectory,
+      signal: entry.abort.signal,
+      remainingMs: () => entry.deadline.remainingMs(),
+      gatewayRoute,
+    });
+  }
+
+  /** A store that cannot be read answers no, since the start that follows the close would be refused. */
+  private async answerHeld(entry: PendingAction, sessionLister: SessionLister, sessionId: string,
+    workingDirectory: string): Promise<AgentSessionsListActionResult> {
+    let held = false;
+    try {
+      held = isResumeSessionId(sessionId) && await this.findHeldSession(entry, sessionLister,
+        { kind: "claude", sessionId, workingDirectory, gatewayRoute: undefined });
+    } catch (error: unknown) {
+      if (!(error instanceof SessionListRefusal)) throw error;
+      this.onDiagnostic("Claude conversation could not be resumed.", error);
+    }
+    return { entries: [], olderCount: 0, complete: false, unreadable: 0, held };
   }
 
   private async assertProfileCanResume(entry: PendingAction, kind: ResumeTarget["kind"], sessionId: string): Promise<void> {

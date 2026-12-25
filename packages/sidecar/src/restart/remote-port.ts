@@ -124,7 +124,7 @@ export class RemoteRestartPort implements RestartPort {
       nodeId,
       readCaller(nodeId),
       "agent.sessions.list",
-      { kind, workingDirectory },
+      { kind, workingDirectory, ...(kind === "claude" ? { sessionId } : {}) },
       { deadline: Deadline.after(this.#options.callDeadlineMs, this.#clock), mutation: false },
     );
     if (outcome.kind === "refused") {
@@ -135,6 +135,7 @@ export class RemoteRestartPort implements RestartPort {
       return "unknown";
     }
     const listing = settlement.result;
+    if (listing.held !== undefined) return listing.held ? "held" : "not-held";
     if (listing.entries.some((entry) => entry.sessionId === sessionId)) {
       return "held";
     }

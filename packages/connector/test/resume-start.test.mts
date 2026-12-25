@@ -946,7 +946,7 @@ void test("a member upgrade refuses a resume without workspace trust", async (co
   assert.deepEqual(harness.daemon.starts, []);
 });
 
-void test("a local Claude resume launches a conversation moved under its worktree's key from the start folder", async (context) => {
+void test("a switch's start launches a conversation filed under another folder's key", async (context) => {
   const harness = await world(context, { gatewayMember: "configured", claudeLister: true });
   const folder = join(harness.claudeHome, "projects", claudeProjectKey(`${harness.directory}-worktree`));
   await mkdir(folder, { recursive: true });
@@ -954,8 +954,7 @@ void test("a local Claude resume launches a conversation moved under its worktre
   harness.daemon.cwd = harness.directory;
   harness.receive(resumePayload("claude", { workingDirectory: harness.directory }));
   await harness.replied();
-  assert.equal(harness.reply().reason?.code, "session-not-found", "a remote start keeps the direct lookup");
-  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION }, 0);
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply().reason));
   const args = harness.daemon.starts[0]?.args;
   assert.ok(Array.isArray(args));
   assert.deepEqual(args.slice(-2), ["--resume", SESSION]);

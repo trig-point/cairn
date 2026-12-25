@@ -104,3 +104,24 @@ void test("an unreadable store is refused as reader-unavailable", async () => {
   assert.equal(reply.outcome, "refused");
   assert.deepEqual(reply.outcome === "refused" ? reply.reason : undefined, { code: "reader-unavailable" });
 });
+
+void test("a question by session ID is answered by the search a start uses, and never by the list", async () => {
+  const sessionId = "2186538d-088b-422f-986e-e12c20b01aaf";
+  const asked: string[] = [];
+  const answers: Record<string, () => Promise<boolean>> = {
+    "/held": () => Promise.resolve(true),
+    "/gone": () => Promise.resolve(false),
+    "/twice": () => Promise.reject(new SessionListRefusal("Claude conversation is saved more than once")),
+  };
+  const lister: SessionLister = {
+    list: () => Promise.reject(new Error("no list for a question by ID")),
+    find: async (request) => { asked.push(request.sessionId); return await answers[request.resolvedDirectory]!(); },
+  };
+  for (const [workingDirectory, id, held] of [["/held", sessionId, true], ["/gone", sessionId, false],
+    ["/twice", sessionId, false], ["/held", "../escape", false]] as const) {
+    const request = { ...listRequest(workingDirectory), payload: { kind: "claude", workingDirectory, sessionId: id } } as ConnectorActionRequestFrame;
+    const reply = await replyTo(executorWith({ resolver: resolverFor({ absolutePath: "/unused" }), lister }), request);
+    assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { entries: [], olderCount: 0, complete: false, unreadable: 0, held }, workingDirectory);
+  }
+  assert.deepEqual(asked, [sessionId, sessionId, sessionId], "an ID that is no UUID reaches no store");
+});

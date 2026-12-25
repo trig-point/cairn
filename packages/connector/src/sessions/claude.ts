@@ -364,10 +364,12 @@ export async function findClaudeSession(options: FindClaudeSessionOptions): Prom
 }
 
 /**
- * A conversation Claude moved under its worktree's project key. The file name is the session ID, so
- * exactly one may exist under any key, and it must have started in the chosen folder.
+ * Whether Claude Code can resume this conversation. It finds one by session ID from any folder, so
+ * the folder is not compared; exactly one file may hold the ID.
  */
-export async function findMovedClaudeSession(options: FindClaudeSessionOptions): Promise<boolean> {
+export async function findResumableClaudeSession(
+  options: Pick<FindClaudeSessionOptions, "claudeHome" | "sessionId" | "signal" | "fileSystem">,
+): Promise<boolean> {
   const fileSystem = options.fileSystem ?? nodeFileSystem;
   const projects = join(options.claudeHome, "projects");
   try {
@@ -383,9 +385,7 @@ export async function findMovedClaudeSession(options: FindClaudeSessionOptions):
       if (found !== undefined || !stats.isFile()) throw new SessionListRefusal("Claude conversation is saved more than once");
       found = path;
     }
-    if (found === undefined) return false;
-    const directory = recordedDirectory((await readWindows(found, CLAUDE_SESSION_BOUNDS.windowBytes, fileSystem)).head);
-    return directory !== undefined && await chosenDirectoryCheck(options, fileSystem)(directory);
+    return found !== undefined;
   } catch (error: unknown) {
     options.signal.throwIfAborted();
     if (error instanceof SessionListRefusal) throw error;
