@@ -236,6 +236,9 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
   } satisfies ApproachRecord };
 }
 
+const unprovenExit = (drained: boolean, signal: AbortSignal) =>
+  drained ? "" : `Review round stopped: ${roundStopReason(signal) ?? "Seat exit unverified"}`;
+
 /** Each seat's admission gate, and the end of the round's start phase once every seat has launched or ended. */
 function approachGates(options: ApproachOptions, admission: ReviewAdmission, signal: AbortSignal,
   unverifiedDrain: (words?: string) => void, refused: (seat: string, error: unknown) => void, deadline: number) {
@@ -335,7 +338,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     flushDirectory(root);
     return { exitCode, stdout: JSON.stringify({ version: 1, mode: "approach", runId, tickets: options.tickets,
       round: options.round, manifestPath: join(runDir, "run.json"), seats }),
-      stderr: drained ? "" : `Review round stopped: ${roundStopReason(signal) ?? "Seat exit unverified"}` };
+      stderr: unprovenExit(drained, signal) };
   } catch (error) {
     if (runDir) finishReviewRunManifest(runDir, manifest, "failed", undefined, completedReviews);
     throw error;
