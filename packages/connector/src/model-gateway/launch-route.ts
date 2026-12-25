@@ -259,7 +259,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (route === undefined) return refuse("gateway-key-unsafe");
     const settings = join(dirname(this.gatewayOptions.routeDirectory), "agy-gateway-settings.json");
     if (!writeFileDurably(settings, GEMINI_GATEWAY_SETTINGS, 0o600).written) return refuse("route-target-unreadable");
-    return { accepted: true, flags: ["--settings", settings], managedRoute: route, childEnv: geminiChildEnvironment(baseUrl),
+    return { accepted: true, flags: ["--no-server", "--settings", settings], managedRoute: route, childEnv: geminiChildEnvironment(baseUrl),
       verify: async () => {
         const problem = await gate.verify() ?? this.unusable("gemini") ?? this.geminiRouteProblem()
           ?? (baseUrl !== this.geminiBaseUrl ? "route-target-unreadable" : undefined);
