@@ -5443,6 +5443,7 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         action,
         outcome,
         result: parseAgentSettingsReadResult(record.result),
+        ...replyTiming,
       };
     case "agent.paid-model.read":
       return {

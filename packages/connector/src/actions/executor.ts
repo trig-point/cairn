@@ -15,7 +15,7 @@ import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } fr
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
-import type { UnroutedGemini } from "./unrouted-gemini.ts";
+import { noAgyUnderShell, type UnroutedGemini } from "./unrouted-gemini.ts";
 import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
@@ -36,10 +36,10 @@ import { readSessionSettingsWithin, type SessionSettingsReader } from "../sessio
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
-  CLAUDE_SHIM_REMOVES, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
+  CLAUDE_SHIM_REMOVES, isForeignWindowsScript, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
-import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading } from "../pane-cli-probe.ts";
+import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading, type PaneShellFamily } from "../pane-cli-probe.ts";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
@@ -4302,9 +4302,7 @@ export class ActionExecutor {
     const info = asOptionalRecord((await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
       "pane_process_info", undefined, { readOnly: true })).process_info);
     if (foregroundShellVerdict(info) !== "qualified" || this.processTable === undefined) return false;
-    const table = await this.readTable(entry, this.processTable);
-    return table.kind === "ok" && table.rows.some(row => row.pid === info?.shell_pid)
-      && !table.rows.some(row => row.parentPid === info?.shell_pid && (row.kind !== "valid" || programName(row.basename) === "agy"));
+    return noAgyUnderShell(info, await this.readTable(entry, this.processTable));
   }
 
   private gatewayRecords<Result>(operation: () => Result): Result {
@@ -4944,9 +4942,8 @@ export class ActionExecutor {
     // Herdr's own agent.start inherits the pane shell, so an unmarked start carries its environment there.
     if (!setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const local = this.localResumes.get(request.requestId)?.target;
-    const checked = (local?.duringUpgrade === true || local?.unasked === true) && kind === "codex"
-      ? await this.confirmResumeHookTrust(entry, local, args) : undefined;
-    const probe = await this.checkCodexVersion(entry, { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
+    const { probe, checked } = await this.checkFallbackVersion(entry, local, args,
+      { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
     // A second listing could fail and drop the switch-off the first one passed with, and Codex would ask.
     const unaskedArgs = local?.unasked === true && checked !== undefined ? [...args, ...checked] : undefined;
     const launchArgs = unaskedArgs ?? (kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args);
@@ -5022,11 +5019,26 @@ export class ActionExecutor {
     return await this.writeMarkedLaunch(entry, request, launch, receipt, launcher, undefined, verifyRoute);
   }
 
+  /** The version reading, and for an unattended or upgrade Codex resume the hook check on the side of it that has the program. */
+  private async checkFallbackVersion(entry: PendingAction, local: PlacedResume | undefined, args: readonly string[],
+    start: Parameters<ActionExecutor["checkCodexVersion"]>[1]) {
+    const resume = (local?.duringUpgrade === true || local?.unasked === true) && start.kind === "codex" ? local : undefined;
+    // Windows gets the pane's program from the version reading, so there the reading comes first.
+    const before = resume !== undefined && this.platform !== "win32" ? await this.confirmResumeHookTrust(entry, resume, args) : undefined;
+    const probe = await this.checkCodexVersion(entry, start);
+    const checked = resume !== undefined && this.platform === "win32" ? await this.confirmResumeHookTrust(entry, resume, args, probe) : before;
+    return { probe, checked };
+  }
+
   /** The flags the passing verdict needs, which never include the trust bypass. */
-  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[]): Promise<readonly string[]> {
+  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[],
+    probe?: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>): Promise<readonly string[]> {
     const check = this.identities?.codexHookTrust;
     await this.checkLocalResumePane(entry, local);
-    const target = this.platform === "win32" ? undefined : await this.resolvePaneExecutable(entry, local.paneId, "codex");
+    let unread = false;
+    const onUnread = () => { unread = true; };
+    const target = this.platform === "win32" ? await this.paneReadingTarget(probe, onUnread)
+      : await this.resolvePaneExecutable(entry, local.paneId, "codex", { onUnread });
     const context = target?.context;
     await this.checkCodexSession(entry, context?.environment.CODEX_HOME);
     // Leave the session in its shell when the installed hooks need approval.
@@ -5034,10 +5046,31 @@ export class ActionExecutor {
       const verdict = await check({ ...context, executable: target.executable }, args, entry.abort.signal,
         entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
       this.onDiagnostic(verdict.message);
-      if (verdict.reviewNotNeeded === true) return verdict.flags;
+      unread = verdict.unread === true;
+      if (verdict.reviewNotNeeded === true && !this.shimStripsQuotes(probe?.reading.path, verdict.flags, args)) return verdict.flags;
     }
+    // What was not read is tried again; it is no question for a person.
+    if (unread) throw new ActionRefusalError("budget-expired", "Resume hook trust was not read.");
     this.noteAsks(entry.request.requestId);
     throw new ActionRefusalError("launch-precondition-failed", "Resume hook trust could not be confirmed.");
+  }
+
+  /** The program and launch context of a pane reading; undefined where either did not read. */
+  private async paneReadingTarget(probe: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>, onUnread?: () => void) {
+    // A cmd pane can never be read and a script program is an answer; anything missing was not read.
+    if (probe !== undefined && this.platform === "win32" && probe.family !== "ps") return undefined;
+    const context = probe === undefined ? undefined : codexPaneContext(probe.reading);
+    const target = context === undefined ? undefined : await nativeLaunchTarget(probe!.reading.path, true);
+    // A script that was read is an answer for a person, as a shebang script is.
+    if (target === undefined && !(context !== undefined && await isForeignWindowsScript(probe!.reading.path))) onUnread?.();
+    return context === undefined || target?.kind !== "native" ? undefined
+      : { executable: target.executable, context: { executable: target.executable, ...context } };
+  }
+
+  /** Herdr runs a script through Windows PowerShell 5.1, which strips embedded double quotes; a native .exe keeps them. */
+  private shimStripsQuotes(path: string | undefined, launchArgs: readonly string[], args: readonly string[]): boolean {
+    return this.platform === "win32" && path !== undefined && !path.toLowerCase().endsWith(".exe")
+      && launchArgs.some(arg => arg.includes("\"") && !args.includes(arg));
   }
 
   private noteAsks(requestId: string): void {
@@ -5057,20 +5090,15 @@ export class ActionExecutor {
       this.onDiagnostic(noHookTrustBypass("cmd and other Windows shells have no matching Herdr lookup probe").message);
       return args;
     }
-    const reading = probe?.reading;
-    const target = reading?.cliHome ? await nativeLaunchTarget(reading.path, true) : undefined;
-    if (reading === undefined || !reading.home || !reading.shellPath || target?.kind !== "native") {
+    const target = await this.paneReadingTarget(probe);
+    if (probe === undefined || target === undefined) {
       this.onDiagnostic(noHookTrustBypass("pane CLI launch context incomplete").message);
       return args;
     }
-    const environment = { ...process.env, HOME: reading.home, PATH: reading.shellPath, CODEX_HOME: reading.cliHome,
-      CODEX_SQLITE_HOME: reading.sqliteHome || undefined };
-    const { launchArgs } = await this.checkLaunchHookTrust(entry, "codex", { executable: target.executable,
-      context: { executable: target.executable, cwd: reading.cwd, environment } }, args, trustSeeded);
-    // Herdr runs a script through Windows PowerShell 5.1, which strips embedded double quotes; a native .exe keeps them.
-    if (this.platform === "win32" && !reading.path.toLowerCase().endsWith(".exe")
-      && launchArgs.some(arg => arg.includes("\"") && !args.includes(arg))) {
-      this.onDiagnostic(noHookTrustBypass(`the script shim ${win32.basename(reading.path)} may strip the plugin hook switch-off quotes`).message);
+    const { launchArgs } = await this.checkLaunchHookTrust(entry, "codex", target, args, trustSeeded);
+    const { path } = probe.reading;
+    if (this.shimStripsQuotes(path, launchArgs, args)) {
+      this.onDiagnostic(noHookTrustBypass(`the script shim ${win32.basename(path)} may strip the plugin hook switch-off quotes`).message);
       return args;
     }
     return launchArgs;
@@ -5327,13 +5355,16 @@ export class ActionExecutor {
   }
 
   private async resolvePaneExecutable(entry: PendingAction, paneId: string, kind: "codex" | "claude",
-    { gateway, onWritten }: Readonly<{ gateway?: true | undefined; onWritten?: (() => void) | undefined }> = {}) {
+    { gateway, onWritten, onUnread }: Readonly<{ gateway?: true | undefined; onWritten?: (() => void) | undefined;
+      onUnread?: () => void }> = {}) {
     const params = { pane_id: paneId };
     const deadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
     try {
       const info = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", deadline, { readOnly: true });
       const family = paneCliFamily(this.platform, info.process_info);
+      // "not-yet" means something else is in front of the shell, so nothing was read.
+      if (foregroundShellVerdict(info.process_info) === "not-yet") onUnread?.();
       if (family !== "posix" || foregroundShellVerdict(info.process_info) !== "qualified") return undefined;
       directory = await mkdtemp(join(tmpdir(), "cairn-command-"));
       const output = join(directory, "path");
@@ -5346,24 +5377,31 @@ export class ActionExecutor {
       while (!deadline.expired()) {
         const reading = readPaneCliProbe(family, kind, await readPaneProbeFile(output, "utf8"));
         if (reading !== undefined) {
-          if (reading.kind !== "file") return undefined;
-          // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
-          const program = readingPastLaunchShim(kind, reading, gateway);
-          const { path: executable, cwd, home, cliHome, shellPath, sqliteHome } = program;
-          const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
-          if (copy === undefined) return undefined;
-          const environment = { ...process.env, HOME: home, PATH: shellPath, CODEX_HOME: cliHome, CODEX_SQLITE_HOME: sqliteHome || undefined };
-          const context = kind === "codex" && home && cliHome && shellPath ? { cwd, environment } : undefined;
-          return { executable, context, probe: { reading: program, copy, pastShim: program !== reading } };
+          return await this.paneProgram(family, kind, reading, gateway, onUnread);
         }
         await this.waitForLaunchPoll(deadline);
       }
     } catch (error) {
       this.onDiagnostic("Managed launch executable unavailable", error);
+      onUnread?.();
     } finally {
+      if (deadline.expired()) onUnread?.();
       if (directory !== undefined) await rm(directory, { recursive: true, force: true });
     }
     return undefined;
+  }
+
+  private async paneProgram(family: PaneShellFamily, kind: "codex" | "claude", reading: PaneCliReading,
+    gateway: true | undefined, onUnread: (() => void) | undefined) {
+    if (reading.kind !== "file") return undefined;
+    // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
+    const program = readingPastLaunchShim(kind, reading, gateway);
+    const { path: executable } = program;
+    const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
+    const context = kind === "codex" ? codexPaneContext(program) : undefined;
+    if (copy === undefined || (kind === "codex" && context === undefined)) onUnread?.();
+    if (copy === undefined) return undefined;
+    return { executable, context, probe: { reading: program, copy, pastShim: program !== reading } };
   }
 
   private async checkCodexVersion(entry: PendingAction, start: Readonly<{ kind: string; pinned: CheckedCodexLaunch | undefined; paneId: string;
@@ -5376,7 +5414,7 @@ export class ActionExecutor {
     const terminal = terminalId ?? local?.terminalId ?? await this.readPaneTerminalId(entry, paneId);
     const params = { pane_id: paneId };
     const { process_info } = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", undefined, { readOnly: true });
-    if (unrecognizedPaneCliShell(this.platform, process_info)) throw new CodexVersionRefusalError(CODEX_VERSION_UNREADABLE);
+    if (unrecognizedPaneCliShell(this.platform, process_info)) this.refuseUnknownShell(entry, local?.unasked);
     const shell = await this.waitForIdleCodexShell(entry, paneId, terminal);
     const family = shell.kind;
     const directory = await mkdtemp(join(tmpdir(), "cairn-codex-version-"));
@@ -5417,8 +5455,16 @@ export class ActionExecutor {
     }
     const found = codexProbeRefusalValue(reading);
     this.onDiagnostic(`Codex version probe: ${reading?.kind === "file" ? `${reading.path} answered ${found}` : reading?.kind ?? "timed out"}`);
+    if (local?.unasked === true) refuseUnreadVersion(reading);
     if (reading?.kind !== "file" || !isSupportedManagedCodexVersion(found)) throw new CodexVersionRefusalError(found);
     return { family, reading, verify: this.paneCliBinding(entry, paneId, terminal, daemonIdentity, reading.cwd, shell) };
+  }
+
+  /** No later read of this shell can succeed, so an unattended resume leaves it to a person. */
+  private refuseUnknownShell(entry: PendingAction, unasked: boolean | undefined): never {
+    if (unasked !== true) throw new CodexVersionRefusalError(CODEX_VERSION_UNREADABLE);
+    this.noteAsks(entry.request.requestId);
+    throw new ActionRefusalError("launch-precondition-failed", "Codex version cannot be read in this shell.");
   }
 
   private paneCliBinding(entry: PendingAction, paneId: string, terminal: string, daemonIdentity: string | undefined, cwd: string, shell?: PaneCliShell) {
@@ -7869,6 +7915,19 @@ function isShellAlone(processInfo: Record<string, unknown> | undefined): boolean
     return false;
   }
   return isShellProcess(foregroundProcesses[0], shellPid);
+}
+
+/** The restart list names another version only for a version that was read; anything else is tried again. */
+function refuseUnreadVersion(reading: PaneCliReading | undefined): void {
+  if (reading === undefined || (reading.kind === "file" && reading.version.kind !== "version")) {
+    throw new ActionRefusalError("budget-expired", "Codex version was not read.");
+  }
+}
+
+function codexPaneContext(reading: Extract<PaneCliReading, { kind: "file" }>) {
+  const { cwd, home, cliHome, shellPath, sqliteHome } = reading;
+  if (!home || !cliHome || !shellPath) return undefined;
+  return { cwd, environment: { ...process.env, HOME: home, PATH: shellPath, CODEX_HOME: cliHome, CODEX_SQLITE_HOME: sqliteHome || undefined } };
 }
 
 function paneCliFamily(platform: NodeJS.Platform, processInfo: unknown) {
