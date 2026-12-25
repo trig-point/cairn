@@ -35,3 +35,10 @@
 - 2026-12-24 | 12.65 | added | operator | A machine had to be emptied by hand before its update.
 - 2026-12-24 | 12.66 | added | split | The Gemini half of 12.32, which can't be tried before a sign-in.
 - 2026-12-24 | 12.6 | dependency | split | It also waits for 12.66, the Gemini half of 12.32.
+- 2026-12-24 | 12.67 | added | split | The setting edit and the read of 12.6, which came to well over 800 lines.
+- 2026-12-24 | 12.68 | added | operator | A lane kept open for its review looks idle, as if someone forgot it.
+- 2026-12-24 | 12.6 | dependency | split | It waits for 12.67, and no longer for Gemini agents on a machine's own sign-in.
+- 2026-12-24 | 12.33 | dependency | other | The list it shows is built, so it can be made beside 12.6.
+- 2026-12-24 | 12.69 | added | operator | Gemini agents go through the gateway on every machine, and no start asked for it.
+- 2026-12-24 | 2.2, 12.66 | dependency | operator | Both need lanes that start through the gateway.
+- 2026-12-24 | 12.21 | dependency | operator | Only one-shot lanes are closed by Cairn, so it starts from the close that exists.

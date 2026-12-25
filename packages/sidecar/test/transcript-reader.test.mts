@@ -59,6 +59,7 @@ function world(overrides: Partial<{
   listed: ReadonlyArray<readonly [string, string]>;
   graceMs: number;
   annotateItems: SessionTranscriptReaderOptions["annotateItems"];
+  awaitSenders: SessionTranscriptReaderOptions["awaitSenders"];
 }> = {}): World {
   const clock = { now: 10_000 };
   const dispatches: Dispatch[] = [];
@@ -90,6 +91,7 @@ function world(overrides: Partial<{
     callDeadlineMs: 15_000,
     clock: () => clock.now,
     ...(overrides.annotateItems === undefined ? {} : { annotateItems: overrides.annotateItems }),
+    ...(overrides.awaitSenders === undefined ? {} : { awaitSenders: overrides.awaitSenders }),
   });
   return {
     reader,
@@ -168,6 +170,16 @@ void test("the reply budget is measured on the machine's page, before annotation
   const shrunk = world({ annotateItems: (_nodeId, _sessionId, items) => items.map(item => ({ ...item, text: "" })) });
   shrunk.settleWith({ outcome: "ok", result: pageAround("x".repeat(fill + 1)) });
   assertError(await shrunk.reader.read(readRequest(), {}), "reply-over-cap");
+});
+
+void test("a page is annotated only after the wait it asks for", async () => {
+  const order: string[] = [];
+  const { reader } = world({
+    awaitSenders: () => Promise.resolve().then(() => { order.push("waited"); }),
+    annotateItems: (_nodeId, _sessionId, items) => { order.push("annotated"); return [...items]; },
+  });
+  assertServed(await reader.read(readRequest(), {}));
+  assert.deepEqual(order, ["waited", "annotated"]);
 });
 
 void test("a reader refusal from the machine reaches the browser as transcript-refused with the reader's code", async () => {

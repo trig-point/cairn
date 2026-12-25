@@ -1,5 +1,6 @@
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
+import type { GatewayProviderKeysPort } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
@@ -33,6 +34,7 @@ import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-bench
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
 import { LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import type { ProcessTableRead } from "./process-table.ts";
+import { readPosixCommandLines } from "./posix-command-lines.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
@@ -43,7 +45,7 @@ import type { SessionSettingsReader } from "./session-settings.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
-import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes } from "@cairn/contract";
+import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
 import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
 import {
   DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
@@ -160,6 +162,7 @@ import {
  */
 const DEFAULT_CLOSE_GRACE_MS = 2_000;
 const PANE_SHELL_TABLE_TIMEOUT_MS = 10_000;
+const COMMAND_LINES_MAX_BYTES = 8 * 1024 * 1024;
 
 // Deliberately not unref'd: while the sidecar is down, the reconnect delay is the only thing
 // holding the connector process open, and a process that exits during an outage never reconnects.
@@ -394,6 +397,7 @@ export type FleetConnectorOptions = Readonly<{
   gatewayKeys?: GatewayKeyActions;
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
+  providerKeys?: GatewayProviderKeysPort;
   laneCredentials?: LaneCredentialReadings;
   sampleGatewayHealth?: ((routes: Readonly<NonNullable<GatewayHealth["routes"]>>, publish: (reading: GatewayHealth) => void) => Promise<GatewayHealth>) | undefined;
   gatewayHealthRoutes?: () => Readonly<NonNullable<GatewayHealth["routes"]>>;
@@ -493,11 +497,13 @@ function processTableOptions(
   };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints"> {
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
     ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
+    // A key travels only where it cannot be read on the way.
+    ...(options.providerKeys === undefined || !isSecretSafeLink(options.uplinkUrl) ? {} : { providerKeys: options.providerKeys }),
   };
 }
 
@@ -1047,6 +1053,7 @@ export class FleetConnector {
   private launchProofLink: OwnedSocket | undefined;
   private offeredLaunchProofLink: OwnedSocket | undefined;
   private offeredGeminiKindLink: OwnedSocket | undefined;
+  private offeredProviderKeysLink: unknown;
 
 
   private placementAck: { link: OwnedSocket | undefined; version: number | undefined } | undefined;
@@ -1068,6 +1075,11 @@ export class FleetConnector {
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
+      liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
+        ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
+      // The sweep starts no Codex on Windows, so nothing there asks.
+      commandLines: async () => process.platform === "win32" ? undefined
+        : await readPosixCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES),
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
       },
@@ -1193,11 +1205,9 @@ export class FleetConnector {
     const unavailable = { kind: "unavailable" } as const;
     const abort = () => finish(unavailable, "timeout");
     const link = this.controlLink;
-    const uplink = URL.parse(this.options.uplinkUrl);
-    const local = uplink !== null && ["127.0.0.1", "[::1]"].includes(uplink.hostname);
     if (signal.aborted) abort();
     else if (link === undefined || this.receiptAdmittedLink !== link || this.feedServingLink !== link
-      || (uplink?.protocol !== "wss:" && !(local && uplink?.protocol === "ws:"))) finish(unavailable, "not-sent");
+      || !isSecretSafeLink(this.options.uplinkUrl)) finish(unavailable, "not-sent");
     else {
       signal.addEventListener("abort", abort, { once: true });
       this.githubTokenRequests.set(requestId, { link, resolve: finish });
@@ -1647,6 +1657,7 @@ export class FleetConnector {
       this.offeredKnowledgeTopicListLink = hello.type === "connector.hello" && hello.knowledgeTopicList === true ? link : undefined;
       this.offeredKnowledgeNameTopicLink = hello.type === "connector.hello" && hello.knowledgeNameTopic === true ? link : undefined;
       this.offeredKnowledgeQuizLink = hello.type === "connector.hello" && hello.knowledgeQuiz === true ? link : undefined;
+      this.offeredProviderKeysLink = hello.type === "connector.hello" && hello.capabilities?.includes("balancer.providerKeys") === true ? link : undefined;
       this.offeredGeminiKindLink = hello.type === "connector.hello" && hello.geminiKind === true ? link : undefined;
       this.offeredLaunchProofLink = hello.type === "connector.hello" && hello.startLaunchProof === true ? link : undefined;
       link.send(serializeFrame(hello));
@@ -2402,6 +2413,20 @@ export class FleetConnector {
     this.directorRoleLink = frame.directorRole === true ? link : undefined;
   }
 
+  private receiveAction(frame: Extract<SidecarToConnectorFrame, { type: "connector.action.request" }>, link: OwnedSocket): void {
+    const actionExecutor = this.actionExecutor;
+    if (actionExecutor === undefined) {
+      this.onDiagnostic("connector received an action request without an action executor");
+      return;
+    }
+    // A key is taken only from the link whose hello offered to take it.
+    if (frame.action === "balancer.providerKeys" && link !== this.offeredProviderKeysLink) {
+      this.onDiagnostic("connector ignored a key request on a link that did not offer the action");
+      return;
+    }
+    actionExecutor.receive(frame, link);
+  }
+
   private handleControlMessage(text: string, originatingLink: OwnedSocket): void {
     let frame: SidecarToConnectorFrame;
     try {
@@ -2468,12 +2493,7 @@ export class FleetConnector {
       return;
     }
     if (frame.type === "connector.action.request") {
-      const actionExecutor = this.actionExecutor;
-      if (actionExecutor === undefined) {
-        this.onDiagnostic("connector received an action request without an action executor");
-        return;
-      }
-      actionExecutor.receive(frame, originatingLink);
+      this.receiveAction(frame, originatingLink);
       return;
     }
     switch (frame.type) {

@@ -2250,6 +2250,12 @@ void test("the trust seeder completes onboarding only with a Claude gateway", as
       const receipt = receiptPath(process.env, process.platform);
       assert.ok(receipt !== undefined && receipt.startsWith(home), `receipt at ${receipt}`);
       assert.match(await readFile(receipt, "utf8"), /"kind":"agent-trust"/u);
+      const elsewhere = join(home, "elsewhere");
+      await mkdir(join(home, ".codex"), { recursive: true });
+      await writeFile(join(home, ".codex", "config.toml"), `[projects.${JSON.stringify(elsewhere)}]\ntrust_level = "trusted"\n`);
+      const seed = createTrustSeeder(config);
+      assert.equal(await seed({ kind: "codex", workingDirectory: elsewhere }), "outside-spawn-root");
+      assert.equal(await seed({ kind: "codex", workingDirectory: elsewhere, readTrusted: true }), "already-trusted");
     }
   } finally {
     if (previousHome === undefined) delete process.env.HOME;

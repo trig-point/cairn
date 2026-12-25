@@ -477,6 +477,10 @@ export function utf8PrefixOf(bytes: Buffer, maxBytes: number): string {
   return bytes.subarray(0, end).toString("utf8");
 }
 
+/** The reconnect row of one command entry: the chat reader builds it, and the host finds its sender by it. */
+export const toolsReconnectedKey = (entryId: string): string => `tools-reconnected:${entryId}`;
+export const toolsReconnectedItemId = (entryId: string): string => itemIdFor(toolsReconnectedKey(entryId));
+
 export function itemIdFor(key: string): string {
   const prefix = key.slice(0, key.indexOf(":"));
   return `${prefix}-${createHash("sha256").update(key).digest("hex").slice(0, ITEM_ID_HASH_CHARACTERS)}`;

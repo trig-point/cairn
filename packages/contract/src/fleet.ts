@@ -13,6 +13,7 @@ export {
   type ReviewCapacityWireSample,
 } from "./fleet/review-capacity.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./fleet/roster.ts";
 export * from "./fleet/provider-usage-wire.ts";
 export { REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "./fleet/review-credentials.ts";
 export { LANE_LOGIN_TTL_MS, type LaneCredential, type LaneCredentials } from "./fleet/lane-credentials.ts";

@@ -1,0 +1,58 @@
+import { z } from "zod";
+import { isGatewayKeyFingerprint } from "./fleet/gateway-keys.ts";
+
+export const PROVIDER_KEYS_PATH = "/settings/provider-keys";
+
+/** The host's wait for the gateway, inside the connector's 60 s budget cap. */
+export const PROVIDER_KEYS_DEADLINE_MILLISECONDS = 55_000;
+
+/** A provider's API key as the balancer stores it: printable ASCII with no space. */
+export const providerKey = z.string().regex(/^[!-~]{16,1024}$/u);
+
+const fingerprint = z.string().refine(isGatewayKeyFingerprint);
+const reason = z.enum([
+  "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
+  "conflict", "write-refused",
+]);
+
+const balancer = z.literal("gemini");
+export const providerKeysRequestSchema = z.discriminatedUnion("op", [
+  z.strictObject({ balancer, op: z.literal("list") }),
+  z.strictObject({ balancer, op: z.literal("add"), key: providerKey }),
+]);
+export const providerKeysResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("available"), fingerprints: z.array(fingerprint).max(200) }),
+  z.strictObject({ status: z.literal("unavailable"), reason }),
+  // Only a list read after the write says a key was added.
+  z.strictObject({ status: z.literal("added"), fingerprint }),
+  z.strictObject({ status: z.literal("unconfirmed") }),
+]);
+
+export type ProviderKeysRequest = z.infer<typeof providerKeysRequestSchema>;
+export type ProviderKeysResult = z.infer<typeof providerKeysResultSchema>;
+export type ProviderKeysUnavailable = z.infer<typeof reason>;
+
+export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable, string>> = {
+  "not-configured": "Not configured",
+  unreachable: "Gateway machine unreachable",
+  unsupported: "Add it on the gateway machine: cairn model-gateway login gemini",
+  "debug-on": "Turn off NODE_DEBUG to add keys",
+  "read-failed": "Read failed",
+  "container-stopped": "Gateway is stopped",
+  "already-added": "Already added",
+  busy: "Busy",
+  conflict: "Not added, try again",
+  "write-refused": "Not added",
+};
+
+/** Sends no Authorization header: the route takes only a Cloudflare Access operator. */
+export async function requestProviderKeys(request: ProviderKeysRequest, signal?: AbortSignal): Promise<ProviderKeysResult> {
+  const response = await fetch(PROVIDER_KEYS_PATH, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
+    cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null,
+  });
+  // A request the host turned away never reached the gateway.
+  if (request.op === "add" && (response.status === 400 || response.status === 403)) return { status: "unavailable", reason: "write-refused" };
+  if (!response.ok) throw new Error(`Provider keys request failed (${response.status})`);
+  return providerKeysResultSchema.parse(await response.json());
+}

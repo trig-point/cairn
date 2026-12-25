@@ -23,6 +23,8 @@ export type ClaudeTrustSeedOptions = Readonly<{
   completeOnboarding?: boolean;
   acceptBypass?: boolean;
   record?: TrustRecorder;
+  /** Read, never write, the trust of a folder outside the spawn root. Only the restart sweep asks for it. */
+  readTrusted?: true | undefined;
 }>;
 type TrustWriteOptions = Pick<ClaudeTrustSeedOptions, "completeOnboarding" | "acceptBypass" | "record">;
 
@@ -42,19 +44,26 @@ export async function seedClaudeTrust(
     return "not-applicable";
   }
   const spawnRoot = options.spawnRoot;
-  if (spawnRoot === undefined) {
-    return "outside-spawn-root";
-  }
-  let trustKey: string;
+  if (spawnRoot === undefined && options.readTrusted !== true) return "outside-spawn-root";
   try {
-    trustKey = await resolveTrustKey(options.workingDirectory);
+    const trustKey = await resolveTrustKey(options.workingDirectory);
+    if (isHomeOrAbove(trustKey, options.homeDirectory)) return spawnRoot === undefined ? "outside-spawn-root" : "not-applicable";
+    if (spawnRoot === undefined || !isInsideRoot(spawnRoot, trustKey)) return options.readTrusted === true ? await readClaudeTrust(trustKey, options) : "outside-spawn-root";
+    const settingsDirectory = options.configDirectory ?? join(options.homeDirectory, DEFAULT_CLAUDE_HOME_RELATIVE_PATH);
+    return await seedTrustEntry(claudeStatePath(options.configDirectory, options.homeDirectory), trustKey, settingsDirectory, options);
   } catch {
-    return "failed";
+    return spawnRoot === undefined ? "outside-spawn-root" : "failed";
   }
-  if (isHomeOrAbove(trustKey, options.homeDirectory)) return "not-applicable";
-  if (!isInsideRoot(spawnRoot, trustKey)) return "outside-spawn-root";
-  const settingsDirectory = options.configDirectory ?? join(options.homeDirectory, DEFAULT_CLAUDE_HOME_RELATIVE_PATH);
-  return await seedTrustEntry(claudeStatePath(options.configDirectory, options.homeDirectory), trustKey, settingsDirectory, options);
+}
+
+/** Where Cairn may not write trust, it still reads it: trusted only if a start would have nothing to write or ask. */
+async function readClaudeTrust(trustKey: string, options: ClaudeTrustSeedOptions): Promise<TrustSeedOutcome> {
+  const state = await readConfiguration(claudeStatePath(options.configDirectory, options.homeDirectory));
+  const entry = asRecord(asRecord(state.projects)?.[claudeTrustStorageKey(trustKey)]);
+  if (entry?.[TRUST_FIELD] !== true || (options.completeOnboarding === true && state.hasCompletedOnboarding !== true)) return "outside-spawn-root";
+  if (options.acceptBypass !== true) return "already-trusted";
+  const settings = await readConfiguration(join(options.configDirectory ?? join(options.homeDirectory, DEFAULT_CLAUDE_HOME_RELATIVE_PATH), "settings.json"));
+  return Object.hasOwn(settings, CLAUDE_BYPASS_ACCEPTANCE_FIELD) ? "already-trusted" : "outside-spawn-root";
 }
 
 function isHomeOrAbove(trustKey: string, homeDirectory: string): boolean {
