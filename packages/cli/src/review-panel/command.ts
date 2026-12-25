@@ -384,9 +384,9 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       patchRefusal: undefined,
       run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
         deadline: number): Promise<PanelRun> => ({
-        result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
+        result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), words => {
           unverifiedDrain();
-          abort.abort(roundStop("Seat exit unverified"));
+          abort.abort(roundStop(words ? `Seat exit unverified: ${words}` : "Seat exit unverified"));
         }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true })), deadline),
       }),
     };

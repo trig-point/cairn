@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { museMachineConfigRefusal, museVersionText, prepareCli, qualifyCli, readMuseContributorMode, reviewCodexStore, reviewMachinePolicy, SeatUnavailable } from "../src/seat-cli-profile.ts";
-import { approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
+import { approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { launchSignedInReviewSeat, reviewSeatScratchRoot } from "../src/seat-signed-in.ts";
 import { reviewLauncherFingerprint } from "../src/review-launcher.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
@@ -215,7 +215,7 @@ void test("Windows Muse review seat needs admission and the approach seat is ref
   assert.deepEqual(review.outcome, { status: "unavailable", reason: "Windows CLI seats require review admission" });
   const gate: SeatProcessGate = () => assert.fail("Nothing launches");
   const approach = await launchApproachSeat({ seat: approachSeats.find(seat => seat.kind === "muse")!, round: "R1", prompt: "Review",
-    signal: new AbortController().signal, processGate: gate, preparationGate: gate, unverifiedDrain: () => {}, launcher: null, cwd: "fixture" });
+    signal: new AbortController().signal, processGate: gate, preparationGate: gate, unverifiedDrain: () => {}, launcher: null, cwd: "fixture", deadline: 0 });
   assert.deepEqual(approach, { exitCode: 3, reason: "Muse approach seats are unavailable on Windows" });
 });
 
@@ -223,6 +223,8 @@ void test("a Windows Codex approach seat answers from programs run in admitted j
   skip: process.platform !== "win32" || fileSymlinkSkip,
 }, async context => {
   const { home, repo, codex } = codexProfileFixture(context);
+  // A round without a checkout may start above the scratch root.
+  const cwd = join(home, ".local");
   // Admission makes this folder on a real machine.
   mkdirSync(join(home, ".local", "state", "cairn"), { recursive: true });
   const prior = [["USERPROFILE", process.env.USERPROFILE], ["CODEX_HOME", process.env.CODEX_HOME]] as const;
@@ -248,7 +250,29 @@ void test("a Windows Codex approach seat answers from programs run in admitted j
     { windowsPreparation: { deadline, unverifiedDrain: () => assert.fail("Job did not drain") } });
   const result = await launchApproachSeat({ seat: approachSeats.find(seat => seat.id === "codex")!, round: "R1", prompt: "Review",
     signal: context.signal, processGate: gate, preparationGate, unverifiedDrain: () => assert.fail("Job did not drain"), deadline,
-    cwd: repo, launcher: { path: command, digest: reviewLauncherFingerprint(command), resolvedPath: process.env.PATH } });
+    cwd, launcher: { path: command, digest: reviewLauncherFingerprint(command), resolvedPath: process.env.PATH } });
   assert.deepEqual([result.exitCode, result.text], [0, "APPROVE"], result.reason);
   assert.deepEqual(readdirSync(reviewSeatScratchRoot()), []);
+});
+
+void test("a Windows approach launcher is the program behind an npm shim", { skip: process.platform !== "win32" }, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-npm-layout-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, "npm"), repo = join(root, "checkout"), modules = join(bin, "node_modules");
+  const codex = join(modules, "@openai", "codex", "bin", "codex.js");
+  const claude = join(modules, "@anthropic-ai", "claude-code", "bin", "claude.exe");
+  const native = join(modules, "@openai", "codex", "vendor",
+    process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc", "bin", "codex.exe");
+  for (const file of [codex, claude, native, join(repo, "plan.md")]) {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, "fixture");
+  }
+  writeFileSync(join(bin, "codex.cmd"), '"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
+  writeFileSync(join(bin, "claude.cmd"), '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*\r\n');
+  const paths = [];
+  for (const id of ["codex", "claude-opus"]) {
+    const found = await approachLauncher(approachSeats.find(seat => seat.id === id)!, repo, [], { ...process.env, PATH: bin });
+    paths.push(found?.path);
+  }
+  assert.deepEqual(paths, [codex, claude]);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -19,6 +19,7 @@ import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, r
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { openSeatLogins, readSeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
+import { preparationGateFor } from "../src/review-panel/windows-gate.ts";
 import { gitIn } from "./support/backup-sandbox.mts";
 
 const windows = { skip: process.platform !== "win32" };
@@ -264,5 +265,23 @@ void test("a stopped Windows approach round leaves no place and no folder", wind
   const stopped = await run("approach-stopped", "qwen3.8,muse-wonder", repository, stop.signal);
   assert.equal(stopped.exitCode, 2);
   assert.equal(stop.signal.aborted, true);
+  assert.deepEqual(left(), { places: 0, scratch: [] });
+});
+
+void test("a settled preparation gate keeps the role it was asked for", async () => {
+  const roles: unknown[] = [];
+  const gate = preparationGateFor((start, role) => { roles.push(role); return Promise.resolve(start(() => {})); },
+    { deadline: 1, unverifiedDrain: () => {} });
+  await gate(() => "ran", "preparation");
+  assert.deepEqual(roles, ["preparation"]);
+});
+
+void test("the next approach round removes the folder a dead panel left with a read-only view", windows, async context => {
+  const { run, left } = await approachSandbox(context, () => "APPROVE");
+  const view = join(reviewSeatScratchRoot(), `${REVIEW_SEAT_SCRATCH_PREFIX}2147483646-dead`, "committed-view", "sub");
+  mkdirSync(view, { recursive: true });
+  writeFileSync(join(view, "plan.md"), "The plan.", { mode: 0o400 });
+  chmodSync(view, 0o500);
+  assert.equal((await run("approach-after-dead", "qwen3.8", [])).exitCode, 0);
   assert.deepEqual(left(), { places: 0, scratch: [] });
 });

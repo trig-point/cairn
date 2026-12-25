@@ -238,7 +238,7 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
 
 /** Each seat's admission gate, and the end of the round's start phase once every seat has launched or ended. */
 function approachGates(options: ApproachOptions, admission: ReviewAdmission, signal: AbortSignal,
-  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void, deadline: number) {
+  unverifiedDrain: (words?: string) => void, refused: (seat: string, error: unknown) => void, deadline: number) {
   // On Windows each program of a review runs in a job, as in a pull request review.
   const windowsPreparation = process.platform === "win32" ? { deadline, unverifiedDrain } : undefined;
   const preparing = (gate: SeatProcessGate) => preparationGateFor(gate, windowsPreparation);
@@ -286,7 +286,7 @@ function approachGates(options: ApproachOptions, admission: ReviewAdmission, sig
 
 export async function runReservedApproach(options: ApproachOptions, prompt: string, root: string,
   prepared: Awaited<ReturnType<typeof prepareApproach>>, admission: ReviewAdmission, signal: AbortSignal,
-  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void, deadline: number): Promise<ReviewRequestResult> {
+  unverifiedDrain: (words?: string) => void, refused: (seat: string, error: unknown) => void, deadline: number): Promise<ReviewRequestResult> {
   const runId = options.requestId;
   const manifest: ReviewRunManifest = {
     mode: "approach", runId, tickets: options.tickets, round: options.round, promptFile: basename(options.promptFile),
@@ -301,7 +301,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
   let settled = 0;
   let drained = true;
   let completedReviews: number | undefined;
-  const noteUnverifiedDrain = () => { drained = false; unverifiedDrain(); };
+  const noteUnverifiedDrain = (words?: string) => { drained = false; unverifiedDrain(words); };
   const gates = approachGates(options, admission, signal, noteUnverifiedDrain, refused, deadline);
   const progress = setInterval(() => process.stderr.write(
     `Approach panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`), 2_000).unref();
@@ -334,7 +334,8 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     flushDirectory(runDir);
     flushDirectory(root);
     return { exitCode, stdout: JSON.stringify({ version: 1, mode: "approach", runId, tickets: options.tickets,
-      round: options.round, manifestPath: join(runDir, "run.json"), seats }), stderr: "" };
+      round: options.round, manifestPath: join(runDir, "run.json"), seats }),
+      stderr: drained ? "" : `Review round stopped: ${roundStopReason(signal) ?? "Seat exit unverified"}` };
   } catch (error) {
     if (runDir) finishReviewRunManifest(runDir, manifest, "failed", undefined, completedReviews);
     throw error;
