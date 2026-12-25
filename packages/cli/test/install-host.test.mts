@@ -538,10 +538,7 @@ void test("a host install leaves the switch on and the Gemini gate reads it as g
   const gate = new HerdrRestoreGate(() => restart, path => Promise.resolve({ path }), () => Promise.resolve(true));
   gate.generationChanged(1);
   assert.equal(await gate.verify(), undefined, gate.detail);
-}));
-
-void test("a config rolled back to one without the switch gets Herdr's restore back", () => sandbox(async fixture => {
-  await installedGatewayHost(fixture);
+  // The same installed host: a second one would be one more PowerShell start on Windows.
   const config = join(fixture.paths.herdr, "config.toml");
   const off = await readFile(config, "utf8");
   const current = await readFile(fixture.paths.configPath, "utf8");
