@@ -8,7 +8,7 @@ import { publicSetupFailureReason } from "./setup-types.ts";
 import { setupCommandLog } from "./outside-command.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
-import { HERDR_VERSION, herdrAsset, SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupTool, type SetupToolCheck, type SetupToolContext, type SetupToolRuntime } from "./setup-tool-spec.ts";
+import { HERDR_VERSION, herdrAsset, SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupTool, type SetupToolCheck, type SetupToolContext, type SetupToolRuntime, type TakeBack } from "./setup-tool-spec.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 
 type ToolSelection = Readonly<{ role: "host" | "member"; agents: readonly ("claude" | "codex")[] }>;
@@ -116,7 +116,8 @@ export async function installSetupTool(tool: SetupTool, context: SetupToolContex
   const before = await checkSetupTool(tool, context, runtime);
   if (before.state !== "absent" || tool === "claude" || tool === "codex") return before;
   let failure: SetupToolCheck | undefined;
-  try { context.signal.throwIfAborted(); await installWait({ progress: context.progress ?? bindInstallProgress(), signal: context.signal }, `installing ${tool}`, admissionClock, () => runtime.install(tool)); } catch (error) {
+  const added: { takeBack?: TakeBack | void } = {};
+  try { context.signal.throwIfAborted(); await installWait({ progress: context.progress ?? bindInstallProgress(), signal: context.signal }, `installing ${tool}`, admissionClock, async () => { added.takeBack = await runtime.install(tool); }); } catch (error) {
     if (error instanceof SetupToolAnnouncementFailure) {
       const diagnostic = publicSetupFailureReason(error.cause, "");
       return { state: "conflicting", reason: `${diagnostic}${diagnostic === "" ? "" : " "}${error.message}`, announcementFailed: true };
@@ -127,5 +128,10 @@ export async function installSetupTool(tool: SetupTool, context: SetupToolContex
   // An interrupted installer may have finished; read back before any retry.
   const after = await checkSetupTool(tool, context, runtime);
   if (after.state !== "done-and-ours" && after.state !== "conflicting" && failure !== undefined) return failure;
+  // Whether an older Herdr still wins is only known once the line is there, so a refused setup takes it back.
+  if (tool === "herdr" && after.state === "conflicting" && added.takeBack) {
+    try { await added.takeBack(); }
+    catch (error) { return { ...after, reason: `${after.reason} Setup could not take its PATH line back; remove it by hand. ${publicSetupFailureReason(error, "")}`.trimEnd() }; }
+  }
   return after.state === "absent" ? { state: "unknown", reason: `${tool} setup did not take effect` } : after;
 }

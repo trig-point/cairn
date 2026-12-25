@@ -1,11 +1,13 @@
 import { withPowerShellScript } from "@cairn/host-service";
 import { constants } from "node:fs";
-import { access, lstat, open, readFile, realpath } from "node:fs/promises";
+import { access, lstat, open, readFile, realpath, rm, truncate } from "node:fs/promises";
+import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { forgetReceiptEntries } from "@cairn/contract/install-receipt";
 import { posix, win32 } from "node:path";
 import { checkInstallReceipt, receiptSite, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "./setup-tool-registry.ts";
 import { runToolProcess } from "./setup-tool-process.ts";
-import { SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupToolContext } from "./setup-tool-spec.ts";
+import { SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupToolContext, type TakeBack } from "./setup-tool-spec.ts";
 import { quotePowerShell } from "@cairn/host-service";
 
 export { quotePowerShell, shellCommandLine } from "@cairn/host-service";
@@ -84,7 +86,7 @@ export async function toolDirectoryExposed(context: SetupToolContext, directory:
   catch (error) { if (hasCode(error, "ENOENT")) return false; throw error; }
 }
 
-export async function exposeToolDirectory(context: SetupToolContext, directory: string): Promise<void> {
+export async function exposeToolDirectory(context: SetupToolContext, directory: string): Promise<TakeBack | undefined> {
   if (context.platform === "win32") {
     // The segment is recorded only when this run added it, so one the person already had stays at uninstall. The record
     // follows the change, so the receipt is checked before it, and an answer that is neither added nor present fails.
@@ -99,12 +101,14 @@ export async function exposeToolDirectory(context: SetupToolContext, directory: 
     }
     try { await runToolPowerShell(context, TOOL_ENVIRONMENT_BROADCAST_SOURCE); }
     catch (error) { throw new SetupToolAnnouncementFailure(error); }
-    return;
+    // Nothing to take back: once the entry is there the lookup puts this folder first, so no older program wins.
+    return undefined;
   }
   if (/[\r\n]/u.test(directory)) throw new Error("Tool path contains a newline");
   const profile = await toolShellProfile(context);
   // Opening may create the profile, so the receipt is checked before anything is written.
   await checkInstallReceipt(setupSite(context));
+  const created = await lstat(profile).then(() => false, (error: unknown) => { if (hasCode(error, "ENOENT")) return true; throw error; });
   const handle = await open(profile, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {
     const metadata = await handle.stat();
@@ -115,9 +119,25 @@ export async function exposeToolDirectory(context: SetupToolContext, directory: 
       await recordInstallWrite(setupSite(context), { kind: "line", path: profile, text: line }, "shared");
       // Only the line is recorded, so a separator is added only where the file lacks a final newline; the line
       // still ends in one so a later `echo >>` cannot join onto it. CAI-3853.
-      await handle.writeFile(text.length === 0 || text.endsWith("\n") ? `${line}\n` : `\n${line}\n`);
+      const added = text.length === 0 || text.endsWith("\n") ? `${line}\n` : `\n${line}\n`;
+      await handle.writeFile(added);
+      return () => takeBackProfileLine(context, profile, line, added, created);
     }
+    return undefined;
   } finally { await handle.close(); }
+}
+
+async function takeBackProfileLine(context: SetupToolContext, profile: string, line: string, added: string, created: boolean): Promise<void> {
+  // Bytes, not text: the rest of the profile need not be UTF-8.
+  const current = await readFile(profile);
+  const at = current.length - Buffer.byteLength(added);
+  // Only the end is cut, so the profile is never rewritten; anything written after the line leaves it to the person.
+  if (at < 0 || !current.subarray(at).equals(Buffer.from(added))) throw new Error(`${profile} changed after the line was added`);
+  if (created && at === 0) await rm(profile);
+  else await truncate(profile, at);
+  const site = setupSite(context);
+  await forgetReceiptEntries(site.environment, site.platform, (entry) => entry.kind === "line" && entry.path === profile && entry.text === line,
+    (path, text) => writeConfigFileAtomically(path, text, { replaceExisting: true }));
 }
 
 export function hasCode(error: unknown, code: string): boolean {

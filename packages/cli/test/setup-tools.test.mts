@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
+import { exposeToolDirectory, toolDirectoryExposed } from "../src/setup-tool-platform.ts";
 import fc from "fast-check";
 import { CLOUDFLARED_ASSETS, cloudflaredAsset, HERDR_ASSETS, herdrAsset, SetupToolConflict, type SetupToolContext, type SetupToolRuntime } from "../src/setup-tool-spec.ts";
 import { checkSetupTool, installSetupTool, selectedSetupTools, createSetupToolSteps } from "../src/setup-tools.ts";
@@ -186,4 +191,82 @@ void test("the pinned herdr, a missing Cairn copy and malformed versions keep th
   assert.deepEqual(await checkSetupTool("herdr", context, noCopy), { state: "absent", reason: "Upgrade herdr" });
   const malformed: SetupToolRuntime = { ...noCopy, version: () => Promise.resolve("herdr nightly"), installedHerdr: () => assert.fail("no Cairn copy lookup") };
   assert.deepEqual(await checkSetupTool("herdr", context, malformed), { state: "conflicting", reason: "herdr version differs", path: "/elsewhere/herdr" });
+});
+
+// bash and zsh login files are POSIX shell profiles.
+const POSIX_PROFILES = { skip: process.platform === "win32" ? "POSIX shell profile files do not exist on Windows" : false };
+
+/** A member whose login shell reads .zprofile and then .zshrc; each file's export lines put a folder first. */
+async function loginProfiles(t: TestContext, files: Readonly<{ zprofile?: string; zshrc?: string }>) {
+  const home = await mkdtemp(join(tmpdir(), "setup-login-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const older = join(home, "older"), tools = join(home, ".local", "share", "cairn", "tools", "herdr-0.9.5");
+  const profile = join(home, ".zprofile");
+  if (files.zprofile !== undefined) await writeFile(profile, files.zprofile.replaceAll("OLDER", older).replaceAll("TOOLS", tools));
+  if (files.zshrc !== undefined) await writeFile(join(home, ".zshrc"), files.zshrc.replaceAll("OLDER", older));
+  const local: SetupToolContext = { ...context, environment: { HOME: home, SHELL: "/bin/zsh" } };
+  const read = (name: string) => readFile(join(home, name), "utf8").catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
+  let installed = false;
+  const runtime: SetupToolRuntime = {
+    resolve: async () => {
+      const found: string[] = [];
+      for (const name of [".zprofile", ".zshrc"]) {
+        for (const match of (await read(name) ?? "").matchAll(/^export PATH='([^']*)':"\$PATH"$/gmu)) found.unshift(match[1]!);
+      }
+      return join(found.find((directory) => directory === older || directory === tools) ?? older, "herdr");
+    },
+    version: (path) => Promise.resolve(path.startsWith(older) ? "herdr 0.9.1" : versions.herdr),
+    install: () => { installed = true; return exposeToolDirectory(local, tools); },
+    installedHerdr: () => Promise.resolve(installed ? join(tools, "herdr") : undefined),
+    herdrDirectoryExposed: (directory) => toolDirectoryExposed(local, directory),
+  };
+  const recordedLines = async () => (await readReceipt(receiptPath(local.environment, "darwin")!))?.entries.filter((entry) => entry.kind === "line").map((entry) => entry.text) ?? [];
+  return { local, runtime, older, tools, read, recordedLines };
+}
+
+const OLDER_LAST = "export PATH='OLDER':\"$PATH\"\n";
+
+for (const [label, zprofile] of [
+  ["with its own lines and no final newline", "export KEPT=1\n# last line"],
+  ["that is empty", ""],
+  ["that setup had to create", undefined],
+] as const) {
+  void test(`a setup refused over an older herdr leaves a login profile ${label} as it was, and records no line`, POSIX_PROFILES, async (t) => {
+    const login = await loginProfiles(t, { ...(zprofile === undefined ? {} : { zprofile }), zshrc: OLDER_LAST });
+    const result = await installSetupTool("herdr", login.local, login.runtime);
+    assert.equal(result.state, "conflicting");
+    assert.match(result.reason, /^herdr 0\.9\.1 at .* comes before Cairn's herdr 0\.9\.5 at .* on PATH\. Remove or update it, or put .* ahead of it on PATH\.$/u);
+    assert.equal(await login.read(".zprofile"), zprofile);
+    assert.deepEqual(await login.recordedLines(), []);
+  });
+}
+
+void test("a PATH line that was in the login profile before a refused setup stays", POSIX_PROFILES, async (t) => {
+  const zprofile = "export PATH='TOOLS':\"$PATH\"\n";
+  const login = await loginProfiles(t, { zprofile, zshrc: OLDER_LAST });
+  const before = await login.read(".zprofile");
+  assert.equal((await installSetupTool("herdr", login.local, login.runtime)).state, "conflicting");
+  assert.equal(await login.read(".zprofile"), before);
+});
+
+void test("a setup that gets past the older herdr writes and records the PATH line", POSIX_PROFILES, async (t) => {
+  const login = await loginProfiles(t, { zprofile: OLDER_LAST });
+  assert.equal((await installSetupTool("herdr", login.local, login.runtime)).state, "done-and-ours");
+  const line = `export PATH='${login.tools}':"$PATH"`;
+  assert.equal(await login.read(".zprofile"), `export PATH='${login.older}':"$PATH"\n${line}\n`);
+  assert.deepEqual(await login.recordedLines(), [line]);
+});
+
+void test("a refused setup whose PATH line cannot be taken back says so beside the refusal", async () => {
+  let installed: string | undefined;
+  const runtime: SetupToolRuntime = {
+    resolve: () => Promise.resolve("/fixture/older/herdr"),
+    version: () => Promise.resolve("herdr 0.9.1"),
+    install: () => { installed = "/fixture/ours/herdr"; return Promise.resolve(() => Promise.reject(new Error("denied"))); },
+    installedHerdr: () => Promise.resolve(installed),
+    herdrDirectoryExposed: () => Promise.resolve(installed !== undefined),
+  };
+  const result = await installSetupTool("herdr", context, runtime);
+  assert.equal(result.state, "conflicting");
+  assert.match(result.reason, /comes before Cairn's herdr .* on PATH\. Setup could not take its PATH line back; remove it by hand\./u);
 });
