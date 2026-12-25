@@ -71,7 +71,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "1.5", "ticket": "CAI-6044", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.1", "ticket": "CAI-6025", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.2", "ticket": "CAI-6026", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
-    { "task": "2.3", "ticket": "CAI-6029", "noPr": null, "dependsOn": ["2.2"], "waitsFor": "Both home test guests, the Mac and the Windows one, have passed three scheduled Install runs in a row.", "complexity": "standard", "gate": null },
+    { "task": "2.3", "ticket": "CAI-6029", "noPr": null, "dependsOn": ["2.2"], "waitsFor": "Both home test guests, the Mac and the Windows one, have passed three automatic Install runs in a row, daytime starts included.", "complexity": "standard", "gate": null },
     { "task": "2.4", "ticket": "CAI-6045", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.5", "ticket": "CAI-6432", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.6", "ticket": "CAI-6437", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
