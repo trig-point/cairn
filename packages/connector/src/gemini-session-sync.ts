@@ -290,8 +290,12 @@ export class GeminiSessionSync {
     }
     if (epoch !== this.epoch) return false;
     const name = await this.options.listedName(pane.paneId);
-    await this.options.report(pane.paneId, conversation);
-    if (name !== undefined) await this.keepName(pane.paneId, name);
+    try {
+      await this.options.report(pane.paneId, conversation);
+    } finally {
+      // A report can throw after Herdr applied it, and the name is gone then too.
+      if (name !== undefined) await this.keepName(pane, conversation, name);
+    }
     const listed = (await this.options.foreground(pane.paneId))?.session;
     if (listed !== conversation) {
       // Herdr answers ok to a report it ignored.
@@ -302,9 +306,18 @@ export class GeminiSessionSync {
   }
 
   /** Cairn finds an agent by this name. A failure is said once, and the report stands. */
-  private async keepName(paneId: string, name: string): Promise<void> {
-    const lost = `Gemini pane ${paneId}: Herdr no longer lists the agent as ${name}.`;
+  private async keepName(pane: GeminiForeground & { paneId: string }, conversation: string, name: string): Promise<void> {
+    const { paneId } = pane;
+    const lost = `Gemini pane ${paneId}: the agent may not be listed as ${name} any more.`;
     try {
+      // Another agent can have taken the pane, and must not get this one's name.
+      const now = await this.options.foreground(paneId);
+      if (now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.startedAtMs !== pane.startedAtMs || now.session !== conversation) {
+        this.onDiagnosticOnce(lost, new Error("The pane does not show the reported agent and conversation."));
+        return;
+      }
+      // A name set meanwhile is left.
+      if (await this.options.listedName(paneId) !== undefined) return;
       await this.options.rename(paneId, name);
       if (await this.options.listedName(paneId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
     } catch (error: unknown) {

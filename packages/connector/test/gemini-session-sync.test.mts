@@ -19,7 +19,7 @@ function pane() {
     busy: false, inFront: true, looks: 0, diagnoses: 0,
   };
   const calls: string[] = [];
-  const herdr = { name: undefined as string | undefined, refusesRename: false };
+  const herdr = { name: undefined as string | undefined, refusesRename: false, swaps: false, setByPerson: false, reportThrows: false, renamesTo: undefined as string | undefined };
   const sync = new GeminiSessionSync({
     foreground: (): Promise<GeminiForeground | undefined> => {
       state.looks += 1;
@@ -40,14 +40,15 @@ function pane() {
       calls.push(`report ${conversation}`);
       if (state.takes) state.listed = conversation;
       // Herdr drops the name when the conversation changes.
-      if (state.takes) herdr.name = undefined;
-      return Promise.resolve();
+      if (state.takes) herdr.name = herdr.setByPerson ? "theirs" : undefined;
+      if (herdr.swaps) state.startedAtMs += 1;
+      return herdr.reportThrows ? Promise.reject(new Error("socket closed")) : Promise.resolve();
     },
     listedName: () => Promise.resolve(herdr.name),
     rename: (_paneId, name) => {
       calls.push(`rename ${name}`);
       if (herdr.refusesRename) return Promise.reject(new Error("agent_name_taken"));
-      herdr.name = name;
+      herdr.name = herdr.renamesTo ?? name;
       return Promise.resolve();
     },
     refresh: () => { calls.push("refresh"); },
@@ -76,16 +77,17 @@ void test("a cleared agent's conversation is recorded on its route before Herdr 
 });
 
 void test("a report of another conversation leaves the agent under its name", async () => {
-  for (const [before, refusesRename, after, renames, diagnoses] of [
-    ["gem", false, "gem", 1, 0], [undefined, false, undefined, 0, 0], ["gem", true, undefined, 1, 1],
+  for (const [row, set, after, renames, diagnoses] of [
+    ["kept", {}, "gem", 1, 0], ["none listed", { name: undefined }, undefined, 0, 0], ["rename refused", { refusesRename: true }, undefined, 1, 1],
+    ["another process in front", { swaps: true }, undefined, 0, 1], ["a name set meanwhile", { setByPerson: true }, "theirs", 0, 0],
+    ["the report threw", { reportThrows: true }, "gem", 1, 1], ["the listing shows another name", { renamesTo: "other" }, "other", 1, 1],
   ] as const) {
     const { state, list, cleared, herdr } = pane();
-    Object.assign(herdr, { name: before, refusesRename });
+    Object.assign(herdr, { name: "gem" }, set);
     await list();
     cleared();
     const calls = await list();
-    assert.deepEqual([herdr.name, calls.filter((call) => call.startsWith("rename")).length, state.diagnoses, state.listed], [after, renames, diagnoses, SECOND]);
-    assert.equal(calls.at(-1), "refresh", "the report stands");
+    assert.deepEqual([herdr.name, calls.filter((call) => call.startsWith("rename")).length, state.diagnoses, state.listed], [after, renames, diagnoses, SECOND], row);
   }
 });
 
