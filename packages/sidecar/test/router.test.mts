@@ -1588,7 +1588,7 @@ void test("a pane attach whose stream died is answered resync-required, not inte
   }
 });
 
-function paneControllerFixture(): Readonly<{
+function paneControllerFixture(diagnostics: (message: unknown) => void = () => undefined): Readonly<{
   source: ScriptedPaneSource;
   controller: FeedLeaseRouterController;
   attach: Extract<RouterDispositionTable["pane.attach"], { kind: "handler" }>;
@@ -1600,7 +1600,7 @@ function paneControllerFixture(): Readonly<{
   provider.configure(TEST_PANE_TARGET, source);
   const consumer = new FeedConsumer([], { heartbeatSilenceMs: 20_000 });
   const leases = new LeaseRegistry({ ttlMs: 20_000, onListenerError: () => undefined });
-  const controller = new FeedLeaseRouterController(consumer, leases, () => undefined, {
+  const controller = new FeedLeaseRouterController(consumer, leases, diagnostics, {
     paneSources: provider,
     paneAttachOptions: TEST_PANE_ATTACH_OPTIONS,
   });
@@ -2963,5 +2963,32 @@ void test("Fleet Health only refreshes feed age on an accepted inventory", async
     assert.equal((await reading())?.state, "stale");
   } finally {
     feed.close();
+  }
+});
+
+void test("an agent pane stream logs its start, its end and a repeat attach without terminal text", async () => {
+  const lines: string[] = [];
+  const fixture = paneControllerFixture((line) => { lines.push(String(line)); });
+  const context = streamedContext("log-owner", []);
+  fixture.controller.openConnection(context);
+  try {
+    await fixture.attach.handle({ type: "pane.attach", requestId: "first", ...TEST_PANE_TARGET }, context);
+    await flushRouterDispatch();
+    fixture.source.emit(new TextEncoder().encode("private-terminal-text"));
+    await flushRouterDispatch();
+    await fixture.detach.handle({ type: "pane.detach", requestId: "gone", ...TEST_PANE_TARGET }, context);
+    await fixture.attach.handle({ type: "pane.attach", requestId: "again", ...TEST_PANE_TARGET }, context);
+    await flushRouterDispatch();
+    fixture.controller.closeConnection(context);
+    const { nodeId: machine, paneId: pane } = TEST_PANE_TARGET;
+    assert.deepEqual(lines.map((line) => line.slice(line.indexOf(" ") + 1)), [
+      `pane stream start ${JSON.stringify({ machine, pane })}`,
+      `pane stream end ${JSON.stringify({ machine, pane, reason: "detached" })}`,
+      `pane stream attached again on this connection ${JSON.stringify({ machine, pane, secondsSinceOutput: 0 })}`,
+      `pane stream end ${JSON.stringify({ machine, pane, reason: "page disconnected" })}`,
+    ]);
+    assert.equal(lines.join("").includes("private-terminal-text") || lines.join("").includes("log-owner"), false);
+  } finally {
+    fixture.close();
   }
 });

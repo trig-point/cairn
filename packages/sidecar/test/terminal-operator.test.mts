@@ -19,6 +19,7 @@ import { PaneFrameRing, type PaneFrame, type PaneFrameListener, type PaneFrameSo
 import type { PaneSourceProvider, PaneSourceTarget } from "../src/attach/pane-sources.ts";
 
 const NODE = "member-a";
+let logFails = false;
 const pane = { workspaceId: "w1", paneId: "p1", terminalId: "t1" };
 const marker = { id: "one", ...pane };
 type Reply = Record<string, unknown>;
@@ -724,13 +725,14 @@ function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = p
     return { kind: "opened", source: pane.source, ring };
   } };
   const forgotten: string[] = [];
+  const lines: string[] = [];
   const sized: unknown[] = [];
   const view = createTerminalView({ resizeDeadlineMs: () => 20, fenceTimer: () => () => undefined,
     forgetSizes: (nodeId, paneId) => { forgotten.push(`${nodeId} ${paneId}`); },
     resizeStream: (target, geometry) => { sized.push([target.sessionId, geometry]); }, record: state.record,
     reconcile: (nodeId) => { void state.protection.reconcile(nodeId); }, authority: state.authority, paneSources, readDeadlineMs: 1_000,
     stream: { maxQueueBytes: 65_536, stalledSendTimeoutMs: 1_000, maxFrameRingBytes: 65_536, rebaselineTimeoutMs: 1_000 },
-    diagnostics: () => undefined, monotonicNow: () => state.clock.now });
+    diagnostics: (line) => { if (logFails) throw new Error("log sink down"); lines.push(String(line)); }, monotonicNow: () => state.clock.now });
   const viewer = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
     const frames: Reply[] = [];
     const waiting: ((frame: Reply) => void)[] = [];
@@ -770,7 +772,7 @@ function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = p
     };
     return { resize, hold, caller, frames, next, attach, detach, recent, streaming };
   };
-  return { ...state, view, pane, targets, viewer, forgotten, sized };
+  return { ...state, view, pane, targets, viewer, forgotten, sized, lines };
 }
 
 void test("a terminal attach streams the recorded pane under the terminal ID and takes no lease", async (context) => {
@@ -1041,4 +1043,40 @@ void test("a resize answered not found asks what became of the terminal", async 
   await page.resize(90, 20);
   assert.equal((await page.next()).code, "not-found");
   assert.equal(state.actions().at(-1), "terminal.list");
+});
+
+const logged = (lines: readonly string[]) => lines.map((line) => line.slice(line.indexOf(" ") + 1));
+
+void test("a terminal stream logs the seconds since its last output when the page attaches again", async (context) => {
+  const state = viewWorld(context);
+  const page = state.viewer();
+  await page.streaming();
+  state.pane.output("private-terminal-text");
+  await page.next();
+  // The send is stamped once it completes, a turn after the frame arrives.
+  await new Promise((resolve) => setImmediate(resolve));
+  state.clock.now += 42_000;
+  page.detach();
+  await page.next();
+  await page.streaming();
+  state.pane.fail("source words that stay out");
+  await page.next();
+  assert.deepEqual(logged(state.lines), [
+    `pane stream start {"machine":"member-a","pane":"p1"}`,
+    `pane stream end {"machine":"member-a","pane":"p1","reason":"detached"}`,
+    `pane stream attached again on this connection {"machine":"member-a","pane":"p1","secondsSinceOutput":42}`,
+    `pane stream end {"machine":"member-a","pane":"p1","reason":"resync required: stream-closed"}`,
+  ]);
+});
+
+void test("a log sink that throws leaves the terminal stream running", async (context) => {
+  logFails = true;
+  context.after(() => { logFails = false; });
+  context.mock.method(console, "error", () => undefined);
+  const state = viewWorld(context);
+  const page = state.viewer();
+  const [attached] = await page.streaming();
+  assert.equal(attached?.type, "pane.attached");
+  page.detach();
+  assert.equal((await page.next()).type, "pane.detached");
 });

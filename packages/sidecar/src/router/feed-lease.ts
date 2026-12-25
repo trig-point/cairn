@@ -93,7 +93,7 @@ import type { DirectoryListingPort } from "../directory/index.ts";
 import {
   type PaneRecentReader,
 } from "../pane-recent/index.ts";
-import type { createTerminalView } from "../terminal-view.ts";
+import { createPaneStreamLog, type createTerminalView, type PaneStreamLog } from "../terminal-view.ts";
 import type { SessionListReader } from "../session-list/index.ts";
 import {
   type SessionTranscriptReader,
@@ -200,6 +200,7 @@ type PaneAttachment = {
   readonly abortController: AbortController;
   released: boolean;
   acknowledgementSent: boolean;
+  readonly log: PaneStreamLog;
 };
 
 type NoCorpusRequestType =
@@ -280,6 +281,7 @@ export class FeedLeaseRouterController {
   private readonly removeOccurrenceFeedListener: () => void;
   private readonly removeRosterCompleteListener: () => void;
   private readonly diagnostics: RouterDiagnostics;
+  private readonly openPaneStreamLog: ReturnType<typeof createPaneStreamLog>;
   private claimingContext: RouterHandlerContext | undefined;
   private closed = false;
 
@@ -292,6 +294,7 @@ export class FeedLeaseRouterController {
     this.feedConsumer = feedConsumer;
     this.leases = leases;
     this.diagnostics = diagnostics;
+    this.openPaneStreamLog = createPaneStreamLog(diagnostics);
     this.paneSources = options.paneSources ?? new UnavailablePaneSourceProvider();
     this.paneAttachOptions = options.paneAttachOptions;
     this.inputHandler = options.inputHandler;
@@ -712,7 +715,7 @@ export class FeedLeaseRouterController {
     }
     this.closed = true;
     for (const attachment of [...this.paneAttachments.values()]) {
-      this.releasePaneAttachment(attachment);
+      this.releasePaneAttachment(attachment, "host closing");
     }
     for (const subscribedContext of [...this.feedSubscriptions.keys()]) {
       this.removeFeedSubscriptions(subscribedContext);
@@ -867,12 +870,13 @@ export class FeedLeaseRouterController {
       abortController,
       released: false,
       acknowledgementSent: false,
+      log: this.openPaneStreamLog(context, target.nodeId, target.paneId),
     };
     this.paneAttachments.set(key, attachment);
     // attachPane joins the shared feed before its first await, so releasing the predecessor after
     // it leaves the observation open and a new geometry goes out as a resize, not a close and open.
     void this.completePaneAttach(attachment, openResult.ring);
-    this.releasePaneAttachment(predecessor);
+    this.releasePaneAttachment(predecessor, "replaced by a new attach");
   }
 
   private detachPane(message: Extract<PaneDetachMessage, { nodeId: string }>, context: RouterHandlerContext): void {
@@ -898,7 +902,7 @@ export class FeedLeaseRouterController {
       );
       return;
     }
-    this.releasePaneAttachment(attachment);
+    this.releasePaneAttachment(attachment, "detached");
     context.send({
       type: "pane.detached",
       requestId: message.requestId,
@@ -915,7 +919,7 @@ export class FeedLeaseRouterController {
   ): Promise<void> {
     const paneAttachOptions = this.paneAttachOptions;
     if (paneAttachOptions === undefined) {
-      this.releasePaneAttachment(attachment);
+      this.releasePaneAttachment(attachment, "streams unavailable");
       return;
     }
     const client: PaneAttachClient = {
@@ -961,17 +965,22 @@ export class FeedLeaseRouterController {
         if (attachment.released) {
           return;
         }
-        return attachment.context.sendWithCompletion(message);
+        return attachment.context.sendWithCompletion(message).then(() => attachment.log.sent());
       });
     }
-    return attachment.context.sendWithCompletion(message);
+    const sending = attachment.context.sendWithCompletion(message);
+    if (message.type === "pane.resync-required") {
+      attachment.log.end(`resync required: ${message.reason}`);
+      return sending;
+    }
+    return sending.then(() => attachment.log.sent());
   }
 
   private closePaneAttachment(attachment: PaneAttachment, reason: string): void {
     if (attachment.released) {
       return;
     }
-    this.releasePaneAttachment(attachment);
+    this.releasePaneAttachment(attachment, "connection terminated");
     attachment.context.terminate(reason);
   }
 
@@ -980,7 +989,7 @@ export class FeedLeaseRouterController {
     if (attachment.released) {
       return;
     }
-    this.releasePaneAttachment(attachment);
+    this.releasePaneAttachment(attachment, "stream failed");
     // A stream that died is the client's to reattach, and a streaming attachment already hears
     // exactly that. Answering a waiting one "internal" said the sidecar broke instead (CAI-1893).
     if (isRecoverableStreamFailure(error)) {
@@ -1000,11 +1009,12 @@ export class FeedLeaseRouterController {
     );
   }
 
-  private releasePaneAttachment(attachment: PaneAttachment | undefined): void {
+  private releasePaneAttachment(attachment: PaneAttachment | undefined, reason: string): void {
     if (attachment === undefined || attachment.released) {
       return;
     }
     attachment.released = true;
+    attachment.log.end(reason);
     if (this.paneAttachments.get(attachment.key) === attachment) {
       this.paneAttachments.delete(attachment.key);
     }
@@ -1025,7 +1035,7 @@ export class FeedLeaseRouterController {
   private releasePaneAttachments(context: RouterHandlerContext): void {
     for (const attachment of [...this.paneAttachments.values()]) {
       if (attachment.context === context) {
-        this.releasePaneAttachment(attachment);
+        this.releasePaneAttachment(attachment, "page disconnected");
       }
     }
   }
