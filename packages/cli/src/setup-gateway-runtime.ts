@@ -1,4 +1,4 @@
-import { configSchema, MODEL_BALANCER_IDS, resolveFleetStatePath } from "@cairn/contract/config";
+import { configSchema, MODEL_BALANCER_IDS, resolveFleetStatePath, type ModelBalancerId } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import { probeRelayStream, readClientKey, systemKeyVerdictProbes } from "@cairn/connector";
@@ -88,11 +88,16 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
   };
 }
 
+/** A member's answers name no kinds, so its config says which gateways it has. */
+function selectedGatewayKinds({ answers, environment }: SetupContext<SetupAnswers>): readonly ModelBalancerId[] {
+  if (answers.gatewayKinds.length > 0) return answers.gatewayKinds;
+  const gateway = configuredLocalGateway(environment);
+  return MODEL_BALANCER_IDS.filter((kind) => gateway?.[kind] !== undefined);
+}
+
 /** Whether every gateway on this machine accepts its client key, which the host's service makes about once a minute. */
 export async function checkLocalGatewayKey(context: SetupContext<SetupAnswers>, signal: AbortSignal, probes = systemKeyVerdictProbes): Promise<GatewayKeyReading> {
-  const gateway = configuredLocalGateway(context.environment);
-  // A member's answers name no kinds, so its config says which it has.
-  const kinds = context.answers.gatewayKinds.length > 0 ? context.answers.gatewayKinds : MODEL_BALANCER_IDS.filter((kind) => gateway?.[kind] !== undefined);
+  const gateway = configuredLocalGateway(context.environment), kinds = selectedGatewayKinds(context);
   if (gateway === undefined || kinds.length === 0 || kinds.some((kind) => gateway[kind] === undefined)) {
     return { accepted: false, final: true, reason: "The Cairn config does not name every gateway here." };
   }
@@ -128,8 +133,9 @@ export async function checkSetupGateway(context: SetupDockerContext, request: Ho
     if (problems.length > 0) return { state: "unknown", reason: "Cannot read the gateway install record." };
     const nodeId = context.answers.destination.modelGatewayMachine;
     if (nodeId === null) return { state: "conflicting", reason: "No gateway was selected." };
-    // A member's answers name no kinds; its gateway record does.
-    const balancers = context.answers.gatewayKinds.length > 0 ? context.answers.gatewayKinds : record.modelGateway?.balancers ?? [];
+    const balancers = selectedGatewayKinds(context);
+    // The member's install has not made it the gateway machine yet.
+    if (balancers.length === 0 && context.answers.role === "member") return { state: "absent" };
     const selection = { nodeId, balancers };
     const codexGatewayImage = configuredCodexGatewayImage(context.environment);
     if (nodeId === request.nodeId) return await checkLocalSetupGateway({ selection, record: record.modelGateway,

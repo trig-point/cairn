@@ -48,7 +48,6 @@ import { readInstallRecord, writeInstallRecord } from "../src/host-install-recor
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
-import { recordLauncherFiles } from "./support/windows-member-fixture.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
 import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
@@ -1953,7 +1952,8 @@ void test("CAI-6887 a member becomes the gateway machine without a sign-in", asy
     assert.ok(lines.includes("Gateways running. Add accounts with: cairn model-gateway login"), lines.join("\n"));
     const folder = join(fixture.paths.cairnState, "model-gateway");
     assert.deepEqual((await readdir(folder)).filter((name) => name !== "client-key").sort(), ["codex-lb-guest.json", "codex-lb-logins.json", "codex-lb-operator.json", "teamclaude-ca.pem"]);
-    if (fixture.windows !== undefined) await recordLauncherFiles(fixture.paths, fixture.windows.scheduler);
+    // An uninstall starts PowerShell on Windows, and this file may start it only so often.
+    if (process.platform === "win32") return;
     await runUninstallCommand(["--yes"], { ...memberUninstallContext(fixture), docker: adapter, print });
     assert.deepEqual([adapter.containers.size, adapter.volumes.size], [0, 0], lines.join("\n"));
     await assert.rejects(readdir(folder), { code: "ENOENT" });
@@ -3858,7 +3858,7 @@ const changesDocker = ({ argumentsList: [command, subcommand] }: FakeDockerAdapt
 
 for (const [label, confirmed, restart, accounts] of [["never confirmed", false, "always", "1"], ["never confirmed, on the old restart policy", false, "unless-stopped", "1"],
   ["whose account was removed", true, "always", "0"]] as const) {
-  void test(`a member's rerun finishes a Codex sign-in ${label} on an earlier pin without touching the container`, async (t) => withTemporaryDirectory(async (directory) => {
+  void test(`the sign-in command finishes a Codex sign-in ${label} on a member's earlier pin without touching the container`, async (t) => withTemporaryDirectory(async (directory) => {
     const { pin, adapter, server, record } = earlierCodex(t, directory, confirmed);
     server.restart = restart;
     adapter.codexPresence = { exitCode: 0, stdout: `${accounts}\n` };
@@ -4362,7 +4362,7 @@ const earlierClaudeSignIns: readonly Readonly<{ label: string; change: (gateway:
 ];
 
 for (const { label, change, signIn, atConsent, outcome, server: expected } of earlierClaudeSignIns) {
-  void test(`a member's rerun on a TeamClaude ${label} on an earlier pin keeps the same server`, async (t) => withTemporaryDirectory(async (directory) => {
+  void test(`the sign-in command on a member's TeamClaude ${label} on an earlier pin keeps the same server`, async (t) => withTemporaryDirectory(async (directory) => {
     const gateway = earlierTeamClaude(t, directory);
     const { pin, adapter, server, record } = gateway;
     adapter.caFileExists = true;
