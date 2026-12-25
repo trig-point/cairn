@@ -19,7 +19,7 @@ import { linkDirectory } from "../../../test-support/symlink.mts";
 import { makePrivateFixtureDirectory, privateFixtureTest, setFixturePrivacy } from "./support/native-private-fixture.mts";
 const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 const secret = "test-machine-secret";
-const request = { relay: 1 as const, nodeId: "other", name: "lane", kind: "claude" as const, workingDirectory: "/work", keepOpen: false, firstPrompt: "CANARY-PRIVATE-PROMPT" };
+const request = { relay: 1 as const, nodeId: "other", name: "lane", kind: "claude" as const, workingDirectory: "/work", oneShot: false, firstPrompt: "CANARY-PRIVATE-PROMPT" };
 
 void test("an older local connector receives only the readiness probe", options, async () => {
   for (const destroy of [false, true]) await expectOldConnectorRefusal(destroy);
@@ -42,7 +42,7 @@ async function expectOldConnectorRefusal(destroy: boolean) {
   try {
     const { firstPrompt, ...target } = request;
     void firstPrompt;
-    const receipt = await requestSpawnRelay(path, key, { ...target, startOnly: true, requestId: "caller", keepOpen: false });
+    const receipt = await requestSpawnRelay(path, key, { ...target, startOnly: true, requestId: "caller", oneShot: false });
     assert.deepEqual(await heard.promise, { type: "lane.canary.ready" });
     assert.partialDeepStrictEqual(receipt, { outcome: "start-only", code: "start-only-unsupported", dispatch: "not dispatched" });
   } finally { server.close(); await once(server, "close"); await rm(root, { recursive: true }); }

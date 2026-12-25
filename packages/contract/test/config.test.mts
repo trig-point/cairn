@@ -812,14 +812,10 @@ void test("sidecar config takes the machines whose sent images are not kept, and
   for (const invalid of [{ notKeptOn: [" "] }, { notKeptOn: "laptop-a" }, { notKeptOn: [], notKeptFor: ["laptop-a"] }, {}]) assert.equal(parse(invalid).success, false, JSON.stringify(invalid));
 });
 
-void test("sidecar config accepts only boolean auto-close switches", () => {
+void test("a config file that still has the retired laneAutoClose loads", () => {
   const config = validConfigInput();
-  const parse = (laneAutoClose: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, laneAutoClose } });
-  assert.equal(configSchema.parse(config).sidecar.laneAutoClose, undefined);
-  const settings = { enabled: false, machines: { "test-member": true, "test-host": false } };
-  assert.deepEqual(parse(settings).data?.sidecar.laneAutoClose, settings);
-  for (const invalid of [null, { enabled: "true" }, { machines: { "test-member": 1 } }, { enable: true }]) {
-    assert.equal(parse(invalid).success, false);
+  for (const laneAutoClose of [{ enabled: true }, { machines: { "test-member": true } }, {}]) {
+    assert.equal(configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, laneAutoClose } }).success, true);
   }
 });
 

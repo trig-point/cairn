@@ -380,11 +380,11 @@ export class SpawnRelay {
   }
   private async startManaged(source: string, frame: ManagedRelayFrame,
     ownerId: string, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
-    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, keepOpen, ...intent } = frame;
+    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, ...intent } = frame;
     void type;
     const { resumeSessionId } = intent;
     const { confirmation } = placement;
-    const admissionPayload = [intent, parentName, profile, keepOpen, createHash("sha256").update(firstPrompt).digest("hex"),
+    const admissionPayload = [intent, parentName, profile, oneShot, createHash("sha256").update(firstPrompt).digest("hex"),
       ...(parentNode === undefined ? [] : [parentNode])] as const;
     if (resumeSessionId !== undefined && confirmation !== undefined) {
       const expected = this.resumeOfferProof(ownerId, admissionPayload, confirmation);
@@ -400,7 +400,7 @@ export class SpawnRelay {
     let refusalCode: string | undefined;
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
-      keepOpen,
+      oneShot,
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
       onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
@@ -454,7 +454,7 @@ export class SpawnRelay {
     ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
     const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
-      keepOpen: frame.keepOpen, ...this.codexSignInCheck(frame) };
+      oneShot: frame.oneShot, ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;

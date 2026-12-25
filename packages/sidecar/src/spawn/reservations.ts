@@ -32,7 +32,7 @@ type OccupancyNodes = ReturnType<typeof readFleetOccupancy>["nodes"];
 type Room = Readonly<{ kind: "spare"; lanes: number }> | Readonly<{ kind: "load" }> | Readonly<{ kind: "unavailable"; refusal: string }>;
 
 type Request = Readonly<{ requestId: string; nodeId: string; name: string; kind: string }>;
-type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; keepOpen?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
+type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; oneShot?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
 type StartIdentity = Readonly<{ cairnAgentId?: string; resumeSessionId?: string }>;
 type StartEvidence = StartIdentity & Readonly<{ predecessor?: string; receipt?: StartResultReceipt; acknowledged?: true }>;
 export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode">;
@@ -56,7 +56,7 @@ type Row = {
   /** The onboarding lane got its brief; absent means that nothing proved it. */
   briefed?: true;
   placement?: { startId: string; route: ManagedRoute };
-  // Count attempts recorded for tickets or keepOpen if a capacity policy is later enabled.
+  // Count attempts recorded for tickets or one-shot lanes if a capacity policy is later enabled.
   ticketOnly?: true;
   managementLaunch?: true;
   principal: string;
@@ -69,7 +69,8 @@ type Row = {
   live?: LiveEvidence;
   launchOccurrence?: string | null;
   workingDirectory?: string;
-  keepOpen?: unknown;
+  /** Close the lane once its DONE report reaches its parent. */
+  oneShot?: true;
   endedAt?: string;
   reply?: AgentSpawnedMessage;
   replyFields?: SpawnReplyFields;
@@ -214,7 +215,7 @@ function matchesReplayOccurrence(row: ReplayRecord, occurrence: AgentStateMessag
 export type LaneReservation = Readonly<{
   id: string;
   dispatched(): boolean;
-  beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, keepOpen?: boolean,
+  beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, oneShot?: boolean,
     launch?: { target: LaunchTarget; record: AgentLaunchRecord }): void;
   createNotSent(): void;
   bind(pane: WorkspaceCreateActionResult): void;
@@ -411,7 +412,7 @@ export class LaneReservations {
     if (!managed || existing === undefined) this.requireStorage();
     if (!managed && this.policy === undefined && existing === undefined) {
       this.checkUnmanagedStartWithoutPolicy(request.nodeId);
-      if (requester.ticket === undefined && requester.keepOpen !== true) return undefined;
+      if (requester.ticket === undefined && requester.oneShot !== true) return undefined;
     }
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);
@@ -458,7 +459,7 @@ export class LaneReservations {
     const reservation: LaneReservation = {
       id: randomUUID(),
       dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
-      beforeCreate: (replyFields, workingDirectory, keepOpen, launch) => {
+      beforeCreate: (replyFields, workingDirectory, oneShot, launch) => {
         launchRequired = launch?.target.management === true;
         if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Create already attempted");
         this.checkCapacity(selectedNode(), 0);
@@ -467,7 +468,7 @@ export class LaneReservations {
           ...(launchRequired ? { managementLaunch: true } : {}),
           ...(replyFields === undefined ? {} : { replyFields }),
           ...(workingDirectory === undefined || workingDirectory.trim().length === 0 ? {} : { workingDirectory }),
-          ...(keepOpen === true ? { keepOpen } : {}),
+          ...(oneShot === true ? { oneShot } : {}),
         }, launch === undefined ? undefined : () => { this.launches.insert(reservation.id, launch.target, launch.record); });
       },
       createNotSent: () => transition({ phase: "held" }, updateLaunch(launch => { this.launches.end(launch, null); })),
@@ -978,18 +979,22 @@ export class LaneReservations {
   public endInventory(nodeId: string): void { this.#observations.delete(nodeId); }
 
   public autoCloseAttempt(nodeId: string, lane: AgentStateMessage) {
-    if (this.#closed || this.#writeFailed || lane.sessionId === null) return { kind: "missing-saved-row" } as const;
-    const matches = [...this.#charged.get(nodeId) ?? []].map(id => this.#rows.get(id)!).filter(row =>
+    const charged = [...this.#charged.get(nodeId) ?? []].map(id => this.#rows.get(id)!);
+    const session = lane.sessionId?.toLowerCase();
+    const occurrenceOf = (row: Row) => row.live?.occurrenceId ?? row.reply?.occurrenceId;
+    const samePane = (row: Row) => row.binding?.paneId === lane.paneId && row.binding.terminalId === lane.agentId
+      || row.reply?.paneId === lane.paneId && row.reply.agentId === lane.agentId;
+    // A lane is told apart by what its start was bound to: a name can be reused or changed.
+    if (!charged.some(row => row.oneShot === true && (occurrenceOf(row) === lane.occurrenceId || samePane(row)
+      || session !== undefined && rowSessionOf(row) === session))) return { kind: "not-one-shot" } as const;
+    if (this.#closed || this.#writeFailed || session === undefined) return { kind: "missing-saved-row" } as const;
+    const matches = charged.filter(row =>
       row.phase === "live" && row.endedAt === undefined && !this.#restarting.has(row.id)
-      && row.request.name === (lane.agentName ?? lane.name) && row.request.kind === lane.agentKind
-      && rowSessionOf(row) === lane.sessionId?.toLowerCase()
-      && (row.live?.occurrenceId ?? row.reply?.occurrenceId) === lane.occurrenceId
-      && (row.binding?.paneId === lane.paneId && row.binding.terminalId === lane.agentId
-        || row.reply?.paneId === lane.paneId && row.reply.agentId === lane.agentId));
+      && row.request.kind === lane.agentKind && rowSessionOf(row) === session
+      && occurrenceOf(row) === lane.occurrenceId && samePane(row));
     const row = matches.length === 1 ? matches[0] : undefined;
     if (row === undefined) return { kind: "missing-saved-row" } as const;
-    if (row.keepOpen === true) return { kind: "keep-open" } as const;
-    if (row.keepOpen !== undefined) return { kind: "invalid-saved-row" } as const;
+    if (row.oneShot !== true) return { kind: "not-one-shot" } as const;
     if (!resumableLaneKind(row.request.kind)) return { kind: "unsupported-kind" } as const;
     const command = savedReopenCommand(row);
     if (command === undefined) return { kind: "not-reopenable" } as const;
