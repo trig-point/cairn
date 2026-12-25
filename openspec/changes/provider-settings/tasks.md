@@ -268,6 +268,10 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   One took a port that another program had taken, one asked for the exact error of a closed server. No new cases.
 
+- [ ] 4.55 A Claude agent on the gateway keeps its connection after its pane is moved to another Herdr workspace (CAI-7020)
+
+  Seen on Dec 25, 2026: minutes after a move the lane's local port is closed while Claude still runs, because the cleanup looks for the pane ID of the launch. File and port still go when that Claude ends.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -648,6 +652,7 @@ Their numbers are not used again.
     { "task": "4.52", "ticket": "CAI-6985", "noPr": "OPS", "dependsOn": ["4.45"], "waitsFor": "New Gemini lanes follow the saved mode on every machine (CAI-6976 is installed).", "complexity": "standard", "gate": "none" },
     { "task": "4.53", "ticket": "CAI-6989", "noPr": null, "dependsOn": [], "waitsFor": "The public cutover is done; setup changes merge after it.", "complexity": "standard", "gate": "none" },
     { "task": "4.54", "ticket": "CAI-6998", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.55", "ticket": "CAI-7020", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },

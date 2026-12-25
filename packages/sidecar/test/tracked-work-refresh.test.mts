@@ -14,6 +14,7 @@ import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { deriveAttention } from "../src/tracked-work-attention.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
 import type { OutsideReads, OutsideTicketReader } from "../src/tracked-work-outside-tickets.ts";
+import type { DescriptionReader } from "../src/tracked-work-ticket-requirements.ts";
 import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
@@ -608,6 +609,8 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   let clock = NOW;
   /** Linear's plan tickets by key: a category, null for not found, or a failure's reason. A test sets `wait` to hold the answer. */
   const outside = { tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined, readTeams: undefined as LinearDriver["readTeamKeys"] | undefined };
+  /** Descriptions by issue id, or a failure's reason. */
+  const descriptions = { texts: new Map<string, string | Readonly<{ reason: string }>>(), asked: [] as string[][] };
   const readTickets: OutsideTicketReader["readTickets"] = async (keys) => {
     outside.asked.push([...keys]);
     await outside.wait;
@@ -625,6 +628,10 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
       return { kind: "read", workspace: "cairn", teamKeys: options.teams! } as const;
     } },
     refreshIntervalMs: intervalMs,
+    ...{ readDescriptions: ((ids) => {
+      descriptions.asked.push([...ids]);
+      return Promise.resolve({ reads: new Map(ids.map((id) => { const found = descriptions.texts.get(id) ?? null; return [id, typeof found === "object" && found !== null ? { kind: "failed", ...found } as const : { kind: "answered", found: true, description: found } as const] as const; })), cost: { requests: 1, points: 11 } });
+    }) satisfies DescriptionReader["readDescriptions"] },
     readMembership: async (projectId) => {
       await membership.wait;
       return {
@@ -693,7 +700,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const page = (shown = itemId) => buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: clock.getTime(), mergeReader: true,
     items: [{ item: store.item(shown)!, evidence: loadItemEvidence(store, store.item(shown)!) }], startedPrReads: loadStartedPrReads(store, [store.item(shown)!.projectRef]), neglectWindowMs: new Map(), claims: [],
     policyFor: () => ({ derive, staleAfterMs: null }), outsideTickets: (connectionId) => store.outsideTickets(connectionId) });
-  return { pass, outside, driver, store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linkWait, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
+  return { pass, outside, descriptions, driver, store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linkWait, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
     membership, fireDue, delayReply: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
 }
 const planStates = (run: ReturnType<typeof mergeSetup>) => {
@@ -3554,5 +3561,79 @@ void test("a ready outside ticket's links are read on the ready schedule, and th
   assert.deepEqual([run.linksAsked, answer()], [[], ["pull-requests-not-read"]]);
   await run.pass(15);
   assert.deepEqual([run.linksAsked, answer()], [[["uuid-PER-1"]], ["uuid-PER-1"]]);
+  await run.refresher.stop();
+});
+
+/** A review store that answers at once with each asked ticket's check: approved with one requirement of `runs`' run, or approved without any. */
+function checkedReviews(runs: Map<string, string>) {
+  const read: HostReviewRead = (operation) => {
+    const { tickets } = operation.name === "host_reviews" ? operation.arguments : assert.fail(operation.name);
+    const checks = tickets.map((ticket) => ({ ticket, check: { approved: 1, asked: 1, at: NOW.toISOString(), ...runs.has(ticket)
+      ? { runId: runs.get(ticket)!, result: "approved-with-requirements", requirements: [{ seatId: "codex", count: 1 }] } : { runId: "clean", result: "approved" } } }));
+    return Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: checks, pullRequests: [] }) }] } });
+  };
+  return read;
+}
+
+void test("only an unstarted judgment ticket approved with requirements is described, again when it or its check changes", async () => {
+  const runs = new Map([["CAI-1", "run-1"], ["CAI-3", "run-1"], ["CAI-4", "run-1"]]);
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: checkedReviews(runs) });
+  for (const [id, category] of [["1", "unstarted"], ["2", "unstarted"], ["3", "started"], ["4", "unstarted"]] as const) {
+    run.link(id, [], X, category);
+    run.members.at(-1)!.classLabels = [id === "4" ? "standard" : "judgment"];
+  }
+  run.descriptions.texts.set("1", "## Approach requirements, run run-1\n- codex 1");
+  await run.refresher.start();
+  assert.deepEqual(run.descriptions.asked, [], "no check is known yet");
+  run.fireDue(5);
+  await until(() => run.store.ticketRequirements("linear-work").size > 0);
+  const outcome = () => run.store.ticketRequirements("linear-work").get("1")?.answer?.verdict.outcome;
+  assert.deepEqual([run.descriptions.asked, outcome()], [[["1"]], "in-ticket"]);
+  await run.pass(6);
+  assert.equal(run.descriptions.asked.length, 1, "an unchanged ticket is not read again");
+  run.members[0]!.completedAt = new Date(NOW.getTime() + 7 * MINUTE).toISOString();
+  run.descriptions.texts.set("1", "rewritten");
+  await run.pass(8);
+  assert.deepEqual([run.descriptions.asked.length, outcome()], [2, "not-in-ticket"]);
+  runs.set("CAI-1", "run-2");
+  run.fireDue(10);
+  await until(() => run.descriptions.asked.length === 3);
+  await run.refresher.idle();
+  run.members[0]!.category = "started";
+  await run.pass(11);
+  assert.deepEqual([run.descriptions.asked.length, run.store.ticketRequirements("linear-work").size], [3, 0], "a ticket that leaves the set loses its answer");
+  await run.refresher.stop();
+});
+
+void test("an unchanged ticket's description is read again once its answer has aged", async () => {
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: checkedReviews(new Map([["CAI-1", "run-1"]])) });
+  run.link("1", [], X, "unstarted");
+  run.members.at(-1)!.classLabels = ["judgment"];
+  await run.refresher.start();
+  run.fireDue(5);
+  await until(() => run.store.ticketRequirements("linear-work").size === 1);
+  await run.pass(10);
+  assert.equal(run.descriptions.asked.length, 1);
+  await run.pass(50);
+  assert.deepEqual(run.descriptions.asked, [["1"], ["1"]]);
+  await run.refresher.stop();
+});
+
+void test("one failed description read leaves the other answers and is asked again on the next pass", async () => {
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: checkedReviews(new Map([["CAI-1", "run-1"], ["CAI-2", "run-1"]])) });
+  for (const id of ["1", "2"]) {
+    run.link(id, [], X, "unstarted");
+    run.members.at(-1)!.classLabels = ["judgment"];
+  }
+  run.descriptions.texts.set("2", { reason: "unreachable" });
+  await run.refresher.start();
+  run.fireDue(5);
+  await until(() => run.store.ticketRequirements("linear-work").size === 2);
+  assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 2 ticket descriptions: 1 answered, 1 failed, 1 requests, 11 points."));
+  await run.pass(6);
+  assert.deepEqual(run.descriptions.asked, [["1", "2"], ["2"]]);
+  assert.deepEqual([...run.store.ticketRequirements("linear-work")].map(([id, { answer, failure }]) => [id, answer?.verdict.outcome ?? null, failure?.reason ?? null]), [["1", "not-in-ticket", null], ["2", null, "unreachable"]]);
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
+  assert.equal(run.store.ticketRequirements("linear-work").size, 0, "a removed connection's answers go");
   await run.refresher.stop();
 });
