@@ -1265,6 +1265,20 @@ void test("a Muse build is staged and version-checked against its own file", asy
   assert.throws(() => stageQualifiedMuse(source, staging("changed"), staged.digest), /changed during preparation/u);
 });
 
+void test("a CLI check before a review gets 30 seconds, and less when the seat's own time ends sooner", async context => {
+  const limits: number[] = [];
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => { limits.push(milliseconds); return new AbortController().signal; });
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const closed: SeatProcessGate = () => Promise.reject(new Error("gate closed"));
+  for (const binary of ["claude", "codex", "muse"] as const) {
+    for (const remaining of [600_000, 2_000]) {
+      await assert.rejects(qualifyCli({ binary, command: `/fixture/${binary}`, cwd: tmpdir(), env: {}, scratch: tmpdir(), toolSurface: [],
+        review: () => assert.fail("No review starts here") }, "fixture", Date.now() + remaining, new AbortController().signal, closed), binary);
+    }
+  }
+  assert.deepEqual(limits, [30_000, 2_000, 30_000, 2_000, 30_000, 2_000]);
+});
+
 void test("a seat folder left by an ended panel is removed and every other folder stays", context => {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-ended-scratch-")));
   context.after(() => rmSync(base, { recursive: true, force: true }));

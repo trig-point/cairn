@@ -8,6 +8,7 @@ import { type ApproachView } from "./approach-view.ts";
 import type { ChatMessage } from "./core/provider-types.ts";
 import { servedModelIdentity } from "./core/usage.ts";
 import { museFloorNotice, resolveQualifiedMuse, reviewAgentPath, reviewLauncherFingerprint } from "./review-launcher.ts";
+import { cliCheckLimitMs } from "./review-time-limits.ts";
 import { captureSeatOutput } from "./seat-cli-output.ts";
 import { prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, SeatVersionUnavailable } from "./seat-cli-profile.ts";
 import { runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
@@ -208,7 +209,7 @@ async function cliSeat(input: ApproachSeatInput, binary: "codex" | "claude" | "m
   if (binary === "muse" && process.platform === "win32") return { exitCode: 3, reason: "Muse approach seats are unavailable on Windows" };
   if (binary === "muse" && view) return { exitCode: 3, reason: "Muse repository reads are unqualified" };
   if (!launcher) return { exitCode: 3, reason: binary === "muse" ? `Muse launcher is unavailable: ${museFloorNotice}` : "CLI executable check failed (unknown version)" };
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + 3 * cliCheckLimitMs;
   let refusal: SeatVersionUnavailable | undefined;
   for (const candidate of [launcher, ...(launcher.alternates ?? [])]) {
     signal.throwIfAborted();
