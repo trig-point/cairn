@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import type { DirectoryResolveMessage, ServerMessage } from "@cairn/contract";
 import type { ConnectorActionReplyFrame, ConnectorActionRequestFrame } from "@cairn/contract/fleet";
 import { ActionExecutor, type ActionControlLink } from "../src/actions/executor.ts";
-import { SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
+import { SessionListRefusal, SessionSavedTwice, type SessionLister } from "../src/sessions/index.ts";
+import type { SessionTokensReader } from "../src/sessions/tokens.ts";
 import type { SessionListRequest } from "../src/sessions/types.ts";
 
 const NODE_ID = "node-a";
@@ -42,8 +46,11 @@ function listerReturning(outcome: () => Promise<typeof LIST_RESULT>) {
   return { lister, requests };
 }
 
-function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister }>): ActionExecutor {
+function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister; stateRoot?: string; tokens?: SessionTokensReader; clock?: () => number }>): ActionExecutor {
   return new ActionExecutor({
+    ...(options.stateRoot === undefined ? {} : { agentProfileStateRoot: options.stateRoot }),
+    ...(options.tokens === undefined ? {} : { sessionTokens: options.tokens }),
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
     nodeId: NODE_ID,
     client: { request: () => Promise.reject(new Error("a session list never asks the daemon")) },
     maxBudgetMilliseconds: 5_000,
@@ -103,4 +110,61 @@ void test("an unreadable store is refused as reader-unavailable", async () => {
   const reply = await replyTo(executorWith({ resolver: resolverFor({ absolutePath: "/p" }), lister }), listRequest("/p"));
   assert.equal(reply.outcome, "refused");
   assert.deepEqual(reply.outcome === "refused" ? reply.reason : undefined, { code: "reader-unavailable" });
+});
+
+void test("a question by session ID is answered by the check a start runs, and names why it says no", async (context) => {
+  const sessionId = "2186538d-088b-422f-986e-e12c20b01aaf";
+  const root = await mkdtemp(join(tmpdir(), "cairn-resume-question-"));
+  context.after(async () => await rm(root, { recursive: true, force: true }));
+  // A file where the pin directory belongs cannot be verified, so a start refuses the resume.
+  const pinned = join(root, "pinned");
+  await mkdir(pinned);
+  await writeFile(join(pinned, "claude-profile-sessions"), "");
+  const asked: string[] = [];
+  const answers = new Map<string, () => Promise<boolean>>([
+    ["/held", () => Promise.resolve(true)],
+    ["/gone", () => Promise.resolve(false)],
+    ["/twice", () => Promise.reject(new SessionSavedTwice())],
+    ["/unreadable", () => Promise.reject(new SessionListRefusal("Claude Code conversations could not be read"))],
+  ]);
+  const lister: SessionLister = {
+    list: () => Promise.reject(new Error("no list for a question by ID")),
+    find: async (request) => { asked.push(request.resolvedDirectory); return await answers.get(request.resolvedDirectory)!(); },
+  };
+  for (const [workingDirectory, id, conversation, stateRoot] of [["/held", sessionId, "held"], ["/gone", sessionId, "not-held"],
+    ["/twice", sessionId, "saved-twice"], ["/unreadable", sessionId, "unreadable"], ["/held", "../escape", "not-held"],
+    ["/held", sessionId, "profile-unverified", pinned]] as const) {
+    const request = { ...listRequest(workingDirectory), payload: { kind: "claude", workingDirectory, sessionId: id } } as ConnectorActionRequestFrame;
+    const executor = executorWith({ resolver: resolverFor({ absolutePath: "/unused" }), lister, ...(stateRoot === undefined ? {} : { stateRoot }) });
+    const reply = await replyTo(executor, request);
+    assert.deepEqual(reply.outcome === "ok" ? reply.result : reply,
+      { entries: [], olderCount: 0, complete: false, unreadable: 0, conversation }, conversation);
+  }
+  assert.deepEqual(asked, ["/held", "/gone", "/twice", "/unreadable"], "a bad ID or a refused profile reaches no store");
+});
+
+void test("a token count is told to stop while its answer can still be sent, and at once when the connector stops", async () => {
+  const request = { ...listRequest("/unused"), action: "agent.sessions.tokens",
+    payload: { sessions: [{ kind: "claude", sessionId: "one", spans: [] }] } } as ConnectorActionRequestFrame;
+  const unreached = [{ state: "not-counted", reason: "not-reached" }] as const;
+  let now = 0;
+  const looks: boolean[] = [];
+  const reply = await replyTo(executorWith({ clock: () => now, tokens: (_sessions, stopped) => {
+    looks.push(stopped());
+    now = 4_800;
+    looks.push(stopped());
+    return Promise.resolve(unreached);
+  } }), request);
+  assert.deepEqual(looks, [false, true]);
+  assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { sessions: unreached });
+
+  const stopping = executorWith({ tokens: (_sessions, stopped) => {
+    stopping.stop();
+    looks.push(stopped());
+    return Promise.resolve(unreached);
+  } });
+  stopping.receive(request, { send: () => undefined });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(looks, [false, true, true]);
+  assert.equal((await replyTo(executorWith({}), request)).outcome, "refused", "a connector without a reader refuses");
 });

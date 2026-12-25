@@ -57,6 +57,7 @@ export function isAcceptedGatewayImage(kind: ModelBalancerId, reported: Reported
 export const GEMINI_GATEWAY_MODELS = [
   "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
   "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-helium",
+  "gemini-3.1-flash-lite",
 ] as const;
 
 const NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;

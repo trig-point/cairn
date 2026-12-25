@@ -41,6 +41,5 @@
   "packages/host-service/src/windows-private-publication.ts": {"count": 1, "kind": "not-a-lock", "reason": "each narrowing call writes its own record under a fresh random name wx; nothing waits on it."},
   "packages/host-service/src/windows-task-host-file.ts": {"count": 1, "kind": "not-a-lock", "reason": "task host written to a random temp name wx, digest checked, then moved into place."},
   "packages/movement/src/movement.ts": {"count": 11, "kind": "lock", "reason": "the staging root is freed by isAbandonedStagingRoot (pid probe, or an hour untouched with no readable owner); the journal claim by journalClaimIsStale (pid probe)."},
-  "packages/sidecar/src/connector-uplink/revocation-store.ts": {"count": 2, "kind": "lock", "reason": "acquireLock writes the holder to a claim file and links it into place; classifyStaleLock replaces a lock whose pid answers ESRCH."},
   "packages/sidecar/src/corpus/index.ts": {"count": 2, "kind": "lock", "reason": "createLease writes a snapshot reader lease; the second launch is the mkdir port (CAI-3098)."}
 }

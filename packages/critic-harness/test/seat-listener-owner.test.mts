@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { confirmAcceptedOwner, lsofAcceptedOwners, OWNER_CEILING_MS, parseOwnerCeilingMs, procAcceptedRow, procHolders, procOwners } from "../src/seat-listener-owner.ts";
+import { netstatAcceptedPid, tasklistUser, windowsOwnerReader } from "../src/seat-listener-owner-windows.ts";
 
 const connection = { host: "127.0.0.1", port: 4141, localPort: 50000 };
 const accepted = "n127.0.0.1:4141->127.0.0.1:50000";
@@ -141,4 +142,64 @@ void test("refuses when the socket closes while waiting for a holder", async () 
   const pause = () => { clock += 25; return Promise.resolve(); };
   assert.equal(await confirmAcceptedOwner(connection, 501, () => clock === 0, OWNER_CEILING_MS, readOwners, () => clock, pause), false);
   assert.equal(clock, 25);
+});
+
+// Captured from netstat -ano and tasklist /V /FO CSV /NH on Windows 11, with the account renamed.
+const netstat = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n" +
+  "  TCP    0.0.0.0:22             0.0.0.0:0              LISTENING       4464\r\n" +
+  "  TCP    127.0.0.1:4141         0.0.0.0:0              LISTENING       5444\r\n" +
+  "  TCP    127.0.0.1:4141         127.0.0.1:50000        ESTABLISHED     5444\r\n" +
+  "  TCP    127.0.0.1:50000        127.0.0.1:4141         ESTABLISHED     6000\r\n";
+const netstat6 = "  Proto  Local Address          Foreign Address        State           PID\r\n" +
+  "  TCP    [::]:22                [::]:0                 LISTENING       4464\r\n" +
+  "  TCP    [::1]:4141             [::1]:50000            ESTABLISHED     5444\r\n";
+const consoleTask = "\"node.exe\",\"5444\",\"Console\",\"1\",\"59,084 K\",\"Unknown\",\"HOST\\Alice\",\"0:00:00\",\"N/A\"\r\n";
+const sshdTask = "\"sshd.exe\",\"4464\",\"Services\",\"0\",\"7,668 K\",\"Unknown\",\"N/A\",\"0:00:04\",\"N/A\"\r\n";
+const noTask = "INFO: No tasks are running which match the specified criteria.\r\n";
+
+void test("reads the one netstat row for the accepted end and refuses an ambiguous or unnamed one", () => {
+  const row = "  TCP    127.0.0.1:4141         127.0.0.1:50000        ESTABLISHED     ";
+  for (const [output, pid] of [
+    [netstat, 5444],
+    [netstat.replaceAll("ESTABLISHED", "HERGESTELLT"), 5444],
+    [netstat.replace("127.0.0.1:50000        ESTABLISHED", "127.0.0.1:50001        ESTABLISHED"), null],
+    [`${row}5444\r\n${row}5444\r\n`, undefined],
+    [`${row}0\r\n`, undefined],
+    [`${row}10\r\n`, undefined],
+    [`${row}\r\n`, undefined],
+  ] as const) assert.equal(netstatAcceptedPid(output, connection, 10), pid, output);
+  assert.equal(netstatAcceptedPid(netstat6, { ...connection, host: "::1" }, 10), 5444);
+});
+
+void test("reads only a domain user from one tasklist row for the asked PID", () => {
+  for (const [output, pid, user] of [
+    [consoleTask, 5444, "HOST\\Alice"],
+    [consoleTask.replace("Alice", "Al?ce"), 5444, undefined],
+    [sshdTask, 4464, undefined],
+    [noTask, 5444, undefined],
+    [consoleTask, 5445, undefined],
+    [consoleTask + consoleTask, 5444, undefined],
+    [consoleTask.replace(",\"N/A\"", ""), 5444, undefined],
+    [consoleTask.replace("HOST\\Alice", "Alice"), 5444, undefined],
+    ["node.exe,5444\r\n", 5444, undefined],
+  ] as const) assert.equal(tasklistUser(output, pid), user, output);
+});
+
+void test("confirms a Windows listener only when the same row names one PID before and after its user is read", async () => {
+  const other = netstat.replaceAll("5444", "7000");
+  for (const [tables, task, owners] of [
+    [[netstat, netstat], consoleTask, ["HOST\\Alice"]],
+    [[netstat, other], consoleTask, undefined],
+    [[netstat, undefined], consoleTask, undefined],
+    [[undefined], consoleTask, undefined],
+    [[netstat, netstat], undefined, undefined],
+    [[netstat6], consoleTask, []],
+  ] as const) {
+    const left: (string | undefined)[] = [...tables];
+    const read = windowsOwnerReader("C:\\Windows\\System32", 10,
+      (_directory, name) => Promise.resolve(name.startsWith("netstat") ? left.shift() : task));
+    assert.deepEqual(await read(connection, "HOST\\Alice", OWNER_CEILING_MS), owners);
+  }
+  const another = () => Promise.resolve(["host\\mallory"]);
+  assert.equal(await confirmAcceptedOwner(connection, "HOST\\Alice", () => true, OWNER_CEILING_MS, another, () => 0), false);
 });

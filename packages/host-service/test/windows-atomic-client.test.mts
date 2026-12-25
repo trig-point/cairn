@@ -402,6 +402,31 @@ void test("a stalled look at the directory is released by the hard bound and the
   assert.equal(guardian.kinds().includes("terminal-ack"), false);
 });
 
+void test("an acknowledgement that cannot be sent keeps the frame that was read and stays unconfirmed", ceiling, async () => {
+  const { guardian, session } = await started();
+  const send = guardian.send.bind(guardian);
+  guardian.send = (frame) => {
+    // A guardian that gets no acknowledgement gives up and exits.
+    if (frame.kind === "terminal-ack") { guardian.killGuardian(); throw new Error("The pipe is closed"); }
+    send(frame);
+  };
+  const closing = failure(session.close());
+  wind(guardian);
+  const error = await closing;
+  assert.ok(error instanceof AtomicSessionError);
+  assert.deepEqual([error.outcome, error.unproven?.guardian, error.unproven?.seen.streamsDrained, error.unproven?.seen.terminalAcknowledged],
+    ["unconfirmed", "normal", true, false]);
+});
+
+void test("a session that ends with no terminal frame reports its streams as never looked at", ceiling, async () => {
+  const { guardian, session } = await started();
+  const closing = failure(session.close());
+  guardian.killGuardian();
+  const error = await closing;
+  assert.ok(error instanceof AtomicSessionError);
+  assert.deepEqual([error.unproven?.guardian, error.unproven?.seen.streamsDrained], ["no answer", undefined]);
+});
+
 void test("a stalled staging check is released by the hard bound", ceiling, async () => {
   const guardian = new FakeGuardian({ runId: RUN });
   let verifying = false;

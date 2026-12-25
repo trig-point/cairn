@@ -17,6 +17,7 @@ import {
 } from "../src/actions/launch-flags.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS } from "../src/durable-write.ts";
 import { parseLaunchArgv } from "../src/launch-readback.ts";
+import { geminiTrustFlags } from "../src/actions/launch-flags.ts";
 
 const accepted = (flags: readonly string[]) => ({ accepted: true, flags });
 
@@ -281,4 +282,17 @@ void test("a gemini settings file that already holds the survey off is not rewri
     rename: () => { throw new Error("file in use"); },
   });
   assert.deepEqual(outcome, accepted(["--settings", settingsPath]));
+});
+
+void test("geminiTrustFlags leaves a copy that already holds its content unwritten", async context => {
+  const stateRoot = await mkdtemp(join(tmpdir(), "cairn-gemini-trust-"));
+  context.after(() => rm(stateRoot, { recursive: true, force: true }));
+  const base = geminiSettingsFlags("gemini", stateRoot);
+  assert.ok(base.accepted);
+  const first = geminiTrustFlags(base.flags, stateRoot);
+  assert.ok(first.accepted);
+  assert.deepEqual(geminiTrustFlags(base.flags, stateRoot, {
+    ...SYSTEM_DURABLE_WRITE_OPERATIONS,
+    rename: () => { throw new Error("file in use"); },
+  }), first);
 });

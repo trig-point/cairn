@@ -59,6 +59,8 @@ await test("every rejection names its reason and the offending line or task, and
     ["repeated dependency", fileOf(rows, [tasks[0], entry("1.2", { dependsOn: ["1.1", "1.1"] })]), "repeated-dependency", { task: "1.2" }],
     ["self-edge", fileOf(rows, [tasks[0], entry("1.2", { dependsOn: ["1.2"] })]), "self-dependency", { task: "1.2" }],
     ["unknown dependency", fileOf(rows, [tasks[0], entry("1.2", { dependsOn: ["1.9"] })]), "unknown-dependency", { task: "1.2" }],
+    ["task listed twice in next", fileOf(rows, tasks, keelSection(JSON.stringify({ version: 1, tasks, next: ["1.2", "1.2"] }))), "repeated-next", { task: "1.2" }],
+    ["unknown task in next", fileOf(rows, tasks, keelSection(JSON.stringify({ version: 1, tasks, next: ["1.9"] }))), "unknown-next", { task: "1.9" }],
     ["cycle", fileOf(rows, [entry("1.1", { dependsOn: ["1.2"] }), tasks[1]]), "dependency-cycle", { task: "1.1" }],
   ];
   for (const [name, document, reason, where] of cases) {
@@ -230,6 +232,20 @@ await test("CAI-6069: waitsFor is one trimmed line of up to 200 characters, null
     const result = read(given);
     assert.ok(result.status === "rejected", JSON.stringify(given));
     assert.deepEqual([result.reason, result.task], ["invalid-block", "1.2"], JSON.stringify(given));
+  }
+});
+
+await test("CAI-6964: next is read on every plan, empty when absent or null, and anything but a list of task numbers refuses the file", () => {
+  const read = (next: unknown) => readKeel(fileOf(["- [x] 1.1 A", rows[1]!], tasks, keelSection(JSON.stringify({ version: 1, tasks, next }))), null);
+  for (const [given, kept] of [[undefined, []], [null, []], [[], []], [["1.2", "1.1"], ["1.2", "1.1"]]] as const) {
+    const result = read(given);
+    assert.ok(result.status === "read", JSON.stringify(given));
+    assert.deepEqual([result.next, result.plan.ready], [kept, ["1.2"]], JSON.stringify(given));
+  }
+  for (const given of ["1.2", 1, {}, [1.2], [null], ["one"]]) {
+    const result = read(given);
+    assert.ok(result.status === "rejected", JSON.stringify(given));
+    assert.equal(result.reason, "invalid-block", JSON.stringify(given));
   }
 });
 

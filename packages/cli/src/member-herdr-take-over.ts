@@ -10,6 +10,7 @@ import { markInstallReceipt, openInstallReceipt, receiptSite, recordServicePlan 
 import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
 import { launchdJobRetirement } from "./member-handoff-launchd.ts";
 import { memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
+import { putRestartPairBack } from "./herdr-restart-switch.ts";
 import { planMemberConfig, preflightMemberPrograms } from "./member-install-config.ts";
 import { checkMemberReadiness, externalHerdrStopped, externalMemberHerdrRunning, OLD_HERDR_NOT_RESTARTED, memberServiceTarget, planMemberServices } from "./member-install-services.ts";
 import { socketPath } from "./member-install-record.ts";
@@ -174,6 +175,7 @@ export async function recoverInterruptedTakeOver(request: MemberInstallRequest, 
   try {
     // Herdr's own restore setting goes back first, so the old Herdr restores its agents itself.
     await recoverMemberHerdrConfig(plan.paths, calm.platform, calm.writeOperations);
+    await putRestartPairBack(plan.paths, calm);
     await restartOldHerdr(calm, external, old);
     const unanswered = await memberHerdrRestore(plan, configSchema.parse(plan.config), calm)?.answering();
     if (unanswered !== undefined) throw new Error(unanswered);
@@ -204,14 +206,15 @@ export async function takeOverMemberHerdr(request: MemberInstallRequest, context
 
 type Undo = Readonly<{
   context: ResolvedMemberContext; external: ExternalMemberHerdr; restore: Ready["restore"]; pid: number;
-  recordPath: string; before: Buffer | undefined; original: string; resumeIssues: HerdrResumeIssue[];
+  paths: Ready["plan"]["paths"]; recordPath: string; before: Buffer | undefined; original: string; resumeIssues: HerdrResumeIssue[];
 }>;
 
 /** Restarts the old Herdr, resumes its agents and puts the record's bytes back. */
-async function putBack(reason: string, { context, external, restore, pid, recordPath, before, original, resumeIssues }: Undo): Promise<Refusal> {
+async function putBack(reason: string, { context, external, restore, paths, pid, recordPath, before, original, resumeIssues }: Undo): Promise<Refusal> {
   const calm = uncancelled(context);
   const old = retirement(calm, external, pid);
   try {
+    await putRestartPairBack(paths, calm);
     await restartOldHerdr(calm, external, old);
     // Read after the restart, which waits for a slow exit.
     const stopped = await old.processGone();
@@ -219,8 +222,9 @@ async function putBack(reason: string, { context, external, restore, pid, record
     if (!isDeepStrictEqual(now, before)) await writeConfigFileAtomically(recordPath, original, { replaceExisting: now !== undefined }, context.writeOperations);
     // An old Herdr that never exited still holds its agents, so there is nothing to resume.
     if (stopped) resumeIssues.push(...await restore.finish(new AbortController().signal));
+    else restore.release();
   } catch (rollback) {
-    resumeIssues.push(...await restore.interrupted("Take-over failed", new AbortController().signal));
+    resumeIssues.push(...await restore.interrupted("Take-over failed"));
     return refused(`Take-over failed: ${reason}. ${notRestarted(rollback)}`);
   }
   return refused(`Take-over failed: ${reason.replace(/\.$/u, "")}. The old Herdr is running again and the install record is unchanged.`);
@@ -266,7 +270,7 @@ async function replaceHerdr({ plan, config, external, service, restore }: Ready,
     await writeInstallRecord(recordPath, record, context.writeOperations);
   } catch (error) {
     const reason = context.signal?.aborted === true ? "cancelled" : error instanceof Error ? error.message : String(error);
-    return await putBack(reason, { context, external, restore, pid: running.pid, recordPath, before, original, resumeIssues });
+    return await putBack(reason, { context, external, restore, paths: plan.paths, pid: running.pid, recordPath, before, original, resumeIssues });
   } finally { await markInstallReceipt(site, "end"); }
   context.print?.("Herdr is now managed by Cairn.");
   // The record already says managed, so a late cancel must not drop the resumes.

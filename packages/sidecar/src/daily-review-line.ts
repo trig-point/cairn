@@ -2,9 +2,10 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ReviewHistoryResult } from "@cairn/contract/fleet";
 import {
-  easternDay, reportTimeZone, shiftDay, reviewLineStateSchema, reviewReportFiguresSchema, storeFailureSchema, type ReviewLineState, type ReviewReportFigures,
+  easternDay, reportTimeZone, shiftDay, reviewLineStateSchema, reviewReportFiguresSchema, type ReviewLineState, type ReviewReportFigures,
 } from "@cairn/contract/review-report";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
+import { reviewStoreAnswer } from "./host-review-reads.ts";
 import type { NoticeTarget, ReportPrompts } from "./router/report-prompts.ts";
 
 /** Also the start-up delay: machines need this long to reconnect after a restart, as for keel notices. */
@@ -13,7 +14,6 @@ const DUE_HOUR = 6;
 const FIRST_DAY = "2026-12-17";
 const OLDEST_DAYS_BACK = 30;
 const SEATS_NAMED = 5;
-const REASON_CHARACTERS = 120;
 
 const easternHour = new Intl.DateTimeFormat("en-US", { timeZone: reportTimeZone, hour: "2-digit", hourCycle: "h23" });
 const shortDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
@@ -21,22 +21,10 @@ const named = (day: string): string => shortDate.format(Date.parse(`${day}T12:00
 
 type DayAnswer = Readonly<{ date: string }> & (Readonly<{ report: ReviewReportFigures }> | Readonly<{ reason: string }>);
 
-const oneLine = (text: string): string => Array.from(text.replaceAll(/\s+/gu, " ").trim()).slice(0, REASON_CHARACTERS).join("");
-
 function readAnswer(date: string, answer: ReviewHistoryResult): DayAnswer {
-  if (answer.outcome !== "tool-result") {
-    return { date, reason: "reason" in answer ? answer.reason : answer.outcome };
-  }
-  const [content] = answer.result.content;
-  const text = typeof content?.text === "string" ? content.text : "";
-  let body: unknown;
-  // Text that is not JSON is the store's own message, or an unreadable report; both are reported below.
-  try { body = JSON.parse(text); } catch (error) { if (!(error instanceof SyntaxError)) return { date, reason: oneLine(String(error)) }; }
-  if (answer.result.isError === true) {
-    const failure = storeFailureSchema.safeParse(body);
-    return { date, reason: oneLine(failure.success ? failure.data.message : text) || "the store reported an error" };
-  }
-  const report = reviewReportFiguresSchema.safeParse(body);
+  const stored = reviewStoreAnswer(answer);
+  if ("reason" in stored) return { date, reason: stored.reason };
+  const report = reviewReportFiguresSchema.safeParse(stored.body);
   if (!report.success) return { date, reason: "the report cannot be read" };
   return report.data.date === date ? { date, report: report.data } : { date, reason: "the report is for another day" };
 }

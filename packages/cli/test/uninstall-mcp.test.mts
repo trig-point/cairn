@@ -137,6 +137,8 @@ void test("CAI-3724 win32: a cache file a running MCP server holds open stops th
   const windows = await windowsServices(fixture);
   const database = join(fixture.context.environment.HOME!, ".cache", "cairn", "aidb-vec.db");
   await put(database, "vectors\n");
+  const herdrConfig = join(fixture.paths.herdr, "config.toml");
+  assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
   let held = true;
   const context: UninstallContext = { ...windows.context, environment: { ...fixture.context.environment, LOCALAPPDATA: join(fixture.root, "local") },
     heldOpen: (path) => { assert.equal(windows.running.size, 0, "Cairn's reader must exit before checking held files"); return Promise.resolve(held && path === database); } };
@@ -144,6 +146,7 @@ void test("CAI-3724 win32: a cache file a running MCP server holds open stops th
   assert.deepEqual(fixture.output.filter(line => !line.startsWith("Command log: ")).slice(-3), [`In use by another program: ${database}`, "Nothing removed. Close Claude, Codex and the ChatGPT app, then rerun.", "Cairn is stopped."]);
   for (const path of [database, fixture.paths.configPath, fixture.paths.recordPath]) assert.ok(await lstat(path), path);
   assert.equal(windows.tasks.size, 3);
+  await assert.rejects(readFile(herdrConfig), { code: "ENOENT" });
   held = false;
   assert.equal(await runUninstallCommand(["--yes"], context), 0, fixture.output.join("\n"));
   assert.equal(windows.tasks.size, 0);

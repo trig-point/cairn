@@ -1,3 +1,5 @@
+import { gatewayAnswerTokenLimit } from "@cairn/contract/review-panel";
+
 export const REVIEW_MODEL_IDS = ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b"] as const;
 
 const JUDGE_MODEL_ID = "deepseek-v4.1-flash-1017";
@@ -5,7 +7,6 @@ const JUDGE_MODEL_ID = "deepseek-v4.1-flash-1017";
 const OPTIONAL_MODEL_IDS = ["ergo-1.0", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash"] as const;
 const ALLOWED_MODEL_IDS: readonly string[] = [...REVIEW_MODEL_IDS, JUDGE_MODEL_ID, ...OPTIONAL_MODEL_IDS];
 
-const MAX_OUTPUT_TOKENS = 131_072;
 export const MAX_TEXT_LENGTH = 1_048_576;
 
 type Fields = Record<string, unknown>;
@@ -24,7 +25,7 @@ function isBoundedNumber(value: unknown, min: number, max: number): boolean {
 }
 
 function isTokenCount(value: unknown): boolean {
-  return Number.isInteger(value) && isBoundedNumber(value, 1, MAX_OUTPUT_TOKENS);
+  return Number.isInteger(value) && isBoundedNumber(value, 1, gatewayAnswerTokenLimit);
 }
 
 function isText(value: unknown): boolean {

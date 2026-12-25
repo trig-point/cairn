@@ -90,6 +90,11 @@ void test("a journeys-only change does not start macOS CI, while a macOS-named f
   assert.deepEqual(macos, [false, false, false, true]);
 });
 
+void test("a change to the CI workflow starts macOS CI", () => {
+  assert.equal(selectPlatforms([".github/workflows/ci.yml"]).macos, true);
+  assert.equal(selectPlatforms([".github/workflows/nightly.yml"]).macos, false);
+});
+
 void test("a touched nightly-only test turns the Windows job on and names the file for it", () => {
   const paths = ["packages/notify/src/index.ts"];
   const touched = selectionOutputs(paths, selectPackages(paths, packages), ["packages/connector/test/client.test.mts"]);

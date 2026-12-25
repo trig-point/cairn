@@ -22,7 +22,7 @@
     "test": {
       "dependsOn": ["^build"],
       "cache": false,
-      "passThroughEnv": ["TMPDIR", "HOME", "CAIRN_TEST_SELECTION", "CAIRN_TEST_CONCURRENCY", "CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_GIT_DIRECTORY", "CAIRN_COVERAGE_DIR", "PLAYWRIGHT_BROWSERS_PATH"]
+      "passThroughEnv": ["TMPDIR", "HOME", "CAIRN_TEST_SELECTION", "CAIRN_TEST_CONCURRENCY", "CAIRN_TEST_SHARD", "CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_GIT_DIRECTORY", "CAIRN_COVERAGE_DIR", "PLAYWRIGHT_BROWSERS_PATH"]
     },
     "typecheck": {
       "dependsOn": ["^build"],

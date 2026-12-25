@@ -7,11 +7,12 @@ import {
 import type { InitiativeRead, LinkReads, MembershipBaseline, MembershipRead, ReadCost, TrackerDriver, TrackerMirror } from "./tracked-work-drivers.ts";
 import { LinearMirror, type Exchange } from "./tracked-work-linear-mirror.ts";
 import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "./tracked-work-linear-quota.ts";
-import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
+import { LIGHT_BATCH, REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
 import type { KeelLink, ProjectLinkReads, TicketRead } from "./linear-ticket-lookup.ts";
 import type { OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
+import type { DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
@@ -43,7 +44,10 @@ const DEFAULT_PAGE_SIZE = 100;
 const DEFAULT_REQUEST_BUDGET = 150;
 /** After a reply without a cost, later sends stop at 250 requests total: an estimated 1,440,000 points at the costliest measured detail batch (5,760). */
 const UNCOUNTED_REQUEST_CEILING = 250;
+/** A detail batch costs up to 5,760 points; comment and project link batches also stay this small. */
 const DETAIL_BATCH = 10;
+/** A failed batch larger than this is asked again in groups of it, and a failed group one by one: at most ten extra requests for one bad ticket. */
+const SPLIT_BATCH = 5;
 const DEFAULT_ATTACHMENT_PAGE_SIZE = 50;
 const CATEGORIES: ReadonlySet<string> = new Set(["triage", "backlog", "unstarted", "started", "completed", "canceled"]);
 const MISSING = Symbol("missing");
@@ -85,14 +89,15 @@ const DAY_MS = 86_400_000;
 const ATTACHMENTS_QUERY = `query IssueAttachments($id: String!, $first: Int!, $after: String) {
   issue(id: $id) { attachments(first: $first, after: $after) { nodes { url } ${PAGE_INFO} } } }`;
 
-type BatchShape = Readonly<{ name: string; fields: string; variables: string; entity?: "Project" }>;
-const DETAIL_BATCH_SHAPE: BatchShape = { name: "IssueDetails", fields: DETAIL_FIELDS, variables: "" };
-const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "" };
-const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "trashed project { id }", variables: "" };
-const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!" };
-const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: "id identifier url trashed state { name type }", variables: "" };
-const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", entity: "Project" };
-const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "" };
+type BatchShape = Readonly<{ name: string; fields: string; variables: string; size: number; entity?: "Project" }>;
+const DETAIL_BATCH_SHAPE: BatchShape = { name: "IssueDetails", fields: DETAIL_FIELDS, variables: "", size: DETAIL_BATCH };
+const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
+const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "trashed project { id }", variables: "", size: LIGHT_BATCH };
+const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!", size: LIGHT_BATCH };
+const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: "id identifier url trashed state { name type }", variables: "", size: LIGHT_BATCH };
+const DESCRIPTION_BATCH_SHAPE: BatchShape = { name: "IssueDescriptions", fields: "description", variables: "", size: DETAIL_BATCH };
+const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
+const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "", size: DETAIL_BATCH };
 
 function batchQuery(shape: BatchShape, count: number): string {
   const { entity = "Issue" } = shape;
@@ -379,6 +384,12 @@ async function collectPages(readPage: (after: string | null) => Promise<unknown>
   }
 }
 
+/** A driver that can read workspace-wide lists once for a round of polls; calling what `openRound` returns ends the round. */
+export type RoundSharer = Readonly<{ openRound(): () => void }>;
+export const sharesRounds = <Driver extends object>(driver: Driver): driver is Driver & RoundSharer => "openRound" in driver;
+/** What a round holds. Only a list that was read in full is kept, so a failed read is asked again. */
+type Round = { open: number; classes?: ReadonlyMap<string, TicketClass>; teamOfState?: ReadonlyMap<string, string> };
+
 export type LinearDriverOptions = Readonly<{
   connectionId: string;
   connection: LinearDriverConnection;
@@ -408,6 +419,7 @@ export class LinearDriver implements TrackerDriver {
   readonly #requestBudget: number;
   readonly #quota: LinearQuota;
   readonly mirror?: TrackerMirror;
+  #round: Round | null = null;
 
   constructor(options: LinearDriverOptions) {
     this.#connectionId = options.connectionId;
@@ -423,6 +435,14 @@ export class LinearDriver implements TrackerDriver {
     if (options.connection.mirror !== undefined) {
       this.mirror = new LinearMirror(options.connection.mirror, (query, variables, signal) => this.#mirrorSend(query, variables, signal), this.#now, this.refreshIntervalMs);
     }
+  }
+
+  openRound(): () => void {
+    const round = this.#round ??= { open: 0 };
+    round.open += 1;
+    return () => {
+      if ((round.open -= 1) === 0) this.#round = null;
+    };
   }
 
   async readMembership(projectId: string, signal: AbortSignal, baseline?: MembershipBaseline): Promise<MembershipRead> {
@@ -527,6 +547,15 @@ export class LinearDriver implements TrackerDriver {
     return this.#readNow(TICKET_BATCH_SHAPE, keys, (reply) => ({ kind: "answered", ticket: outsideTicket(reply) } as const), signal);
   }
 
+  /** Ticket descriptions by issue id, under the same limits as `readTickets`. */
+  readDescriptions(issueIds: readonly string[], signal: AbortSignal): Promise<DescriptionReads> {
+    return this.#readNow(DESCRIPTION_BATCH_SHAPE, issueIds, (reply) => {
+      if (reply instanceof ReadFailure) throw reply;
+      if (reply === MISSING) return { kind: "answered", found: false, description: null } as const;
+      return { kind: "answered", found: true, description: reply.description === null ? null : typeof reply.description === "string" ? reply.description : malformed() } as const;
+    }, signal);
+  }
+
   /** Where each project's Keel link points now, under the same limits as `readTickets`. */
   async readProjectLinks(projectIds: readonly string[], signal: AbortSignal): Promise<ProjectLinkReads> {
     return (await this.#readNow(PROJECT_LINK_BATCH_SHAPE, projectIds, (reply) => {
@@ -546,8 +575,8 @@ export class LinearDriver implements TrackerDriver {
     } catch (error) {
       return { reads: new Map(keys.map((key) => [key, failed(error)])), cost: costOf(undefined) };
     }
-    for (let start = 0; start < keys.length; start += DETAIL_BATCH) {
-      const batch = keys.slice(start, start + DETAIL_BATCH);
+    for (let start = 0; start < keys.length; start += shape.size) {
+      const batch = keys.slice(start, start + shape.size);
       const replies: BatchReplies = new Map();
       try {
         await this.#batch(session, shape, batch, {}, replies);
@@ -595,12 +624,22 @@ export class LinearDriver implements TrackerDriver {
     // Once the list is known, the read can also spend one batch per listed or departed member, up to the ceiling.
     session.budget = Math.min(REQUEST_BUDGET_CEILING, this.#requestBudget + Math.ceil((listed.size + unlisted.length) / DETAIL_BATCH));
     const reusable = baseline?.reusable === true;
-    const classes = await this.#classLabels(session);
+    const held = this.#round?.classes;
+    let classes = held ?? await this.#classLabels(session);
     const states = await this.#workspaceStates(session, reusable && issues.some((issue) => earlier.has(text(issue.id))));
     const reused = new Map<string, StoredMember>();
-    for (const issue of issues) {
-      const prior = earlier.get(text(issue.id));
-      if (reusable && prior !== undefined && unchanged(issue, prior, states, classes)) reused.set(prior.issueRef.externalId, prior);
+    const reuseUnchanged = () => {
+      reused.clear();
+      for (const issue of issues) {
+        const prior = earlier.get(text(issue.id));
+        if (reusable && prior !== undefined && unchanged(issue, prior, states, classes)) reused.set(prior.issueRef.externalId, prior);
+      }
+    };
+    reuseUnchanged();
+    // A held list may predate a class label, which a detail read would then drop from the stored ticket.
+    if (held !== undefined && reused.size < listed.size) {
+      classes = await this.#classLabels(session);
+      reuseUnchanged();
     }
     await this.#confirmRemovals(session, projectUuid, unlisted);
     const details = await this.#readAll(session, DETAIL_BATCH_SHAPE, [...listed].filter((id) => !reused.has(id)));
@@ -624,7 +663,9 @@ export class LinearDriver implements TrackerDriver {
       return fields(reply.data).issueLabels;
     });
     const names: ReadonlySet<string> = new Set(TICKET_CLASSES);
-    return new Map(labels.flatMap((label) => names.has(text(label.name)) ? [[text(label.id), text(label.name) as TicketClass] as const] : []));
+    const classes = new Map(labels.flatMap((label) => names.has(text(label.name)) ? [[text(label.id), text(label.name) as TicketClass] as const] : []));
+    if (this.#round !== null) this.#round.classes = classes;
+    return classes;
   }
 
   /**
@@ -644,8 +685,8 @@ export class LinearDriver implements TrackerDriver {
     const due = [...known].filter(([, changes]) => changes.some(awaitingReason)).map(([id]) => id);
     const startedAt = this.#now().getTime();
     const reads = new Map<string, CommentRead>();
-    for (let start = 0; start < due.length; start += DETAIL_BATCH) {
-      const batch = due.slice(start, start + DETAIL_BATCH);
+    for (let start = 0; start < due.length; start += COMMENT_BATCH_SHAPE.size) {
+      const batch = due.slice(start, start + COMMENT_BATCH_SHAPE.size);
       try {
         for (const [id, reply] of await this.#batch(session, COMMENT_BATCH_SHAPE, batch, {})) reads.set(id, await this.#comments(session, id, reply));
       } catch (error) {
@@ -845,17 +886,26 @@ export class LinearDriver implements TrackerDriver {
   async #workspaceStates(session: Session, incremental: boolean): Promise<ReadonlySet<string>> {
     const review = Object.entries(this.#connection.reviewStates).filter(([, stateIds]) => stateIds.length > 0);
     if (!incremental && review.length === 0) return new Set();
+    const strayed = (teamOf: ReadonlyMap<string, string>) => review.some(([teamId, stateIds]) => stateIds.some((stateId) => teamOf.get(stateId) !== teamId));
+    const held = this.#round?.teamOfState;
+    // A held list may predate a review state, so only a fresh one may refuse the read.
+    const teamOf = held !== undefined && !strayed(held) ? held : await this.#readStates(session);
+    if (strayed(teamOf)) throw new ReadFailure("review-state-not-in-team");
+    return new Set(teamOf.keys());
+  }
+
+  async #readStates(session: Session): Promise<ReadonlyMap<string, string>> {
     const states = await collectPages(async (after) => single(await this.#post(session, WORKSPACE_STATES_QUERY, { after }), "workflowStates", "WorkflowState"));
     const teamOf = new Map(states.map((state) => [text(state.id), text(fields(state.team).id)]));
-    if (review.some(([teamId, stateIds]) => stateIds.some((stateId) => teamOf.get(stateId) !== teamId))) throw new ReadFailure("review-state-not-in-team");
-    return new Set(teamOf.keys());
+    if (this.#round !== null) this.#round.teamOfState = teamOf;
+    return teamOf;
   }
 
   /** Each ID read once through aliased batches; one ID's failure fails the whole read. */
   async #readAll(session: Session, shape: BatchShape, ids: readonly string[]): Promise<Map<string, Fields | typeof MISSING>> {
     const replies = new Map<string, Fields | typeof MISSING>();
-    for (let start = 0; start < ids.length; start += DETAIL_BATCH) {
-      for (const [id, reply] of await this.#batch(session, shape, ids.slice(start, start + DETAIL_BATCH), {})) {
+    for (let start = 0; start < ids.length; start += shape.size) {
+      for (const [id, reply] of await this.#batch(session, shape, ids.slice(start, start + shape.size), {})) {
         if (reply instanceof ReadFailure) throw reply;
         replies.set(id, reply);
       }
@@ -889,13 +939,15 @@ export class LinearDriver implements TrackerDriver {
       batch.forEach((id, index) => results.set(id, single(reply, `${root}${index}`, entity)));
       return results;
     }
-    // One alias error nulls the whole reply, so each one is asked for alone to tell a missing one from its siblings.
-    for (const id of batch) {
+    // One alias error nulls the whole reply, so the tickets are asked again in smaller groups to tell a missing one from its siblings.
+    const size = batch.length > SPLIT_BATCH ? SPLIT_BATCH : 1;
+    for (let start = 0; start < batch.length; start += size) {
+      const group = batch.slice(start, start + size);
       try {
-        results.set(id, single(await this.#post(session, batchQuery(shape, 1), { id0: id, ...variables }), `${root}0`, entity));
+        await this.#batch(session, shape, group, variables, results);
       } catch (error) {
         if (!(error instanceof ReadFailure)) throw error;
-        results.set(id, error);
+        for (const id of group) if (!results.has(id)) results.set(id, error);
       }
     }
     return results;
@@ -920,8 +972,8 @@ export class LinearDriver implements TrackerDriver {
       return Object.assign(results, { cost: costOf(undefined) });
     }
     const variables = { first: this.#attachmentPageSize };
-    for (let start = 0; start < issueIds.length; start += DETAIL_BATCH) {
-      const batch = issueIds.slice(start, start + DETAIL_BATCH);
+    for (let start = 0; start < issueIds.length; start += LINK_BATCH_SHAPE.size) {
+      const batch = issueIds.slice(start, start + LINK_BATCH_SHAPE.size);
       let replies: Map<string, Fields | typeof MISSING | ReadFailure>;
       try {
         replies = await this.#batch(session, LINK_BATCH_SHAPE, batch, variables);

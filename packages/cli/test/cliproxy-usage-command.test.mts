@@ -7,7 +7,7 @@ import { hash as hashManagementSecret } from "bcryptjs";
 import test, { type TestContext } from "node:test";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { createCliproxyGeminiPool } from "../src/cliproxy-gemini-pool.ts";
+import { createCliGeminiPool } from "../src/cliproxy-install.ts";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
 import { runGeminiUsageCommand } from "../src/cliproxy-usage-command.ts";
 import { writeInstallRecord } from "../src/host-install-record.ts";
@@ -45,8 +45,9 @@ async function gateway(context: TestContext, secondKey?: string) {
   await writeInitialCliproxyConfig(management, contents => { config = contents; return Promise.resolve(); });
   const placeholder = (JSON.parse(config) as { access: { "api-keys": string[] } }).access["api-keys"][0]!;
   let configuredPool = "[]";
-  const pool = createCliproxyGeminiPool(request => {
+  const pool = createCliGeminiPool(request => {
     if (request.method === "GET") return Promise.resolve({ status: 200, body: configuredPool, etag: ETAG });
+    if (request.method !== "PUT") throw new Error("unexpected method");
     configuredPool = JSON.stringify(request.body);
     return Promise.resolve({ status: 200, body: '{"status":"ok"}', etag: '"' + "d".repeat(64) + '"' });
   });
@@ -192,7 +193,7 @@ void test("Gemini usage distinguishes zero counters from missing counters and an
 
   fixture.responses.set(POOL, { status: 200, etag: ETAG, body: "[]" });
   assert.equal(await fixture.run(), 0);
-  assert.deepEqual(fixture.stdout, ["No Gemini credentials in the pool."]);
+  assert.deepEqual(fixture.stdout, ["No Gemini keys in the pool."]);
   assert.deepEqual(fixture.requests, [POOL]);
 });
 

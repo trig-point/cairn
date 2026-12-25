@@ -8,7 +8,7 @@ function meaningOf(status: number): TerminalMeaning | undefined {
 }
 
 /** The guardian's terminal frame once Node has parsed it. `status` is checked against the table, not trusted. */
-export type AtomicTerminal = Readonly<{ status: number; workerExit: number; filesRemoved: boolean }>;
+export type AtomicTerminal = Readonly<{ status: number; workerExit: number; filesRemoved: boolean; folderRemoved?: boolean }>;
 
 /** What Node saw for itself, apart from anything the native side said. */
 export type AtomicObservations = Readonly<{
@@ -17,10 +17,10 @@ export type AtomicObservations = Readonly<{
   /** The guardian waited its held supervisor handle and said so. */
   supervisorSignaled: boolean;
   /** Node's own look found the run directory absent before it acknowledged the terminal frame, and again after the guardian exited. */
-  pathAbsentBeforeAck: boolean;
-  pathAbsentAfterExit: boolean;
+  pathAbsentBeforeAck: boolean | undefined;
+  pathAbsentAfterExit: boolean | undefined;
   /** Both raw output streams reached end of file while the guardian was alive. */
-  streamsDrained: boolean;
+  streamsDrained: boolean | undefined;
   terminalAcknowledged: boolean;
 }>;
 
@@ -42,7 +42,15 @@ export type AtomicSessionReceipt = Readonly<{ cleanup: true; active: 0; signaled
 
 export type AtomicOutcome = "success" | "worker-failed" | "deadline" | "fault" | "unconfirmed";
 
-export type AtomicResult = Readonly<{ outcome: AtomicOutcome; exitCode: number; receipt: AtomicReceiptFacts }>;
+/** What an unconfirmed cleanup still knows: the guardian's last frame and each of Node's own observations. */
+export type AtomicUnproven = Readonly<{
+  ended: "deadline" | "fault" | "worker failed" | "unconfirmed";
+  guardian: TerminalMeaning | "no answer";
+  folderRemoved: boolean | undefined;
+  seen: AtomicObservations;
+}>;
+
+export type AtomicResult = Readonly<{ outcome: AtomicOutcome; exitCode: number; receipt: AtomicReceiptFacts; unproven?: AtomicUnproven }>;
 
 const FAILURES: Readonly<Record<Exclude<AtomicOutcome, "success">, string>> = {
   "worker-failed": "The worker exited with a failure",
@@ -55,7 +63,7 @@ const FAILURES: Readonly<Record<Exclude<AtomicOutcome, "success">, string>> = {
 function cleanupConfirmed(terminal: AtomicTerminal | undefined, seen: AtomicObservations): boolean {
   const meaning = terminal === undefined ? undefined : meaningOf(terminal.status);
   if (terminal === undefined || meaning === undefined || meaning === "unconfirmed" || !terminal.filesRemoved) return false;
-  return seen.guardianExitedClean && seen.supervisorSignaled && seen.pathAbsentBeforeAck && seen.pathAbsentAfterExit && seen.streamsDrained && seen.terminalAcknowledged;
+  return seen.guardianExitedClean && seen.supervisorSignaled && seen.pathAbsentBeforeAck === true && seen.pathAbsentAfterExit === true && seen.streamsDrained === true && seen.terminalAcknowledged;
 }
 
 function facts(terminal: AtomicTerminal | undefined, seen: AtomicObservations, runUntil: string, outcome: AtomicOutcome, confirmed: boolean): AtomicReceiptFacts {
@@ -66,10 +74,17 @@ function facts(terminal: AtomicTerminal | undefined, seen: AtomicObservations, r
     failure: outcome === "success" ? null : FAILURES[outcome],
     supervisorSignaled: seen.supervisorSignaled,
     guardianSignaled: seen.guardianExitedClean,
-    filesRemoved: terminal !== undefined && terminal.filesRemoved && seen.pathAbsentBeforeAck && seen.pathAbsentAfterExit,
+    filesRemoved: terminal !== undefined && terminal.filesRemoved && seen.pathAbsentBeforeAck === true && seen.pathAbsentAfterExit === true,
     workerExit: terminal?.workerExit ?? 0xffffffff,
     runUntil,
   };
+}
+
+function unprovenFrom(terminal: AtomicTerminal | undefined, seen: AtomicObservations): AtomicUnproven {
+  const guardian = (terminal === undefined ? undefined : meaningOf(terminal.status)) ?? "no answer";
+  const ended = guardian === "deadline" || guardian === "fault" ? guardian
+    : guardian === "normal" && terminal?.workerExit !== 0 ? "worker failed" : "unconfirmed";
+  return { ended, guardian, folderRemoved: terminal?.folderRemoved, seen };
 }
 
 /**
@@ -79,7 +94,7 @@ function facts(terminal: AtomicTerminal | undefined, seen: AtomicObservations, r
 export function atomicResult(terminal: AtomicTerminal | undefined, seen: AtomicObservations, runUntil: string): AtomicResult {
   const confirmed = cleanupConfirmed(terminal, seen);
   const settle = (outcome: AtomicOutcome, exitCode: number): AtomicResult => ({ outcome, exitCode, receipt: facts(terminal, seen, runUntil, outcome, confirmed) });
-  if (!confirmed || terminal === undefined) return settle("unconfirmed", 1);
+  if (!confirmed || terminal === undefined) return { ...settle("unconfirmed", 1), unproven: unprovenFrom(terminal, seen) };
   const meaning = meaningOf(terminal.status);
   if (meaning === "deadline") return settle("deadline", 124);
   if (meaning === "fault") return settle("fault", 1);
@@ -92,6 +107,7 @@ export class AtomicSessionError extends Error {
   public readonly outcome: Exclude<AtomicOutcome, "success">;
   public readonly exitCode: number;
   public readonly evidence: AtomicReceiptFacts;
+  public readonly unproven: AtomicUnproven | undefined;
 
   public constructor(result: AtomicResult, cause?: unknown) {
     if (result.outcome === "success") throw new Error("a successful session has no error");
@@ -100,10 +116,11 @@ export class AtomicSessionError extends Error {
     this.outcome = result.outcome;
     this.exitCode = result.exitCode;
     this.evidence = result.receipt;
+    this.unproven = result.unproven;
   }
 }
 
-const NOTHING_SEEN: AtomicObservations = { guardianExitedClean: false, supervisorSignaled: false, pathAbsentBeforeAck: false, pathAbsentAfterExit: false, streamsDrained: false, terminalAcknowledged: false };
+const NOTHING_SEEN: AtomicObservations = { guardianExitedClean: false, supervisorSignaled: false, pathAbsentBeforeAck: undefined, pathAbsentAfterExit: undefined, streamsDrained: undefined, terminalAcknowledged: false };
 
 export type AtomicCloser = Readonly<{ close(operationError?: unknown): Promise<AtomicReceiptFacts> }>;
 

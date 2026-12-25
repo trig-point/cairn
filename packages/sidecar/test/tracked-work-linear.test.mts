@@ -37,12 +37,14 @@ function linear(source: Source, options: Options = {}) {
   });
   return {
     calls: fake.calls,
+    openRound: () => driver.openRound(),
     read: (baseline?: MembershipBaseline, signal = new AbortController().signal) => driver.readMembership("project-1", signal, baseline),
     links: (ids: readonly string[]) => driver.readLinks(ids, new AbortController().signal),
     initiative: () => driver.readInitiative("a1b2c3d4e5f6", new AbortController().signal),
     teamKeys: () => driver.readTeamKeys(new AbortController().signal),
     ticket: (key: string) => driver.readTicket(key, new AbortController().signal),
     tickets: (keys: readonly string[], signal = new AbortController().signal) => driver.readTickets(keys, signal),
+    descriptions: (ids: readonly string[]) => driver.readDescriptions(ids, new AbortController().signal),
     webhook: () => driver.readWebhook("webhook-1", new AbortController().signal),
   };
 }
@@ -890,13 +892,13 @@ const planTickets = (rows: Readonly<Record<string, object>>) => (call: Call) => 
 };
 const planTicket = (key: string, type = "completed", extra: object = {}) => ({ id: `uuid-${key}`, identifier: key, url: `https://localhost/issue/${key}`, trashed: null, state: { name: type, type }, ...extra });
 
-void test("plan tickets are asked ten to a request, archived ones answer, and a missing, trashed or unreadable one leaves the other nine", async () => {
-  const keys = Array.from({ length: 12 }, (_, index) => `PER-${index + 1}`);
+void test("plan tickets are asked twenty-five to a request, archived ones answer, and a missing, trashed or unreadable one leaves the others", async () => {
+  const keys = Array.from({ length: 27 }, (_, index) => `PER-${index + 1}`);
   const all = Object.fromEntries(keys.map((key) => [key, planTicket(key, "completed", { archivedAt: "2026-11-01T00:00:00.000Z" })]));
   const whole = linear({ issues: [], respond: planTickets(all) });
   const complete = await whole.tickets(keys);
-  assert.deepEqual([whole.calls.length, complete.cost.requests, complete.reads.size], [2, 2, 12]);
-  assert.deepEqual(complete.reads.get("PER-12"), { kind: "answered", ticket: { issueId: "uuid-PER-12", key: "PER-12", url: "https://localhost/issue/PER-12", statusName: "completed", category: "completed" } });
+  assert.deepEqual([whole.calls.length, complete.cost.requests, complete.reads.size], [2, 2, 27]);
+  assert.deepEqual(complete.reads.get("PER-27"), { kind: "answered", ticket: { issueId: "uuid-PER-27", key: "PER-27", url: "https://localhost/issue/PER-27", statusName: "completed", category: "completed" } });
   const { "PER-1": missing, ...rest } = all;
   void missing;
   const mixed = linear({ issues: [], respond: planTickets({ ...rest, "PER-2": planTicket("PER-2", "started", { trashed: true }), "PER-3": planTicket("PER-3", "unheard-of"), "PER-4": planTicket("OPS-4", "started") }) });
@@ -904,6 +906,24 @@ void test("plan tickets are asked ten to a request, archived ones answer, and a 
   assert.deepEqual(keys.slice(0, 5).map((key) => { const read = reads.get(key); return read?.kind === "answered" ? read.ticket && [read.ticket.key, read.ticket.category] : read?.reason; }),
     [null, null, "malformed-response", ["OPS-4", "started"], ["PER-5", "completed"]]);
   assert.equal([...reads.values()].filter((read) => read.kind === "answered").length, 9);
+});
+
+void test("descriptions are asked ten to a request and nothing else is, and a missing or unreadable one leaves the others", async () => {
+  const ids = Array.from({ length: 11 }, (_, index) => `issue-${index}`);
+  const rows: Record<string, object> = Object.fromEntries(ids.map((id) => [id, { description: `text of ${id}` }]));
+  Object.assign(rows, { "issue-1": { description: null }, "issue-2": { description: 7 } });
+  delete rows["issue-3"];
+  const { descriptions, calls } = linear({ issues: [], respond: (call) => {
+    const asked = Object.entries(call.variables).map(([variable, id]) => [variable.replace("id", "issue"), rows[String(id)]] as const);
+    const gone = asked.find(([, row]) => row === undefined);
+    return gone === undefined ? { data: Object.fromEntries(asked) } : { errors: [notFound(gone[0])], data: null };
+  } });
+  const { reads } = await descriptions(ids);
+  assert.deepEqual([calls[0]!.name, Object.keys(calls[0]!.variables).length, /fragment Fields on Issue \{ description \}/u.test(calls[0]!.query)], ["IssueDescriptions", 10, true]);
+  assert.deepEqual(["issue-0", "issue-1", "issue-2", "issue-3", "issue-10"].map((id) => reads.get(id)), [
+    { kind: "answered", found: true, description: "text of issue-0" }, { kind: "answered", found: true, description: null }, { kind: "failed", reason: "malformed-response" },
+    { kind: "answered", found: false, description: null }, { kind: "answered", found: true, description: "text of issue-10" },
+  ]);
 });
 
 void test("a plan ticket read leaves the follow-up reserve alone and sends nothing once aborted", async () => {
@@ -967,4 +987,67 @@ void test("with one follow-up read left in the hour a ticket read sends nothing,
   const { calls, ticket, links } = linear({ issues: [], respond: (call) => call.name === "TicketByKey" ? ticketReply()() : undefined }, { quota });
   assert.deepEqual([await ticket("CAI-1"), calls.length], [{ kind: "quota", reason: "hourly-request-budget" }, 0]);
   assert.equal((await links(["one"])).get("one")?.outcome, "read");
+});
+
+void test("one missing ticket among twenty-five leaves the other twenty-four read, for ten extra requests", async () => {
+  const ids = Array.from({ length: 25 }, (_, index) => `issue-${index}`);
+  const { links, calls } = linear({ issues: [], details: { "issue-13": "missing" } });
+  const results = await links(ids);
+  assert.deepEqual(ids.map((id) => results.get(id)?.outcome), ids.map((id) => id === "issue-13" ? "absent" : "read"));
+  assert.deepEqual(calls.map((call) => Object.keys(call.variables).filter((name) => /^id\d+$/u.test(name)).length), [25, 5, 5, 5, 1, 1, 1, 1, 1, 5, 5]);
+});
+
+void test("a state or class label created between two reads of one round gives the stored ticket a full read gives", async () => {
+  const team = String((issue("x").team as { id: string }).id);
+  const history = [move("h1", "2026-12-04T00:00:00.000Z", "backlog", "started")];
+  const rows = [
+    { name: "a new state", before: { teamStates: { [team]: ["state-backlog"] } }, after: { teamStates: { [team]: ["state-backlog", "state-started"] } }, ticket: issue("a", "started"), details: { a: { history } }, reread: 1 },
+    { name: "a new class label", before: { labels: [] }, after: {}, ticket: issue("a", "backlog", { labelIds: [classLabel("judgment")] }), details: {}, reread: 0 },
+  ];
+  for (const { name, before, after, ticket, details, reread } of rows) {
+    const full = await linear({ issues: [ticket], details, ...after }).read();
+    let later = false;
+    const source: Source = { issues: [ticket], details, respond: (call) => call.name === "ClassLabels" && !later && "labels" in before ? { data: { issueLabels: { nodes: [], pageInfo: { hasNextPage: false } } } }
+      : call.name === "WorkspaceStates" && !later && "teamStates" in before ? { data: { workflowStates: { nodes: [{ id: "state-backlog", team: { id: team } }], pageInfo: { hasNextPage: false } } } } : undefined };
+    const driver = linear({ teamStates: "teamStates" in after ? after.teamStates : {}, ...source });
+    const close = driver.openRound();
+    await driver.read(baselineOf(full));
+    later = true;
+    const sent = driver.calls.length;
+    const second = await driver.read(baselineOf(full));
+    close();
+    assert.deepEqual(members(second), members(full), name);
+    // A state the held list lacks costs a detail read, never a ticket read as before.
+    assert.equal(askedIds(driver.calls.slice(sent), "IssueDetails").length, reread, name);
+  }
+});
+
+void test("a failed class label read fails only its own project, and the next project of the round asks again", async () => {
+  let failing = false;
+  const { read, openRound, calls } = linear({ issues: [issue("a")], respond: (call) => failing && call.name === "ClassLabels" ? { errors: [{ message: "boom" }], data: null } : undefined });
+  const baseline = baselineOf(await read());
+  const close = openRound();
+  failing = true;
+  assert.equal(failure(await read(baseline)), "source-error");
+  failing = false;
+  assert.equal(failure(await read(baseline)), "read");
+  close();
+  assert.equal(calls.filter((call) => call.name === "ClassLabels").length, 3);
+});
+
+void test("a review state added after a round first read the states is read again before the read is refused", async () => {
+  const teamStates: Record<string, string[]> = { "team-a": ["s1"] };
+  const { read, openRound, calls } = linear({ issues: [issue("a")], teamStates }, { reviewStates: { "team-a": ["s1", "s2"] } });
+  teamStates["team-a"] = ["s1", "s2"];
+  const close = openRound();
+  assert.equal(failure(await read()), "read");
+  teamStates["team-a"] = ["s1"];
+  assert.equal(failure(await read()), "read");
+  close();
+  const close2 = openRound();
+  assert.equal(failure(await read()), "review-state-not-in-team");
+  teamStates["team-a"] = ["s1", "s2"];
+  assert.equal(failure(await read()), "read");
+  close2();
+  assert.equal(calls.filter((call) => call.name === "WorkspaceStates").length, 3);
 });

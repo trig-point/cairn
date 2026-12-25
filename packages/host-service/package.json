@@ -8,9 +8,21 @@
       "types": "./dist/cliproxy-endpoints.d.ts",
       "import": "./dist/cliproxy-endpoints.js"
     },
+    "./cliproxy-gemini-pool": {
+      "types": "./dist/cliproxy-gemini-pool.d.ts",
+      "import": "./dist/cliproxy-gemini-pool.js"
+    },
+    "./gemini-key-errors": {
+      "types": "./dist/gemini-key-errors.d.ts",
+      "import": "./dist/gemini-key-errors.js"
+    },
     "./cliproxy-install": {
       "types": "./dist/cliproxy-install.d.ts",
       "import": "./dist/cliproxy-install.js"
+    },
+    "./cliproxy-paid-keys": {
+      "types": "./dist/cliproxy-paid-keys.d.ts",
+      "import": "./dist/cliproxy-paid-keys.js"
     },
     "./cliproxy-management": {
       "types": "./dist/cliproxy-management.d.ts",
@@ -51,9 +63,15 @@
     "./windows-job-tool": {
       "types": "./dist/windows-job-tool.d.ts",
       "import": "./dist/windows-job-tool.js"
+    },
+    "./cliproxy-google": {
+      "types": "./dist/cliproxy-google.d.ts",
+      "import": "./dist/cliproxy-google.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc --project tsconfig.build.json && node scripts/windows-atomic-assets.mts copy",
     "assets:verify": "node scripts/windows-atomic-assets.mts verify",

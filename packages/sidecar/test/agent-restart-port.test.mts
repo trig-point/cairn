@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import type { ConnectorActionReplyFrame, ConnectorActionRequestFrame, UplinkActionName } from "@cairn/contract/fleet";
+import { CONVERSATION_CHECKS, type ConversationCheck } from "@cairn/contract/fleet";
 
 import { BulkMoveStore } from "../src/bulk-moves.ts";
 import { UplinkActionDispatcher } from "../src/connector-uplink/action-dispatcher.ts";
@@ -16,6 +17,8 @@ import { LeaseRegistry } from "../src/lease/index.ts";
 import { RemoteRestartPort } from "../src/restart/remote-port.ts";
 import { Launches } from "../src/spawn/launches.ts";
 import { composeRestartLaunches } from "../src/compose.ts";
+import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { LaneReservations } from "../src/spawn/reservations.ts";
 
 const NODE_ID = "office-mac";
 const OPERATOR = "operator-browser";
@@ -42,7 +45,7 @@ function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; c
     initialTransitAllowanceMs: 1_000,
     maxPendingActions: 8,
   });
-  dispatcher.controlAdmitted(actionLeg, ["pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list"]);
+  dispatcher.controlAdmitted(actionLeg, ["pane.occupancy", "pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list"]);
   const startsAsked: unknown[] = [];
   const authority = new MachineAuthorityRegistry({
     managedStartRefusal: (_nodeId, start) => {
@@ -82,7 +85,8 @@ function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; c
       ...outcome,
     } as unknown as ConnectorActionReplyFrame);
   };
-  return { port, startsAsked, sentFrames, reply, acknowledgeFence, dispatcher, firstFrame: firstFrame.promise };
+  const raiseFence = () => authority.credentialGenerationChanged([NODE_ID]);
+  return { port, raiseFence, startsAsked, sentFrames, reply, acknowledgeFence, dispatcher, firstFrame: firstFrame.promise };
 }
 
 async function nextFrame(target: ReturnType<typeof world>, count: number): Promise<ConnectorActionRequestFrame> {
@@ -207,12 +211,12 @@ void test("a restart action whose budget expires during admission sends nothing"
 
 void test("only a complete list that lacks the conversation proves it is not held", async () => {
   const listing = async (
-    result: Readonly<{ entries: readonly Readonly<{ sessionId: string; title: string; lastActiveAt: string }>[]; olderCount: number; complete: boolean; unreadable: number }>,
+    result: Readonly<{ entries: readonly Readonly<{ sessionId: string; title: string; lastActiveAt: string }>[]; olderCount: number; complete: boolean; unreadable: number; conversation?: ConversationCheck }>,
   ): Promise<string> => {
     const target = world();
     const pending = target.port.holdsConversation(NODE_ID, "claude", "/work/scratch", SESSION_ID);
     const frame = await nextFrame(target, 1);
-    assert.deepEqual([frame.action, frame.payload], ["agent.sessions.list", { kind: "claude", workingDirectory: "/work/scratch" }]);
+    assert.deepEqual([frame.action, frame.payload], ["agent.sessions.list", { kind: "claude", workingDirectory: "/work/scratch", sessionId: SESSION_ID }]);
     target.reply(frame, { outcome: "ok", result });
     return await pending;
   };
@@ -223,7 +227,56 @@ void test("only a complete list that lacks the conversation proves it is not hel
   assert.equal(await listing({ entries: [other], olderCount: 3, complete: true, unreadable: 0 }), "unknown");
   assert.equal(await listing({ entries: [other], olderCount: 0, complete: false, unreadable: 0 }), "unknown");
   assert.equal(await listing({ entries: [other], olderCount: 0, complete: true, unreadable: 1 }), "unknown");
+  const answer = { entries: [], olderCount: 0, complete: false, unreadable: 0 };
+  for (const conversation of CONVERSATION_CHECKS) {
+    assert.equal(await listing({ ...answer, conversation }), conversation, "the machine's own answer");
+  }
   const unlisted = world({ capabilities: [] });
   assert.equal(await unlisted.port.holdsConversation(NODE_ID, "claude", "/work/scratch", SESSION_ID), "unknown");
   assert.equal(unlisted.sentFrames.length, 0);
+});
+
+void test("a relaunch names a fence raise or an expired fence wait, not a lost right", async () => {
+  const target = world();
+  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], resumeSessionId: SESSION_ID };
+  const raised = target.port.start(NODE_ID, CALLER, payload, undefined, () => { target.raiseFence(); });
+  assert.deepEqual(await raised, { kind: "refused", code: "stale-fence" });
+  assert.deepEqual(target.sentFrames, []);
+  const waiting = target.port.start(NODE_ID, CALLER, payload, undefined, undefined, undefined, { leftMs: 1, minimumMs: 0 });
+  assert.deepEqual(await waiting, { kind: "refused", code: "fence-wait-expired" });
+  assert.deepEqual(target.sentFrames, []);
+});
+
+void test("a repeat with too little time left after the fence wait is not sent", async () => {
+  const target = world();
+  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], resumeSessionId: SESSION_ID };
+  const late = target.port.start(NODE_ID, CALLER, payload, undefined, undefined, undefined, { leftMs: 19_999, minimumMs: 20_000 });
+  assert.deepEqual(await late, { kind: "refused", code: "fence-wait-expired" });
+  assert.deepEqual(target.sentFrames, []);
+});
+
+void test("only a pane the machine reads as empty counts as empty for a repeat", async () => {
+  const target = world();
+  for (const [count, status, empty] of [[1, "empty", true], [2, "occupied", false], [3, "unknown", false]] as const) {
+    const read = target.port.paneEmpty(NODE_ID, PANE);
+    target.reply(await nextFrame(target, count), { outcome: "ok", result: { status } });
+    assert.equal(await read, empty, status);
+  }
+});
+
+void test("a refused relaunch gives its launch slot back", (context) => {
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const tracking = composeRestartLaunches(reservations, (nodeId) => ({ nodeId, generation: 1, management: true }));
+  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], cairnAgentId: "0f8f5d9e-3c2b-4a1d-9e8f-7a6b5c4d3e2f" };
+  tracking.trackLaunch?.(NODE_ID, payload, "terminal", "old")?.(undefined, undefined, true);
+  assert.doesNotThrow(() => tracking.requireLaunchSlot?.(NODE_ID));
+  tracking.trackLaunch?.(NODE_ID, payload, "terminal", "old")?.(undefined);
+  assert.throws(() => tracking.requireLaunchSlot?.(NODE_ID), "a start with no answer keeps the slot");
+});
+
+void test("a machine that does not offer the settings read is sent none", async () => {
+  const target = world({ capabilities: ["pane.input"] });
+  assert.equal(await target.port.readSettings(NODE_ID, { kind: "claude", sessionId: SESSION_ID }), undefined);
+  assert.equal(target.sentFrames.length, 0);
 });

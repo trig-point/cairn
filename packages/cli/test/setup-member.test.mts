@@ -674,7 +674,8 @@ await test("member setup prints coded Herdr resume issues", options, async () =>
   await install.action({ ...input.context, herdrResume }, handoffs(), signal());
   assert.deepEqual(lines, ["herdr-resume-unconfirmed (w1:p1): worker: Restored shell unconfirmed"]);
   assert.deepEqual(herdrResume.map(issue => issue.paneId), ["w1:p1"]);
-  assert.equal(install.actionCeilingMs?.(input.context), 900_000);
+  // Test contract corrected because: the step now also waits for the upgrade lock and for agents to come back.
+  assert.equal(install.actionCeilingMs?.(input.context), 1_380_000);
 });
 
 await test("gateway sign-in refusal names the command that accepts restart consent", options, async () => {

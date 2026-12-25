@@ -111,7 +111,7 @@ async function locked(command: Command, context: Context): Promise<number> {
     const change = await withKey(command, current, context);
     await wait("saving endpoint", () => endpoints.change(change, context.signal));
     context.print(`Endpoint ${command.action === "remove" ? "removed" : "saved"}: ${command.name}`);
-    if (command.action === "add") context.print(`Call models as ${command.name}/<model>; the balancer's auto can pick them too.`);
+    if (command.action === "add") context.print(`Call models as ${command.name}/<model>.`);
     return 0;
   } finally {
     attempt.lock.release();

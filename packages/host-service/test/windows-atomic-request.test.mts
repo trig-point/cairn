@@ -19,7 +19,7 @@ void test("terminal status holds exactly the four independently specified meanin
   payload.writeBigUInt64LE(10n, 1);
   assert.throws(() => readAtomicTerminal({ kind: "terminal", runId, sequence: 1n, payload }), /observations/u);
   payload[0] = 1;
-  assert.deepEqual(readAtomicTerminal({ kind: "terminal", runId, sequence: 1n, payload }), { status: 1, cleanupUntil: 10, workerExit: 0 });
+  assert.deepEqual(readAtomicTerminal({ kind: "terminal", runId, sequence: 1n, payload }), { status: 1, cleanupUntil: 10, workerExit: 0, folderRemoved: false });
   for (const invalid of [2, 255]) {
     payload[13] = invalid;
     assert.throws(() => readAtomicTerminal({ kind: "terminal", runId, sequence: 1n, payload }), /observations/u);
