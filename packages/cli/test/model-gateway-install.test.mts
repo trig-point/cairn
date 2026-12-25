@@ -20,6 +20,7 @@ import { SteppedAdmissionClock, memberFixture, memberRequest, memberUninstallCon
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
 import { checkSetupGateway, setupGatewayTools } from "../src/setup-gateway-runtime.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
+import { CODEX_LB_HOST_PORT } from "@cairn/contract/install-config";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { withOutsideCommandStep } from "../src/outside-command.ts";
 import { SteppedClock } from "./support/setup-clock.mts";
@@ -1956,6 +1957,48 @@ void test("CAI-6887 a member becomes the gateway machine without a sign-in", asy
     await assert.rejects(readdir(folder), { code: "ENOENT" });
   } finally { await fixture.close(); }
 });
+
+type SavedUsage = Readonly<{ codex?: unknown; claude?: unknown }> | undefined;
+/** A member that installs as the gateway machine; each install returns its saved usage settings. */
+async function withGatewayMember(balancers: readonly ("claude" | "codex")[], body: (member: Readonly<{
+  adapter: FakeDockerAdapter; reader: unknown; install: () => Promise<SavedUsage>; change: (update: (connector: Record<string, unknown>) => void) => Promise<void>;
+}>) => Promise<void>): Promise<void> {
+  const fixture = await memberFixture();
+  try {
+    const adapter = new FakeDockerAdapter(), files = codexLoginPaths(fixture.paths.cairnState);
+    const read = async () => JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { connector: Record<string, unknown> & { providerUsage?: SavedUsage } };
+    await body({ adapter, reader: { port: CODEX_LB_HOST_PORT, guestPasswordPath: files.guest, adminLoginPath: files.operator },
+      install: async () => {
+        fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: [...balancers] } };
+        const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, docker: adapter,
+          modelGatewayRuntime: { dashboardSessionTransport: () => Promise.resolve(adapter.sessionState) } });
+        assert.equal(outcome.status, "written", JSON.stringify(outcome));
+        return (await read()).connector.providerUsage;
+      },
+      change: async (update) => { const config = await read(); update(config.connector); await writeFile(fixture.paths.configPath, JSON.stringify(config)); } });
+  } finally { await fixture.close(); }
+}
+
+void test("CAI-6954 a member that becomes the Codex gateway reads its accounts with Cairn's logins, and a rerun leaves a removed setting out", async () => withGatewayMember(["claude", "codex"], async (member) => {
+  assert.deepEqual(await member.install(), { codex: member.reader });
+  assert.deepEqual(await member.install(), { codex: member.reader });
+  await member.change((connector) => { delete connector.providerUsage; });
+  assert.equal(await member.install(), undefined);
+}));
+
+void test("CAI-6954 a member's gateway without Codex gets no usage setting until Codex is added", async () => {
+  const balancers: ("claude" | "codex")[] = ["claude"];
+  await withGatewayMember(balancers, async (member) => {
+    assert.equal(await member.install(), undefined);
+    balancers.push("codex");
+    assert.deepEqual(await member.install(), { codex: member.reader });
+  });
+});
+
+void test("CAI-6954 a member that takes over an owner's codex-lb gets no usage setting", async () => withGatewayMember(["codex"], async (member) => {
+  member.adapter.volumes.add("codex-lb-data");
+  assert.equal(await member.install(), undefined);
+}));
 
 /** A gateway-machine member installed once, then its config given a saved Docker endpoint before the rerun. */
 async function withSavedDockerHost(body: (rerun: () => Promise<InstallOutcome>, supplied: Parameters<typeof runMemberInstall>[1], configPath: string) => Promise<void>): Promise<void> {

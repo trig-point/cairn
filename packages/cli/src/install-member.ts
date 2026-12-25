@@ -26,6 +26,7 @@ import { INTERRUPTED_TAKE_OVER, captureMemberServiceTimeouts, checkMemberReadine
 import { reconcileYoAdapter, yoAdapterServiceName } from "./member-yo-adapter.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
 import { installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
+import { addMemberCodexReader } from "./codex-usage-settings.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, removeFleetModeRecord, writeFleetModeRecord, writeGatewayCaFile, type FleetModeRecord } from "@cairn/sidecar/registry-install";
 import type { InstallOutcome } from "./install-types.ts";
@@ -508,6 +509,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   if (problems.length > 0) return settledRefusal(conflicts(problems), settleFleetMode);
   gateway ??= await qualifyGatewayBeforeReplacement(context, request, planned, materials.credential);
   const routed = planGatewayRoute(planned, request, gateway);
+  await addMemberCodexReader(routed.config, planned.config, context, planned.paths.cairnState, problems);
   const plan = corpusNode === undefined ? routed : withCorpusNode(routed, corpusNode);
   const config = configSchema.parse(plan.config);
   const retainedAdmission = plan.record.member?.retainedAdmission !== undefined;
