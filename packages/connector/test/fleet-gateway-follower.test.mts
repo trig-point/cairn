@@ -391,6 +391,6 @@ void test("the reported Gemini route is what a new start does under the saved mo
   assert.deepEqual(reported("cli", route), table);
   assert.deepEqual(reported("api", route), { ...table, gemini: gateway });
   assert.deepEqual(reported("api", undefined), unusable("Gateway route missing."));
-  assert.deepEqual(reported("api", route, "win32"), unusable("Gemini gateway marked launch unavailable"));
+  assert.deepEqual(reported("api", route, "win32"), unusable("Gemini gateway does not support Windows yet."));
   assert.deepEqual(reported("unreadable", route), unusable("Provider mode cannot be read."));
 }));

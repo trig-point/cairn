@@ -74,7 +74,7 @@ export class FleetGatewayFollower {
     if (this.#geminiMode === undefined) return routes;
     if (this.#geminiMode === "cli") return { ...routes, gemini: { route: "none" } };
     const refusal = this.#geminiMode === "unreadable" ? "mode-unreadable"
-      : this.#geminiRefusalReason() ?? (platform === "win32" ? "marked-launch-unavailable" as const : undefined);
+      : this.#geminiRefusalReason() ?? (platform === "win32" ? "gemini-marked-platform-unsupported" as const : undefined);
     const gemini = refusal === undefined ? gatewayReading() : undefined;
     return { ...routes, gemini: gemini ?? { route: "unusable", reason: GEMINI_GATEWAY_REFUSALS[refusal ?? "route-missing"] } };
   }

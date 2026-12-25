@@ -1376,9 +1376,11 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     ["no write", { kind: "no-write", attemptId: "attempt-agy" }, "consumed", "Gemini start was not sent\\."],
     ["typed", undefined, "consumed", "Gemini start is unconfirmed"],
     ["no attempt to read", undefined, "unread", "Gemini start is unconfirmed"],
+    ["no route named", undefined, "machine", "Gemini start was not sent\\."],
   ] as const) {
     const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
-      managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }) });
+      managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }),
+      geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }) });
     for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
     const reservation: LaneReservation = {
       id: "attempt-agy", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,
@@ -1387,11 +1389,11 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     };
     const route = { label: "Gemini gateway", revision: "fixture" } as const;
     const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
-      ...(start === "unread" ? {} : { reservation }), expectedRoute: { kind: "gemini", route } };
+      ...(start === "unread" ? {} : { reservation }), ...(start === "machine" ? {} : { expectedRoute: { kind: "gemini" as const, route } }) };
     const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
     harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "reply" } as never);
     harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: {
-      kind: "bound", pane, start, ...(settlement === undefined ? {} : { settlement, refusal: "daemon-refused" }),
+      kind: "bound", pane, start: start === "machine" ? "revoked" : start, ...(settlement === undefined ? {} : { settlement, refusal: "daemon-refused" }),
     } });
     harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
     await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [] },

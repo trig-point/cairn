@@ -1628,7 +1628,7 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
     role: live.role ?? fields.role, agentKind: live.agentKind, parentAgentId: ungrouped ? null : fields.parentAgentId,
     ...(ungrouped ? {} : { parentRef }),
     ...(result.groupingStatus === "standalone" ? {} : { groupingStatus: result.groupingStatus }),
-    groupingReason: result.groupingReason, trustSeeded: result.trustSeeded,
+    groupingReason: result.groupingReason, trustSeeded: result.trustSeeded, route: result.route,
     ...(result.model === undefined ? {} : { model: result.model }),
     ...(result.effort === undefined ? {} : { effort: result.effort }),
     ...(cairnAgentId === undefined || identity === undefined ? {} : { cairnAgentId, cairnAgentIdStatus: identity }),

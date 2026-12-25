@@ -1,4 +1,4 @@
-import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
+import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
@@ -138,6 +138,8 @@ export type RemoteSpawnPortOptions = Readonly<{
   launchTracking?: { reservations: LaneReservations | undefined; target(nodeId: string): LaunchTarget | null | undefined };
   records: RawRecordSource;
   managedRouteFor?: (nodeId: string, kind: string) => ManagedRoute | undefined;
+  /** What a new start does on a machine now, as it reports it. */
+  geminiRouteFor?: (nodeId: string) => LaunchRoute | undefined;
   capabilitiesFor(nodeId: string): readonly UplinkActionName[];
   /** What the leg offered, unfiltered by a pending fence raise; capabilitiesFor stands in when absent. */
   offeredCapabilitiesFor?(nodeId: string): readonly string[];
@@ -159,6 +161,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   readonly #launchTracking: RemoteSpawnPortOptions["launchTracking"];
   readonly #records: RawRecordSource;
   readonly #managedRouteFor: RemoteSpawnPortOptions["managedRouteFor"];
+  readonly #geminiRouteFor: RemoteSpawnPortOptions["geminiRouteFor"];
   readonly #capabilitiesFor: RemoteSpawnPortOptions["capabilitiesFor"];
   readonly #offeredCapabilitiesFor: (nodeId: string) => readonly string[];
   readonly #protocolFor: RemoteSpawnPortOptions["protocolFor"];
@@ -189,6 +192,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     this.#capabilitiesFor = options.capabilitiesFor;
     this.#offeredCapabilitiesFor = options.offeredCapabilitiesFor ?? options.capabilitiesFor;
     this.#managedRouteFor = options.managedRouteFor;
+    this.#geminiRouteFor = options.geminiRouteFor;
     this.#protocolFor = options.protocolFor;
     this.#readSpawnProfile = options.readSpawnProfile;
     this.#feedGenerationFor = options.feedGenerationFor;
@@ -601,7 +605,11 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
 
   private async failedStart(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
     options: StartAgentOptions, forbidden: ReadonlySet<string>, deadline: Deadline): Promise<SpawnAdapterFailure> {
-    if (result.outcome === "unknown" && requester.expectedRoute?.route.label === "Gemini gateway") {
+    // A machine applies the saved mode itself, so a start that named no route can be on the gateway too.
+    const reported = options.kind === "gemini" ? this.#geminiRouteFor?.(entry.nodeId) : undefined;
+    const onGateway = requester.expectedRoute?.route.label === "Gemini gateway"
+      || (reported?.route === "configured" && reported.label === "Gemini gateway");
+    if (result.outcome === "unknown" && onGateway) {
       return await this.lostGeminiStart(entry, requester, deadline, result.dispatch);
     }
     return this.startRefusal(result, entry, requester, options.name, forbidden, options.kind === "gemini");
@@ -1310,6 +1318,7 @@ function acknowledgedFields(
     ...(result.groupingStatus === undefined ? {} : { groupingStatus: result.groupingStatus }),
     ...(result.groupingReason === undefined ? {} : { groupingReason: result.groupingReason }),
     ...(result.trustSeeded === undefined ? {} : { trustSeeded: result.trustSeeded }),
+    ...(result.route === undefined ? {} : { route: result.route }),
     ...(result.model === undefined ? {} : { model: result.model }),
     ...(result.effort === undefined ? {} : { effort: result.effort }),
     ...identityFields(result, mintedId),
