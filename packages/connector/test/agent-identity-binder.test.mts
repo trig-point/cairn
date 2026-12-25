@@ -438,6 +438,7 @@ const goneFor = (milliseconds: number): readonly Step[] => [GONE, { wait: millis
 const REMOVAL_HELD: readonly Step[] = [SEEN, GONE, { wait: 60_000 }, "hold-writes", GONE];
 
 type Row = Readonly<{
+  agentFolder?: string;
   name: string;
   steps: readonly Step[];
   marks: readonly (string | undefined)[];
@@ -505,6 +506,10 @@ const ROWS: readonly Row[] = [
     steps: [SEEN, GONE, { wait: 60_000 }, "break-store", GONE, "mend-store", GONE], marks: [undefined] },
   { name: "a marked agent listed in another folder gets the new folder",
     steps: [SEEN, { list: [{ ...running(), cwd: "/work/other" }] }], marks: ["/work/other"] },
+  { name: "an agent in another folder than its pane keeps both",
+    steps: [{ list: [{ ...running(), foreground_cwd: "/work/repo/wt" }] }], marks: [FOLDER], agentFolder: "/work/repo/wt" },
+  { name: "an agent back in its pane's folder forgets the other one",
+    steps: [{ list: [{ ...running(), foreground_cwd: "/work/repo/wt" }] }, { list: [{ ...running(), foreground_cwd: FOLDER }] }], marks: [FOLDER] },
   { name: "a dropped removal is made by the next list",
     steps: [SEEN, GONE, { wait: 60_000 }, "drop-next-write", GONE, GONE], marks: [undefined] },
   { name: "a return while the removal waits to be written keeps the mark",
@@ -581,6 +586,7 @@ function writeCounter(path: string) {
 }
 
 function assertFirst(row: Row, entry: AgentIdentityRecord | undefined, rewrites: number): void {
+  assert.equal(entry?.attached?.agentFolder, row.agentFolder);
   if (row.rewrites !== undefined) assert.equal(rewrites, row.rewrites);
   if (row.first === undefined) return;
   assert.deepEqual({ working: entry?.attached?.working, ...(entry?.attached?.otherSession === undefined ? {} : { otherSession: true }),
