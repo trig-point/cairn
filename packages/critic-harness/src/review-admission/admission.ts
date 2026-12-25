@@ -382,17 +382,20 @@ export class ReviewAdmission {
   }
 
   /** Windows needs no signal: the reviewers' job ends with its owner. A process ID means nothing after a restart. */
-  private stopLeftovers(panel: Panel, remaining?: () => number): void {
-    if (platform.windows || panel.boot !== this.host.boot) return;
+  /** False when the caller's time ran out before every recorded program was looked at. */
+  private stopLeftovers(panel: Panel, remaining?: () => number): boolean {
+    if (platform.windows || panel.boot !== this.host.boot) return true;
     // A judge's ID is used again on a retry, so only the launches of exactly this row are signalled.
     const launches = this.database.prepare(`SELECT launches.pid, launches.birth FROM launches JOIN panels ON panels.id=launches.run
       WHERE panels.id=? AND panels.seq=? AND panels.lock IS ? AND launches.pid>0 AND launches.birth IS NOT NULL`)
       .all(panel.id, panel.seq, panel.lock ?? null) as Array<{ pid: number; birth: string }>;
     for (const { pid, birth } of launches) {
       const left = remaining?.();
-      if (left !== undefined && !(left >= 1)) return;
-      stopRecordedReviewer(pid, birth, left);
+      if (left !== undefined && !(left >= 1)) return false;
+      // A look that failed as the time ran out was not a look.
+      if (!stopRecordedReviewer(pid, birth, left) && remaining && !(remaining() >= 1)) return false;
     }
+    return true;
   }
 
   /** Inside a store transaction: an accepted request goes with its row. */
@@ -491,7 +494,8 @@ export class ReviewAdmission {
     const own = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
     // One look: each can take a second, and a busy store brings the caller back here.
     if (own?.lock === lock.name && !this.lookedForLeftovers.has(lock)) {
-      this.stopLeftovers(own, lookingTime);
+      // The records stay until all were looked at. The free lock ends the row, and the next caller looks without a limit.
+      if (!this.stopLeftovers(own, lookingTime)) return this.releaseLock(id);
       this.lookedForLeftovers.add(lock);
     }
     const late = transaction(this.database, () => {

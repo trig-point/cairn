@@ -273,9 +273,11 @@ void test("paid admission fences late permits and keeps ownership until group dr
       return ownRows(phase);
     } }, { record: () => {}, finish: complete });
   } }), { message: "Paid review drain unverified" });
-  assert.deepEqual(phases(), []);
+  // No drain time was left to look at its program, so the record stays; the free lock already gave up the place.
+  assert.deepEqual(phases(), ["running"]);
   now = 0;
   assert.equal(await admit("after-unproven", { work: () => Promise.resolve() }).then(() => "granted"), "granted");
+  assert.deepEqual(phases(), []);
 });
 
 void test("paid admission returns the decision when scratch cleanup crosses the execution cutoff", async context => {
@@ -741,19 +743,28 @@ void test("a row replaced between the look and the cleanup keeps its programs", 
   await echo();
 });
 
-void test("a judge with no drain time left looks at no program and frees its place", posix, async context => {
-  const { root, service, database } = await paidFixture(context);
-  const { pid, echo } = await echoReviewer(context, root);
+void test("a judge with no drain time left looks at no program, and the next one stops it", posix, async context => {
+  const { root, directory, service, database, window, admit } = await paidFixture(context);
+  const { reviewer, pid, echo } = await echoReviewer(context, root);
   const birth = inspectReviewProcess(pid)!.birth;
   let now = 0;
-  const window = { now: () => now, executeUntil: 1_000, drainUntil: 2_000, schedule: () => () => {} };
-  await assert.rejects(ReviewAdmission.runPaid(service, "overdue", "fixture:fixture", window, context.signal,
-    permit => permit.supervise(async gate => {
+  await assert.rejects(ReviewAdmission.runPaid(service, "overdue", "fixture:fixture", { ...window, now: () => now, schedule: () => () => {} },
+    context.signal, permit => permit.supervise(async gate => {
       await gate(record => record(pid, birth));
       now = window.drainUntil;
     })), { name: "TimeoutError" });
-  assert.equal(database.prepare("SELECT 1 FROM panels").get(), undefined);
+  const rows = () => database.prepare("SELECT seq, lock FROM panels").all() as Array<{ seq: number; lock: string }>;
+  const records = () => database.prepare("SELECT 1 FROM launches WHERE pid=?").all(pid).length;
+  const [left] = rows();
+  assert.ok(left);
+  assert.equal(records(), 1);
+  assert.equal(reservationLockHeld(directory, left.lock), false);
   await echo();
+  await admit("overdue", async () => {
+    await reviewer.exited;
+    assert.deepEqual(rows().map(row => row.seq === left.seq), [false]);
+    assert.equal(records(), 0);
+  });
 });
 
 for (const recorded of [true, false]) {
