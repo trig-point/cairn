@@ -298,6 +298,8 @@ const ACTION_AUTHORITY = {
   "agent.sessions.tokens": { mutation: false, scope: "read", evidence: "none" },
   // A dismiss drops one of the connector's own marks and never reaches the daemon or a pane.
   "agent.restarts": { mutation: false, scope: "read", evidence: "none" },
+  // The saved switch is the machine's own record, so an open lane's lease must not refuse it.
+  "agent.switch": { mutation: true, scope: "spawn", evidence: "none" },
   // Reads a session's transcript for a permission switch; nothing reaches the daemon or a pane.
   "agent.settings.read": { mutation: false, scope: "read", evidence: "none" },
   "agent.paid-model.read": { mutation: false, scope: "read", evidence: "none" },
