@@ -116,6 +116,7 @@ void test("lane start --one-shot is refused where the lane could never be closed
   assert.throws(oneShot(...flags, "--managed", "--ticket", "CAI-4200", "--parent", "crew-orch"), { message: "Managed lanes cannot be one-shot" });
   assert.throws(oneShot(...muse.slice(0, -2).map(value => value === "muse" ? "codex" : value), "--model", "gpt-6.3", "--effort", "high", "--standalone"),
     { message: "One-shot needs a parent" });
+  assert.throws(oneShot(...flags.map(value => value === flags[1] ? "review-orch" : value), "--parent", "crew-orch"), { message: "Orchestrators cannot be one-shot" });
 });
 
 void test("a POSIX --cwd that Git Bash rewrote under its install root is mapped back", () => {

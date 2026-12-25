@@ -1,0 +1,16 @@
+.one-shot-mark {
+  flex: none;
+  color: var(--color-ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  font-weight: 400;
+}
+
+.one-shot-mark__text {
+  position: absolute;
+  overflow: hidden;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  white-space: nowrap;
+}

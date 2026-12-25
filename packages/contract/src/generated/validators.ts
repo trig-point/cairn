@@ -1280,6 +1280,7 @@ export const agentSpawnSchema = zod.object({
   "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra"]).optional(),
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+  "oneShot": zod.boolean().optional(),
   "setupCheck": zod.boolean().optional(),
 }).strip();
 export const agentSpawnManagedSchema = zod.object({
@@ -1294,6 +1295,7 @@ export const agentSpawnManagedSchema = zod.object({
   "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra"]).optional(),
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+  "oneShot": zod.boolean().optional(),
   "placement": zod.discriminatedUnion("mode", [zod.object({
     "mode": zod.literal("automatic"),
     "version": zod.literal("1"),
@@ -2207,6 +2209,7 @@ export const agentStateSchema = zod.object({
   "questionNeedsOpen": zod.boolean().optional(),
   "occurrenceId": zod.string().min(1),
   "reviewPullRequest": zod.number().int().min(1).optional(),
+  "oneShot": zod.boolean().optional(),
   "changedAt": zod.string().min(1).optional(),
   "sidecarNow": zod.string().min(1).optional(),
   "nativeRows": zod.number().int().min(1).optional(),
