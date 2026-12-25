@@ -271,7 +271,6 @@ for (const present of ["claude", "codex"]) void test(`macOS host installs with o
   assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, [present]);
   assert.equal(progress.some(line => /checking (?:windows services|sidecar process)/u.test(line)), false, progress.join(""));
   fixture.launchctl.control.resolveCli = fixtureCliResolver;
-  // Test contract corrected because: an agent CLI added in a folder Herdr already has renders the same definition, so it is no Herdr change (CAI-5889).
   assert.equal((await runInstall(rerun, { ...gateway.context, host: { ...gateway.context.host, resolveCli: fixture.launchctl.control.resolveCli } })).status, "written");
   assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, ["claude", "codex"]);
 }));
@@ -421,7 +420,6 @@ void test("a host refuses to move a running Herdr session before stopping it", l
     const context = await installedGatewayHost(fixture);
     const before = await treeBytes(fixture.root);
     const stopCount = herdrStopCount(fixture);
-    // Test contract corrected because: the session change needs --restart-herdr first; the flag path keeps the session guard (CAI-5864).
     const result = await runInstall({ ...rerun, session: "next-session", overwrite: true, restartHerdr: true }, context);
     assert.deepEqual(result, { status: "refused", reason: "Herdr session or config home would change. Stop Herdr and retry." });
     assert.deepEqual(await treeBytes(fixture.root), before);
@@ -511,15 +509,21 @@ function hostRestoreAgent(fixture: Fixture) {
     agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "a9ff883d-d037-4789-b9b9-c03cd5decfd5" } };
 }
 
-// Test contract corrected because: no saved pane refuses a restart now; what Cairn did not record comes back as a shell.
-void test("the host check reads only the agent list and changes nothing", () => sandbox(async fixture => {
+void test("the host check reads Herdr restore coverage without changing files or services", () => sandbox(async fixture => {
   const installedContext = await installedGatewayHost(fixture);
   const upgrade = await hostHerdrUpgrade(fixture);
+  const agent = hostRestoreAgent(fixture);
   const reads: string[] = [];
   const context: InstallContext = { ...installedContext, host: { ...installedContext.host, herdrRead: method => {
     reads.push(method);
-    return Promise.resolve({ type: "agent_list", agents: [hostRestoreAgent(fixture)] });
+    if (method === "agent.list") return Promise.resolve({ type: "agent_list", agents: [agent] });
+    return assert.fail(`Unexpected Herdr read ${method}`);
   } } };
+  const config = join(fixture.paths.herdr, "config.toml");
+  await mkdir(fixture.paths.herdr, { recursive: true });
+  await writeFile(config, "[session]\nresume_agents_on_restore = true\n");
+  // A kept backup stays for uninstall and must not read as an unfinished upgrade.
+  await writeFile(join(fixture.paths.herdr, "config.toml.cairn-member-restore.json"), JSON.stringify({ kept: true }), { mode: 0o600 });
   const before = await treeBytes(fixture.root);
   const stops = herdrStopCount(fixture);
   assert.deepEqual(await runHostInstall(upgrade, context, "check"), { status: "checked" });
@@ -545,7 +549,7 @@ void test("a host replacement that rolls back to a config without the switch giv
   };
   const result = await runInstall({ ...rerun, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "b".repeat(64) }, fixture.context);
   assert.equal(result.status, "refused");
-  assert.equal(atOldStart, original, "the value goes back before the old services start");
+  assert.equal(atOldStart, original, "back before old start");
   assert.equal(await readFile(config, "utf8"), original);
 }));
 
@@ -560,22 +564,22 @@ void test("a configuration-only host run writes the switch and leaves Herdr rest
   assert.equal(await readFile(config, "utf8"), original);
 }));
 
-async function withHostResume(fixture: Fixture,
+async function withHostResume(fixture: Fixture, resume: () => Promise<"permission-defaulted">,
   verify: (install: (onHostReady?: InstallContext["onHostReady"]) => ReturnType<typeof runInstall>) => Promise<void>): Promise<void> {
   const context = await installedGatewayHost(fixture);
   const upgrade = await hostHerdrUpgrade(fixture);
   const agent = hostRestoreAgent(fixture);
   const config = join(fixture.paths.herdr, "config.toml");
   await mkdir(fixture.paths.herdr, { recursive: true });
-  await writeFile(config, "[session]\nresume_agents_on_restore = true\n");
-  const saved = configSchema.parse(await rawConfig(fixture));
-  const connector = saved.connector!;
+  const original = "[session]\nresume_agents_on_restore = true\n";
+  await writeFile(config, original);
+  const saved = configSchema.parse(await rawConfig(fixture)), connector = saved.connector!;
   await writeAttachedRecords(saved.fleet.dispatchRosterPath, fixture.context.environment, [agent]);
   await mkdir(connector.paths.stateRoot, { recursive: true, mode: 0o700 });
   const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot);
   const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(connector.paths.stateRoot), key, privateWindowsPipe: {},
-    relay: () => assert.fail("Unexpected spawn"), agentRestarts: () => Promise.resolve({ state: "listed", since: "2026-12-24T12:00:00.000Z", entries: [{
-      cairnAgentId: "00000000-0000-4000-8000-000000000001", name: agent.name, kind: "claude", paneId: agent.pane_id, reason: "start refused", working: false }] }) });
+    relay: () => assert.fail("Unexpected spawn"), agentRestarts: async () => ({ state: "listed", since: "2026-12-24T12:00:00.000Z", entries: [{
+      cairnAgentId: "00000000-0000-4000-8000-000000000001", name: agent.name, kind: "claude", paneId: agent.pane_id, reason: await resume().then(String, (error: Error) => error.message), working: false }] }) });
   try {
     let restarted = false;
     fixture.launchctl.control.afterBootstrap = async name => {
@@ -585,7 +589,7 @@ async function withHostResume(fixture: Fixture,
     };
     await verify(onHostReady => runInstall(upgrade, { ...context, ...(onHostReady && { onHostReady }), host: { ...context.host,
       herdrRead: () => Promise.resolve({ type: "agent_list", agents: restarted ? [] : [agent] }) } }));
-    assert.match(await readFile(config, "utf8"), /resume_agents_on_restore = false/u);
+    assert.equal(await readFile(config, "utf8"), original.replace("= true", "= false"));
   } finally {
     await listener.close();
     key.fill(0);
@@ -593,7 +597,7 @@ async function withHostResume(fixture: Fixture,
 }
 
 void test("host replacement names the agent the connector does not start again", () => sandbox(fixture =>
-  withHostResume(fixture, async install => {
+  withHostResume(fixture, () => Promise.reject(new Error("start refused")), async install => {
     const outcome = await install();
     assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
     const result = installCommandResult(outcome);
@@ -602,7 +606,7 @@ void test("host replacement names the agent the connector does not start again",
   }), SOCKET_FIXTURE_PARENT));
 
 void test("a Windows launcher update failure prints the unconfirmed Herdr pane", { skip: process.platform !== "win32" }, () => sandbox(fixture =>
-  withHostResume(fixture, async install => {
+  withHostResume(fixture, () => Promise.reject(new Error("Resume was refused.")), async install => {
     const tools = join(fixture.context.environment.LOCALAPPDATA!, "Cairn", "tools");
     await mkdir(tools, { recursive: true });
     await withLauncherLock(tools, () => assert.rejects(install(), (error: unknown) => {
@@ -615,7 +619,7 @@ void test("a Windows launcher update failure prints the unconfirmed Herdr pane",
 
 function assertResumeWarning(fixture: Fixture): void {
   const isResumeLine = (line: string) => line.startsWith("herdr-resume-");
-  assert.deepEqual(fixture.warnings.filter(isResumeLine), ["herdr-resume-unconfirmed (w1:p1): worker: start refused"]);
+  assert.deepEqual(fixture.warnings.filter(isResumeLine), ["herdr-resume-unconfirmed (w1:p1): worker: Resume was refused"]);
   assert.deepEqual(fixture.output.filter(isResumeLine), []);
 }
 
@@ -625,7 +629,7 @@ void test("a Windows launcher pin read failure warns once and rethrows the read 
   await cp(fixture.context.repositoryRoot, release, { recursive: true });
   await writeFile(join(release, "apps", "web", "dist", "source-sha.txt"), revision);
   const context = { ...fixture.context, repositoryRoot: release, host: { ...fixture.context.host, servedRevision: () => Promise.resolve(revision) } };
-  await withHostResume({ ...fixture, context }, async install => {
+  await withHostResume({ ...fixture, context }, () => Promise.reject(new Error("Resume was refused.")), async install => {
     const { recordPath } = fixture.paths;
     await assert.rejects(install(async () => {
       await unlink(recordPath);
@@ -703,7 +707,6 @@ void test("host services recover a pending Herdr config without a restore handle
 
   assert.ok(pending);
   const { configPath, backupPath, original } = pending;
-  // Test contract corrected because: after services are applied a way out only puts the earlier value back.
   assert.equal(await readFile(configPath, "utf8"), original);
   await assert.rejects(stat(backupPath), { code: "ENOENT" });
 }));
@@ -872,7 +875,6 @@ void test("whole-definition ownership refuses a changed tunnel config or herdr s
       if (refusal.status === "refused") assert.match(refusal.reason, /service-modified/u);
       assert.equal(await readFile(path, "utf8"), edited);
       if (service === "herdr") fixture.launchctl.loaded.delete(fixture.service("herdr"));
-      // Test contract corrected because: adopting a modified Herdr replaces it, which now needs --restart-herdr; --overwrite alone refuses (CAI-5864).
       if (service === "herdr") {
         const unflagged = await runInstall({ ...rerun, overwrite: true }, fixture.context);
         assert.equal(unflagged.status === "refused" ? unflagged.reasonCode?.cause : undefined, "not-owned");

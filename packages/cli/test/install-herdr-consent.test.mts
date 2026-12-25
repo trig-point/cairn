@@ -167,8 +167,7 @@ void test("a stopped host Herdr is started, not replaced, and a failed start kee
   assert.deepEqual(operations.slice(calls), [`start ${fixture.herdr}`], "the retry plans a start again");
   assert.equal((JSON.parse(await readFile(fixture.recordPath, "utf8")) as InstallRecord).pendingRestarts.includes(fixture.herdr), false);
   const added = Object.keys(await receipt()).filter((path) => !(path in before));
-  // Test contract corrected because: a run that did not restart the connector puts Herdr's value back, and the retry turns it off again.
-  assert.deepEqual(added.filter(path => !path.includes("/herdr/config.toml")), [], "a start writes no new file");
+  assert.deepEqual(added.filter(path => !/herdr[\\/]config\.toml/u.test(path)), [], "a start writes no new file");
 }));
 
 void test("a host start that finds Herdr already started by its supervisor succeeds without acting", schedulerOnly, () => hostSandbox(async (fixture) => {
@@ -383,7 +382,6 @@ async function interruptedHerdrRestore(herdr: string) {
   await mkdir(herdr, { recursive: true });
   await writeFile(config, disabled, { mode: 0o600 });
   await writeFile(backup, JSON.stringify({ original: nativeRestoreConfig, disabled, mode: 0o600 }), { mode: 0o600 });
-  // Test contract corrected because: an install now leaves the restore off and keeps the earlier value for uninstall.
   return async () => {
     assert.equal(await readFile(config, "utf8"), disabled);
     assert.partialDeepStrictEqual(JSON.parse(await readFile(backup, "utf8")), { original: nativeRestoreConfig, kept: true });
