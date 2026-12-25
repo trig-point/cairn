@@ -1,3 +1,4 @@
+import { managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type ManagedRoute } from "@cairn/contract/fleet";
 import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -63,6 +64,24 @@ export type AgentIdentityRecord = Readonly<{
   githubRepoVerified?: true;
   /** The agent was running in this folder, and complete lists have not shown it gone since. */
   attached?: AttachedMark;
+  /** The one open permission switch, or a closed one until it is dismissed. */
+  switch?: SavedSwitch;
+}>;
+
+/** What the row shows, and what this machine needs to end the agent and start it again. */
+export type SavedSwitch = AgentSwitch & Readonly<{
+  sessionId: string;
+  terminalId: string;
+  process: ProcessIdentity;
+  /** Counts only until the checked process is proved gone. */
+  deadlineAtMs: number;
+  expectedRoute?: ManagedRoute;
+  paidKey?: string;
+  /** An end was sent; until it has settled, no cancel. */
+  endSentAtMs?: number;
+  goneAtMs?: number;
+  /** A start line may have reached the pane. */
+  written?: true;
 }>;
 
 type AttachedMark = Readonly<{
@@ -604,6 +623,8 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
   if (value.launchProcess !== undefined && launchProcess === undefined) {
     return undefined;
   }
+  const saved = storedSwitch(value.switch);
+  if (saved === undefined) return undefined;
   return {
     cairnAgentId,
     herdrSession: value.herdrSession,
@@ -622,7 +643,38 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     ...sessionFields,
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
     ...storedAttached(value),
+    ...saved,
   };
+}
+
+/** Never dropped alone: a lost switch would leave its agent away with nothing said. */
+function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | undefined {
+  if (value === undefined) return {};
+  if (!isRecord(value)) return undefined;
+  const process = parseProcessIdentity(value.process);
+  const route = value.expectedRoute === undefined ? undefined : managedRouteSchema.safeParse(value.expectedRoute);
+  const { sessionId, terminalId, deadlineAtMs, paidKey, endSentAtMs, goneAtMs } = value;
+  if (process === undefined || route?.success === false || !isText(sessionId) || !isText(terminalId) || !isTime(deadlineAtMs)
+    || (paidKey !== undefined && !isText(paidKey)) || (endSentAtMs !== undefined && !isTime(endSentAtMs))
+    || (goneAtMs !== undefined && !isTime(goneAtMs))) return undefined;
+  let shown: AgentSwitch;
+  try { shown = parseAgentSwitch(value); }
+  catch (error: unknown) {
+    if (error instanceof UplinkWireError) return undefined;
+    throw error;
+  }
+  return { switch: {
+    ...shown, sessionId, terminalId, process, deadlineAtMs,
+    ...(route === undefined ? {} : { expectedRoute: route.data }),
+    ...(paidKey === undefined ? {} : { paidKey }),
+    ...(endSentAtMs === undefined ? {} : { endSentAtMs }),
+    ...(goneAtMs === undefined ? {} : { goneAtMs }),
+    ...(value.written === true ? { written: true as const } : {}),
+  } };
+}
+
+function isTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 /** A malformed time is dropped alone: the whole session is then read. */

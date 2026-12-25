@@ -821,6 +821,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "agent.sessions.tokens": new Map(),
   // The restart list reads the connector's marks and its last agent list.
   "agent.restarts": new Map(),
+  "agent.switch": new Map(),
   // It reads a session's transcript and the saved launch.
   "agent.settings.read": new Map(),
   // It reads the balancer's model list through the paid port.
@@ -1562,6 +1563,8 @@ export class ActionExecutor {
         return await this.readResumedSettings(entry, entry.request.payload);
       case "agent.paid-model.read":
         return await this.paidModelReading(entry, entry.request.payload.name, entry.request.payload.model);
+      case "agent.switch":
+        throw new ActionRefusalError("unsupported-action", "Not built yet");
       case "agent.restarts":
         if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
         this.assertRunnable(entry);

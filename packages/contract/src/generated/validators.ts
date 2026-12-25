@@ -1891,7 +1891,7 @@ export const agentFeedStatusSchema = zod.object({
       "build": zod.string().min(1),
     }).strip(),
   }).strip().optional(),
-  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.sessions.tokens", "agent.restarts", "agent.settings.read", "agent.paid-model.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints", "balancer.providerKeys"])).optional(),
+  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.sessions.tokens", "agent.restarts", "agent.switch", "agent.settings.read", "agent.paid-model.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints", "balancer.providerKeys"])).optional(),
   "terminals": zod.boolean().optional(),
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),
@@ -2268,6 +2268,13 @@ export const agentFeedStatusSchema = zod.object({
 });
 export const agentStateSchema = zod.object({
   "type": zod.literal("agent.state"),
+  "agentSwitch": zod.object({
+    "id": zod.string().regex(new RegExp("^.+$", "u")),
+    "permissionMode": zod.enum(["default", "bypass"]),
+    "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
+    "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
+    "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+  }).strip().optional(),
   "slashCommands": zod.array(zod.object({
     "name": zod.string().regex(new RegExp("^/[A-Za-z0-9_.:-]{1,128}$", "u")),
     "description": zod.string().regex(new RegExp("^[^\\r\\n]{0,240}$", "u")),
@@ -2616,6 +2623,13 @@ export const agentRestartsResultSchema = zod.object({
       "reason": zod.string().min(1),
       "working": zod.boolean(),
       "command": zod.string().min(1).optional(),
+      "switch": zod.object({
+        "id": zod.string().regex(new RegExp("^.+$", "u")),
+        "permissionMode": zod.enum(["default", "bypass"]),
+        "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
+        "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
+        "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+      }).strip().optional(),
     }).strip()).optional(),
   }).strip()),
 }).strip();

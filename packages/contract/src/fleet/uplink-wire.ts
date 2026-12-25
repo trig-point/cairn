@@ -39,6 +39,8 @@ import {
 import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProfile, PROFILE_SPAWN_REFUSALS, managedRouteSchema, managedRoutesSchema, type ManagedRoute, type ManagedRoutes,
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
+import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS,
+  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
 import { parseInstallLockHolder, type InstallLockHolder } from "./install-lock-holder.ts";
@@ -267,6 +269,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.sessions.list",
   "agent.sessions.tokens",
   "agent.restarts",
+  "agent.switch",
   "agent.settings.read",
   "agent.paid-model.read",
   "agent.command.proof",
@@ -1207,6 +1210,7 @@ export type AgentNotBack = Readonly<{
   reason: string;
   working: boolean;
   command?: string;
+  switch?: AgentSwitch;
 }>;
 
 /**
@@ -1428,6 +1432,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "agent.sessions.list"; payload: AgentSessionsListActionPayload }>
   | Readonly<{ action: "agent.sessions.tokens"; payload: AgentSessionsTokensActionPayload }>
   | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>
+  | Readonly<{ action: "agent.switch"; payload: AgentSwitchActionPayload }>
   | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
   | Readonly<{ action: "agent.paid-model.read"; payload: AgentPaidModelReadActionPayload }>
   | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>;
@@ -1871,6 +1876,7 @@ type UplinkSuccessfulActionReply =
       outcome: "ok";
       result: AgentRestartsResult;
     }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "agent.switch"; outcome: "ok"; result: AgentSwitchActionResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "agent.settings.read";
       outcome: "ok";
@@ -3330,6 +3336,36 @@ function parseAgentRestartsPayload(value: unknown): AgentRestartsActionPayload {
   return payload.dismiss === undefined ? {} : { dismiss: requiredString(payload, "dismiss") };
 }
 
+function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
+  const context = "Uplink agent.switch payload";
+  const payload = asRecord(value, context);
+  const step = oneOf(payload, "step", AGENT_SWITCH_STEPS, context);
+  const switchId = requiredString(payload, "switchId");
+  if (step !== "save") return { step, switchId };
+  return {
+    step,
+    switchId,
+    paneId: requiredString(payload, "paneId"),
+    terminalId: requiredString(payload, "terminalId"),
+    sessionId: requiredString(payload, "sessionId"),
+    permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context),
+    ...(payload.expectedRoute === undefined ? {} : { expectedRoute: managedRouteSchema.parse(payload.expectedRoute) }),
+    ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+  };
+}
+
+export function parseAgentSwitch(value: unknown): AgentSwitch {
+  const context = "Uplink agent switch";
+  const record = asRecord(value, context);
+  return {
+    id: requiredString(record, "id"),
+    permissionMode: oneOf(record, "permissionMode", ["default", "bypass"] as const, context),
+    state: oneOf(record, "state", AGENT_SWITCH_STATES, context),
+    ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
+    ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
+  };
+}
+
 function parseAgentSettingsReadPayload(value: unknown): AgentSettingsReadActionPayload {
   const context = "Uplink agent.settings.read payload";
   const payload = asRecord(value, context);
@@ -3371,7 +3407,8 @@ export function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
     const optional = (field: "name" | "paneId" | "command") =>
       entry[field] === undefined ? {} : { [field]: requiredString(entry, field) };
     return { cairnAgentId: requiredString(entry, "cairnAgentId"), ...optional("name"), kind: requiredString(entry, "kind"),
-      ...optional("paneId"), reason: requiredString(entry, "reason"), working: requiredBoolean(entry, "working"), ...optional("command") };
+      ...optional("paneId"), reason: requiredString(entry, "reason"), working: requiredBoolean(entry, "working"), ...optional("command"),
+      ...(entry.switch === undefined ? {} : { switch: parseAgentSwitch(entry.switch) }) };
   });
   const since = requiredString(result, "since");
   if (!new RegExp(utcMillisecondTimestampField.pattern, "u").test(since)) {
@@ -3855,6 +3892,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseAgentSessionsTokensPayload(record.payload) };
     case "agent.restarts":
       return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
+    case "agent.switch":
+      return { ...base, action, payload: parseAgentSwitchPayload(record.payload) };
     case "agent.settings.read":
       return { ...base, action, payload: parseAgentSettingsReadPayload(record.payload) };
     case "agent.paid-model.read":
@@ -5437,6 +5476,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         action,
         outcome,
         result: parseAgentRestartsResult(record.result),
+        ...replyTiming,
+      };
+    case "agent.switch":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: { switch: parseAgentSwitch(asRecord(record.result, "Uplink agent.switch result").switch) },
         ...replyTiming,
       };
     case "agent.settings.read":

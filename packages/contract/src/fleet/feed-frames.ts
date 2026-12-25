@@ -20,7 +20,7 @@ import {
 } from "./feed-types.ts";
 import { isAgentEffortLevel } from "../agent-effort.ts";
 import { DROPPED_FLAG_MAX_LENGTH, DROPPED_FLAG_PATTERN, DROPPED_FLAGS_MAX } from "../agent-restart.ts";
-import { CAIRN_AGENT_ID_PATTERN, UplinkWireError, parseAgentParentLink } from "./uplink-wire.ts";
+import { parseAgentSwitch, CAIRN_AGENT_ID_PATTERN, UplinkWireError, parseAgentParentLink } from "./uplink-wire.ts";
 import { isLaneTicketKey } from "./lane-ticket.ts";
 
 const AGENT_STATUSES: ReadonlySet<string> = new Set([
@@ -152,6 +152,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...parseCairnAgentIdentity(record),
     ...parsePaid(record),
     ...parsePermissionMode(record),
+    ...(record.agent_switch === undefined ? {} : { agent_switch: parseAgentSwitch(record.agent_switch) }),
     ...parseLivePermissionMode(record),
     ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
     ...parseGitHubRepo(record.github_repo),

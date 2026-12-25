@@ -1,3 +1,4 @@
+import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
 import { PROMPT_IMAGE_TYPES, SENT_IMAGE_STATES } from "./prompt-attachments.ts";
 import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS } from "./prompt-sender.ts";
@@ -35,6 +36,19 @@ export { askLabelField } from "./wire-fields.ts";
 import type { FieldDefinition, FieldTable, WireMessageTable } from "./wire-fields.ts";
 export type { FieldDefinition, FieldTable, MessageDefinition, MessageDirection, RefinementCondition, RefinementDefinition, RefinementValue, WireMessageTable } from "./wire-fields.ts";
 
+
+/** The open permission switch a row and the not-back list carry. */
+const agentSwitchField = {
+  kind: "object",
+  optional: true,
+  fields: {
+    id: { kind: "string", pattern: "^.+$" },
+    permissionMode: { kind: "enum", values: ["default", "bypass"] },
+    state: { kind: "enum", values: AGENT_SWITCH_STATES },
+    reason: { kind: "enum", values: AGENT_SWITCH_REASONS, optional: true },
+    detail: { kind: "string", pattern: "^.+$", optional: true },
+  },
+} as const;
 
 const slashCommandListField = {
   kind: "array",
@@ -606,6 +620,7 @@ const actionCapabilitiesField = {
       "agent.sessions.list",
       "agent.sessions.tokens",
       "agent.restarts",
+      "agent.switch",
       "agent.settings.read",
       "agent.paid-model.read",
       "agent.command.proof",
@@ -2728,6 +2743,7 @@ export const wireMessageTable = {
     direction: "server-to-client",
     fields: {
       type: { kind: "literal", value: "agent.state" },
+      agentSwitch: agentSwitchField,
       slashCommands: { ...slashCommandListField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       agentId: requiredIdentifier,
@@ -3071,6 +3087,7 @@ export const wireMessageTable = {
                   reason: nonEmptyStringField,
                   working: { kind: "boolean" },
                   command: { ...nonEmptyStringField, optional: true },
+                  switch: agentSwitchField,
                 },
               },
             },
