@@ -3800,7 +3800,7 @@ const changesDocker = ({ argumentsList: [command, subcommand] }: FakeDockerAdapt
 
 for (const [label, confirmed, restart, accounts] of [["never confirmed", false, "always", "1"], ["never confirmed, on the old restart policy", false, "unless-stopped", "1"],
   ["whose account was removed", true, "always", "0"]] as const) {
-  void test(`a member's rerun finishes a Codex sign-in ${label} on an earlier pin without touching the container`, async (t) => withTemporaryDirectory(async (directory) => {
+  void test(`the sign-in command finishes a Codex sign-in ${label} on a member's earlier pin without touching the container`, async (t) => withTemporaryDirectory(async (directory) => {
     const { pin, adapter, server, record } = earlierCodex(t, directory, confirmed);
     server.restart = restart;
     adapter.codexPresence = { exitCode: 0, stdout: `${accounts}\n` };
@@ -4304,7 +4304,7 @@ const earlierClaudeSignIns: readonly Readonly<{ label: string; change: (gateway:
 ];
 
 for (const { label, change, signIn, atConsent, outcome, server: expected } of earlierClaudeSignIns) {
-  void test(`a member's rerun on a TeamClaude ${label} on an earlier pin keeps the same server`, async (t) => withTemporaryDirectory(async (directory) => {
+  void test(`the sign-in command on a member's TeamClaude ${label} on an earlier pin keeps the same server`, async (t) => withTemporaryDirectory(async (directory) => {
     const gateway = earlierTeamClaude(t, directory);
     const { pin, adapter, server, record } = gateway;
     adapter.caFileExists = true;

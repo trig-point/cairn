@@ -1588,7 +1588,7 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
   finally { inputs.signal.throwIfAborted(); }
 }
 
-/** No install changes the restart policy of an earlier pin, so there it does not stop the account check. */
+/** No install changes the restart policy of an earlier pin, so there it does not stop the check. */
 function settingsStop(compared: Readonly<{ differences: readonly string[]; onlyLegacyRestart: boolean }>, balancer: ModelBalancerId,
   image: string): import("./setup-types.ts").SetupCheck | undefined {
   if (compared.onlyLegacyRestart) return earlierGatewayPinLine(balancer, image) === undefined ? { state: "absent" } : undefined;
