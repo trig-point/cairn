@@ -21,7 +21,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 2.1 CAI-6650 A finished host update publishes its GitHub release again
   - Every update since the repository became public ends with this failed step.
-- [ ] 2.2 CAI-5676 The host update drops the watchdog's broken way back and refuses to start without a live watchdog (depends on: 2.3)
+- [x] 2.2 CAI-5676 The host update drops the watchdog's broken way back and refuses to start without a live watchdog (depends on: 2.3)
   - Its way back needs files that the update tool no longer writes: `launch-host-rollback.ps1` and `go-read-task.ps1` go away with it.
 - [x] 2.3 CAI-6258 The deploy watchdog lives in the repository, only alerts, and alerts at once
   - The way back by hand is `docs/wiki/install/go-back.md`.
