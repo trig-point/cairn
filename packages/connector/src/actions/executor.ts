@@ -4901,7 +4901,7 @@ export class ActionExecutor {
         if (reading !== undefined) {
           if (reading.kind !== "file") return undefined;
           // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
-          const program = await readingPastLaunchShim(kind, reading, gateway);
+          const program = readingPastLaunchShim(kind, reading, gateway);
           const { path: executable, cwd, home, cliHome, shellPath, sqliteHome } = program;
           const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
           if (copy === undefined) return undefined;
@@ -4962,7 +4962,7 @@ export class ActionExecutor {
       await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 })
         .catch((error: unknown) => this.onDiagnostic("Codex version probe cleanup failed", error));
     }
-    reading = await readingPastLaunchShim("codex", reading, prior?.pastShim);
+    reading = readingPastLaunchShim("codex", reading, prior?.pastShim);
     if (prior !== undefined && reading?.kind === "file" && (reading.path !== prior.reading.path
       || reading.cwd !== prior.reading.cwd || reading.cliHome !== prior.reading.cliHome
       || await paneCliCopyIdentity(family, reading.path).catch(() => undefined) !== prior.copy)) {
