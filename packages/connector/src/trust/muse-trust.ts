@@ -1,27 +1,30 @@
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { isInsideRoot } from "@cairn/herdr-client";
-import { isSameDirectory, type TrustSeedOutcome } from "./shared.ts";
+import { isMissingFileError, isSameDirectory, type TrustSeedOutcome } from "./shared.ts";
 
 /**
- * Muse takes `--trust-workspace` per run without writing user config, so the connector checks
- * the same spawn-root boundary used for Claude and Codex before adding that flag (CAI-5667).
+ * Muse and agy are trusted for one run by a launch flag, so this checks the spawn-root boundary used
+ * for Claude and Codex and writes no user config (CAI-5667, CAI-7000).
  */
-export type MuseTrustOptions = Readonly<{
+export type RunTrustOptions = Readonly<{
   kind: string;
   workingDirectory: string;
   spawnRoot: string | undefined;
   homeDirectory: string;
+  /** Read, never write, agy's own trust of a folder outside the spawn root. Only the restart sweep asks for it. */
+  readTrusted?: true | undefined;
 }>;
 
-const TRUSTED_AGENT_KIND = "muse";
+const TRUSTED_AGENT_KINDS: ReadonlySet<string> = new Set(["muse", "gemini"]);
 
-export async function checkMuseTrust(options: MuseTrustOptions): Promise<TrustSeedOutcome> {
-  if (options.kind !== TRUSTED_AGENT_KIND) {
+export async function checkRunTrust(options: RunTrustOptions): Promise<TrustSeedOutcome> {
+  if (!TRUSTED_AGENT_KINDS.has(options.kind)) {
     return "not-applicable";
   }
   const spawnRoot = options.spawnRoot;
   if (spawnRoot === undefined) {
-    return "outside-spawn-root";
+    return await outsideSpawnRoot(options);
   }
   let canonicalCwd: string;
   let canonicalSpawnRoot: string;
@@ -43,7 +46,22 @@ export async function checkMuseTrust(options: MuseTrustOptions): Promise<TrustSe
   }
   // An exact spawnRoot match is refused rather than widened, matching Codex trust seeding.
   if (!isInsideRoot(canonicalSpawnRoot, canonicalCwd) || isSameDirectory(canonicalSpawnRoot, canonicalCwd)) {
-    return "outside-spawn-root";
+    return await outsideSpawnRoot(options);
   }
   return "seeded";
+}
+
+/** A listed parent does not cover its children in agy 1.6.4, so only the folder itself counts. */
+async function outsideSpawnRoot(options: RunTrustOptions): Promise<TrustSeedOutcome> {
+  if (options.kind !== "gemini" || options.readTrusted !== true) return "outside-spawn-root";
+  try {
+    const contents = await readFile(join(options.homeDirectory, ".gemini", "antigravity-cli", "settings.json"), "utf8");
+    const listed: unknown = (JSON.parse(contents) as { trustedWorkspaces?: unknown }).trustedWorkspaces;
+    const folder = resolve(options.workingDirectory);
+    return Array.isArray(listed) && listed.some((entry) => typeof entry === "string" && isSameDirectory(entry, folder))
+      ? "already-trusted" : "outside-spawn-root";
+  } catch (error: unknown) {
+    if (isMissingFileError(error)) return "outside-spawn-root";
+    throw error;
+  }
 }
