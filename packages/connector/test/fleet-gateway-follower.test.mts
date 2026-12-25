@@ -402,3 +402,22 @@ void test("the reported Gemini route is what a new start does under the saved mo
   assert.deepEqual(reported("api", route, "win32"), unusable("gemini-marked-platform-unsupported"));
   assert.deepEqual(reported("unreadable", route), unusable("mode-unreadable"));
 }));
+
+void test("a paid Codex start needs the Gemini balancer and nothing of Codex's own route", () => scratch(async directory => {
+  const bare = { ...clientRoute(join(directory, "ca.pem")), gemini: { port: 18317 } };
+  const withoutCodex = { ...bare, codex: undefined } as unknown as Route;
+  const served = { ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] } as const;
+  await writeRecord(fleetModeRecordPath(directory), gatewayFleet("gateway-a"));
+  writeGatewayCaFile(join(directory, "ca.pem"), { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+  const start = async (member: Route | undefined, fleet: Fleet, account: string | null = "work") => {
+    const follower = follow(directory, member, { now: () => CA_A_EXPIRED - 2_000 });
+    follower.acknowledged(fleet);
+    return (await follower.launchRoute(() => accepted)(account, "codex", "pane-1", 1_000)).accepted;
+  };
+  assert.equal(await start(withoutCodex, served), true);
+  assert.equal(await start(withoutCodex, served, null), false, "an ordinary Codex start still needs its own route");
+  assert.equal(await start(bare, { ...served, balancers: ["claude", "codex"] }), false);
+  assert.equal(await start(clientRoute(join(directory, "ca.pem")), served), false);
+  assert.equal(await start(undefined, served), false);
+  assert.equal(await start(undefined, { mode: "own-logins" }), false);
+}));
