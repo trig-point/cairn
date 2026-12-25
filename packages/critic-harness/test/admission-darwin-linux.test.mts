@@ -767,6 +767,38 @@ void test("a judge with no drain time left looks at no program, and the next one
   });
 });
 
+void test("a judge whose drain time ends between two looks keeps both records until the next one", posix, async context => {
+  const { root, directory, service, database, window, admit } = await paidFixture(context);
+  const programs = [await echoReviewer(context, root), await echoReviewer(context, root)];
+  const [first, second] = programs;
+  assert.ok(first && second);
+  let now = 0;
+  const signal = process.kill.bind(process);
+  // The clock passes the drain end with the first program's signal.
+  const kill = context.mock.method(process, "kill", (pid: number, name?: string | number) => {
+    if (name === "SIGKILL" && Math.abs(pid) === first.pid) now = window.drainUntil;
+    return signal(pid, name);
+  });
+  await Promise.allSettled([ReviewAdmission.runPaid(service, "halfway", "fixture:fixture",
+    { ...window, now: () => now, schedule: () => () => {} }, context.signal, permit => permit.supervise(async gate => {
+      for (const { pid } of programs) await gate(record => record(pid, inspectReviewProcess(pid)!.birth));
+    }))]);
+  kill.mock.restore();
+  const rows = () => database.prepare("SELECT seq, lock FROM panels").all() as Array<{ seq: number; lock: string }>;
+  const records = () => programs.filter(({ pid }) => database.prepare("SELECT 1 FROM launches WHERE pid=?").get(pid)).length;
+  const [left] = rows();
+  assert.ok(left);
+  assert.equal(records(), 2);
+  assert.equal(reservationLockHeld(directory, left.lock), false);
+  await first.reviewer.exited;
+  await second.echo();
+  await admit("halfway", async () => {
+    await second.reviewer.exited;
+    assert.deepEqual(rows().map(row => row.seq === left.seq), [false]);
+    assert.equal(records(), 0);
+  });
+});
+
 for (const recorded of [true, false]) {
   const outcome = recorded ? "is stopped when the round gives up its place" : "is left alone when its identity is not the recorded one";
   void test(`a round's reviewer that leads its group ${outcome}`, posix, async context => {

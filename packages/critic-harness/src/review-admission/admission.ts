@@ -381,8 +381,10 @@ export class ReviewAdmission {
     return identity === "unknown" ? null : identity;
   }
 
-  /** Windows needs no signal: the reviewers' job ends with its owner. A process ID means nothing after a restart. */
-  /** False when the caller's time ran out before every recorded program was looked at. */
+  /**
+   * False when a caller with a time limit did not get a look at every recorded program.
+   * Windows needs no signal: the reviewers' job ends with its owner. A process ID means nothing after a restart.
+   */
   private stopLeftovers(panel: Panel, remaining?: () => number): boolean {
     if (platform.windows || panel.boot !== this.host.boot) return true;
     // A judge's ID is used again on a retry, so only the launches of exactly this row are signalled.
@@ -392,8 +394,8 @@ export class ReviewAdmission {
     for (const { pid, birth } of launches) {
       const left = remaining?.();
       if (left !== undefined && !(left >= 1)) return false;
-      // A look that failed as the time ran out was not a look.
-      if (!stopRecordedReviewer(pid, birth, left) && remaining && !(remaining() >= 1)) return false;
+      // Under a time limit any failed look may have been cut off, so it keeps the row.
+      if (!stopRecordedReviewer(pid, birth, left) && remaining) return false;
     }
     return true;
   }
