@@ -48,6 +48,7 @@ import { readInstallRecord, writeInstallRecord } from "../src/host-install-recor
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
+import { recordLauncherFiles } from "./support/windows-member-fixture.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
 import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
@@ -1952,6 +1953,7 @@ void test("CAI-6887 a member becomes the gateway machine without a sign-in", asy
     assert.ok(lines.includes("Gateways running. Add accounts with: cairn model-gateway login"), lines.join("\n"));
     const folder = join(fixture.paths.cairnState, "model-gateway");
     assert.deepEqual((await readdir(folder)).filter((name) => name !== "client-key").sort(), ["codex-lb-guest.json", "codex-lb-logins.json", "codex-lb-operator.json", "teamclaude-ca.pem"]);
+    if (fixture.windows !== undefined) await recordLauncherFiles(fixture.paths, fixture.windows.scheduler);
     await runUninstallCommand(["--yes"], { ...memberUninstallContext(fixture), docker: adapter, print });
     assert.deepEqual([adapter.containers.size, adapter.volumes.size], [0, 0], lines.join("\n"));
     await assert.rejects(readdir(folder), { code: "ENOENT" });
