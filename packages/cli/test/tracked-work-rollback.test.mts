@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { resolveConfigFilePath, resolveFleetStateLockPath, resolveFleetStatePath } from "@cairn/contract/config";
+import { resolveConfigFilePath, resolveFleetStateLockPaths, resolveFleetStatePath } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { buildInstallConfig } from "@cairn/contract/install-config";
-import { createNodeRevocationStateFilesystem, DurableRevocationStore, openAsks, openOperatorRulings, operatorAskDisposition, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "@cairn/sidecar";
+import { createNodeRevocationStateFilesystem, DurableRevocationStore, openAsks, openOperatorRulings, operatorAskDisposition, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { restoreStores, TRACKED_WORK_REFRESH_EXCLUSIONS } from "../src/tracked-work-rollback.ts";
 import { runTrackedWorkCommand } from "../src/tracked-work-command.ts";
@@ -324,7 +324,7 @@ void test("CAI-5651: backup and restore refuse with one line while a sidecar hol
   assert.equal(hold.kind, "held");
   if (hold.kind !== "held") return;
   try {
-    const refusal = { code: 1, lines: ["A sidecar holds the stores. Stop it first."] };
+    const refusal = { code: 1, lines: [`The stores are held by ${UNNAMED_STATE_HOLDER}. Stop it first.`] };
     assert.deepEqual(await run("restore", folder), refusal);
     assert.deepEqual(await run("restore", folder, "--if-unchanged"), refusal);
     assert.deepEqual(await run("backup", `${folder}-second`), refusal);
@@ -335,24 +335,34 @@ void test("CAI-5651: backup and restore refuse with one line while a sidecar hol
 
 void test("CAI-5651: backup and restore refuse while a sidecar holds the fleet state lock and leave it for the next sidecar", async (context) => {
   const { run, statePath, folder, live } = await fixture(context);
-  const sidecarLock = () => new DurableRevocationStore({ statePath, lockPath: resolveFleetStateLockPath(statePath) });
+  const sidecarLock = () => new DurableRevocationStore({ statePath, command: "cairn sidecar" });
+  const { runLockPath, textLockPath } = resolveFleetStateLockPaths(statePath);
+  const textLock = `pid ${process.ppid} boot previous-boot\n`;
+  writeFileSync(textLockPath, textLock);
   assert.equal((await run("backup", folder)).code, 0);
   const before = live();
   const sidecar = sidecarLock();
   await sidecar.open();
   try {
-    const refusal = { code: 1, lines: ["A sidecar holds the stores. Stop it first."] };
+    const refusal = { code: 1, lines: [`The stores are held by cairn sidecar (pid ${process.pid}). Stop it first.`] };
     assert.deepEqual(await run("restore", folder), refusal);
     assert.deepEqual(await run("restore", folder, "--if-unchanged"), refusal);
     assert.deepEqual(await run("backup", `${folder}-second`), refusal);
     assert.equal(existsSync(`${folder}-second`), false);
     assert.deepEqual(live(), before);
+    assert.equal(readFileSync(textLockPath, "utf8"), textLock);
   } finally { await sidecar.close(); }
   assert.equal((await run("restore", folder)).code, 0);
-  // The sidecar's own open refuses a lock file the restore left behind.
+  assert.equal(readFileSync(textLockPath, "utf8"), textLock);
+  // The sidecar's own open refuses a run lock the restore kept.
   const next = sidecarLock();
   await next.open();
   await next.close();
+  rmSync(runLockPath);
+  mkdirSync(runLockPath);
+  const unreadable = await run("restore", folder);
+  assert.equal(unreadable.code, 1);
+  assert.ok(unreadable.lines[0]?.startsWith("Cannot check the stores: "), unreadable.lines.join("\n"));
 });
 
 void test("CAI-5651: a backup whose second copy fails prints no receipt and leaves no folder", async (context) => {

@@ -1283,11 +1283,11 @@
      {"task":"22.7","issueRef":{"connectionId":"linear-personal","externalId":"CAI-3300"}}
     ],
     "pullRequests": [
-     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1912"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-2026"},"name":"cairn #1912","url":null,"merge":null,"review":{"round":2,"url":"https://github.com/trig-point/cairn/pull/1912"}},
-     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1915"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-2031"},"name":"cairn #1915","url":null,"merge":null,"review":{"round":1,"url":"https://github.com/trig-point/cairn/pull/1915"}},
-     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1918"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-2440"},"name":"cairn #1918","url":null,"merge":null,"review":{"round":3,"url":"https://github.com/trig-point/cairn/pull/1918"}},
-     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1920"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-2050"},"name":"cairn #1920","url":null,"merge":null,"review":{"round":1,"url":"https://github.com/trig-point/cairn/pull/1920"}},
-     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1921"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-5126"},"name":"cairn #1921","url":null,"merge":null,"review":{"round":1,"url":"https://github.com/trig-point/cairn/pull/1921"}}
+     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1912"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-2026"},"name":"cairn #1912","url":null,"merge":null},
+     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1915"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-2031"},"name":"cairn #1915","url":null,"merge":null},
+     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1918"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-2440"},"name":"cairn #1918","url":null,"merge":null},
+     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1920"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-2050"},"name":"cairn #1920","url":null,"merge":null},
+     {"prRef":{"connectionId":"github","externalId":"trig-point/cairn#1921"},"issueRef":{"connectionId":"linear-personal","externalId":"CAI-5126"},"name":"cairn #1921","url":null,"merge":null}
     ],
     "asks": [{"askId":"ask_W1A","title":"Approve round 4 for cairn #1907?","issueRef":{"connectionId":"linear-personal","externalId":"CAI-2029"},"createdAt":"2026-12-05T22:40:00Z"},{"askId":"ask_W1B","title":"Which machine hosts the gateway for the replica run?","issueRef":{"connectionId":"linear-personal","externalId":"CAI-2045"},"createdAt":"2026-12-05T23:05:00Z"}],
     "notes": [],

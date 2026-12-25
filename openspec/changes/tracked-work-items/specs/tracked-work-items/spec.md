@@ -614,6 +614,16 @@ A finding SHALL be open unless it was judged a false positive or a hallucination
 - **THEN** the round reads as judged on another commit, with no extra read of the review store
 - **AND** without a confirmed head commit it reads that the current commit is unknown
 
+### Requirement: The board shows each pull request's last review round
+
+The page and `cairn tracked-work show` SHALL show the stored last round of each open pull request in the same words: its number and result, that it judged another commit than the current one, or that the current commit is unknown, which holds too for a commit last read too long ago. "Not read yet", "No review yet" and "Could not be read" SHALL be different texts. A merged or closed pull request SHALL show none of them.
+
+#### Scenario: A read fails after a good one
+
+- **WHEN** the latest review read fails after a good one
+- **THEN** each open pull request keeps its last round, with "(could not be read again)"
+- **AND** a finished ticket's pull request still reads "current commit unknown"
+
 ### Requirement: The host keeps which agent session worked on which ticket
 
 From the agent lists it already holds, the host SHALL store one row per machine, agent kind, session and ticket reading, with the first and last time it was seen. The reading SHALL be the ticket key, "none" when the agent is proved to have no ticket, or "unknown", and SHALL NOT come from a name. A changed reading SHALL begin a new row, also when it goes back to an earlier ticket. A machine without a current list SHALL change nothing. Rows last seen more than 90 days ago SHALL be deleted. A file that cannot be used SHALL be reported once, SHALL NOT stop the host, and SHALL read "unavailable", never as an empty list.
@@ -627,6 +637,42 @@ From the agent lists it already holds, the host SHALL store one row per machine,
 
 - **WHEN** the host restarts and the same session is listed with the same ticket
 - **THEN** its row goes on, and no second row begins
+
+### Requirement: A machine answers how many tokens a session used in given times
+
+On the host's request, a machine SHALL count the tokens that named Claude and Codex sessions used inside given time spans, and change nothing. The answer SHALL have one entry for each session, in the order asked. An entry SHALL hold new input, cached input and output as three numbers, never as one sum, with the time the session's files were last written, or else one reason why there is no count: no reader for this kind, file missing, file unreadable, no use recorded, or not reached. A file that records no use SHALL never count as 0. A count that may lack use, because a sub-agent's file or folder could not be read or because a use line at the end of a file was cut off, SHALL be marked as partial; a file whose only use line was cut off SHALL read "file unreadable". No text of a conversation and no path SHALL leave the machine.
+
+A Claude message SHALL count once, from the last line that carries its ID, and the session's sub-agents SHALL count by the same spans, at any depth below the session's own folder and without following a linked folder. A Codex session SHALL count as its running total at the end of a span less the total at its start. Its sub-agents and `codex exec` runs are sessions of their own, and a total that a sub-agent took over from its parent SHALL NOT count as its use.
+
+#### Scenario: A session worked on a ticket twice
+
+- **WHEN** the host asks for a session with two spans, and the session was also used before, between and after them
+- **THEN** only the use inside the two spans counts
+
+#### Scenario: Nothing was used inside the spans
+
+- **WHEN** a session's file records use, but none inside the spans
+- **THEN** the count is 0
+
+#### Scenario: A sub-agent's file cannot be read
+
+- **WHEN** a Claude session's own file can be read and the file of one of its sub-agents cannot
+- **THEN** the entry has the count of the files that could be read and is marked as partial
+
+#### Scenario: A sub-agent's file lies in a deeper folder
+
+- **WHEN** a Claude session has one sub-agent file in its sub-agent folder and one in a folder below that
+- **THEN** both count
+
+#### Scenario: The last use line was cut off
+
+- **WHEN** the last line of a session's file is a use line that was cut off, and nothing else was used inside the span
+- **THEN** the count is 0 and is marked as partial
+
+#### Scenario: The time runs out
+
+- **WHEN** the request's time ends while a session's file is being read
+- **THEN** the sessions counted before it keep their numbers, and it and those after it read "not reached"
 
 ### Requirement: The review store keeps each approach check with its tickets
 
@@ -673,11 +719,11 @@ The host SHALL read after a membership read and after the read of review rounds 
 
 ### Requirement: Each ticket on the board has one next step or one stop
 
-For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used.
+For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used. The host SHALL gather the facts from its own stored reads, the current agent lists, its table of sessions and tickets, and its record of open lane starts, and SHALL hand over a fact that is missing, old or could not be read as exactly that, also when an earlier read of it succeeded.
 
 A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
 
-When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds, builds or cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
+When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds or builds; for a finished ticket, before cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
 
 #### Scenario: Main was merged into a pull request after it shipped
 

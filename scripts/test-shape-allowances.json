@@ -473,6 +473,10 @@
         "count": 1,
         "reason": "run: runFile(...) (child launch)."
       },
+      "packages/sidecar/test/durable-revocation-store.test.mts": {
+        "count": 1,
+        "reason": "another process's lock is refused while it lives and is free once it is killed: spawn(...) (child launch)."
+      },
       "packages/sidecar/test/feed-smoke.mts": {
         "count": 2,
         "reason": "runHerdrAgentList: spawn(...) (child launch); runHerdr: spawn(...) (child launch)."
@@ -488,10 +492,6 @@
       "packages/sidecar/test/private-file-fixtures.mts": {
         "count": 1,
         "reason": "makeNonPrivate: spawnSync(...) (child launch)."
-      },
-      "packages/sidecar/test/round1-lock-controls.test.mts": {
-        "count": 1,
-        "reason": "spawnWorker: fork(...) (child launch)."
       },
       "packages/sidecar/test/router-smoke.mts": {
         "count": 2,
@@ -1036,10 +1036,6 @@
       "packages/sidecar/test/occurrence-smoke.mts": {
         "count": 8,
         "reason": "request and next: bound unanswered daemon operations; createStartedAgent: waits for an interactive start; waitForInteractiveAgent: polls session readiness; startAgentWhenPaneFrees: spaces busy-pane retries; waitForLocalSpawnCapability: polls capability; exitAgentInPane: spaces interrupts and observes shutdown."
-      },
-      "packages/sidecar/test/round1-lock-controls.test.mts": {
-        "count": 1,
-        "reason": "withWorkers: aborts the lock-control workers at the package hang ceiling."
       },
       "packages/sidecar/test/router-smoke.mts": {
         "count": 3,

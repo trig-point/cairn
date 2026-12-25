@@ -83,6 +83,7 @@ const FLAG_OFFERED_ACTIONS: readonly string[] = [
   "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list", "terminal.close",
   // Test contract corrected because: CAI-6525 offers the two run actions by the terminalRun hello flag.
   "terminal.run", "terminal.run.read", "agent.restarts", "agent.command.proof", "agent.settings.read",
+  "agent.sessions.tokens",
 ];
 // Test contract corrected because: the past-conversation list is offered only by a connector with a
 // session lister, which these connectors are not (CAI-2459).
