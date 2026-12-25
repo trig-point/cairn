@@ -1078,6 +1078,12 @@ function memberDelivery(member: PresentMember, links: Rows<"links">, merges: Row
   return { stage: delivered ? "merged" : "completed-not-merged", pullRequests, generations, ...refused };
 }
 
+/** `memberDelivery` over one project's evidence, whose rows are indexed once. */
+export function deliveryReader(evidence: ItemEvidence): (member: PresentMember) => Pick<Delivery, "stage" | "pullRequests"> {
+  const [links, merges] = [indexRows(evidence.links), indexRows(evidence.merges)];
+  return (member) => memberDelivery(member, links, merges);
+}
+
 /** The page's merge field and optional title: the title rides beside the agreed merge fields, never inside them, and the opening time stays in the store. */
 function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<PullRequestRow, "merge" | "title"> {
   if (confirmed === null) return { merge: null };
