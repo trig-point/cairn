@@ -308,15 +308,15 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.8: its approach check found old reads that would become wrong steps in the record. Tests: merged, and the ticket not read since; a lane that worked after the last read; two pull requests with one old read; a cancelled ticket.
 - [x] 9.27 The board's next steps have a record that survives a restart (CAI-7046)
   Split from 9.8, which writes to it. The storage only: nothing calls it yet, and it starts, sends or merges nothing. Tests: a stop that ended without being cleared and comes back; a write that fails halfway; a damaged entry; a gap in the recorded time; entries older than 90 days; a guarded restore after a write.
-- [ ] 9.28 The command and a director tool show the board's next steps and count its stops for seven days (CAI-7053)
+- [x] 9.28 The command and a director tool show the board's next steps and count its stops for seven days (CAI-7053)
   Split from 9.9: the host's answer and its two readers beside the page. Nothing new is stored. Tests: a stop that came back without being cleared counts once; a damaged entry is named and hides no other; a gap in the recorded time; a setting that names no project.
-- [ ] 9.29 The host measures how long a question waited for the director, and what the director looked up (CAI-7054)
+- [x] 9.29 The host measures how long a question waited for the director, and what the director looked up (CAI-7054)
   Split from 9.9. Where the stored facts can't show what was looked up, the pull request says so and proposes how to measure it. Tests: a question that is still open; a message that needs no answer; a store that cannot be read.
 - [ ] 9.30 Each next step the board recorded is compared with what then happened to the ticket (CAI-7055)
   Split from 9.9. The decision on a second stage rests on it, so what cannot be told is never counted as matched. Tests: the same step; another step; a lane start out of the board's order; a step in time that was not recorded; a merge of a commit that nobody reviewed.
 - [ ] 9.31 agent-config: a message to another agent says whether it needs an answer (CAI-7056)
   Split from 9.29, which counts only marked questions; until then every message reads as "could not be judged". Tests: a question; a text that ends with "[no answer needed]"; a message with neither; a host that does not know the field.
-- [ ] 9.32 The board's rules say when a stop is really cleared, for every kind of stop (CAI-7057)
+- [x] 9.32 The board's rules say when a stop is really cleared, for every kind of stop (CAI-7057)
   Split from 9.8, whose pass is the only caller. For each stop a table names the facts that can hide it. Tests, over the whole table: a stop hidden by each fact stays uncleared; a stop whose condition is gone is cleared; a stop without a line fails.
 - [ ] 9.33 The host counts how often a pull request was merged at a commit that nobody reviewed (CAI-7059)
   Split from 9.30. It compares the pull request's own last commit, never the squash commit, with the last review recorded before the merge. Tests: a review recorded after the merge; a merge stored without the commit; no review; a result that was not recorded.
