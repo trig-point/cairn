@@ -1,7 +1,7 @@
 import { basename, extname } from "node:path";
 import { finished } from "node:stream/promises";
 import { AtomicSessionError, startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
-import { jobHolderRecord, type SeatLaunchRecord } from "./review-admission/job-holder.ts";
+import type { SeatLaunchRecord } from "./seat-cli-process.ts";
 
 type ReviewJob = {
   command: string;
@@ -65,7 +65,7 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
       beforeResume(identity, stopping) {
         signal.throwIfAborted();
         stopping.throwIfAborted();
-        options.record(identity.worker.pid, jobHolderRecord(identity.holder.pid));
+        options.record(identity.worker.pid);
         recorded = true;
         options.checkLaunch?.();
       },
@@ -99,7 +99,6 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
     if (!exit.cleanup) unverified(words());
     return refused(exit.failure);
   }
-  if (exit.cleanup === true) options.record.ended?.();
   const workerFailed = exit.cleanup && exit.receipt !== undefined && exit.failure instanceof Error
     && "evidence" in exit.failure && exit.failure.evidence === exit.receipt
     && "outcome" in exit.failure && exit.failure.outcome === "worker-failed";

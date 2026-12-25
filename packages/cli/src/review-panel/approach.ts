@@ -250,12 +250,12 @@ function approachGates(options: ApproachOptions, admission: ReviewAdmission, sig
     return admission.launch(runId, signal, record => {
       admitted = true;
       if (role !== "seat") return start(record);
-      return start(Object.assign((pid: number | undefined, holder?: string | null) => {
-        record(pid, holder);
+      return start((pid: number | undefined) => {
+        record(pid);
         if (pid === undefined) return;
         seatStarted = true;
         seatStartedOrFailed(seat);
-      }, { ended: record.ended }));
+      });
     }, role, seat).catch((error: unknown) => {
       if (!admitted && !signal.aborted) {
         gateFailed = true;

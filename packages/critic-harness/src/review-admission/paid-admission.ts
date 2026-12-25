@@ -1,7 +1,6 @@
 import { runSeatCli, type CliSeatCapture, type CliSeatCommand, type SeatLaunchRecord, type SeatProcessGate, type SeatProcessWindow, type SignedInReviewResult } from "../seat-cli-process.ts";
-import type { ReviewProcessRows } from "./calibration-processes.ts";
 
-export type PaidReviewWindow = SeatProcessWindow & Readonly<{ readRecoveryRows?: ReviewProcessRows | undefined }>;
+export type PaidReviewWindow = SeatProcessWindow;
 export type PaidReviewPermit = Readonly<{
   launch(options: CliSeatCommand, capture: CliSeatCapture): Promise<SignedInReviewResult>;
   supervise<Result>(work: (gate: SeatProcessGate, retain: () => void, signal: AbortSignal,
@@ -22,7 +21,7 @@ export function checkPaidReviewTime(window: PaidReviewWindow, signal: AbortSigna
 
 export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, cancellation: AbortSignal,
   gate: <TResult>(start: (record: SeatLaunchRecord) => TResult, abandoned: AbortSignal) => Promise<Awaited<TResult>>,
-  finish: (drained: boolean) => Promise<void>,
+  finish: () => Promise<void>,
   work: (permit: PaidReviewPermit, signal: AbortSignal) => Promise<TResult>): Promise<TResult> {
   const stop = new AbortController();
   const signal = AbortSignal.any([cancellation, stop.signal]);
@@ -92,7 +91,7 @@ export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, ca
     signal.removeEventListener("abort", abort);
     stop.abort();
     await Promise.all(pending);
-    try { await finish(drained); }
+    try { await finish(); }
     catch (error) {
       if (workError === undefined) throw new Error("Paid review drain unverified", { cause: error });
       throw new AggregateError([workError, error], "Paid review drain unverified", { cause: error });

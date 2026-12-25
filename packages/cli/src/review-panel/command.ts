@@ -10,6 +10,7 @@ import {
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatLaunchRecord, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  reviewRanPastEnd,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
@@ -333,7 +334,7 @@ async function acceptRequest(admission: ReviewAdmission, id: string, profile: st
     let state: ReviewRequestState | undefined = admission.admit(id, profile, fingerprint);
     if (state.kind === "queued") {
       // A caller that takes over keeps the limit it started with, as do its credentials.
-      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began)); return undefined; }
+      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began), timeoutMs); return undefined; }
       catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
     }
     while (state?.kind === "wait") {
@@ -450,7 +451,10 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
     catch (error) { result = failure(new Error("Review run manifest could not be finalized", { cause: error })); }
   }
   try { await publish(result); }
-  catch (error) { result = failure(new Error("Review result could not be recorded", { cause: error })); }
+  catch (error) {
+    result = failure(error instanceof Error && error.message === reviewRanPastEnd ? error
+      : new Error("Review result could not be recorded", { cause: error }));
+  }
   if (!pinned) {
     try { finalize(); }
     catch { process.stderr.write("Review run manifest could not be finalized\n"); }
@@ -567,11 +571,11 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
     let admitted = false;
     return admission.launch(runId, signal, record => {
       admitted = true;
-      return action(Object.assign((pid: number | undefined, holder?: string | null) => {
-        try { record(pid, holder); }
+      return action((pid: number | undefined) => {
+        try { record(pid); }
         catch (error) { refuse(error); throw error; }
         if (pid !== undefined) started();
-      }, { ended: record.ended }));
+      });
     }, "seat", seat).catch(error => {
       if (!admitted) refuse(error);
       throw error;
