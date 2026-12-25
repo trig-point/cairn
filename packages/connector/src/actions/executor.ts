@@ -7609,13 +7609,12 @@ function startedRouteField(kind: string, route: Extract<LaunchRouteOutcome, { ac
   return { route: route.childEnv === undefined ? "own-login" : "gateway" };
 }
 
-/** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
 /**
  * A one-time `claude` function for the command Herdr types next: only the agent goes to the folder, so the pane's shell
  * keeps its own and Herdr can restore the pane after that folder is removed. It acts for this session alone, so one left
  * by a failed start never moves another agent. A person's own alias or function named claude is left as it is.
  */
-export function startFolderLine(target: Readonly<{ startFolder?: string; sessionId: string }> | undefined): string {
+function startFolderLine(target: Readonly<{ startFolder?: string; sessionId: string }> | undefined): string {
   if (target?.startFolder === undefined) return "";
   const { startFolder: folder, sessionId } = target;
   const enter = `cd ${shellArguments([folder])} || echo 'Cairn: cannot enter that folder; starting here'`;
@@ -7623,6 +7622,7 @@ export function startFolderLine(target: Readonly<{ startFolder?: string; session
   return `case "$(command -v claude)" in /*) eval ${shellArguments([define])};; *) echo 'Cairn: claude is an alias or function here; starting in this folder';; esac; `;
 }
 
+/** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
 function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): void {
   const named = flags.indexOf("--model");
   if (!asksGateway || named === -1) return;
