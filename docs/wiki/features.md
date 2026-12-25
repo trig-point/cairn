@@ -164,7 +164,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   puts the old one back if the new one fails. Run it again if it was stopped partway.
 - The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
   lanes keep their machine's own login. Setup doesn't ask about it:
-  [add or remove Gemini](install/reference.md#gemini-on-the-gateway).
+  [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
+  operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
 
 ## Keel wave map
 

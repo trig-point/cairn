@@ -1,3 +1,4 @@
+import { transportDebugEnabled } from "@cairn/host-service";
 import { CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
@@ -186,8 +187,9 @@ import type { GatewayKeyActionName, GatewayKeyActions } from "../model-gateway/k
 import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
-import type { ProviderEndpointsRequest, ProviderEndpointsResult } from "@cairn/contract";
+import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysResult } from "@cairn/contract";
 import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
+import type { GatewayProviderKeysPort } from "../uplink/gateway-provider-keys.ts";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
 import type { CorpusPublisherPort } from "../corpus/publisher.ts";
 import { isDefinitePublisherReply, isUnconfirmedPublisherCode } from "../corpus/publisher-reply.ts";
@@ -421,6 +423,8 @@ export type ActionExecutorOptions = Readonly<{
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
+  /** Given only where the uplink may carry a key. */
+  providerKeys?: GatewayProviderKeysPort;
   /**
    * Where agent.prompt writes attached images. Absent, the hello does not offer them and a prompt
    * that carries any is refused before anything is typed.
@@ -535,6 +539,7 @@ type ActionResult =
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
   | ProviderEndpointsResult
+  | ProviderKeysResult
   | GatewayKeyStoreActionResult
   | GatewayKeysReconcileActionResult
   | TranscriptReadResult
@@ -785,6 +790,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   // It reads codex-lb over loopback; nothing reaches the daemon.
   "balancer.accounts": new Map(),
   "balancer.gatewayEndpoints": new Map(),
+  "balancer.providerKeys": new Map(),
   "terminal.open": new Map(),
   "terminal.list": new Map(),
   "terminal.close": new Map(),
@@ -802,6 +808,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   ...GATEWAY_KEY_ACTIONS,
   "balancer.accounts",
   "balancer.gatewayEndpoints",
+  "balancer.providerKeys",
   "pane.read",
   "agent.settings.read",
   "corpus.approval.read",
@@ -946,6 +953,7 @@ export class ActionExecutor {
   private readonly gatewayKeys: GatewayKeyActions | undefined;
   private readonly providerAccounts: BalancerAccounts | undefined;
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
+  private readonly providerKeys: GatewayProviderKeysPort | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
   /** The latest transcript.read per session, whose reply the next one on that session waits behind. */
   private readonly transcriptTails = new Map<string, PendingAction>();
@@ -1008,6 +1016,7 @@ export class ActionExecutor {
     this.gatewayKeys = options.gatewayKeys;
     this.providerAccounts = options.providerAccounts;
     this.providerEndpoints = options.providerEndpoints;
+    this.providerKeys = options.providerKeys;
     this.controlBufferedBytes = options.controlBufferedBytes;
     this.corpusInbox = options.corpusInbox;
     this.corpusApproval = options.corpusApproval;
@@ -1027,7 +1036,8 @@ export class ActionExecutor {
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
         && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
-        && (actionName !== "balancer.gatewayEndpoints" || options.providerEndpoints !== undefined)),
+        && (actionName !== "balancer.gatewayEndpoints" || options.providerEndpoints !== undefined)
+        && (actionName !== "balancer.providerKeys" || options.providerKeys !== undefined)),
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
@@ -1126,7 +1136,8 @@ export class ActionExecutor {
   public advertisedHelloActions(control: boolean) {
     const bulkMoveHold = control ? this.bulkMoveHold() : undefined;
     return {
-      capabilities: this.advertisedActions(),
+      // With transport debug on, Node would print a received key. Only the control hello offers to take one.
+      capabilities: this.advertisedActions().filter((action) => action !== "balancer.providerKeys" || (control && !transportDebugEnabled())),
       terminals: {
         ...(this.supportedActions.has("terminal.open") ? { terminals: true as const } : {}),
         ...(this.supportedActions.has("terminal.close") ? { terminalClose: true as const } : {}),
@@ -1496,6 +1507,12 @@ export class ActionExecutor {
       case "balancer.gatewayEndpoints":
         if (this.providerEndpoints === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway endpoints");
         return await this.executeBalancerEndpoints(this.providerEndpoints, entry.request.payload, entry);
+      case "balancer.providerKeys": {
+        if (this.providerKeys === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys list");
+        const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+        const request = entry.request.payload;
+        return request.op === "list" ? await this.providerKeys.list(signal) : await this.providerKeys.add(request.key, signal);
+      }
     }
     throw new ActionRefusalError("unsupported-action", "Action is not supported");
   }

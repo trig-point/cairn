@@ -1,5 +1,6 @@
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
+import { providerKeysRequestSchema, providerKeysResultSchema, type ProviderKeysRequest, type ProviderKeysResult } from "../provider-keys.ts";
 import { utcMillisecondTimestampField } from "../wire-fields.ts";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "../model-balancer-ids.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./agent-id.ts";
@@ -271,6 +272,7 @@ export const UPLINK_ACTION_NAMES = [
   "gateway.keys.reconcile",
   "balancer.accounts",
   "balancer.gatewayEndpoints",
+  "balancer.providerKeys",
   "terminal.open",
   "terminal.list",
   "terminal.close",
@@ -1320,6 +1322,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "gateway.keys.reconcile"; payload: GatewayKeysReconcileActionPayload }>
   | Readonly<{ action: "balancer.accounts"; payload: ProviderAccountsRequest }>
   | Readonly<{ action: "balancer.gatewayEndpoints"; payload: ProviderEndpointsRequest }>
+  | Readonly<{ action: "balancer.providerKeys"; payload: ProviderKeysRequest }>
   | Readonly<{ action: "terminal.open"; payload: TerminalOpenActionPayload }>
   | Readonly<{ action: "terminal.list"; payload: TerminalListActionPayload }>
   | Readonly<{ action: "terminal.close"; payload: TerminalCloseActionPayload }>
@@ -1628,6 +1631,7 @@ type UplinkSuccessfulActionReply =
     }>)
   | (UplinkActionReplyBase & Readonly<{ action: "balancer.accounts"; outcome: "ok"; result: ProviderAccountsResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "balancer.gatewayEndpoints"; outcome: "ok"; result: ProviderEndpointsResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "balancer.providerKeys"; outcome: "ok"; result: ProviderKeysResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.open"; outcome: "ok"; result: TerminalOpenActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.list"; outcome: "ok"; result: TerminalListActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.close"; outcome: "ok"; result: TerminalCloseActionResult }>)
@@ -3685,6 +3689,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: providerAccountsRequestSchema.parse(record.payload) };
     case "balancer.gatewayEndpoints":
       return { ...base, action, payload: providerEndpointsRequestSchema.parse(record.payload) };
+    case "balancer.providerKeys":
+      return { ...base, action, payload: providerKeysRequestSchema.parse(record.payload) };
   }
 }
 
@@ -5282,6 +5288,8 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
     case "balancer.gatewayEndpoints":
       return { type: "connector.action.reply", requestId, action, outcome,
         result: providerEndpointsResultSchema.parse(record.result), ...replyTiming };
+    case "balancer.providerKeys":
+      return { type: "connector.action.reply", requestId, action, outcome, result: providerKeysResultSchema.parse(record.result), ...replyTiming };
   }
 }
 
