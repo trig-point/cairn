@@ -1,5 +1,5 @@
 import { AGENT_COMMANDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, resolveFleetParentRef, type AgentCommandName,
-  type AgentCommandRequestMessage, type ErrorMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
+  type AgentCommandRequestMessage, type AgentCommandResultMessage, type ErrorMessage, type PromptSender } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 
@@ -169,6 +169,6 @@ export function agentCommandDisposition(options: AgentCommandOptions): RouterDis
   }
   return { kind: "handler", async handle(message, context) {
     const answer = await run(message, context);
-    context.send({ type: "agent.command.result", requestId: message.requestId, ...answer } satisfies ServerMessage);
+    context.send({ type: "agent.command.result", requestId: message.requestId, ...answer } satisfies AgentCommandResultMessage);
   } };
 }

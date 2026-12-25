@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ClientMessage, ServerMessage } from "@cairn/contract";
+import type { AgentCommandResultMessage, ClientMessage } from "@cairn/contract";
 import { AGENT_COMMAND_USAGE, runAgentCommandCommand } from "../src/agent-command.ts";
 import { agent, fakePlane, HERE } from "./fake-lane-plane.mts";
 
-type Reply = Extract<ServerMessage, { type: "agent.command.result" }>;
 
-async function run(args: readonly string[], reply: Partial<Reply> | "lost" = { outcome: "done" }, environment: NodeJS.ProcessEnv = { HERDR_PANE_ID: "w1:p1" }) {
+async function run(args: readonly string[], reply: Partial<AgentCommandResultMessage> | "lost" = { outcome: "done" }, environment: NodeJS.ProcessEnv = { HERDR_PANE_ID: "w1:p1" }) {
   const fake = fakePlane({ roster: [agent("lane", HERE, "lane", { occurrenceId: "occurrence-lane" })] }, message => {
     if (message.type !== "agent.command.request") return [];
     if (reply === "lost") throw new Error("connection closed");
