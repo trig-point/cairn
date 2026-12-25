@@ -1,7 +1,7 @@
 import { waitingOnRun } from "@cairn/contract";
-import { isFinalMergeSnapshot, pullRequestReview, REVIEWS_SUBJECT, ticketApproach, type ExternalRef, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { isFinalMergeSnapshot, pullRequestReview, REVIEWS_SUBJECT, ticketApproach, type ExternalRef, type Observation, type StoredSnapshot, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { TicketAsk } from "./operator-asks.ts";
-import type { SessionTicketStore } from "./session-ticket-store.ts";
+import { SESSION_TICKET_LIMITS, type SessionTicketStore } from "./session-ticket-store.ts";
 import { ReservationRefused, type LaneReservations } from "./spawn/reservations.ts";
 import type { BoardInput, PlanTask, Read } from "./tracked-work-board-step.ts";
 import { currentKeelReads, keelObservation } from "./tracked-work-keel-notes.ts";
@@ -43,18 +43,22 @@ type Found = Readonly<{ member: Member; entry: Entry }>;
 type Ticket = Readonly<{ issueRef: ExternalRef; ref: string; key: string; planKey: string; keys: readonly string[]; found: Found | undefined }>;
 /** `named` holds the keys of the plan's last accepted read, also when that read no longer counts; null when there may be a plan and none was ever read. */
 type PlanRead = Readonly<{ doubt: string | null; none: boolean; readAt: string | null; named: ReadonlySet<string> | null; tasks: ReadonlyMap<string, PlanTask>; tickets: readonly Readonly<{ issueRef: ExternalRef; planKey: string }>[]; outside: NonNullable<ReturnType<typeof readinessOf>["outside"]> }>;
-type Work = Pick<BoardInput, "pullRequests" | "delivery">;
+/** `mergedMs` is the latest known merge among an open ticket's pull requests. */
+type Work = Pick<BoardInput, "pullRequests" | "delivery"> & Readonly<{ mergedMs: number }>;
 
 /**
  * `incomplete` is the reason why a ticket may be missing, so no inputs are never taken for a project without tickets.
- * `finishedNotRead` names the finished tickets outside the plan that may still have an open pull request.
+ * The last two name the finished tickets outside the plan that may still have an open pull request: `finishedNotRead` those
+ * that a later read will answer (completed ones, also while their project's tickets are not read), and
+ * `finishedNoLongerRead` those whose pull requests nobody reads again (cancelled ones).
  */
-export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: string | null; finishedNotRead: readonly string[] }>;
+export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: string | null; finishedNotRead: readonly string[]; finishedNoLongerRead: readonly string[] }>;
 
 /**
  * What `boardStep` needs for each ticket of one project's plan, each open member, and each finished one with something
  * left. After a failed newest read the last good answer does not count, except a ticket's requirements while the ticket
- * is unchanged. It writes and sends nothing.
+ * is unchanged. Nor does a read of its links, pull requests or their reviews from before the last work on it, unless that
+ * read found the merge of a finished one. It writes and sends nothing.
  */
 export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardFacts {
   const { store, fleet, questions, now, startedAt } = sources;
@@ -82,10 +86,10 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const planned = new Map(plan.tickets.map(({ issueRef, planKey }) => [refKey(issueRef), ticketNamed(issueRef, planKey)]));
   const unplanned = membersOf(own.evidence).filter(({ issueRef }) => !planned.has(refKey(issueRef))).map(({ issueRef, identifier }) => ticketNamed(issueRef, identifier));
   const requirements = requirementsOf([...planned.values(), ...unplanned]);
-  const work = new Map([...planned.values(), ...unplanned].map((ticket) => [ticket.ref, workOf(ticket)]));
   const sessions = sources.sessions.sessionsOf([...planned.values(), ...unplanned].flatMap(({ keys }) => keys));
   const sessionsByKey = sessions.kind === "read" ? Map.groupBy(sessions.sessions, ({ key }) => key) : undefined;
   const sessionsOf = ({ keys }: Ticket) => sessionsByKey && keys.flatMap((key) => sessionsByKey.get(key) ?? []);
+  const work = new Map([...planned.values(), ...unplanned].map((ticket) => [ticket.ref, workOf(ticket)]));
   const isFinished = ({ found }: Ticket) => !isOpen(found!.member.category);
   const isLeft = (ticket: Ticket) => {
     const { delivery } = work.get(ticket.ref)!;
@@ -94,12 +98,15 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   };
   const tickets = [...planned.values(), ...unplanned.filter((ticket) => !isFinished(ticket) || isLeft(ticket))];
   const ticketless = unlessRefused(() => sources.starts?.openStartsWithoutTicket());
+  const finishedInDoubt = unplanned.filter((ticket) => isFinished(ticket) && "doubt" in work.get(ticket.ref)!.delivery && !isLeft(ticket));
+  const willBeRead = ({ found }: Ticket) => found!.member.category === "completed";
   const known = new Set(tickets.flatMap(({ keys }) => keys));
   return {
     inputs: tickets.map(inputOf),
     incomplete: !current.has(item.itemId) ? "tickets-not-read" : plan.doubt ?? ([...plan.named ?? []].some((key) => !known.has(key)) ? "plan-ticket-not-read"
       : sessionsByKey === undefined ? "sessions-not-read" : null),
-    finishedNotRead: unplanned.filter((ticket) => isFinished(ticket) && "doubt" in work.get(ticket.ref)!.delivery && !isLeft(ticket)).map(({ key }) => key),
+    finishedNotRead: finishedInDoubt.filter(willBeRead).map(({ key }) => key),
+    finishedNoLongerRead: finishedInDoubt.filter((ticket) => !willBeRead(ticket)).map(({ key }) => key),
   };
 
   function ticketNamed(issueRef: ExternalRef, planKey: string): Ticket {
@@ -117,14 +124,14 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     // A session still open on a connected machine that shows no lane of this ticket may be a lane whose ticket got lost.
     const unseen = past === undefined || [...open].some((node) => !off.has(node) && !seen.some(({ nodeId }) => nodeId === node));
     const doubt = laneDoubt(issueRef, waits.get(ref), { fleet, ...names, now, startedAt }) ?? (unseen ? "lane-ticket-not-read" : null);
+    const { pullRequests, delivery, mergedMs } = work.get(ref)!;
     const machines = (wanted: boolean) => [...off].filter(([node]) => open.has(node) === wanted).map(([, machine]) => machine).sort();
     return {
-      now, key, ticket: ticketOf(ticket), plan: plansOf(ticket), unconfirmed: unconfirmedOf(keys, past && new Set([...past, ...seen].map(({ nodeId }) => nodeId))),
+      now, issue: ref, key, ticket: ticketOf(ticket, mergedMs), plan: plansOf(ticket), unconfirmed: unconfirmedOf(keys, past && new Set([...past, ...seen].map(({ nodeId }) => nodeId))),
       lanes: { seen: seen.map(({ nodeId: node, message: { name, state, activeRun } }) => ({ node, name, state, onRun: waitingOnRun(state === "waiting", activeRun) !== undefined })),
         doubt, lastSeenOn: machines(true), silent: machines(false) },
       questions: questions === undefined ? { doubt: "not-read" } : { value: questions.filter((question) => keys.includes(question.ticket.toUpperCase())).map(({ id }) => id), readAt: null },
-      ...work.get(ref)!,
-      approach: approachOf(key), requirements: requirements.get(issueRef.externalId) ?? "not-recorded",
+      pullRequests, delivery, approach: approachOf(key), requirements: requirements.get(issueRef.externalId) ?? "not-recorded",
     };
   }
 
@@ -165,16 +172,22 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     };
   }
 
-  function ticketOf({ planKey, found }: Ticket): BoardInput["ticket"] {
+  /** A merge often moves its ticket, so an open ticket last read before it is unknown. */
+  function ticketOf({ planKey, found }: Ticket, mergedMs: number): BoardInput["ticket"] {
+    const beforeMerge = (category: WorkflowCategory, readAt: string) => isOpen(category) && Date.parse(readAt) <= mergedMs;
     if (found === undefined) {
       if ((outside.get(planKey)?.failure ?? null) !== null) return { doubt: "failed" };
       const category = categories.get(planKey);
       // Linear's answer about a ticket outside the tracked projects carries no labels, priority or blockers.
-      return category === undefined ? { doubt: "not-read" } : { value: { category, classLabels: null, urgent: false, blockedBy: [] }, readAt: outside.get(planKey)?.answer?.readAt ?? null };
+      const readAt = outside.get(planKey)?.answer?.readAt;
+      if (category === undefined || readAt === undefined) return { doubt: "not-read" };
+      return beforeMerge(category, readAt) ? { doubt: "older-than-merge" } : { value: { category, classLabels: null, urgent: false, blockedBy: [] }, readAt };
     }
     if (!current.has(found.entry.item.itemId)) return { doubt: "not-current" };
     const { category, classLabels = null, priorityRank, blockedBy } = found.member;
-    const { readAt } = newestConfirmed(found.entry.evidence.membership)!;
+    const { startedAt: beganAt, readAt } = newestConfirmed(found.entry.evidence.membership)!;
+    // A project's tickets are read page by page, so this one may have been read when that began.
+    if (beforeMerge(category, beganAt)) return { doubt: "older-than-merge" };
     const open = blockedBy.filter((blocker) => isOpen(blocker.category) && !closedSince(blocker, Date.parse(readAt)));
     return { value: { category, classLabels, urgent: priorityRank === URGENT_RANK, blockedBy: open.map(({ identifier }) => identifier) }, readAt };
   }
@@ -192,35 +205,60 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   /** `nodes` are the machines where this ticket had a lane, undefined when nobody can tell. */
   function unconfirmedOf(keys: readonly string[], nodes: ReadonlySet<string> | undefined): BoardInput["unconfirmed"] {
     const open = unlessRefused(() => sources.starts && keys.map((key) => sources.starts!.openStartsForTicket(key)));
-    if (open?.some(({ starts }) => starts.length > 0) === true) return "held";
+    const states = open?.flatMap(({ starts }) => starts.map(({ state }) => state)) ?? [];
+    if (states.length > 0) return states.includes("unconfirmed") ? "held" : "sending";
     if (open === undefined || ticketless === undefined || open.some(({ ticketNotRecorded }) => ticketNotRecorded > 0)) return "not-recorded";
     const mayBeIts = ticketless.some((node) => nodes === undefined || (node === null ? nodes.size > 0 : nodes.has(node)));
     return mayBeIts ? "not-recorded" : "none";
   }
 
-  function workOf({ issueRef, found }: Ticket): Work {
+  /**
+   * When a lane last worked on the ticket: when a listed one last changed its state, or the latest end of a session that is
+   * gone. NaN when a listed lane's time is missing, and no read is after that.
+   */
+  function workedMsOf(ticket: Ticket): number {
+    const seen = lanesOn(ticket.issueRef, { fleet, ...names });
+    const gone = (sessionsOf(ticket) ?? []).filter(({ nodeId, open }) => !open || !seen.some((lane) => lane.nodeId === nodeId));
+    return Math.max(-Infinity, ...seen.map(({ message }) => Date.parse(message.changedAt ?? "")), ...gone.map(({ lastSeenMs }) => lastSeenMs + SESSION_TICKET_LIMITS.lastSeenLagMs));
+  }
+
+  function workOf(ticket: Ticket): Work {
+    const { issueRef, found } = ticket;
+    const workedMs = workedMsOf(ticket);
+    const isOlder = (readAt: string) => !(Date.parse(readAt) > workedMs);
     if (found?.member.category === "completed") {
       const read = deliveries.get(found.entry) ?? deliveryOf(found.entry.evidence);
       deliveries.set(found.entry, read);
-      return { pullRequests: { open: [], closed: null, doubt: null, readAt: null }, delivery: read(found.member) };
+      const delivery = read(found.member);
+      // A lane nearly always works a little after its merge, and a merge is final, so only a read without one needs a later read.
+      const isDoubtful = "value" in delivery && delivery.value.merged === null && delivery.readAt !== null && isOlder(delivery.readAt);
+      return { pullRequests: { open: [], closed: null, doubt: null, readAt: null }, mergedMs: -Infinity,
+        delivery: isDoubtful ? { doubt: "older-than-work" } : delivery };
     }
     const reads = ticketPrReads(store, issueRef, statusOf);
     const readAt = reads.confirmed?.readAt ?? null;
     const rows = reads.confirmed?.pullRequests ?? [];
-    const all = rows.map(({ prRef, row }) => ({ id: prRef.externalId, status: confirmedPrStatus(row) }));
+    const all = rows.map(({ prRef, row }) => ({ id: prRef.externalId, status: confirmedPrStatus(row) })).sort(byId);
+    // Without a merge time, the read that saw the merge is the latest it can have been.
+    const mergedMs = Math.max(-Infinity, ...all.flatMap(({ status }) => status?.snapshot.state === "merged" ? [Date.parse(status.snapshot.mergedAt ?? status.readAt)] : []));
+    // A merge is final, so only the other pull requests need a read after the work.
+    const older = readAt !== null && isOlder(readAt) ? "links-older-than-work"
+      : all.some(({ status }) => status !== null && status.snapshot.state !== "merged" && isOlder(status.readAt)) ? "pull-request-older-than-work" : null;
     // A known open pull request ends a wait, but a failed read or a doubt about a second one still counts here.
     const doubt = reads.latest === "failed" || rows.some(({ row }) => "latest" in row && row.latest.outcome === "failed") ? "pull-requests-failed" : reads.latest === "refused" ? "pull-requests-refused"
-      : rows.map((pullRequest) => pullRequestsOf({ latest: "read", confirmed: { ...reads.confirmed!, pullRequests: [pullRequest] } }, now).doubt).find((found) => found !== null) ?? pullRequestsOf(reads, now).doubt;
-    const open = all.flatMap(({ id, status }) => status?.snapshot.state === "open" ? [openPullRequest(id, status)] : []);
+      : rows.map((pullRequest) => pullRequestsOf({ latest: "read", confirmed: { ...reads.confirmed!, pullRequests: [pullRequest] } }, now).doubt).find((found) => found !== null) ?? pullRequestsOf(reads, now).doubt ?? older;
+    const open = all.flatMap(({ id, status }) => status?.snapshot.state === "open" ? [openPullRequest(id, status, isOlder)] : []);
     const closed = all.every(({ status }) => status?.snapshot.state === "closed") ? all[0]?.id ?? null : null;
-    return { pullRequests: { open, closed, doubt, readAt }, delivery: doubt === null ? { value: { open: open.map(({ id }) => id), merged: null }, readAt } : { doubt } };
+    // `delivery` counts for a finished ticket only, and one that comes here is cancelled or in no tracked project, so nobody reads its links again.
+    return { pullRequests: { open, closed, doubt, readAt }, mergedMs, delivery: doubt === null ? { value: { open: open.map(({ id }) => id), merged: null }, readAt } : { doubt: "no-longer-read" } };
   }
 
-  function openPullRequest(id: string, { snapshot: { headOid: head, draft, checks }, readAt }: NonNullable<ReturnType<typeof confirmedPrStatus>>): BoardInput["pullRequests"]["open"][number] {
+  function openPullRequest(id: string, { snapshot: { headOid: head, draft, checks }, readAt }: NonNullable<ReturnType<typeof confirmedPrStatus>>, isOlder: (readAt: string) => boolean): BoardInput["pullRequests"]["open"][number] {
     const match = PULL_REQUEST_REF.exec(id);
-    const review = match === null ? { doubt: "not-read" } as const
+    const read = match === null ? { doubt: "not-read" } as const
       : fromReviews(reviews, now, pullRequestReview(reviews, { repository: `${match[1]!}/${match[2]!}`, number: Number(match[3]) }, head, now), (answer) => answer.state === "round" ? answer.round : null);
-    return { id, head, draft, checks: now - Date.parse(readAt) > PR_STATUS_MAX_AGE_MS ? "unknown" : checks, readAt, review };
+    const review = "value" in read && read.readAt !== null && isOlder(read.readAt) ? { doubt: "older-than-work" } as const : read;
+    return { id, head, draft, checks: now - Date.parse(readAt) > PR_STATUS_MAX_AGE_MS || isOlder(readAt) ? "unknown" : checks, readAt, review };
   }
 
   /** Tickets can share a pull request, and its row is read once. */
@@ -245,13 +283,16 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
       if (rows.some(({ latest }) => latest.outcome === "failed")) return { doubt: "failed" };
       const [readAt = null] = rows.map(({ latest }) => latest.readAt).sort();
       if (staleAfterMs !== null && readAt !== null && now - Date.parse(readAt) > LINK_SWEEP_MS + staleAfterMs) return { doubt: "too-old" };
-      const inState = (state: string) => pullRequests.filter(({ merge }) => merge?.state === state).map(({ prRef }) => prRef.externalId);
+      const inState = (state: string) => pullRequests.filter(({ merge }) => merge?.state === state).map(({ prRef }) => prRef.externalId).sort();
       return { value: { open: inState("open"), merged: stage === "merged" ? inState("merged")[0]! : null }, readAt };
     };
   }
 }
 
 const membersOf = (evidence: ItemEvidence): Member[] => (newestConfirmed(evidence.membership)?.snapshot?.members ?? []).filter((member) => member.presence === "present");
+
+/** A fixed order, so the same two pull requests always give the same cause. */
+const byId = (left: Readonly<{ id: string }>, right: Readonly<{ id: string }>): number => left.id < right.id ? -1 : 1;
 
 /** Undefined when the record of starts refuses to be read. */
 function unlessRefused<Value>(read: () => Value): Value | undefined {
