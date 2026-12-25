@@ -194,5 +194,8 @@ void test("the check prints only for a gateway that answers, and names it otherw
     server.close();
     await once(server, "close");
   }
-  assert.deepEqual(await run(), { code: 1, printed: "", failed: `Cairn gateway down on 127.0.0.1:${port} (ECONNREFUSED).\n` });
+  // The check may reuse the connection it kept from the last answer, which reads as a reset rather than a refusal.
+  const { failed, ...gone } = await run();
+  assert.deepEqual(gone, { code: 1, printed: "" });
+  assert.match(failed, new RegExp(`^Cairn gateway down on 127\\.0\\.0\\.1:${port} \\((ECONNREFUSED|ECONNRESET)\\)\\.\\n$`, "u"));
 });
