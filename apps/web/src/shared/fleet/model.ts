@@ -244,6 +244,8 @@ export interface MachineFeed {
   isHost?: true;
   feed: FeedState;
   since: string | null;
+  /** False while a reconnected machine is still sending its agent list. */
+  rosterComplete?: false;
   unavailable?: MachineUnavailableState;
   /** Present only with the version-mismatch state; absent there means neither side was reported. */
   versionMismatch?: MachineVersionMismatch;

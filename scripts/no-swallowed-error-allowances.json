@@ -239,7 +239,7 @@
     "count": 1,
     "reason": "writeInitialCliproxyConfig: catch without a binding."
   },
-  "packages/cli/src/cliproxy-gemini-pool.ts": {
+  "packages/host-service/src/cliproxy-gemini-pool.ts": {
     "count": 1,
     "reason": "parseJson: catch without a binding."
   },

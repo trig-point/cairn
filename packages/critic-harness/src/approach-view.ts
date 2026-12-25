@@ -26,7 +26,7 @@ const metadata = new Set([".git", ".gitmodules", ".gitattributes", ".claude", ".
   "agents.md", "agents.override.md", "claude.md", "muse.md"]);
 
 export async function createApproachView(repository: ApproachRepository, scratch: string, signal: AbortSignal,
-  gate: SeatProcessGate, unverifiedDrain: () => void, caller = realpathSync.native(process.cwd()),
+  gate: SeatProcessGate, unverifiedDrain: (words: string) => void, caller = realpathSync.native(process.cwd()),
   operatorRules?: string, options: { readonly everyFile?: boolean } = {}): Promise<ApproachView> {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(repository.commit)) throw new Error("Expected a full commit ID");
   const repo = realpathSync.native(repository.path);

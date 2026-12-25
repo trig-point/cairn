@@ -7,6 +7,8 @@
       "@cairn/host-service": ["../host-service/src/index.ts"],
       "@cairn/host-service/cliproxy-install": ["../host-service/src/cliproxy-install.ts"],
       "@cairn/host-service/cliproxy-management": ["../host-service/src/cliproxy-management.ts"],
+      "@cairn/host-service/cliproxy-gemini-pool": ["../host-service/src/cliproxy-gemini-pool.ts"],
+      "@cairn/host-service/gemini-key-errors": ["../host-service/src/gemini-key-errors.ts"],
       "@cairn/host-service/access-assertion": ["../host-service/src/access-assertion.ts"],
       "@cairn/agent-environment": ["../agent-environment/src/index.ts"],
       "@cairn/critic-harness": ["../critic-harness/src/index.ts"],
