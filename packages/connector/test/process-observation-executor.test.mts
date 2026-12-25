@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -29,6 +29,8 @@ import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
+import { runGeminiStarter, takeGeminiArguments } from "../src/gemini-starter.ts";
+import { expireGeminiLaunches, prepareGeminiWindowsLauncher } from "../src/gemini-windows-launcher.ts";
 import { geminiChildEnvironment, type GeminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import type { LaunchMarker } from "../src/managed-pane-launch.ts";
 import type { ProcessTableRead, ProcessTableRow } from "../src/process-table.ts";
@@ -1444,3 +1446,159 @@ void test("Windows Gemini capture proves the pane's agent after a connector rest
   assert.equal(await capture(), "identified");
 });
 
+
+const WINDOWS_PANE = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
+const WINDOWS_TABLE = tableOk([row(5, 1, "herdr.exe"), row(10, 5, "pwsh.exe"), row(11, 10, "agy.exe")]);
+
+/** One Gemini capture by a connector that knows only what is on disk. */
+async function captureOnWindows(attempts: StartAttempts, argv: readonly string[],
+  options: Readonly<{ clock?: StepClock; duringCheck?: () => void }> = {}) {
+  const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy.exe", argv }] };
+  const reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  const link: ActionControlLink = { send: text => reply.resolve(parseConnectorFrame(text)) };
+  const clock = options.clock ?? new StepClock();
+  const executor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 60_000, maxOutstandingActions: 1, platform: "win32", startAttempts: attempts,
+    clock: clock.clock, timer: clock.timer,
+    isCurrentLink: candidate => candidate === link, currentLaunchConnection: () => ({ link, generation: 7 }),
+    client: { request: (_node, method) => Promise.resolve(method === "pane.get"
+      ? { pane: { workspace_id: WINDOWS_PANE.workspaceId, terminal_id: WINDOWS_PANE.terminalId } } : { process_info: info }) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info),
+      readStartedAtMs: pid => Promise.resolve(pid * 1_000) }),
+    windowsPrivacy: { makePrivateDirectory: () => Promise.resolve(true),
+      fileIsPrivate: () => { options.duringCheck?.(); return Promise.resolve(true); } },
+    processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 1_000_000, read: () => Promise.resolve(WINDOWS_TABLE) },
+  });
+  return { executor, link, run: async (budgetMs: number) => {
+    executor.receive(request("pane.processes", { paneId: WINDOWS_PANE.paneId, agentKind: "gemini", maxProcesses: 16 }, budgetMs), link);
+    const frame = await reply.promise;
+    assert.ok(frame.type === "connector.action.reply" && frame.action === "pane.processes");
+    // An action that ran out of its budget has no result at all.
+    if (frame.outcome !== "ok") return "no-answer";
+    assert.equal(frame.result.status, "observed");
+    return frame.result.agent?.kind;
+  } };
+}
+
+async function sampledWindowsLaunch(context: { after(cleanup: () => Promise<void>): void }) {
+  const fixture = await windowsGeminiMark(context);
+  const attempts = new StartAttempts(fixture.root, NODE_ID);
+  fixture.stores.push(attempts);
+  attempts.consumeCreate("attempt", 7);
+  attempts.bind("attempt", 7, WINDOWS_PANE);
+  const launch = { ...fixture.marker, leg: "leg", notBeforeMs: 10_000 };
+  assert.equal(attempts.consumeStart("attempt", 7, WINDOWS_PANE.paneId, WINDOWS_PANE.terminalId,
+    { result: { paneId: WINDOWS_PANE.paneId, agentId: WINDOWS_PANE.terminalId, sessionId: null }, launch }), true);
+  attempts.sampleStart("attempt", 7, WINDOWS_PANE.paneId, { pid: 11, startedAtMs: 11_000 }, true, undefined, "windows:5:5000");
+  return { ...fixture, attempts, launch };
+}
+
+void test("a Windows Gemini proof has five seconds, and never more than the action has left", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const { argv, attempts } = await sampledWindowsLaunch(context);
+  // Each row: how long the access list check takes on the stepped clock.
+  const recover = async (checkMs: number) => {
+    const clock = new StepClock();
+    let spent = false;
+    const { executor, link } = await captureOnWindows(attempts, argv, { clock,
+      duringCheck: () => { if (!spent) clock.advance(checkMs); spent = true; } });
+    executor["managedLaunchLegs"].set(link, "leg");
+    return await executor.readLaunchProof(WINDOWS_PANE) !== undefined;
+  };
+  assert.equal(await recover(4_900), true);
+  assert.equal(await recover(5_100), false);
+  const capture = async (checkMs: number, budgetMs: number) => {
+    const clock = new StepClock();
+    let spent = false;
+    const { run } = await captureOnWindows(attempts, argv, { clock,
+      duringCheck: () => { if (!spent) clock.advance(checkMs); spent = true; } });
+    return await run(budgetMs);
+  };
+  assert.equal(await capture(900, 1_000), "identified");
+  assert.equal(await capture(1_100, 1_000), "no-answer");
+});
+
+void test("only Windows leaves a marker folder in place when its process has exited", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-retire-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const retire = async (platform: NodeJS.Platform) => {
+    // Named as a marker folder, so only the call site can keep it.
+    const folder = join(root, `cairn-agent-${platform}`);
+    await mkdir(folder);
+    const marker = { link: join(folder, "agy"), script: "", argvDigest: "" };
+    const executor = new ActionExecutor({ nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 1, platform,
+      isCurrentLink: () => true, client: { request: () => Promise.resolve({}) } });
+    const settled = await executor["reportReadyStart"]({ link: { send: () => {} } } as never, {
+      verifiedSample: () => ({ marker, process: { pid: 2_147_483_600, startedAtMs: 1 } }),
+      readyProof: () => ({ pid: 2_147_483_600 }),
+    } as never, "attempt", { paneId: "p", terminalId: "t", workspaceId: "w" } as never, 7);
+    assert.deepEqual(settled, { kind: "ready", attemptId: "attempt", process: "exited" });
+    return folder;
+  };
+  const kept = await retire("win32");
+  const removed = await retire("linux");
+  while (existsSync(removed)) await new Promise(setImmediate);
+  assert.ok(existsSync(kept));
+});
+
+// The design's order, step by step: what is on disk when the connector goes, and what the next one does with it.
+const GONE_AFTER = [
+  { step: "1 the route is verified", bound: false, args: false, sent: false, ran: false, sampled: false },
+  { step: "2 the attempt is bound", bound: true, args: false, sent: false, ran: false, sampled: false },
+  { step: "3 the arguments file is written", bound: true, args: true, sent: false, ran: false, sampled: false },
+  { step: "4 the line is sent", bound: true, args: true, sent: true, ran: false, sampled: false },
+  { step: "5 the starter has claimed", bound: true, args: true, sent: true, ran: "claimed", sampled: false },
+  { step: "6 agy runs and the record is written", bound: true, args: true, sent: true, ran: "agy", sampled: false },
+  { step: "7 the launch is proven", bound: true, args: true, sent: true, ran: "agy", sampled: true },
+] as const;
+
+for (const gone of GONE_AFTER) {
+  void test(`the connector gone after step ${gone.step} leaves nothing that a restart takes wrongly`, {
+    timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+  }, async context => {
+    const root = await mkdtemp(join(tmpdir(), "cairn-gone-"));
+    let attempts = new StartAttempts(root, NODE_ID);
+    context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+    const launches = join(root, "launches");
+    await mkdir(launches);
+    if (gone.bound) { attempts.consumeCreate("attempt", 7); attempts.bind("attempt", 7, WINDOWS_PANE); }
+    const launcher = !gone.args ? undefined : prepareGeminiWindowsLauncher({ root: launches, shell: "ps", executable: process.execPath,
+      args: ["-e", ""], childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), variables: {} })!;
+    if (launcher !== undefined && gone.sent) {
+      assert.equal(attempts.consumeStart("attempt", 7, WINDOWS_PANE.paneId, WINDOWS_PANE.terminalId,
+        { result: { paneId: WINDOWS_PANE.paneId, agentId: WINDOWS_PANE.terminalId, sessionId: null },
+          launch: { ...launcher.marker, leg: "leg", notBeforeMs: 1 } }), true);
+    }
+    const file = launcher?.marker.script;
+    if (gone.ran === "claimed") {
+      assert.equal(await takeGeminiArguments(file!), true);
+      await rename(file!, file!.replace(/args\.json$/u, `claim-${process.pid}`));
+    }
+    if (gone.ran === "agy") assert.equal(await runGeminiStarter(file!, process.env, () => {}), 0);
+    // The record names the real child; the sample is of the fixed process that the fake table lists.
+    if (gone.sampled) attempts.sampleStart("attempt", 7, WINDOWS_PANE.paneId, { pid: 11, startedAtMs: 11_000 }, true, undefined, "windows:5:5000");
+
+    attempts.close();
+    attempts = new StartAttempts(root, NODE_ID);
+    const argv = [process.execPath, "-e", ""];
+    const { run } = await captureOnWindows(attempts, argv);
+    // Must not: count a process as proven without a record that names it.
+    assert.equal(await run(2_000), "unknown");
+    // Must not: write again for an attempt of the old connection.
+    if (gone.bound && !gone.sent) {
+      const read = attempts.read("attempt", false, 8);
+      assert.equal(read.kind === "bound" && read.start, "revoked");
+    }
+    const before = (await readdir(launches)).sort();
+    await expireGeminiLaunches(launches, 0, Date.now() + 60_000);
+    // Removes: an input nobody claimed. Must not: touch a claimed launch.
+    assert.deepEqual((await readdir(launches)).sort(), gone.ran === false ? [] : before);
+    if (file !== undefined) {
+      // Must not: let a line still in the shell, or typed again, run a second agy.
+      assert.equal(await runGeminiStarter(file, process.env, () => {}), 1);
+    }
+  });
+}

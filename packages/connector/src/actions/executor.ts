@@ -3702,7 +3702,10 @@ export class ActionExecutor {
       const matched = matches[0]!;
       // Claude and Codex have no marked launch on Windows.
       if (this.platform === "win32" && matched.marker.childEnv === undefined) return undefined;
-      if (!await this.markedEnvironmentMatches(matched.marker, birth, bounds())) return undefined;
+      // A Windows proof is slow enough to outlast its limit, so it gets the time left and a late answer counts for nothing.
+      const windows = this.platform === "win32";
+      const left = windows ? { timeoutMs: options.deadline.remainingMs(), signal: capture?.signal } : bounds();
+      if (!await this.markedEnvironmentMatches(matched.marker, birth, left) || (windows && options.deadline.expired())) return undefined;
       const current = this.currentLaunchConnection?.();
       if (current?.link !== link || current.generation !== generation || !currentScope()) return undefined;
       return { attemptId: matched.id, pid, script: matched.marker.script };
