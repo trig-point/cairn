@@ -512,7 +512,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - It has to answer whether a running connector can do the same.
 - [x] 12.55 CAI-6905 A resume after a Herdr restart waits for a slow shell as long as its own time allows
   - Seen on Dec 24 on the host Mac: 35 shells started at once, and neither attached agent came back. No update restarts Herdr until the test described on the ticket has passed once.
-- [ ] 12.56 CAI-6908 An agent sends an approved slash command to another session by CLI or MCP tool, under its own name (depends on: 12.58)
+- [x] 12.56 CAI-6908 An agent sends an approved slash command to another session by CLI or MCP tool, under its own name (depends on: 12.58)
   - Asked for by the operator on Dec 24. Approach check first. Its check for an idle session at an empty prompt is the one that CAI-4681 needs too.
 - [x] 12.57 CAI-6911 A message to one agent never refuses the start or restart of another agent on the same machine
   - The fifth case of the "stale-fence" refusal, so it is fixed at its cause. Approach check first.
@@ -520,10 +520,11 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.59 CAI-6923 The MCP tool for such a command, and the chat and the receiving agent see who sent it (depends on: 12.56)
 - [x] 12.60 CAI-6930 A permission switch tries again when its restart is refused by the machine's fence (depends on: 12.55, 12.57)
 - [x] 12.61 CAI-6931 A permission switch reads the saved model and effort before it closes the old session
-- [ ] 12.62 CAI-6932 A permission switch that could not start the agent again posts an operator ask with the command that resumes it
+- [x] 12.62 CAI-6932 A permission switch that could not start the agent again posts an operator ask with the command that resumes it
 - [ ] 12.63 CAI-6933 A real lease conflict on one agent no longer refuses another agent's start (depends on: 12.57)
   - Waits for its trigger: such a refusal in the host's log on a build that has 12.57.
 - [ ] 12.64 CAI-6935 A slash command to somebody else's session goes only through the command made for it (depends on: 12.56)
+  - Counted on Dec 24: nothing would be refused today. Waits for its trigger, which is on the ticket.
 - [x] 12.65 CAI-6949 A skill empties one machine before a planned restart: finished agents end, working lanes go on from a handoff on another machine
   - The quick version in agent-config. The full one, which moves the conversation too, is `move-agents-off-machine`.
 - [ ] 12.66 CAI-6957 After Herdr restarts, attached Gemini agents come back through the connector too (depends on: 12.32)
@@ -759,7 +760,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.61", "ticket": "CAI-6931", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.62", "ticket": "CAI-6932", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.63", "ticket": "CAI-6933", "noPr": null, "dependsOn": ["12.57"], "waitsFor": "The host log shows a start refused because of another agent's write, on a build that has 12.57.", "complexity": "judgment", "gate": "none" },
-    { "task": "12.64", "ticket": "CAI-6935", "noPr": null, "dependsOn": ["12.56"], "complexity": "standard", "gate": "none" },
+    { "task": "12.64", "ticket": "CAI-6935", "noPr": null, "dependsOn": ["12.56"], "waitsFor": "An agent sends /mcp to another agent through an older way, or a second command gets a replacement.", "complexity": "standard", "gate": "none" },
     { "task": "12.65", "ticket": "CAI-6949", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.66", "ticket": "CAI-6957", "noPr": null, "dependsOn": ["12.32"], "waitsFor": "Someone signs in to the Antigravity CLI on a machine where the restart can be tried.", "complexity": "judgment", "gate": "none" }
   ]
