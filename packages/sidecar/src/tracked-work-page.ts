@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { DEFAULT_NEGLECT_DAYS } from "@cairn/contract/config-values";
 import { planKeelTasks, splitWaves } from "@cairn/contract/keel";
-import { CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, pullRequestReview, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedActor, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGES_SHOWN, isClosedUnmerged, KEEL_NOT_FOUND, pullRequestReview, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedActor, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import {
   deriveSourceStatuses,
   failedSourceReads,
@@ -44,6 +44,7 @@ import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./t
 import { planNextStep, readyTicketRows, readyWaitsCount, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { closedSinceReader, planHolds, projectStatus, type ClosedSince, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
+import { buildTokensOf } from "./tracked-work-build-tokens.ts";
 import { medianOf, pullKey, reviewTokensOf, type MergedPull, type MergedWindow } from "./tracked-work-review-tokens.ts";
 
 /** The V1 tiers in display order. Registration accepts only these; a stored item on any other tier is listed after them. */
@@ -108,6 +109,8 @@ export type PageInput = Readonly<{
   openTicketReads?: (issueRef: ExternalRef) => Readonly<{ ready: boolean; links: Observation<"open-links"> }>;
   /** The stored read of what the reviews of merged pull requests took. */
   reviewTokens?: Observation<"review-tokens">;
+  /** The stored answers about the sessions that built them. */
+  buildTokens?: Observation<"build-tokens">;
   /** True for the first minutes after a host start, while a machine that is not connected may still come back. */
   hostStarting?: boolean;
 }>;
@@ -343,10 +346,13 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
 type MergedRead = Readonly<{ readAt: string; mergedAt: string | null; openedAt: string | null }>;
 type LinkedPull = { repository: string; number: number; merged: MergedRead[]; settled: boolean; noAccess: boolean };
 type PullRead = Observation<"merge"> | Observation<"pr-status"> | undefined;
+/** A ticket's pull requests without those closed without a merge; `unread` ones have no stored state. `doubt` says that it may have another one. */
+type TicketPulls = { issueRef: ExternalRef; key: string; doubt: boolean; pulls: Set<string>; unread: Set<string> };
 
 /** What the stored reads say about linked pull requests, each once, and how complete those reads are. */
 class PullReads {
   readonly pulls = new Map<string, LinkedPull>();
+  readonly #tickets = new Map<string, TicketPulls>();
   incomplete = false;
   oldestReadAt: string | null = null;
   readonly windowStart: number;
@@ -360,7 +366,7 @@ class PullReads {
   /** Counts one read that can still change. */
   cover(row: Observation<EvidenceRole> | undefined, limitMs: number): void {
     const read = row !== undefined && "latest" in row ? row : undefined;
-    if (read === undefined || read.latest.outcome === "failed" || this.#isOld(read.latest.readAt, limitMs)) this.incomplete = true;
+    if (read === undefined || read.latest.outcome === "failed" || this.isOld(read.latest.readAt, limitMs)) this.incomplete = true;
     const readAt = read?.confirmed?.readAt;
     if (readAt !== undefined && (this.oldestReadAt === null || Date.parse(readAt) < Date.parse(this.oldestReadAt))) this.oldestReadAt = readAt;
   }
@@ -373,21 +379,51 @@ class PullReads {
     // Access is the operator's to give, so waiting for the next read would not complete the number.
     const noAccess = confirmed === null && row !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS;
     if (!noAccess && (snapshot === null || open)) this.cover(row, limitMs);
-    const [linkedRepository = "", linkedNumber] = prRef.externalId.split("#");
-    const repository = snapshot?.repositoryRef.externalId ?? linkedRepository;
-    const number = Number(linkedNumber);
+    const { repository, number } = linkedPull(prRef, snapshot);
     const key = pullKey({ repository, number });
     const pull = this.pulls.get(key) ?? { repository, number, merged: [], settled: false, noAccess: false };
     this.pulls.set(key, pull);
     pull.noAccess ||= noAccess;
     if (confirmed === null) return;
-    if (snapshot?.state !== "merged") pull.settled ||= !open || !this.#isOld(confirmed.readAt, limitMs);
+    if (snapshot?.state !== "merged") pull.settled ||= !open || !this.isOld(confirmed.readAt, limitMs);
     else pull.merged.push({ readAt: confirmed.readAt, openedAt: snapshot.openedAt ?? null, mergedAt: ("mergedAt" in snapshot ? snapshot.mergedAt : confirmed.sourceChangedAt) ?? null });
   }
 
-  #isOld(readAt: string, limitMs: number): boolean {
+  /** Notes which pull requests a ticket has. `doubt` is for a link read that is missing or old, so it cannot rule out another one. */
+  addTicket({ issueRef, identifier }: Pick<PresentMember, "issueRef" | "identifier">, doubt: boolean, links: readonly Readonly<{ prRef: ExternalRef }>[], readsOf: (prRef: ExternalRef) => readonly PullRead[]): void {
+    const ticket = this.#tickets.get(refKey(issueRef)) ?? { issueRef, key: identifier, doubt: false, pulls: new Set(), unread: new Set() };
+    this.#tickets.set(refKey(issueRef), ticket);
+    ticket.doubt ||= doubt;
+    for (const { prRef } of links) {
+      const known = readsOf(prRef).flatMap((row) => row !== undefined && "latest" in row ? row.confirmed?.snapshot ?? [] : []);
+      const key = pullKey(linkedPull(prRef, known[0]));
+      if (known.length === 0) ticket.unread.add(key);
+      else if (!known.every(({ state }) => isClosedUnmerged(state))) ticket.pulls.add(key);
+    }
+  }
+
+  /** The ticket of each pull request, or why it has no ticket of its own. Only known pull requests give a reason of their own; an unread one is a doubt. */
+  ticketReader(): (key: string) => MergedPull["ticket"] {
+    const holdersOf = (which: "pulls" | "unread") => Map.groupBy([...this.#tickets.values()].flatMap((ticket) => [...ticket[which]].map((pull) => ({ pull, ticket }))), ({ pull }) => pull);
+    const [holders, maybe] = [holdersOf("pulls"), holdersOf("unread")];
+    return (key) => {
+      const [first, second] = holders.get(key) ?? [];
+      if (second !== undefined) return { gap: "several-tickets" };
+      if (first === undefined) return { gap: "links-not-read" };
+      const { ticket } = first;
+      return ticket.pulls.size > 1 ? { gap: "several-pull-requests" } : ticket.doubt || ticket.unread.size > 0 || maybe.has(key) ? { gap: "links-not-read" } : { issueRef: ticket.issueRef, key: ticket.key };
+    };
+  }
+
+  isOld(readAt: string, limitMs: number): boolean {
     return this.#now - Date.parse(readAt) > limitMs;
   }
+}
+
+/** A repository can be renamed after the link was made, so the name that was read wins. */
+function linkedPull(prRef: ExternalRef, snapshot: Readonly<{ repositoryRef: ExternalRef }> | null | undefined): Readonly<{ repository: string; number: number }> {
+  const [repository = "", number] = prRef.externalId.split("#");
+  return { repository: snapshot?.repositoryRef.externalId ?? repository, number: Number(number) };
 }
 
 /** One project's reads: a completed ticket's links and merges, and every other ticket's open links and statuses. */
@@ -397,24 +433,29 @@ function readProjectPulls(reads: PullReads, { item, evidence }: PageInput["items
   reads.cover(evidence.membership[0], staleAfterMs);
   const linkRows = new Map(evidence.links.map(({ subject, rows }) => [refKey(subject), rows[0]]));
   const mergeRows = new Map(evidence.merges.map(({ subject, rows }) => [refKey(subject), rows]));
-  for (const { issueRef, category, completion } of confirmedMembers(evidence) ?? []) {
+  for (const member of confirmedMembers(evidence) ?? []) {
+    const { issueRef, category, completion } = member;
     if (completion !== null) {
-      readDoneTicket(reads, Date.parse(completion.sourceChangedAt), linkRows.get(refKey(issueRef)), LINK_SWEEP_MS + staleAfterMs,
+      readDoneTicket(reads, member, Date.parse(completion.sourceChangedAt), linkRows.get(refKey(issueRef)), LINK_SWEEP_MS + staleAfterMs,
         (prRef) => mergeReads(mergeRows.get(refKey(prRef)) ?? [], () => input.prStatusOf?.(prRef)));
       continue;
     }
     const ticket = input.openTicketReads?.(issueRef);
     if (category === "started" || ticket?.ready === true) reads.cover(ticket?.links, READY_LINKS_INTERVAL_MS + staleAfterMs);
-    const links = ticket !== undefined && "latest" in ticket.links ? ticket.links.confirmed?.snapshot?.links ?? [] : [];
+    const read = ticket !== undefined && "latest" in ticket.links ? ticket.links.confirmed : null;
+    const links = read?.snapshot?.links ?? [];
+    reads.addTicket(member, read === null || reads.isOld(read.readAt, READY_LINKS_INTERVAL_MS + staleAfterMs), links, (prRef) => [input.prStatusOf?.(prRef)]);
     for (const { prRef } of links) reads.add(prRef, input.prStatusOf?.(prRef), PR_STATUS_MAX_AGE_MS + staleAfterMs);
   }
 }
 
-function readDoneTicket(reads: PullReads, doneAt: number, links: StoredObservation<"links"> | undefined, limitMs: number, readsOf: (prRef: ExternalRef) => readonly PullRead[]): void {
+function readDoneTicket(reads: PullReads, member: PresentMember, doneAt: number, links: StoredObservation<"links"> | undefined, limitMs: number, readsOf: (prRef: ExternalRef) => readonly PullRead[]): void {
   const inWindow = doneAt >= reads.windowStart;
   // A good read begun after the ticket was done has the links it was done with, which is enough for this number at any age.
   const settled = links?.confirmed?.outcome === "read" && Date.parse(links.confirmed.startedAt) > doneAt;
   if (inWindow && !settled) reads.cover(links, limitMs);
+  // A pull request can be linked after the ticket was done, so only a read that is not old rules out another one.
+  reads.addTicket(member, !settled || reads.isOld(links.confirmed.readAt, limitMs), links?.confirmed?.snapshot?.links ?? [], readsOf);
   for (const { prRef } of links?.confirmed?.snapshot?.links ?? []) {
     // An old ticket's pull request counts only for a merge, which can still lie in the window.
     for (const row of readsOf(prRef)) if (inWindow || isMerged(row)) reads.add(prRef, row, limitMs);
@@ -459,12 +500,13 @@ export const mergedInWindow = (input: MergedInput): MergedWindow => mergedOf(pul
 function mergedOf(reads: PullReads, now: number): MergedWindow {
   const merged: MergedPull[] = [];
   const left = { noAccess: 0, notRead: 0 };
-  for (const pull of reads.pulls.values()) {
+  const ticketOf = reads.ticketReader();
+  for (const [key, pull] of reads.pulls) {
     const found = openDuration(pull, reads.windowStart, now);
     if (found === "noAccess" || found === "notRead") left[found] += 1;
     else if (found !== null) {
       const mergedAt = onlyTime(pull.merged.map((read) => read.mergedAt));
-      merged.push({ repository: pull.repository, number: pull.number, mergedAt: mergedAt === null ? null : new Date(mergedAt).toISOString() });
+      merged.push({ repository: pull.repository, number: pull.number, mergedAt: mergedAt === null ? null : new Date(mergedAt).toISOString(), ticket: ticketOf(key) });
     }
   }
   return { start: reads.windowStart, merged, ...left, incomplete: reads.incomplete };
@@ -474,8 +516,10 @@ function mergedOf(reads: PullReads, now: number): MergedWindow {
 function boardNumbersOf(input: PageInput): BoardNumbers | undefined {
   if (input.mergeReader !== true || input.items.length === 0) return undefined;
   const reads = pullReads(input);
-  const reviewTokens = reviewTokensOf(input.reviewTokens ?? { outcome: "unread" }, mergedOf(reads, input.evaluatedAt), input.evaluatedAt);
-  return { openToMerge: openToMergeOf(reads, input.evaluatedAt), ...(reviewTokens === undefined ? {} : { reviewTokens }) };
+  const window = mergedOf(reads, input.evaluatedAt);
+  const reviewTokens = reviewTokensOf(input.reviewTokens ?? { outcome: "unread" }, window, input.evaluatedAt);
+  const buildTokens = buildTokensOf(input.buildTokens, window, input.evaluatedAt);
+  return { openToMerge: openToMergeOf(reads, input.evaluatedAt), ...(reviewTokens === undefined ? {} : { reviewTokens }), ...(buildTokens === undefined ? {} : { buildTokens }) };
 }
 
 /** How long merged pull requests took from opening to merge. */
@@ -1148,7 +1192,7 @@ function memberDelivery(member: PresentMember, links: Rows<"links">, merges: Row
   const states = pullRequests.map(({ merge }) => merge?.state ?? null);
   if (states.includes(null)) return { stage: "pending", pullRequests, generations, ...refused };
   if (states.includes("missing")) return { stage: "unknown", pullRequests, generations, ...refused };
-  const delivered = states.includes("merged") && states.every((state) => state === "merged" || state === "closed-unmerged" || state === "superseded-unmerged");
+  const delivered = states.includes("merged") && states.every((state) => state === "merged" || isClosedUnmerged(state));
   return { stage: delivered ? "merged" : "completed-not-merged", pullRequests, generations, ...refused };
 }
 

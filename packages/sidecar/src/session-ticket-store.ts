@@ -15,7 +15,7 @@ export const SESSION_TICKET_LIMITS = Object.freeze({
 
 type TicketReading = Readonly<{ kind: "ticket"; key: string }> | Readonly<{ kind: "none" | "unknown" }>;
 /** One session on one ticket. A null `sessionId` is an agent that has not reported a session. */
-type SessionTicketRow = Readonly<{
+export type SessionTicketRow = Readonly<{
   nodeId: string; agentKind: string | null; sessionId: string | null; name: string | null; reading: TicketReading; firstSeenMs: number; lastSeenMs: number;
 }>;
 export type SessionTicketRows = Readonly<{ kind: "read"; rows: readonly SessionTicketRow[] }> | Readonly<{ kind: "unavailable" }>;
