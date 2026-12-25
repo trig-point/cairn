@@ -248,7 +248,7 @@ void test("tracked-work show prints one line for each open pull request's last r
   const prRef = { connectionId: "github", externalId: "trig-point/cairn#12" };
   const pull = { prRef, name: prRef.externalId, url: null, state: "open" as const, draft: false, checks: "none" as const, reviewRound: "Round 1: HOLD, not the current commit" };
   const encoded = encodeTrackedWorkSummary({ ...decoded.value, selection: { kind: "project", detail: { ...detail,
-    members: [{ ...detail.members![0]!, pullRequests: [pull] }], openPullRequests: [{ name: "trig-point/cairn#13", reviewRound: "No review yet" }] } } });
+    members: [{ ...detail.members![0]!, pullRequests: [pull] }], openPullRequests: [{ name: prRef.externalId, reviewRound: "Round 1: HOLD, current commit unknown" }, { name: "trig-point/cairn#13", reviewRound: "No review yet" }] } } });
   if (!encoded.ok) return assert.fail(encoded.detail);
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
     trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: encoded.value }] });

@@ -508,7 +508,7 @@ void test("open PRs rank ahead of closed PRs at the started member's row cap", (
 const HEAD = "a".repeat(40);
 const reviewsScope = { role: "reviews" } as const;
 const lastRound = (number: number, commit = HEAD) => ({ repository: "trig-point/cairn", number: 1, round: { number, result: "SHIP" as const, commit, at: iso(0) } });
-const reviews = (...pullRequests: StoredSnapshot<"reviews">["pullRequests"]) => row(reviewsScope, { pullRequests });
+const reviews = (...pullRequests: StoredSnapshot<"reviews">["pullRequests"]) => row(reviewsScope, { pullRequests, tickets: [] });
 const lastReadFailed = (stored: StoredObservation<"reviews">): StoredObservation<"reviews"> => ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure: "offline" } });
 const prRef = ref("trig-point/cairn#1", "github");
 const prStatus = (state: "open" | "merged") => row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"), state, draft: false, checks: "none", headOid: HEAD });
@@ -534,6 +534,17 @@ void test("a started ticket's open pull request is judged against its head, a fi
   assert.equal(encodeTrackedWorkSummary(summary).ok, true);
   assert.deepEqual(summary.selection.kind === "project" && summary.selection.detail.openPullRequests,
     [{ name: "trig-point/cairn#1", reviewRound: "Round 2: SHIP, current commit unknown" }]);
+});
+
+void test("a status read past its age limit no longer says which commit is current", () => {
+  const stored = reviews(lastRound(2));
+  const startedAt = (age: number) => rounds(reviewInput(stored, "open", T0 + age))[0];
+  assert.deepEqual([startedAt(PR_STATUS_MAX_AGE_MS), startedAt(PR_STATUS_MAX_AGE_MS + 1)], ["Round 2: SHIP", "Round 2: SHIP, current commit unknown"]);
+});
+
+void test("a finished row shows no round for a pull request the status read saw merged", () => {
+  const input = { ...reviewInput(reviews(lastRound(2))), startedPrReads: new Map() };
+  assert.equal(rounds({ ...input, prStatusOf: () => prStatus("merged") })[1], undefined);
 });
 
 void test("a list opened after its summary is not stale when the clock moved and the last review read failed", () => {

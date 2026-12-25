@@ -445,6 +445,7 @@ export function createTrackedWorkDispositions(
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
       reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
+      prStatusOf: (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" }),
       ...asks === undefined ? {} : { asks },
     };
   }
@@ -485,7 +486,8 @@ export function createTrackedWorkDispositions(
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
       const item = store.item(request.project);
       const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
-        reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }) });
+        reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
+        prStatusOf: (prRef) => store.readObservation(prRef, { role: "pr-status" }) });
       return fitSlice(requestId, draft);
     });
   }

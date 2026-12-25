@@ -70,6 +70,8 @@ export type PageInput = Readonly<{
   startedPrReads?: StartedPrReads;
   /** The stored review rounds, one row for the whole board; unread when absent. */
   reviews?: Observation<"reviews">;
+  /** The stored status read of any pull request: a merge it saw outranks an older merge read. */
+  prStatusOf?: (prRef: ExternalRef) => Observation<"pr-status">;
   /** Each project's ready tickets with nobody on them, by item ID; undefined when lanes were never set up. */
   readyWaits?: ReadonlyMap<string, ReadyWaitsAnswer> | undefined;
   policyFor: (connectionId: string) => ConnectionPolicy;
@@ -405,10 +407,12 @@ const reviewsRead = (reviews: Observation<"reviews"> | undefined) => reviews !==
 type RoundField = (prRef: ExternalRef, head: string | null) => Readonly<{ reviewRound?: string }>;
 
 /** The round field of an open pull request's row; nothing for a ref that names no pull request. */
-function reviewRounds(reviews: Observation<"reviews"> = { outcome: "unread" }, now: number): RoundField {
-  return ({ externalId }, head) => {
-    const match = PULL_REQUEST_REF.exec(externalId);
-    if (match === null) return {};
+function reviewRounds(reviews: Observation<"reviews"> = { outcome: "unread" }, now: number, prStatusOf?: PageInput["prStatusOf"]): RoundField {
+  return (prRef, head) => {
+    const match = PULL_REQUEST_REF.exec(prRef.externalId);
+    // A merge is final, so a status read of any age that saw one outranks an older merge read.
+    const status = match === null || prStatusOf === undefined ? null : confirmedPrStatus(prStatusOf(prRef));
+    if (match === null || status?.snapshot.state === "merged") return {};
     const pullRequest = { repository: `${match[1]!}/${match[2]!}`, number: Number(match[3]!) };
     return { reviewRound: reviewRoundText(pullRequestReview(reviews, pullRequest, head, now)) };
   };
@@ -435,8 +439,9 @@ function startedPrRows(reads: ReturnType<typeof startedPrReadsFor>, now: number,
     const confirmed = confirmedPrStatus(row);
     if (confirmed === null) return [];
     const { state, draft, checks, headOid } = confirmed.snapshot;
-    return [{ prRef, state, draft, checks: now - Date.parse(confirmed.readAt) > PR_STATUS_MAX_AGE_MS ? "unknown" : checks,
-      name: prRef.externalId.slice(0, 200), url: pullRequestUrl(prRef.externalId), ...(state === "open" ? { ...roundOf(prRef, headOid), ...shortName(prRef, planRepository) } : {}) }];
+    const old = now - Date.parse(confirmed.readAt) > PR_STATUS_MAX_AGE_MS;
+    return [{ prRef, state, draft, checks: old ? "unknown" : checks,
+      name: prRef.externalId.slice(0, 200), url: pullRequestUrl(prRef.externalId), ...(state === "open" ? { ...roundOf(prRef, old ? null : headOid), ...shortName(prRef, planRepository) } : {}) }];
   }).sort((left, right) => rank(left) - rank(right) || compareText(left.prRef.externalId, right.prRef.externalId) || compareText(left.prRef.connectionId, right.prRef.connectionId));
 }
 
@@ -511,7 +516,7 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
     urlOf: (key) => entries.get(key)?.answer?.ticket?.url,
   };
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
-    reviewRounds(input.reviews, input.evaluatedAt), tickets, input, answers);
+    reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), tickets, input, answers);
   const heldMembers = [...selection.present ?? [], ...[...selection.resolvedTickets.values()].map(({ member }) => member)];
   const answer = input.readyWaits?.get(derived.item.itemId);
   const unheld = (selection.keel?.tasks ?? []).flatMap(({ ticket }) => {
@@ -859,6 +864,8 @@ export type SliceInput = Readonly<{
   /** The requested item and its evidence, or undefined when no tracked item has that ID. */
   found: Readonly<{ item: TrackedItem; evidence: ItemEvidence }> | undefined;
   reviews?: Observation<"reviews">;
+  /** The stored status read of any pull request: a merge it saw outranks an older merge read. */
+  prStatusOf?: (prRef: ExternalRef) => Observation<"pr-status">;
 }>;
 /** A slice's rows from the cursor on; `slice(take)` formats the first `take` and writes a cursor after the last row. */
 export type SliceDraft = Readonly<{ available: number; slice: (take: number) => TrackedWorkSlice }>;
@@ -867,12 +874,12 @@ export type SliceDraft = Readonly<{ available: number; slice: (take: number) => 
  * One slice of a list. The cursor binds the project, director scope, list, revision and last row emitted, so a cursor
  * for another view, a changed list or a moved row is answered `stale` rather than skipping or repeating rows.
  */
-export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews }: SliceInput): SliceDraft {
+export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, prStatusOf }: SliceInput): SliceDraft {
   const readAt = new Date(evaluatedAt).toISOString();
   const fixed = (result: TrackedWorkSlice["result"]): SliceDraft => ({ available: 0, slice: () => ({ request, readAt, result }) });
   // As on the page, a named director has no items yet.
   if (found === undefined || request.directors.scope === "director") return fixed({ kind: "missing" });
-  const selection = selectProject(found.item, found.evidence, undefined, null, reviewRounds(reviews, evaluatedAt));
+  const selection = selectProject(found.item, found.evidence, undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf));
   const rows = listRows(selection, request.list, selection.taskMapping);
   if (revisionOf(selection, rows) !== request.revision) return fixed({ kind: "stale" });
   const binding = (index: number) => digest([found.item.itemId, request.directors, request.list, request.revision, rows[index]!.key]);

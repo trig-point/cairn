@@ -101,10 +101,7 @@
 
 .tracked-issues__review {
   grid-column: 2 / -1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .tracked-issues__stalled {

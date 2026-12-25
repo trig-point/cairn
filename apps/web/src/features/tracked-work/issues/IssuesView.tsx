@@ -91,7 +91,7 @@ function NextStep({ detail, fleetAgents, onOpenTask, lanesSetUp }: ViewInput): R
   );
 }
 
-/** One open pull request's last review round on a single line; nothing for a closed one. */
+/** One open pull request's last review round, wrapped so a phone can read all of it; nothing for a closed one. */
 function ReviewLine({ pull }: { readonly pull: NonNullable<PageMember["pullRequests"]>[number] }): React.JSX.Element | null {
   if (pull.reviewRound === undefined) return null;
   const text = `${pull.shortName ?? pull.name} ${pull.reviewRound}`;
