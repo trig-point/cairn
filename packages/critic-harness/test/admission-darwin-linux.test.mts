@@ -717,7 +717,7 @@ async function echoReviewer(context: TestContext, root: string) {
 }
 
 void test("a row replaced between the look and the cleanup keeps its programs", posix, async context => {
-  const { root, directory, database, panel } = await paidFixture(context);
+  const { root, directory, database } = await paidFixture(context);
   const { pid, echo } = await echoReviewer(context, root);
   let now = 0;
   const owner = await panelAdmission(context, directory, panelHost(() => now));
@@ -737,7 +737,7 @@ void test("a row replaced between the look and the cleanup keeps its programs", 
   }));
   next.lookup("other", "request");
   assert.equal(replaced, true);
-  assert.equal(panel("again"), undefined);
+  assert.notEqual(database.prepare("SELECT 1 FROM panels WHERE id='again'").get(), undefined);
   await echo();
 });
 
