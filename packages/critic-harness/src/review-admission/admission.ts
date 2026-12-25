@@ -382,11 +382,17 @@ export class ReviewAdmission {
   }
 
   /** Windows needs no signal: the reviewers' job ends with its owner. A process ID means nothing after a restart. */
-  private stopLeftovers(panel: Panel): void {
+  private stopLeftovers(panel: Panel, remaining?: () => number): void {
     if (platform.windows || panel.boot !== this.host.boot) return;
-    const launches = this.database.prepare("SELECT pid, birth FROM launches WHERE run=? AND pid>0 AND birth IS NOT NULL")
-      .all(panel.id) as Array<{ pid: number; birth: string }>;
-    for (const { pid, birth } of launches) stopRecordedReviewer(pid, birth);
+    // A judge's ID is used again on a retry, so only the launches of exactly this row are signalled.
+    const launches = this.database.prepare(`SELECT launches.pid, launches.birth FROM launches JOIN panels ON panels.id=launches.run
+      WHERE panels.id=? AND panels.seq=? AND panels.lock IS ? AND launches.pid>0 AND launches.birth IS NOT NULL`)
+      .all(panel.id, panel.seq, panel.lock ?? null) as Array<{ pid: number; birth: string }>;
+    for (const { pid, birth } of launches) {
+      const left = remaining?.();
+      if (left !== undefined && !(left >= 1)) return;
+      stopRecordedReviewer(pid, birth, left);
+    }
   }
 
   /** Inside a store transaction: an accepted request goes with its row. */
@@ -466,7 +472,7 @@ export class ReviewAdmission {
     // A completed process check is still valid if its settlement crosses the cutoff.
     while (true) {
       try {
-        this.freePlace(id);
+        this.freePlace(id, undefined, () => (window.drainDeadline?.() ?? window.drainUntil) - window.now());
         return;
       } catch (error) {
         const remaining = (window.drainDeadline?.() ?? window.drainUntil) - window.now();
@@ -479,13 +485,13 @@ export class ReviewAdmission {
   }
 
   /** The row goes before the lock. A row that is gone or past its end takes no result. */
-  private freePlace(id: string, result?: ReviewRequestResult): void {
+  private freePlace(id: string, result?: ReviewRequestResult, lookingTime?: () => number): void {
     const lock = this.locks.get(id);
     if (!lock) return;
     const own = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
     // One look: each can take a second, and a busy store brings the caller back here.
     if (own?.lock === lock.name && !this.lookedForLeftovers.has(lock)) {
-      this.stopLeftovers(own);
+      this.stopLeftovers(own, lookingTime);
       this.lookedForLeftovers.add(lock);
     }
     const late = transaction(this.database, () => {

@@ -702,20 +702,66 @@ void test("a reviewer left by a dead owner is stopped by the next caller", noLau
   assert.equal(preparationGroupGone(orphanPid), true);
 });
 
+/** A reviewer in its own group; an answer proves that nothing killed it. */
+async function echoReviewer(context: TestContext, root: string) {
+  const started = Promise.withResolvers<number>();
+  let answered = Promise.withResolvers<void>();
+  const reviewer = startToolProcess({ command: process.execPath, args: ["-e", "process.stdin.pipe(process.stdout)"], cwd: root, env: {},
+    signal: context.signal, record: pid => started.resolve(pid!), receive: () => answered.resolve(),
+    disconnected: error => answered.reject(error ?? new Error("Reviewer exited")) });
+  context.after(async () => { reviewer.close(); await reviewer.exited; });
+  const echo = async () => { answered = Promise.withResolvers<void>(); reviewer.send("ping"); await answered.promise; };
+  const pid = await started.promise;
+  await echo();
+  return { reviewer, pid, echo };
+}
+
+void test("a row replaced between the look and the cleanup keeps its programs", posix, async context => {
+  const { root, directory, database, panel } = await paidFixture(context);
+  const { pid, echo } = await echoReviewer(context, root);
+  let now = 0;
+  const owner = await panelAdmission(context, directory, panelHost(() => now));
+  await owner.reserve("again", "fixture:fixture", context.signal, undefined, 1_000);
+  now = 1_000 + reviewReservationMarginMs;
+  let replaced = false;
+  // The clock is read to judge the old row over, which is between the look and the cleanup.
+  const next = await panelAdmission(context, directory, panelHost(() => {
+    if (!replaced) {
+      replaced = true;
+      database.exec("DELETE FROM panels WHERE id='again'");
+      database.prepare(`INSERT INTO panels (id,boot,pid,birth,profile,phase,lock,ends)
+        VALUES ('again',?,?,'','fixture:fixture','running','review-new.lock',?)`).run(reviewBootIdentity(), process.pid, 2 * now);
+      database.prepare("INSERT INTO launches (run,pid,birth) VALUES ('again',?,?)").run(pid, inspectReviewProcess(pid)!.birth);
+    }
+    return now;
+  }));
+  next.lookup("other", "request");
+  assert.equal(replaced, true);
+  assert.equal(panel("again"), undefined);
+  await echo();
+});
+
+void test("a judge with no drain time left looks at no program and frees its place", posix, async context => {
+  const { root, service, database } = await paidFixture(context);
+  const { pid, echo } = await echoReviewer(context, root);
+  const birth = inspectReviewProcess(pid)!.birth;
+  let now = 0;
+  const window = { now: () => now, executeUntil: 1_000, drainUntil: 2_000, schedule: () => () => {} };
+  await assert.rejects(ReviewAdmission.runPaid(service, "overdue", "fixture:fixture", window, context.signal,
+    permit => permit.supervise(async gate => {
+      await gate(record => record(pid, birth));
+      now = window.drainUntil;
+    })), { name: "TimeoutError" });
+  assert.equal(database.prepare("SELECT 1 FROM panels").get(), undefined);
+  await echo();
+});
+
 for (const recorded of [true, false]) {
   const outcome = recorded ? "is stopped when the round gives up its place" : "is left alone when its identity is not the recorded one";
   void test(`a round's reviewer that leads its group ${outcome}`, posix, async context => {
     const { root, directory, database } = await paidFixture(context);
     const owner = await panelAdmission(context, directory, panelHost());
-    const started = Promise.withResolvers<number>();
-    let answered = Promise.withResolvers<void>();
-    const reviewer = startToolProcess({ command: process.execPath, args: ["-e", "process.stdin.pipe(process.stdout)"], cwd: root, env: {},
-      signal: context.signal, record: pid => started.resolve(pid!), receive: () => answered.resolve(),
-      disconnected: error => answered.reject(error ?? new Error("Reviewer exited")) });
-    context.after(async () => { reviewer.close(); await reviewer.exited; });
-    const echo = async () => { answered = Promise.withResolvers<void>(); reviewer.send("ping"); await answered.promise; };
-    const pid = await started.promise;
-    await echo();
+    const { reviewer, pid, echo } = await echoReviewer(context, root);
     await owner.reserve("round", "fixture:fixture", context.signal);
     await owner.launch("round", context.signal, record => record(pid));
     if (!recorded) database.exec("UPDATE launches SET birth='another'");

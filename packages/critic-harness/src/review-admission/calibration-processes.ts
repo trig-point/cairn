@@ -181,9 +181,9 @@ export function signalCalibrationProcess(row: ProcessRow, remainingMs?: () => nu
 }
 
 /** SIGKILL to a reviewer that still has its recorded identity, without proving it ended; its group only when it leads it. */
-export function stopRecordedReviewer(pid: number, birth: string): void {
+export function stopRecordedReviewer(pid: number, birth: string, remainingMs?: number): void {
   try {
-    const row = inspectReviewProcess(pid);
+    const row = inspectReviewProcess(pid, remainingMs);
     if (pid <= 1 || pid === process.pid || row?.birth !== birth) return;
     process.kill(row.group === pid ? -pid : pid, "SIGKILL");
   } catch (error) {
