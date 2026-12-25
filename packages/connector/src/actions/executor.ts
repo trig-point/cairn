@@ -2289,7 +2289,7 @@ export class ActionExecutor {
     // Windows has no marker link, so only a pane with a recorded gateway start is read.
     try { return this.startAttempts?.hasGeminiGatewayLane(paneId) === true; }
     catch (error) {
-      this.onDiagnostic("Gemini capture could not read the start store", error);
+      this.onDiagnostic("Gemini capture could not read recorded launches", error);
       return false;
     }
   }

@@ -13,7 +13,7 @@ import type { ProcessTableRow } from "./process-table-rows.ts";
  * What the Windows starter writes about the agy child it started, as JSON at the marker's `record`
  * path, in a folder only this user can use. The two clock readings are taken around the start.
  */
-export type GeminiStarterRecord = Readonly<{
+type GeminiStarterRecord = Readonly<{
   processId: number;
   argvDigest: string;
   clockBeforeStartMs: number;
