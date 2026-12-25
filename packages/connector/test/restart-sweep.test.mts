@@ -760,6 +760,26 @@ void test("an old session already on the new terminal in a run's first list is l
   assert.deepEqual([made.sweep.entries().map((entry) => entry.cairnAgentId), made.state.started], [[idOf(1)], []]);
 });
 
+void test("a new connection forgets the gate's refusal, one still being checked included", async (context) => {
+  const asked = Promise.withResolvers<void>();
+  let held = Promise.withResolvers<"herdr-config-unverified">();
+  const made = await rig(context, [record(1)], {
+    gate: { detail: "", generationChanged: () => undefined, verify: () => { asked.resolve(); return held.promise; } },
+  });
+  made.send([pane(1)]);
+  await asked.promise;
+  made.sweep.reset();
+  held.resolve("herdr-config-unverified");
+  await made.sweep.settled();
+  assert.deepEqual(await made.sweep.lastAnswer(), { state: "waiting" });
+  held = Promise.withResolvers();
+  held.resolve("herdr-config-unverified");
+  await made.list([pane(1)]);
+  assert.ok("refused" in await made.sweep.lastAnswer());
+  made.sweep.reset();
+  assert.deepEqual(await made.sweep.lastAnswer(), { state: "waiting" });
+});
+
 void test("once the restore check refuses within one connection, an agent that is back leaves and one that is not stays", async (context) => {
   let refuses = false;
   const made = await rig(context, [record(1), record(2)], {

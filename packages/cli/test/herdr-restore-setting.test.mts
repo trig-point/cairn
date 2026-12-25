@@ -7,7 +7,7 @@ import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { parse } from "smol-toml";
 import { herdrConfigWithRestoreOff, herdrRestoreKept, keepHerdrRestoreOff, putHerdrRestoreBack } from "../src/herdr-restore-setting.ts";
 import { recoverMemberHerdrConfig } from "../src/member-herdr-restore.ts";
-import { returnHerdrRestore, setRestartResume, settleRestartPair } from "../src/herdr-restart-switch.ts";
+import { setRestartResume, settleRestartPair } from "../src/herdr-restart-switch.ts";
 
 /** The parser's tables have no prototype, which a strict comparison tells from a plain object. */
 const plain = (text: string) => JSON.parse(JSON.stringify(parse(text))) as { session?: { resume_agents_on_restore?: boolean }; keys?: object };
@@ -159,7 +159,8 @@ void test("only a kept value is put back, so an open upgrade's backup stays for 
   const backup = join(made.paths.herdr, "config.toml.cairn-member-restore.json");
   const open = JSON.stringify({ original: ON, disabled: off, mode: 0o600 });
   await writeFile(backup, open, { mode: 0o600 });
-  await returnHerdrRestore(made.paths, switching);
+  await written(made.paths.configPath, false);
+  await settleRestartPair(made.paths, switching);
   assert.deepEqual([await made.read(), await readFile(backup, "utf8")], [off, open]);
 });
 
@@ -175,8 +176,22 @@ void test("a put-back that fails says why and what to do, and an unreadable conf
   assert.equal(await made.read(), off);
   assert.match(lines.splice(0)[0] ?? "", /^Herdr's restore setting was left as it is: .* cannot be read \(SyntaxError\)\. .*by hand; the earlier value is in /u);
   await writeFile(made.path, "not toml [\n");
-  await returnHerdrRestore(made.paths, saying);
+  await written(made.paths.configPath, false);
+  await settleRestartPair(made.paths, saying);
   assert.equal(lines.length, 1);
   assert.match(lines[0] ?? "", /^Herdr's restore setting was not put back: .*TOML.*\. Set resume_agents_on_restore in .*config\.toml by hand; the earlier value is in /u);
   assert.doesNotMatch(lines[0] ?? "", /Retry|\n/u);
+});
+
+void test("an unreadable config is spoken of only where a value was kept, and by the error's code", async (context) => {
+  const made = await machine(context, ON);
+  const lines: string[] = [];
+  const saying = { ...switching, print: (line: string) => lines.push(line) };
+  // A folder where the config belongs reads as an error that has a code.
+  await mkdir(made.paths.configPath);
+  await settleRestartPair(made.paths, saying);
+  assert.deepEqual([lines, await made.read()], [[], ON]);
+  await keepHerdrRestoreOff(made.paths, process.platform, nodeConfigWriteOperations);
+  await settleRestartPair(made.paths, saying);
+  assert.match(lines[0] ?? "", /cannot be read \(EISDIR\)/u);
 });
