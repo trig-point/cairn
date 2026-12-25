@@ -546,7 +546,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   The lasting form of the sign-in of Dec 24, 2026, which ran with the balancer's own command. With a Gemini key in the pool, a sign-in is refused; the other way round is 7.52. Operator only, never an MCP tool. Tests: added and listed, another account on a targeted sign-in, an expired or refused sign-in, a lost reply, a stopped container, a key in the pool, the address in no reply or log line.
 
-- [ ] 7.51 The page, the session list and cairn-move know when a Claude conversation runs on a paid key (CAI-7008)
+- [x] 7.51 The page, the session list and cairn-move know when a Claude conversation runs on a paid key (CAI-7008)
 
   Second half of 7.43, whose patch was over the review's size limit. A move carries the record and confirms it on the other machine, or refuses; the line that the move prints is no plain `claude --resume` for such a conversation. Comes before 7.40, which is the first way to choose a paid key.
 

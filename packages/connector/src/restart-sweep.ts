@@ -554,7 +554,7 @@ export class RestartSweep {
       await this.markTried(cairnAgentId, undefined, terminalId);
       return { terminalId, phase: "refused", reason: "waiting for you" };
     }
-    if (error.paid) return { terminalId, phase: "refused", reason: "start refused" };
+    if (error.paid) return { terminalId, phase: "refused", reason: "paid key" };
     if (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code)) {
       const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";
       return { terminalId, phase: "refused", reason };
