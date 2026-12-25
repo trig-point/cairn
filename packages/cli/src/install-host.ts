@@ -421,7 +421,6 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   const nodeProgram = context.nodeProgram ?? process.execPath;
   if (!(await regularFile(nodeProgram))) problems.push(`invalid pinned node executable at ${nodeProgram}`);
   const programs = new Map<string, string>();
-  const commands = ["herdr", "cloudflared", "codex", "claude"];
   const saved = await lookUpHostPrograms(request, context, programs, problems);
   const herdr = programs.get("herdr");
   const cloudflared = programs.get("cloudflared");
