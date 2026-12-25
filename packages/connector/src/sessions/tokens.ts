@@ -59,12 +59,12 @@ function timeOf(record: Readonly<Record<string, unknown>>): number {
   return atMs;
 }
 
+type FileRead = Readonly<{ writtenAtMs: number; cutOff: boolean }>;
+
 /**
  * Hands over each record whose line holds the marker, oldest first.
  * The chat's page reader goes backwards and node's readline splits on U+2028, which JSON may hold.
  */
-type FileRead = Readonly<{ writtenAtMs: number; cutOff: boolean }>;
-
 async function readRecords(path: string, marker: string, stopped: () => boolean,
   take: (record: Readonly<Record<string, unknown>>) => void): Promise<FileRead> {
   let cutOff = false;
