@@ -1,5 +1,6 @@
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
+import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
 import { UnroutedGemini } from "./actions/unrouted-gemini.ts";
@@ -342,6 +343,7 @@ export type FleetConnectorOptions = Readonly<{
    */
   agentIdentities?: ConnectorAgentIdentities;
   sessionSettings?: SessionSettingsReader;
+  commandProof?: CommandProofReader;
   rosterMutation?: ActionRosterMutation;
   /** Absent leaves every spawned Claude pane to meet the workspace trust dialog itself. */
   seedTrust?: ActionExecutorOptions["seedTrust"];
@@ -800,6 +802,7 @@ export class FleetConnector {
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
+          commandProof: options.commandProof,
           ...processTableOptions(options),
           ...launchOptions(options),
           ...transcriptOptions(options),
@@ -1983,7 +1986,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -2000,6 +2003,7 @@ export class FleetConnector {
       ...agentParentSet,
       ...this.ticketHello(),
       ...this.restartsHello(),
+      ...this.commandProofHello(),
       ...bypass,
       ...resume,
       ...launchModels,
@@ -2112,6 +2116,10 @@ export class FleetConnector {
   private restartsHello(): Readonly<{ agentRestarts?: true; agentSettingsRead?: true }> {
     return this.options.daemonClient === undefined ? {}
       : { agentRestarts: true, ...(this.options.sessionSettings === undefined ? {} : { agentSettingsRead: true }) };
+  }
+
+  private commandProofHello(): Readonly<{ agentCommandProof?: true }> {
+    return this.options.daemonClient === undefined || this.options.commandProof === undefined ? {} : { agentCommandProof: true };
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {

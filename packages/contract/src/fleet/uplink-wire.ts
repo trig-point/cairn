@@ -12,6 +12,7 @@ import {
   githubTokenReplyFrameSchema, githubTokenRequestFrameSchema, type GitHubTokenReplyFrame, type GitHubTokenRequestFrame,
 } from "../github-access.ts";
 import { machineNameSchema } from "./join.ts";
+import { AGENT_COMMANDS, type AgentCommandName } from "../agent-command.ts";
 import { KNOWLEDGE_READ_UPGRADE_REQUIRED } from "../knowledge-record.ts";
 import { agentReportFits, agentReportFrameSchema, agentReportVersionEligible, type AgentReportFrame } from "./agent-report-wire.ts";
 import { parseSignInPairReply, parseSignInPairRequest, type SignInPairReply, type SignInPairRequest } from "./sign-in-pair.ts";
@@ -264,6 +265,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.sessions.list",
   "agent.restarts",
   "agent.settings.read",
+  "agent.command.proof",
   "gateway.key.issue",
   "gateway.key.store",
   "gateway.keys.reconcile",
@@ -1080,6 +1082,8 @@ export type PromptInputActionPayload = Readonly<{
   attachments?: readonly EncodedPromptAttachment[];
   /** Type into a Claude pane only over a ready composer with no menu on screen; absent types as before. */
   composerGuard?: true;
+  /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
+  requireIdleEmpty?: Readonly<{ claudeSessionId: string }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
   verifySubmission?: true;
   firstClaudeBrief?: Readonly<{ sessionId: string; terminalId: string }>;
@@ -1154,6 +1158,13 @@ export type AgentNotBack = Readonly<{
 export type AgentRestartsResult = Readonly<{ refused?: string }> & (
   | Readonly<{ state: "off" | "waiting" }>
   | Readonly<{ state: "listed"; since: string; entries: readonly AgentNotBack[] }>);
+
+/** Reads what one command wrote into a Claude transcript after byte `from`. */
+type AgentCommandProofActionPayload = Readonly<{ claudeSessionId: string; command: AgentCommandName; from: number }>;
+
+/** `reason` is the command's own first line, or why no single answer could be read. */
+export type AgentCommandProof = Readonly<{ state: "done"; entryId: string }>
+  | Readonly<{ state: "not-confirmed"; entryId?: string; reason?: string }>;
 
 type AgentSessionsListActionPayload = Readonly<{
   kind: SessionListKind;
@@ -1331,7 +1342,8 @@ type UplinkActionRequest =
   | Readonly<{ action: "transcript.item.read"; payload: TranscriptItemReadActionPayload }>
   | Readonly<{ action: "agent.sessions.list"; payload: AgentSessionsListActionPayload }>
   | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>
-  | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>;
+  | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
+  | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>;
 
 type UplinkActionRequestBase = Readonly<{
   type: "connector.action.request";
@@ -1424,6 +1436,8 @@ export type PromptActionResult = AcceptedActionResult & Readonly<{
   attachmentPaths?: readonly string[];
   /** Submission evidence for a Claude Code image prompt or a requested text check. */
   submission?: PromptSubmission;
+  /** Where the transcript ended before a `requireIdleEmpty` prompt was typed. */
+  transcriptMark?: number;
 }>;
 
 export type DirectoryListActionResult = Readonly<{
@@ -1757,6 +1771,11 @@ type UplinkSuccessfulActionReply =
       action: "agent.settings.read";
       outcome: "ok";
       result: AgentSettingsReadResult;
+    }>)
+  | (UplinkActionReplyBase & Readonly<{
+      action: "agent.command.proof";
+      outcome: "ok";
+      result: AgentCommandProof;
     }>);
 
 type UplinkRefusedActionReply = UplinkActionReplyBase & Readonly<{
@@ -1849,6 +1868,8 @@ export type ConnectorHelloFrame = Readonly<{
   agentRestarts?: true;
   /** Present when agent.settings.read is served; kept out of capabilities like agentRename. */
   agentSettingsRead?: true;
+  /** Present when agent.command.proof and agent.prompt's requireIdleEmpty are served. */
+  agentCommandProof?: true;
   /** Whether this machine's config allows a bypass start. Absent means it cannot start one. */
   bypass?: HelloBypass;
   /** Present when agent.start can resume a past conversation; absent means it cannot. */
@@ -2273,6 +2294,10 @@ function asRecord(value: unknown, context: string): Record<string, unknown> {
     throw new UplinkWireError(`${context} must be a JSON object`);
   }
   return value as Record<string, unknown>;
+}
+
+function offeredFlag<TKey extends string>(record: Record<string, unknown>, key: TKey): Partial<Record<TKey, true>> {
+  return (record[key] === true ? { [key]: true } : {}) as Partial<Record<TKey, true>>;
 }
 
 function requiredString(record: Record<string, unknown>, key: string): string {
@@ -3051,6 +3076,9 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     paneId: requiredString(payload, "paneId"),
     text: requiredText(payload, "text"),
     ...(payload.composerGuard === true ? { composerGuard: true as const } : {}),
+    ...(payload.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: {
+      claudeSessionId: requiredString(asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty"), "claudeSessionId"),
+    } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
@@ -3102,9 +3130,25 @@ function parseAgentSessionsListPayload(value: unknown): AgentSessionsListActionP
   };
 }
 
-function connectorReadFlags(record: Record<string, unknown>): Readonly<{ agentRestarts?: true; agentSettingsRead?: true }> {
-  return { ...(record.agentRestarts === true ? { agentRestarts: true as const } : {}),
-    ...(record.agentSettingsRead === true ? { agentSettingsRead: true as const } : {}) };
+function parseAgentCommandProofPayload(value: unknown): AgentCommandProofActionPayload {
+  const context = "Uplink agent.command.proof payload";
+  const payload = asRecord(value, context);
+  return {
+    claudeSessionId: requiredString(payload, "claudeSessionId"),
+    command: oneOf(payload, "command", Object.keys(AGENT_COMMANDS) as AgentCommandName[], context),
+    from: requiredNonNegativeInteger(payload, "from"),
+  };
+}
+
+function parseAgentCommandProofResult(value: unknown): AgentCommandProof {
+  const context = "Uplink agent.command.proof result";
+  const result = asRecord(value, context);
+  if (oneOf(result, "state", ["done", "not-confirmed"] as const, context) === "done") {
+    return { state: "done", entryId: requiredString(result, "entryId") };
+  }
+  return { state: "not-confirmed",
+    ...(result.entryId === undefined ? {} : { entryId: requiredString(result, "entryId") }),
+    ...(result.reason === undefined ? {} : { reason: requiredString(result, "reason") }) };
 }
 
 function parseAgentRestartsPayload(value: unknown): AgentRestartsActionPayload {
@@ -3621,6 +3665,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
     case "agent.settings.read":
       return { ...base, action, payload: parseAgentSettingsReadPayload(record.payload) };
+    case "agent.command.proof":
+      return { ...base, action, payload: parseAgentCommandProofPayload(record.payload) };
     case "gateway.key.issue": {
       const payload = asRecord(record.payload, "Uplink gateway.key.issue payload");
       if (payload.inUseFingerprint !== undefined && !isGatewayKeyFingerprint(payload.inUseFingerprint)) throw new UplinkWireError("Uplink gateway.key.issue in-use fingerprint is invalid");
@@ -4093,8 +4139,9 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
     ? { attachmentPaths: paths }
     : {};
   const submission = result.submission;
+  const mark = typeof result.transcriptMark === "number" ? { transcriptMark: result.transcriptMark } : {};
   if (submission === undefined) {
-    return { accepted, ...attachmentPaths };
+    return { accepted, ...attachmentPaths, ...mark };
   }
   // An outcome this build does not know proves nothing, so it reads as unconfirmed.
   const known = PROMPT_SUBMISSIONS.find((candidate) => candidate === submission) ?? "unconfirmed";
@@ -5194,6 +5241,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: parseAgentSettingsReadResult(record.result),
         ...replyTiming,
       };
+    case "agent.command.proof":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: parseAgentCommandProofResult(record.result),
+        ...replyTiming,
+      };
     case "gateway.key.issue":
       return {
         type: "connector.action.reply",
@@ -5415,7 +5471,9 @@ function parseHelloFrame(
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),
     ...(record.agentParentSet === undefined ? {} : { agentParentSet: parentSetHelloFlag(record.agentParentSet) }),
     ...(record.agentTicketSet === true ? { agentTicketSet: true as const } : {}),
-    ...connectorReadFlags(record),
+    ...offeredFlag(record, "agentRestarts"),
+    ...offeredFlag(record, "agentSettingsRead"),
+    ...offeredFlag(record, "agentCommandProof"),
     ...(bypass === undefined ? {} : { bypass }),
     ...(resume === undefined ? {} : { resume }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),

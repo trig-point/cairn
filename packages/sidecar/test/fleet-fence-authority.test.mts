@@ -78,6 +78,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "agent.sessions.list", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.restarts", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.settings.read", mutation: false, scope: "read", evidence: "none" },
+  { action: "agent.command.proof", mutation: false, scope: "read", evidence: "none" },
   { action: "gateway.key.issue", mutation: false, scope: "read", evidence: "none" },
   { action: "gateway.key.store", mutation: false, scope: "read", evidence: "none" },
   { action: "gateway.keys.reconcile", mutation: false, scope: "read", evidence: "none" },

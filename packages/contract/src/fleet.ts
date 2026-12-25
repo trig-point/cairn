@@ -146,6 +146,7 @@ export {
   type AgentRestartsResult,
   type AgentSettingsReadActionPayload,
   type AgentSettingsReadResult,
+  type AgentCommandProof,
   type AgentSessionsListActionResult,
   CAIRN_AGENT_ID_PATTERN,
   type AgentIdentityRecordOutcome,
