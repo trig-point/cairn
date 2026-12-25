@@ -39,6 +39,7 @@ import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
+import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
@@ -1126,6 +1127,10 @@ async function composeStartedSidecar(
     path: `${statePath}.turn-completions.sqlite`,
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
+  const sessionTickets = new SessionTicketStore({
+    path: `${statePath}.session-tickets.sqlite`,
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -1352,6 +1357,7 @@ async function composeStartedSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
+      sessionTickets.close();
       terminalRecord.close();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
     }
@@ -2004,6 +2010,7 @@ async function composeStartedSidecar(
     fleetDefaultsSource?.close();
     consumer.close();
     turnCheckpoint.close();
+    sessionTickets.close();
     throw error;
   }
 
@@ -2019,6 +2026,7 @@ async function composeStartedSidecar(
     recoverLaneReservations();
     lastHostLoad = hostLoad();
     void hostPushChecks.refresh();
+    sessionTickets.record(readLanes(), Date.now());
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
   const reviewLine = dailyReviewLineFor(readReviewHistory, {
@@ -2085,6 +2093,7 @@ async function composeStartedSidecar(
           fleetDefaultsSource?.close();
           consumer.close();
           turnCheckpoint.close();
+          sessionTickets.close();
           await sentImages?.close();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.
