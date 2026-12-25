@@ -597,6 +597,34 @@ From the agent lists it already holds, the host SHALL store one row per machine,
 - **WHEN** a run names three asked seats and only one of them ran and approved
 - **THEN** the check reads "not approved", with 1 of 3 seats approving
 
+### Requirement: The host keeps whether a ticket holds the requirements of its approach check
+
+The host SHALL read the description of a ticket only while the ticket is open, is of class judgment, has a category before started, and its last approach check is `approved-with-requirements`. Up to ten tickets SHALL go in one request, under the hourly limits and outside the share kept for the polls. No text of a description SHALL be stored, logged or put into an error. The host SHALL keep only the verdict: the run the heading names, the outcome, the missing `<seat> <number>`, the seats without a count, the time of the read and the run of the check it was judged against.
+
+The requirements stand under a heading of any level with the text `Approach requirements, run <run id>`, in list entries that begin with `<seat> <number>`, several separated by commas, seat names compared without case. The first such heading that names the last check's run SHALL count, up to the next heading of the same or a higher level; a heading or a list inside a code fence SHALL NOT count. The outcomes SHALL stay apart: `in-ticket`; `not-in-ticket` with what is missing; `older-run` when the headings name only other runs; `not-read` with the reason. A ticket SHALL be `in-ticket` only when every number of every seat with a count is named. For a seat whose count is `not-numbered` or `not-recorded`, one entry that names the seat is enough, and the answer SHALL say which of the two it was. A verdict older than the limit that the outside tickets use, or for another run than the last check, SHALL read as `not-read`.
+
+The host SHALL read after a membership read and after the read of review rounds and checks, with no schedule of its own, and SHALL ask again only when the ticket changed since the read, the last check has another run, the last read failed, or the verdict has aged. A ticket that leaves this set SHALL lose its stored verdict, and so SHALL every ticket of a removed connection.
+
+#### Scenario: A requirement was not copied
+
+- **WHEN** the last check gave `codex` three requirements and the list under its heading names `codex 1` and `codex 3`
+- **THEN** the ticket is `not-in-ticket`, with `codex 2` missing
+
+#### Scenario: The ticket holds an earlier check's requirements
+
+- **WHEN** the only requirements heading names a run that is not the last check's
+- **THEN** the ticket is `older-run`
+
+#### Scenario: A description could not be read
+
+- **WHEN** one ticket's description read fails
+- **THEN** the other tickets keep their verdicts, and that ticket is asked again on the next pass
+
+#### Scenario: A ticket is started
+
+- **WHEN** a ticket with a stored verdict moves to a started state
+- **THEN** its description is not read again and the verdict is dropped
+
 ### Requirement: Agent delivery uses the store-first channel
 
 The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.
