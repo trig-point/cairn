@@ -848,6 +848,8 @@ void test("a Google sign-in sends the pasted address once, reads the list before
   let listed: object[] = [];
   let held: (() => void) | undefined;
   let hold = false;
+  let answer1: (() => void) | undefined;
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   const sent: { op: string; code?: string }[] = [];
   const answers: object[] = [{ status: "unavailable", reason: "sign-in-expired" }, { status: "done", handle: account.handle }, { status: "done", handle: account.handle }];
   await page.route("**/settings/provider-accounts", async (route) => {
@@ -861,7 +863,8 @@ void test("a Google sign-in sends the pasted address once, reads the list before
     if (request.op === "remove") listed = [];
     if (request.op === "remove") return route.fulfill({ json: { status: "done" } });
     const answer = answers.shift()!;
-    hold = answers.length === 2;
+    if (answers.length === 1) await new Promise<void>((release) => { answer1 = release; });
+    hold = answers.length >= 1;
     if (answers.length < 2) listed = [account];
     return route.fulfill({ json: answer });
   });
@@ -883,14 +886,30 @@ void test("a Google sign-in sends the pasted address once, reads the list before
     await field.fill(`  ${address}  `);
     await page.getByRole("button", { name: "Send address" }).click();
   };
+  const keysRead = page.waitForResponse("**/settings/provider-keys");
   await paste();
   await page.getByText("Link expired", { exact: true }).waitFor();
+  await (await keysRead).finished();
+  await frames();
   assert.equal(await add.isDisabled(), true, "no new sign-in before the list is read");
   assert.equal(await page.getByLabel("Google API key").count(), 0, "no key field beside a list from before the paste");
   hold = false;
   held!();
   await page.getByRole("button", { name: "Add account", disabled: false }).waitFor();
+  held = undefined;
+  const answering = page.waitForRequest((request) => request.url().endsWith("/settings/provider-accounts")
+    && (request.postDataJSON() as { op: string }).op === "sign-in-code");
   await paste();
+  await answering;
+  await frames();
+  assert.equal(await page.getByLabel("Google API key").count(), 0, "no key field while the paste is under way");
+  while (answer1 === undefined) await new Promise((done) => setImmediate(done));
+  answer1();
+  while (held === undefined) await new Promise((done) => setImmediate(done));
+  await frames();
+  assert.equal(await page.getByText("Added", { exact: true }).count(), 0, "not said before the list is read");
+  hold = false;
+  (held as () => void)();
   await page.getByText("Added", { exact: true }).waitFor();
   assert.equal(await field.count(), 0);
   await page.getByRole("button", { name: "Add account", disabled: false }).waitFor();

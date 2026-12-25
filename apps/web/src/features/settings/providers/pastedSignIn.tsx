@@ -74,6 +74,8 @@ export function usePastedSignIn({ balancer, queryKey, words, operator, readBefor
     const reading = request.op === "sign-in-code" ? readAgain() : undefined;
     if (request.op === "sign-in-code") onChanged?.();
     const listed = live.data?.status === "available" ? live.data.accounts.map((account) => account.handle) : [];
+    // No success word before the list it speaks of was read.
+    if (readBeforeNext && result?.status === "done") await reading;
     setTold(notice(words, request, flow, result, listed));
     setAdding(false);
     if (readBeforeNext) await reading;
