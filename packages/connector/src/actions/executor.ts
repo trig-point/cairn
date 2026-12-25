@@ -1545,9 +1545,10 @@ export class ActionExecutor {
     const store = stores[request.balancer];
     if (store === undefined) return { status: "unavailable", reason: "not-configured" };
     if (request.op === "list") return await store.list(signal);
+    if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
     const wrong = otherProvidersKey(request.balancer, request.key);
     if (wrong !== undefined) return { status: "unavailable", reason: wrong };
-    return await store.add(request.key, signal, request.balancer === "claude" ? request.name : undefined);
+    return await store.add(request.key, signal, "name" in request ? request.name : undefined);
   }
 
   private async executeBalancerAccounts(
