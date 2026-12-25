@@ -14,7 +14,7 @@ import { shellFixture } from "./test-fixtures/bootstrap/shell-fixture.mts";
 import { confirmedInstallCommit } from "../packages/journeys/support/install-run-files.mts";
 import { readReceipt } from "../packages/contract/src/install-receipt.ts";
 import { readSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload } from "../packages/cli/src/setup-selection.ts";
-import { bootstrapOutput, bootstrapSelection, GH_HELPER_KEYS, helperRecordPath, nativeRun, processListing, provisionTools, terminalQuestions, timedRun } from "./bootstrap-tools.mts";
+import { bootstrapOutput, bootstrapSelection, nativeRun, processListing, provisionTools, terminalQuestions, timedRun } from "./bootstrap-tools.mts";
 import { withEmptyPath } from "../test-support/empty-path.mts";
 
 // Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
@@ -153,7 +153,6 @@ void test("Ctrl-C at the terminal cancels a pending host address lookup", async 
   terminal.close();
 });
 
-const signedOut = readFileSync(new URL("./test-fixtures/bootstrap/gh-auth-status-signed-out.txt", import.meta.url), "utf8");
 
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
 type Call = Readonly<{ command: string; args: string[]; interactive: boolean; timeout: number | undefined }>;
@@ -168,14 +167,10 @@ function fixture(context: { after: (cleanup: () => void) => void }, platform = "
   const previousPath = process.env.PATH;
   context.after(() => { process.env.PATH = previousPath; });
   const calls: Call[] = [];
-  let helpers = "global\t!/usr/bin/gh auth git-credential\n";
-  let status: Result = { code: 0, output: "" };
   const defaults = (call: Call): Result => {
     if (call.command === "xcode-select") return { code: 0, output: "/Library/Developer/CommandLineTools\n" };
-    if (call.command === "git" && call.args[0] === "config") return { code: 0, output: helpers };
-    if (call.args[0] === "auth") return call.args[1] === "status" ? status : { code: 0, output: "" };
     if (call.command === SYSTEM_POWERSHELL) return { code: 0, output: "C:\\registry-tools" };
-    if (call.command === "where.exe" || call.command === "/usr/bin/which") return { code: 0, output: "/usr/bin/gh" };
+    if (call.command === "where.exe" || call.command === "/usr/bin/which") return { code: 0, output: "/usr/bin/git" };
     if (call.args[0] === "--version") return { code: 0, output: `${call.command} version 1\n` };
     return { code: 0, output: "" };
   };
@@ -183,7 +178,7 @@ function fixture(context: { after: (cleanup: () => void) => void }, platform = "
   let clock = 0;
   const runtime = {
     selection: { role: "host" as const, nodeId: "fixture", agents: [] as ("claude" | "codex")[], modelGatewayMachine: null },
-    platform, arch: "arm64", tools, node, interactive: true, environment: { HOME: root, LOCALAPPDATA: root, SystemRoot: join(root, "Windows") },
+    platform, arch: "arm64", tools, node, environment: { HOME: root, LOCALAPPDATA: root, SystemRoot: join(root, "Windows") },
     run: (command: string, args: string[], interactive = false, timeout?: number): Promise<Result> => {
       const call = { command, args, interactive, timeout }; calls.push(call); return Promise.resolve(answer(call));
     },
@@ -191,18 +186,18 @@ function fixture(context: { after: (cleanup: () => void) => void }, platform = "
     now: () => clock, wait: () => { clock += 900_000; return Promise.resolve(); }, say: () => {},
     signal: new AbortController().signal, log: (() => {}) as (line: string) => void,
   };
-  return { root, calls, runtime, defaults, helpers: (value: string) => { helpers = value; }, status: (value: Result) => { status = value; }, respond: (handler: typeof answer) => { answer = handler; } };
+  return { root, calls, runtime, defaults, respond: (handler: typeof answer) => { answer = handler; } };
 }
 
 
-void test("a rerun checks the tools and auth without installers or configuration writes", async (context) => {
+void test("a rerun checks the tools without installers or configuration writes", async (context) => {
   const { runtime, calls } = fixture(context);
   await provisionTools(runtime);
   const first = calls.map((call) => [call.command, call.args]);
   calls.length = 0;
   await provisionTools(runtime);
   assert.deepEqual(calls.map((call) => [call.command, call.args]), first);
-  assert.equal(calls.some((call) => call.args.some((argument) => ["install", "login", "enable", "prepare", "setup-git"].includes(argument))), false);
+  assert.equal(calls.some((call) => call.args.some((argument) => ["install", "enable", "prepare"].includes(argument))), false);
 });
 
 void test("bootstrap runs the Codex shim from the login shell PATH", { skip: process.platform === "win32" }, async context => {
@@ -211,7 +206,7 @@ void test("bootstrap runs the Codex shim from the login shell PATH", { skip: pro
   const selection = { ...runtime.selection, agents: ["codex" as const] };
   let version = "";
   const runFixture = nativeRun(context.signal);
-  await provisionTools({ ...runtime, selection, environment, downloads: "public", run: async (command, args, interactive, timeout, cwd, env, outputMode) => {
+  await provisionTools({ ...runtime, selection, environment, run: async (command, args, interactive, timeout, cwd, env, outputMode) => {
     if (command === "git" || command === "xcode-select") return runtime.run(command, args, interactive, timeout);
     const result = await runFixture(command, args, interactive, timeout, cwd, env, outputMode);
     if (command === executable && args[0] === "--version") version = result.output.trim();
@@ -239,54 +234,10 @@ void test("an interrupt stops the bootstrap's login shell and the lookup is time
   assert.match(lines.join("\n"), /^\[timing\] \S+ exit=1 ms=\d+ login-shell -l$/u);
 });
 
-void test("fresh sign-in hands over the terminal and verifies auth and git configuration", async (context) => {
-  const { runtime, calls, respond } = fixture(context);
-  let loggedIn = false;
-  let configured = false;
-  const defaults = new Map<string, Result>([["git", { code: 0, output: "git version 2" }], ["gh", { code: 0, output: "gh version 2" }]]);
-  respond((call) => {
-    if (call.args[0] === "auth") {
-      if (call.args[1] === "login") { loggedIn = true; return { code: 0, output: "" }; }
-      if (call.args[1] === "setup-git") { configured = true; return { code: 0, output: "" }; }
-      return loggedIn ? { code: 0, output: "" } : { code: 1, output: signedOut };
-    }
-    if (call.args[0] === "config") return configured ? { code: 0, output: "global\t!/usr/bin/gh auth git-credential\n" } : { code: 1, output: "" };
-    if (call.args[0] === "--version") return defaults.get(call.command) ?? { code: 127, output: "", missing: true };
-    if (call.command === "xcode-select") return { code: 0, output: "/tools" };
-    if (call.command === "/usr/bin/which") return { code: 0, output: "/usr/bin/gh" };
-    return { code: 0, output: "11.2.2\n" };
-  });
-  await provisionTools(runtime);
-  assert.equal(calls.filter((call) => call.args[1] === "status").length, 2);
-  assert.deepEqual(calls.find((call) => call.args[1] === "login"), { command: "/usr/bin/gh", args: ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], interactive: true, timeout: 900_000 });
-  assert.equal(configured, true);
-});
-
-void test("CAI-3160: before gh sets the credential helpers, the bootstrap records their values, and a later run keeps the first record's", async (context) => {
-  const { runtime, respond, defaults } = fixture(context);
-  const global = new Map<string, string[]>([[GH_HELPER_KEYS[1], ["store"]]]);
-  respond((call) => {
-    if (call.args[1] === "setup-git") { for (const key of GH_HELPER_KEYS) global.set(key, ["", "!/usr/bin/gh auth git-credential"]); return { code: 0, output: "" }; }
-    if (call.command === "git" && call.args[1] === "--global") {
-      const values = global.get(call.args.at(-1)!);
-      return values === undefined ? { code: 1, output: "" } : { code: 0, output: `${values.join("\n")}\n` };
-    }
-    if (call.command === "git" && call.args[0] === "config") return global.has(GH_HELPER_KEYS[0]) ? { code: 0, output: "global\t\nglobal\t!/usr/bin/gh auth git-credential\n" } : { code: 1, output: "" };
-    return defaults(call);
-  });
-  await provisionTools(runtime);
-  const after = Object.fromEntries(GH_HELPER_KEYS.map((key) => [key, ["", "!/usr/bin/gh auth git-credential"]]));
-  const expected = { version: 1, before: { [GH_HELPER_KEYS[0]]: [], [GH_HELPER_KEYS[1]]: ["store"] }, after };
-  assert.deepEqual(JSON.parse(readFileSync(helperRecordPath(runtime.tools), "utf8")), expected);
-  global.clear();
-  await provisionTools(runtime);
-  assert.deepEqual(JSON.parse(readFileSync(helperRecordPath(runtime.tools), "utf8")), expected);
-});
-
-void test("CAI-3925: a public download needs no GitHub CLI, sign-in or credential helper", async (context) => {
+void test("CAI-3925: the bootstrap needs no GitHub CLI, sign-in or credential helper", async (context) => {
   const { runtime, calls, respond, defaults } = fixture(context);
   respond(call => call.command === "/usr/bin/which" || call.command === "gh" ? { code: 127, output: "", missing: true } : defaults(call));
-  assert.equal(await provisionTools({ ...runtime, downloads: "http://127.0.0.1:9" }), undefined);
+  await provisionTools(runtime);
   assert.equal(calls.some(call => call.command === "gh" || call.args[0] === "auth" || call.args[0] === "config"), false);
 });
 
@@ -538,25 +489,12 @@ void test("Windows refreshes registry PATH before checking an already installed 
   const state = fixture(context, "win32"); process.env.PATH = "stale-window";
   const original = state.runtime.run;
   await provisionTools({ ...state.runtime, run: (command, argumentsList) => {
-    if ((command === "git" || command === "gh") && argumentsList[0] === "--version" && !process.env.PATH?.includes("C:\\registry-tools")) return Promise.resolve({ code: 127, output: "", missing: true });
+    if (command === "git" && argumentsList[0] === "--version" && !process.env.PATH?.includes("C:\\registry-tools")) return Promise.resolve({ code: 127, output: "", missing: true });
     return original(command, argumentsList);
   } });
   const refresh = state.calls.find((call) => call.command === SYSTEM_POWERSHELL);
   assert.ok(refresh?.args.at(-1)?.includes("'User'")); assert.ok(refresh?.args.at(-1)?.includes("'Machine'"));
   assert.equal(state.calls.some((call) => call.command === "winget.exe"), false);
-});
-
-void test("gh's quoted executable helper passes post-setup verification", async (context) => {
-  const state = fixture(context, "win32");
-  const gh = join(state.root, "Program Files", "GitHub CLI", "gh.exe");
-  state.helpers("");
-  state.respond((call) => {
-    if (call.command === "where.exe") return { code: 0, output: gh };
-    if (call.args[1] === "setup-git") state.helpers(`global\t\nglobal\t!'${gh}' auth git-credential\n`);
-    return state.defaults(call);
-  });
-  await provisionTools(state.runtime);
-  assert.equal(state.calls.filter((call) => call.args[1] === "setup-git").length, 1);
 });
 
 

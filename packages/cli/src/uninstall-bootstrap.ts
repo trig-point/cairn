@@ -12,7 +12,7 @@ import { runUninstallTool, uninstallCommandContext } from "./uninstall-command.t
 import { createSetupCommandRunner } from "./setup-command-runner.ts";
 import { hasCode } from "./setup-tool-platform.ts";
 
-/** The keys `gh auth setup-git --hostname github.com` replaces, and the bootstrap's record of them (scripts/bootstrap-tools.mts). */
+/** The keys `gh auth setup-git --hostname github.com` replaces, and the record of them that earlier installs left. */
 export const GH_HELPER_KEYS = [`credential.https://${BACKUP_GITHUB_SSH_HOST}.helper`, `credential.https://gist.${BACKUP_GITHUB_SSH_HOST}.helper`] as const;
 export const HELPER_RECORD = "git-credential-helpers.json";
 /** What the bootstrap installed outside Cairn's folders (scripts/bootstrap-tools.mts installRecordPath). */
