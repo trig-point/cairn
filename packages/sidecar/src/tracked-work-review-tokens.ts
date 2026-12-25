@@ -79,9 +79,10 @@ function standingAtMerge({ mergedAt, headOid }: MergedPull, rounds: readonly Rec
   const before = rounds.filter(({ recordedAt }) => second(recordedAt) <= second(mergedAt));
   const last = before.toSorted((first, second) => Date.parse(first.recordedAt) - Date.parse(second.recordedAt)).at(-1);
   if (last === undefined) return "neverReviewed";
+  if (headOid === undefined) return "commitNotKnown";
   if (!last.judged) return "resultNotRecorded";
   const commit = last.commit.toLowerCase();
-  if (headOid === undefined || !FULL_COMMIT.test(commit)) return "commitNotKnown";
+  if (!FULL_COMMIT.test(commit)) return "commitNotKnown";
   return commit === headOid ? "atReviewed" : "atOther";
 }
 

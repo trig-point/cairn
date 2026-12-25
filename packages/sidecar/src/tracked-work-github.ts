@@ -630,7 +630,7 @@ function interpretMerge(pull: Fields, repositoryRef: ExternalRef, errors: readon
   const state = pullState(pull, repositoryRef);
   if (typeof state === "string") return failed(state, readAt);
   // The title, the opening time and the head are not merge evidence: one that fails validation is left out and the evidence stands.
-  // A merged PR always stores its head, as null when GitHub has none, so it is not asked for again.
+  // A merged PR stores its head, as null when GitHub gives none.
   const head = typeof pull.headRefOid === "string" && REVISION.test(pull.headRefOid) ? pull.headRefOid : null;
   const snapshot = { ...state.snapshot as object, ...timeField("openedAt", pull.createdAt), ...pull.state === "MERGED" ? { headOid: head } : {} };
   const titled = sourceSnapshotSchemas.merge.safeParse({ ...snapshot, ...pull.title === undefined ? {} : { title: pull.title } });

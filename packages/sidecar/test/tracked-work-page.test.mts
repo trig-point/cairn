@@ -4,7 +4,7 @@ import { GITHUB_HOST } from "@cairn/contract/config";
 import type { EvidenceRole, ExternalRef, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
 import { encodeReviewTokensList, encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type NotReportingReason, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, plannedTickets, readyTickets, type ConnectionPolicy, type PageInput } from "../src/tracked-work-page.ts";
-import { reviewTokensList } from "../src/tracked-work-review-tokens.ts";
+import { reviewedAtMergeOf, reviewTokensList } from "../src/tracked-work-review-tokens.ts";
 import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
 import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
@@ -1264,12 +1264,19 @@ void test("each pull request merged in the window is in one count, by the last r
     ["a merge stored in today's form", undefined, [recordedAt(-70)], "commitNotKnown"],
     ["GitHub gave no commit", null, [recordedAt(-70)], "commitNotKnown"],
     ["a round that names a branch", HEAD_A, [recordedAt(-70, "agent/branch")], "commitNotKnown"],
+    ["no commit and no recorded result", undefined, [recordedAt(-70, HEAD_A, false)], "commitNotKnown"],
     ["a result that was not recorded", HEAD_A, [recordedAt(-90), recordedAt(-70, HEAD_A, false)], "resultNotRecorded"],
   ];
   for (const [name, head, recorded, counted] of cases) {
     const items = [delivered("a", [{ pr: "trig-point/cairn#1", ...(head === undefined ? {} : { head }) }])];
     assert.deepEqual(reviewedAtMerge(items, reviewsOf([["Trig-Point/cairn#1", recorded]])), { state: "read", ...none, [counted]: 1, ...complete }, name);
   }
+});
+
+void test("a merge without a time is commit not known with a round, and never reviewed without one", () => {
+  const merged = [1, 2].map((number) => ({ repository: "trig-point/cairn", number, mergedAt: null, headOid: HEAD_A, ticket: { gap: "links-not-read" as const } }));
+  assert.deepEqual(reviewedAtMergeOf(reviewsOf([["trig-point/cairn#1", [recordedAt(-70)]], ["trig-point/cairn#2", []]]), { start: 0, merged, noAccess: 0, notRead: 0, incomplete: false }),
+    { state: "read", ...none, commitNotKnown: 1, neverReviewed: 1, ...complete });
 });
 
 void test("two pull requests with one number in two repositories are each judged by their own rounds", () => {
@@ -1292,6 +1299,7 @@ void test("a review store or a merge that cannot be read is said, and never coun
   assert.deepEqual(reviewedAtMerge([refused], good), { state: "not-read", ...complete, noAccess: 1 });
   assert.deepEqual(reviewedAtMerge([delivered("a", [])]), { state: "read", ...none, ...complete }, "nothing merged");
   assert.deepEqual(reviewedAtMerge([delivered("a", [])], aged(good, -10, { at: 0, failure: "timeout" })), notRead, "nothing merged and the newest read failed");
+  assert.deepEqual(reviewedAtMergeOf(good, { start: 0, merged: [], noAccess: 0, notRead: 0, incomplete: true }), { ...notRead, incomplete: true }, "nothing merged and an incomplete read");
 });
 
 void test("a status read's head never stands in for the merge's own", () => {

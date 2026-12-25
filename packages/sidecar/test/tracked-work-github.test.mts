@@ -526,11 +526,12 @@ const movedRespond = (visibleTo: readonly string[], change: (body: Reply) => Rep
 const failureOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>, target: ExternalRef) => (outcomeOf(reads, target).result as Fields).failure;
 
 void test("CAI-6013: a PR whose repository moved to another owner is read under the owner whose token sees it, with the canonical repository", async () => {
-  const { read, calls } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"]), access: ownerTokens() });
+  const head = "c".repeat(40);
+  const { read, calls } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"], (body) => { Object.assign(pull(body), { headRefOid: head }); return body; }), access: ownerTokens() });
   const reads = await read([MOVED_REF]);
   assert.deepEqual(calls.map((call) => [askedAs(call), call.variables.owner]), [["old-owner", "old-owner"], ["trig-point", "old-owner"]]);
   assert.deepEqual(outcomeOf(reads, MOVED_REF), { terminal: true, result: { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: "2026-12-07T23:35:06.000Z",
-    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "merged", deliveredRevision: "cd4ec82337ab264c70102e0d6aab73f9ad0253c7", headOid: null } } });
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "merged", deliveredRevision: "cd4ec82337ab264c70102e0d6aab73f9ad0253c7", headOid: head } } });
   assert.equal(reads.reads.get(refKey(MOVED_REF))?.sent, true);
 });
 
