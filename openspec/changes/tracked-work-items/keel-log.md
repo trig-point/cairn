@@ -40,3 +40,5 @@
 - 2026-12-25 | 9.12 | dependency | split | It sends the numbered requirements that 9.19 stores.
 - 2026-12-25 | 9.23 | added | split | Split from 9.7: with this part it would pass 600 lines.
 - 2026-12-25 | 9.8 | dependency | split | It runs the function on the facts that 9.23 gathers.
+- 2026-12-25 | 9.24 | added | split | Split from 9.22: the machine's answer and the host's use of it are two pull requests.
+- 2026-12-25 | 9.22 | dependency | split | The machine's answer needs nothing from the page's line, so it can be built now.
