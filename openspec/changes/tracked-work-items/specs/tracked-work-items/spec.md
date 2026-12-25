@@ -452,6 +452,15 @@ The name SHALL stay until the operator or the named director clears it or the pr
 - **WHEN** no agent has the stored name and a connected machine's roster is stale
 - **THEN** the state is unknown and a notice waits
 
+### Requirement: An unconfirmed lane start keeps its ticket
+
+The host SHALL save a lane start's ticket before it sends the start to a machine. For a ticket, it SHALL list the starts that are still being sent and those that are not confirmed, and count the open starts whose ticket was not recorded. Only proof about the same start ends it.
+
+#### Scenario: The host restarts before a start is confirmed
+
+- **WHEN** a lane start for a ticket gets no answer and the host restarts
+- **THEN** the ticket still has an open start, with its machine, its time and the reason once there is one, until that start is confirmed or proved ended
+
 ### Requirement: Linear receives the project mirror
 
 Ticket status SHALL remain authoritative in Linear. Cairn SHALL own the derived tracked-item state and mirror it one way to the Linear project through its status and a project update. Incoming mirror fields SHALL NOT drive evaluation. The Linear driver MUST confirm both writes before reporting synchronization and reconcile partial or uncertain results on retry.
