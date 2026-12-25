@@ -1403,6 +1403,7 @@ export type SessionPromptMessage = {
     kind: "cairn" | "session" | "pane";
     value: string;
   } | undefined;
+  expectsReply?: boolean | undefined;
 };
 
 export type ReportStatusGetMessage = {
