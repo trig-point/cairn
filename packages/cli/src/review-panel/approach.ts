@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, ope
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  apiStageBudgetMs, approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, setViewDirectories,
+  apiStageBudgetMs, approachAnswerLimit, approachBriefLimit, approachLauncher, approachRequirements, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, setViewDirectories,
   type ApproachAnswer, type ApproachRepository, type ApproachRound, type ApproachSeat, type ApproachView, type ReviewAdmission, type ReviewRequestResult,
   type SeatProcessGate, type SeatProviderRoute,
 } from "@cairn/critic-harness";
@@ -191,7 +191,9 @@ function persistSeat(runDir: string, seat: typeof approachSeats[number], answer:
   const path = join(runDir, `${seat.id}.md`);
   atomicWriteReviewText(path, body, true);
   const artifact: Artifact = { seatId: seat.id, path, bytes: Buffer.byteLength(body), sha256: digest(body) };
-  return { ...artifact, exitCode, model: seat.model, observedModel, verdict: verdict?.slice(0, 512) ?? null,
+  // Kept in the receipt, so a replay never adds a count to a run that finished without one.
+  const requirements = round === "R2" && text && verdict === "APPROVE WITH REQUIREMENTS" ? approachRequirements(text) : undefined;
+  return { ...artifact, ...(requirements !== undefined && { requirements }), exitCode, model: seat.model, observedModel, verdict: verdict?.slice(0, 512) ?? null,
     ...(verdict && verdict.length > 512 && { verdictTruncated: true }), ...(reason && { reason }), ...(answer.timedOut && { timedOut: true }),
     ...(answer.repoAccess && { commit: answer.repoAccess }) };
 }
@@ -201,7 +203,7 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
   if (!result.stdout) return undefined;
   const runDir = join(root, options.requestId);
   const receipt = JSON.parse(result.stdout) as { version: number; mode: string; runId: string; manifestPath: string;
-    seats: (Artifact & Pick<ApproachAnswer, "exitCode"> & { verdict: string | null; timedOut?: true })[] };
+    seats: (Artifact & Pick<ApproachAnswer, "exitCode"> & { verdict: string | null; requirements?: number | "not-numbered"; timedOut?: true })[] };
   if (!lstatSync(runDir, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Invalid approach run directory");
   const manifestPath = join(runDir, "run.json");
   const manifest = parseReviewRunManifest(boundedFile(manifestPath, 4_096).toString("utf8"));
@@ -223,9 +225,9 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
   // The ID and the end time come from the finished run, so a repeat sends the same write.
   return { name: "approach_record", operationId: `approach-${digest(options.requestId)}`, arguments: {
     tickets: [...options.tickets], runId: options.requestId, round: options.round, endedAt: manifest.manifest.endedAt, complete: result.exitCode === 0,
-    seats: [...receipt.seats.map(({ seatId, exitCode, verdict, timedOut }) => {
+    seats: [...receipt.seats.map(({ seatId, exitCode, verdict, requirements, timedOut }) => {
       const word = APPROACH_WORDS.find(known => verdict === known || !known.startsWith("APPROVE") && verdict?.startsWith(`${known} `));
-      return word !== undefined ? { seatId, word }
+      return word !== undefined ? { seatId, word, ...(requirements !== undefined && { requirements }) }
         : { seatId, noWord: exitCode === 4 ? "no-verdict" as const : timedOut ? "time-limit" as const : "unavailable" as const };
     }), ...options.notRun.map(seatId => ({ seatId, noWord: "not-run" as const }))],
   } satisfies ApproachRecord };

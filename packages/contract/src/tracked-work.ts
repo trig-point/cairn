@@ -314,6 +314,8 @@ const approachCheckSchema = zod.object({
   approved: nonNegative,
   asked: sequence,
   at: timestamp,
+  /** The seats that approved with requirements; absent when none did, and on reads stored before counts were kept. */
+  requirements: zod.array(zod.object({ seatId: zod.string().min(1), count: zod.union([sequence, zod.enum(["not-numbered", "not-recorded"])]) }).strict()).optional(),
 }).strict();
 export type ApproachCheck = zod.output<typeof approachCheckSchema>;
 /** The review store's answer: every pull request and ticket it was asked for, with its last round or check, or null for none. */

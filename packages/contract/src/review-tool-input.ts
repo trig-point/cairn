@@ -152,7 +152,10 @@ export const approachTickets = z.array(z.string().transform((raw, context) => {
 const seatId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/u);
 /** A seat's word alone, or a fixed reason for none, so no text of a review can be stored. */
 const approachSeat = z.union([
-  z.strictObject({ seatId, word: z.enum(APPROACH_WORDS) }),
+  z.strictObject({ seatId, word: z.enum(APPROACH_WORDS),
+    requirements: z.union([z.number().int().positive(), z.literal("not-numbered")]).optional() })
+    .refine((seat) => seat.requirements === undefined || seat.word === "APPROVE WITH REQUIREMENTS",
+      { message: "Invalid requirements: only APPROVE WITH REQUIREMENTS has them" }),
   z.strictObject({ seatId, noWord: z.enum(["unavailable", "no-verdict", "time-limit", "not-run"]) }),
 ]);
 export const approachRecordInput = z.strictObject({
