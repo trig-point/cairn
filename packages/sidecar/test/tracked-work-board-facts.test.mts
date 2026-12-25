@@ -39,7 +39,7 @@ const laneOn = (node: string, ticket: string, state: "running" | "waiting" = "ru
   return { ...lane, message: { ...lane.message, sessionId: `session-${id}` } } as AttributedAgentStateMessage;
 };
 /** The same lane after its connector lost the ticket. */
-const unstamped = ({ nodeId, message: { ticket: _lost, ...message } }: AttributedAgentStateMessage) => ({ nodeId, message }) as AttributedAgentStateMessage;
+const unstamped = (lane: AttributedAgentStateMessage) => ({ ...lane, message: { ...lane.message, ticket: undefined } }) as AttributedAgentStateMessage;
 
 /** One host with real stores and its own clock. The project's plan names CAI-1; every read lands at the clock's time. */
 function host(context: TestContext, members: Readonly<Record<string, WorkflowCategory>> = { "CAI-1": "unstarted" }, planned: readonly string[] = ["CAI-1"]) {
