@@ -29,11 +29,13 @@ function startRequest(payload: Record<string, unknown>): string {
   });
 }
 
-function resumedSession(text: string): unknown {
+function startedWith(text: string) {
   const parsed = parseSidecarFrame(text);
-  return parsed.type === "connector.action.request" && parsed.action === "agent.start"
-    ? parsed.payload.resumeSessionId
-    : "not an agent.start";
+  return parsed.type === "connector.action.request" && parsed.action === "agent.start" ? parsed.payload : assert.fail("not a start");
+}
+
+function resumedSession(text: string): unknown {
+  return startedWith(text).resumeSessionId;
 }
 
 void test("agent.start carries a resume session id as a lowercase UUID, and absent stays absent", () => {
@@ -67,8 +69,8 @@ void test("a kept identity names the Cairn agent ID it kept, and only a kept ide
 
 void test("agent.start carries a paid key's name and the relayed mark, and refuses a name no key can have", () => {
   const payload = (extra: Record<string, unknown>) => {
-    const parsed = parseSidecarFrame(startRequest(extra));
-    return parsed.type === "connector.action.request" && parsed.action === "agent.start" ? [parsed.payload.paidKey, parsed.payload.relayed] : "not an agent.start";
+    const { paidKey, relayed } = startedWith(startRequest(extra));
+    return [paidKey, relayed];
   };
   assert.deepEqual(payload({ paidKey: "work", relayed: true }), ["work", true]);
   assert.deepEqual(payload({}), [undefined, undefined]);

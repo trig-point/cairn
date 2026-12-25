@@ -111,6 +111,7 @@ import {
   type AgentCommandProof,
   type AgentSessionsListActionResult,
   type ConversationCheck,
+  type AgentStartActionPayload,
   type AgentStartActionResult,
   type PaneOccupant,
   type CorpusDiscardActionResult,
@@ -3883,7 +3884,7 @@ export class ActionExecutor {
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
     const route = gemini ?? await resolveRoute();
     if (account !== null && (!route.accepted || route.gateway !== true)) {
-      route.accepted && route.release?.();
+      if (route.accepted) route.release?.();
       throw this.paidRefusal(request.requestId, route.accepted ? undefined : route);
     }
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
@@ -3940,7 +3941,7 @@ export class ActionExecutor {
    * The account an agent.start bills. A resume follows the list: a key it does not name is refused, and so is
    * a relayed resume of a paid conversation, which only the person may spend on.
    */
-  private startAccount({ kind, resumeSessionId, paidKey, relayed }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): LaunchAccount {
+  private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount {
     if (resumeSessionId === undefined) return paidKey ?? null;
     const listed = paidAccount(this.paidConversationsPath, resumeSessionId, this.onDiagnostic);
     const refusal = paidKey !== undefined && (kind !== "claude" || paidKey !== listed) ? "This conversation does not run on that paid key."

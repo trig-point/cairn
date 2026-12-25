@@ -9,7 +9,7 @@ import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
 /** Which account a launch bills: a paid key's name, or null for the subscriptions. */
 export type LaunchAccount = string | null;
 
-export const PAID_CONVERSATIONS_FILE_NAME = "paid-conversations.json";
+const PAID_CONVERSATIONS_FILE_NAME = "paid-conversations.json";
 
 export function paidConversationsPath(stateRoot: string): string {
   return join(stateRoot, PAID_CONVERSATIONS_FILE_NAME);

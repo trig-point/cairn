@@ -186,7 +186,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const port = Number(typeof env["HTTPS_PROXY"] === "string" ? new URL(env["HTTPS_PROXY"]).port : Number.NaN);
     const upstreamPort = this.gatewayOptions.ports.claude;
     if (!Number.isInteger(port) || port <= 0 || upstreamPort === undefined) return undefined;
-    const paidKey = settingsPaidKey(path);
+    const paidKey = settingsPaidKey(path, this.gatewayOptions.onDiagnostic);
     // Reopened without its key, the port would bill the subscriptions.
     if (paidKey === null) {
       this.gatewayOptions.onDiagnostic?.("model gateway: a paid Claude lane's key name is invalid, so its proxy port stays closed");
@@ -545,13 +545,14 @@ function settingsEnv(path: string): Readonly<Record<string, unknown>> | undefine
 }
 
 /** Undefined is a lane on the subscriptions; null is a name that cannot be trusted. */
-function settingsPaidKey(path: string): string | null | undefined {
+function settingsPaidKey(path: string, onDiagnostic?: (message: string) => void): string | null | undefined {
   try {
     const name = (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)[PAID_KEY_SETTING];
     if (name === undefined) return undefined;
     const parsed = paidKeyName.safeParse(name);
     return parsed.success ? parsed.data : null;
-  } catch {
+  } catch (error: unknown) {
+    onDiagnostic?.(`model gateway: a Claude settings file could not be read for its paid key (${errorCode(error)})`);
     return null;
   }
 }
