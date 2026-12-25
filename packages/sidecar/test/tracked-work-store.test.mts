@@ -1049,12 +1049,11 @@ const settingRows = (path: string) => {
   const raw = new DatabaseSync(path);
   try { return raw.prepare("SELECT * FROM board_settings ORDER BY sequence").all().map((row) => ({ ...row })); } finally { raw.close(); }
 };
-/** A store with three tracked projects, their IDs in the order they were added. */
+/** A store with three tracked projects, their IDs in the order they were added. The case closes it. */
 function storeWithProjects(context: TestContext, options: TrackedWorkStoreOptions = {}) {
   const path = scratch(context);
   const store = openStore(path, options);
   const [first, second, third] = ["project-1", "project-2", "project-3"].map((name) => itemId(store.register(registration(name))));
-  context.after(() => store.close());
   return { path, store, first: first!, second: second!, third: third! };
 }
 
@@ -1078,6 +1077,7 @@ void test("an empty store gives the first board setting, and each change adds on
   assert.deepEqual(settingRows(path), [
     { ...row, sequence: 1, project_limit: 1, set_at: at(1), set_by: JSON.stringify(byDirector) }, { ...row, sequence: 2, set_at: at(2) }, { ...row, sequence: 3, operator_from_round: 3, set_at: at(3) },
   ]);
+  store.close();
 });
 
 void test("a bad board setting change, an untracked project and a caller whose proof ended write no row", (context) => {
@@ -1092,6 +1092,7 @@ void test("a bad board setting change, an untracked project and a caller whose p
   assert.equal(store.remove(first).kind, "removed");
   assert.equal(store.changeBoardSetting({ projects: [first, second] }, byCommand).kind, "saved", "the setting before can be put back after a project left the board");
   assert.equal(store.changeBoardSetting({ limit: 50 }, byCommand).kind, "saved", "room for every project on the board");
+  store.close();
 });
 
 void test("the board setting's limit cuts the list as written, so a project that left the board is named and none moves up", (context) => {
@@ -1099,6 +1100,7 @@ void test("the board setting's limit cuts the list as written, so a project that
   assert.equal(store.changeBoardSetting({ projects: [first, second, third], limit: 2 }, byCommand).kind, "saved");
   assert.equal(store.remove(first).kind, "removed");
   assert.partialDeepStrictEqual(boardSetting(store), { projects: [second], skipped: [first], listed: [first, second, third] });
+  store.close();
 });
 
 void test("damaged board setting fields are named: projects give none, and a number gives the newest older one that can be read", (context) => {
@@ -1136,6 +1138,7 @@ void test("damaged board setting fields are named: projects give none, and a num
   assert.deepEqual(store.boardSetting((error) => failures.push(error)),
     { ...FIRST, sequence: null, projects: [], skipped: [], previous: null, unreadable: ["projects", "limit", "operatorFromRound", "setAt", "setBy"] });
   assert.equal(failures.length, 1);
+  store.close();
 });
 
 void test("a store of the version before keeps its items and takes a board setting, which survives a reopen", (context) => {
