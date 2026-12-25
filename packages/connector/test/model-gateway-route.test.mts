@@ -13,6 +13,7 @@ import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
 import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
 import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
+import { agyProblem } from "../src/gemini-launch-env.ts";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
 import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
@@ -1081,7 +1082,8 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.equal(await launch.verify(), undefined);
   clean = false;
   restore.generationChanged(8);
-  assert.equal(await launch.verify(), "the gemini launch route is unusable: herdr-native-restore-unverified");
+  // Test contract corrected because: a failed Herdr check does not say Herdr restores agents.
+  assert.equal(await launch.verify(), "Herdr's restore setting could not be checked.");
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "gateway-key-unsafe" });
   chmodSync(paths.keyPath, 0o600);
@@ -1091,8 +1093,107 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   } });
   await windows.prepare();
   assert.deepEqual(windows.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
-  assert.deepEqual(await windows.launchArgs("gemini", "pane"),
-    { accepted: false, reason: "the gemini launch route is unusable: gemini-marked-platform-unsupported" });
+  assert.partialDeepStrictEqual(await windows.launchArgs("gemini", "pane"),
+    { accepted: false, startCause: "Gemini gateway does not support Windows yet." });
+});
+
+type GeminiMachine = Readonly<{ platform?: NodeJS.Platform; registered?: string | undefined; onboarding?: string;
+  keyMissing?: true; portClosed?: true; restores?: true }>;
+
+async function geminiMachine(context: TestContext, machine: GeminiMachine) {
+  const paths = scratch(context);
+  const cache = join(paths.root, ".gemini", "antigravity-cli", "cache");
+  mkdirSync(cache, { recursive: true });
+  if (machine.onboarding !== "") writeFileSync(join(cache, "onboarding.json"), machine.onboarding ?? '{"onboardingComplete":true}');
+  const registered = "registered" in machine ? machine.registered : "/bin/agy";
+  const route = new GatewayLaunchRoute({
+    platform: machine.platform ?? "linux", ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    geminiIngressPortPath: join(paths.root, "gemini-port"),
+    readKey: () => machine.keyMissing ? { kind: "unusable", reason: "gateway-key-missing" }
+      : { kind: "read", key: KEY, identity: "fixture" },
+    agyProblem: () => agyProblem(registered, paths.root, () => undefined),
+    geminiRestoreGate: { report: () => undefined,
+      restoring: machine.restores === true,
+      verify: () => Promise.resolve(machine.restores ? "herdr-native-restore-unverified" : undefined) } as never,
+  });
+  context.after(() => route.stop());
+  if (!machine.portClosed) await route.startGeminiIngress();
+  return route;
+}
+
+void test("each reason this machine refuses a Gemini gateway start has its own cause", async context => {
+  for (const [name, machine, expected] of [
+    ["Windows", { platform: "win32" }, { startCause: "Gemini gateway does not support Windows yet." }],
+    ["agy path", { registered: undefined }, { startCause: "agy path is not registered." }],
+    ["no first-run file", { onboarding: "" }, { code: "gemini-never-opened" }],
+    ["first run unfinished", { onboarding: '{"onboardingComplete":false}' }, { code: "gemini-never-opened" }],
+    ["no key", { keyMissing: true }, { startCause: "Gateway key missing." }],
+    ["port closed", { portClosed: true }, { startCause: "Gemini gateway port not ready." }],
+    ["Herdr restores", { restores: true }, { startCause: "Herdr still restores agents itself." }],
+  ] as const) {
+    const route = await geminiMachine(context, machine);
+    assert.partialDeepStrictEqual(await route.geminiLocalRefusal(), { accepted: false, ...expected }, name);
+  }
+  assert.equal(await (await geminiMachine(context, {})).geminiLocalRefusal(), undefined);
+  assert.equal(await (await geminiMachine(context, { onboarding: "not json" })).geminiLocalRefusal(), undefined);
+});
+
+void test("Herdr is said to restore agents only when its config does", async context => {
+  for (const [name, restores, checks, backup, sentence] of [
+    ["restore on", true, true, false, "Herdr still restores agents itself."],
+    ["check failed", false, false, false, "Herdr's restore setting could not be checked."],
+    ["upgrade backup open", false, true, true, "Herdr's restore setting could not be checked."],
+  ] as const) {
+    const paths = scratch(context);
+    const configPath = join(paths.root, "herdr.toml");
+    writeFileSync(configPath, `[session]\nresume_agents_on_restore = ${String(restores)}\n`);
+    if (backup) writeFileSync(join(paths.root, "config.toml.cairn-member-restore.json"), "{}");
+    const gate = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
+      path => Promise.resolve({ path }), () => Promise.resolve(checks));
+    gate.generationChanged(1);
+    const route = new GatewayLaunchRoute({ platform: "linux", ports: { gemini: 18453 }, clientKeyPath: paths.keyPath,
+      routeDirectory: paths.routeDirectory, geminiRestoreGate: gate, readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+    assert.partialDeepStrictEqual(await route.geminiLocalRefusal(), { startCause: sentence }, name);
+  }
+});
+
+void test("an offline gateway does not hide that Herdr still restores agents", async context => {
+  const route = await geminiMachine(context, { restores: true });
+  const probes: string[] = [];
+  const outcome = await launchArgsWith(new LaunchRouteTable(undefined), { route,
+    probe: kind => { probes.push(kind); return Promise.resolve({ reachable: false, hop: "relay", detail: "offline" }); } },
+  "gemini", "pane", 1_000, scratch(context).files, undefined, undefined, undefined, undefined, undefined, true);
+  assert.partialDeepStrictEqual(outcome, { accepted: false, startCause: "Herdr still restores agents itself.", geminiGateway: true });
+  assert.deepEqual(probes, []);
+});
+
+void test("a gateway that does not serve Gemini is named, and one that is down is not", async context => {
+  const route = await geminiMachine(context, {});
+  for (const [detail, startCause] of [["Gemini has no upstream credential", "Gemini is not served by the gateway."],
+    ["offline", "Model gateway unreachable."]] as const) {
+    const outcome = await launchArgsWith(new LaunchRouteTable(undefined), { route,
+      probe: () => Promise.resolve({ reachable: false, hop: "balancer", detail }) },
+    "gemini", "pane", 1_000, scratch(context).files, undefined, undefined, undefined, undefined, undefined, true);
+    assert.equal(outcome.accepted ? "accepted" : outcome.startCause, startCause, detail);
+  }
+});
+
+void test("a Gemini start waits for the port only within its budget", async () => {
+  let expire: (() => void) | undefined;
+  const ready = Promise.withResolvers<void>();
+  const gateway = { route: {}, geminiReady: ready.promise,
+    options: { clock: { now: () => 0, setTimeout: (run: () => void) => { expire = run; return 1; }, clearTimeout: () => undefined } } };
+  const waited: string[] = [];
+  const wait = (name: string, budget: number) => ModelGateway.prototype.waitForGeminiPort.call(gateway as never, budget)
+    .then(() => { waited.push(name); });
+  await wait("no budget", 0);
+  const expiring = wait("budget spent", 500);
+  expire!();
+  await expiring;
+  const opening = wait("port opened", 500);
+  ready.resolve();
+  await opening;
+  assert.deepEqual(waited, ["no budget", "budget spent", "port opened"]);
 });
 
 function windowsSettingsFiles(paths: Scratch, privacy: WindowsPrivacy): ClaudeSettingsFiles {

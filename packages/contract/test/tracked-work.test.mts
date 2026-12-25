@@ -168,6 +168,7 @@ void test("a ticket's approach check reads not read yet, none, the check, or cou
     return { scope: { role: "reviews" }, latest: { ...good, outcome: "read", failure: null }, confirmed: { ...good, outcome: "read" }, lastGood: good } as const;
   };
   const read = row({ tickets: [{ ticket: "CAI-1", check }, { ticket: "CAI-2", check: null }] });
+  const counted = { ...check, result: "approved-with-requirements" as const, requirements: [{ seatId: "codex", count: 2 }, { seatId: "muse-wonder", count: "not-recorded" as const }] };
   const failed = { ...read, latest: { ...read.latest, outcome: "failed", failure: "busy" } } as const;
   const cases: [string, Observation<"reviews">, string, TicketApproach][] = [
     ["no read yet", { outcome: "unread" }, "CAI-1", { state: "not-read" }],
@@ -175,6 +176,7 @@ void test("a ticket's approach check reads not read yet, none, the check, or cou
     ["not asked for", read, "CAI-3", { state: "not-read" }],
     ["no check", read, "CAI-2", { state: "none" }],
     ["a check", read, "CAI-1", { state: "check", check }],
+    ["a check with requirement counts", row({ tickets: [{ ticket: "CAI-1", check: counted }] }), "CAI-1", { state: "check", check: counted }],
     ["a failed read", failed, "CAI-1", { state: "failed", failure: "busy", lastGood: { review: { state: "check", check }, ageMs: 600_000 } }],
   ];
   for (const [name, evidence, ticket, expected] of cases) assert.deepEqual(ticketApproach(evidence, ticket, Date.parse("2026-12-05T11:10:00.000Z")), expected, name);

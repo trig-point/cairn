@@ -51,7 +51,7 @@ Reserve one slot per panel and apply spacing through one machine-wide authority 
 
 ## The number of panels is proven with real reviews
 
-Decided on Dec 25, 2026. Each machine gets its number from real, due reviews run at the same time, not from the calibration harness. The number goes into `connector.reviewPanelSlots`.
+Decided on Dec 25, 2026. V1 needs one full panel at a time on every machine through `cairn review-panel`; a higher number is tuning and can come later. A machine gets a higher number from real, due reviews run at the same time, not from the calibration harness. The number goes into `connector.reviewPanelSlots`.
 
 Why not the harness:
 
