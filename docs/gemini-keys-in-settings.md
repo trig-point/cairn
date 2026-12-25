@@ -2,6 +2,16 @@
 
 Settings, Providers, has a Gemini keys row. It adds a Google API key to the gateway and lists the keys the gateway holds. Open it signed in through Cloudflare Access, on a gateway set up with Gemini.
 
+## Sign in a Google account
+
+The Gemini accounts row signs a Google account in to the gateway. Press Add account, then Show link, and open the Google sign-in. Google's last page stays empty: copy its address, paste it and press Send address. The link works for 5 minutes.
+
+- Sign in again shows for an account that needs a sign-in or whose state is unknown.
+- "Google blocked it" has no sign-in again. You can remove the account.
+- Removing the last account stops Gemini on every machine, unless the gateway holds a key.
+- "Not confirmed, check the list" means the answer was lost. Look at the list before you try again.
+- No key is offered while an account is listed.
+
 ## Add a key
 
 Paste the key into Google API key and press Add key. The page reads "Added" once the gateway lists it.

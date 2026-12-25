@@ -534,7 +534,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts when an urgent Operator ask can reach the operator's phone (CAI-5134). One ask for each account until it works again, never for a used-up limit; "could not read" for a longer time is an ask of its own. Needs an account handle that stays the same across restarts, so an approach gate comes first.
 
-- [ ] 7.49 The operator signs a Google account in to the Gemini balancer in Settings, sees it there and removes it (CAI-6977)
+- [x] 7.49 The operator signs a Google account in to the Gemini balancer in Settings, sees it there and removes it (CAI-6977)
 
   The page over 7.50. The Gemini row works like the Claude row of 7.3: a link, one pasted address, the list, signing in again and removing. It shows an account that Google blocked or that needs a sign-in. The key form is hidden while an account is there. No rename and no usage windows. Removing the last account says that Gemini stops on every machine. Operator check: Settings, Providers on the gateway machine.
 
