@@ -207,7 +207,9 @@ async function harnessSeat(input: ApproachSeatInput, route: SeatProviderRoute, v
       input: { prompt: text }, provider: seat.id, model: seat.model, route,
       providerUrls: route.kind === "direct" ? { google: base } : { gateway: base },
       maxCompletionTokens: tokens, reasoningEffort: seat.effort, requireServedModel: true, stream: true,
-      signal: input.signal, processGate: input.processGate, preparationGate: input.preparationGate });
+      signal: input.signal, processGate: input.processGate, preparationGate: input.preparationGate,
+      // What is left of the round, so neither the first call nor the follow-up gets a fresh budget.
+      ...(input.deadline !== undefined && { timeoutMs: Math.max(1, Math.floor(input.deadline - Date.now())) }) });
     if (result.unverifiedDrain) input.unverifiedDrain();
     if (result.status !== "reviewed") return { failure: result.reason.split("\n", 1)[0] || "Seat harness failed" };
     return { text: result.review, model: servedModelIdentity(result.usage?.servedModel),

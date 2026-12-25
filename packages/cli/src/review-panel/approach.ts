@@ -276,7 +276,7 @@ function approachGates(options: ApproachOptions, admission: ReviewAdmission, sig
 
 export async function runReservedApproach(options: ApproachOptions, prompt: string, root: string,
   prepared: Awaited<ReturnType<typeof prepareApproach>>, admission: ReviewAdmission, signal: AbortSignal,
-  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void): Promise<ReviewRequestResult> {
+  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void, deadline: number): Promise<ReviewRequestResult> {
   const runId = options.requestId;
   const manifest: ReviewRunManifest = {
     mode: "approach", runId, tickets: options.tickets, round: options.round, promptFile: basename(options.promptFile),
@@ -306,7 +306,6 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const publishedDir = startRun(root, manifest);
     runDir = publishedDir;
     completedReviews = undefined;
-    const deadline = Date.now() + options.timeoutMs;
     const answers = await Promise.all(prepared.entries.map(async entry => {
       const gate = gates.forSeat(entry.seat.id);
       const answer = await launchApproachSeat({ ...entry, cwd: prepared.cwd, prompt, round: options.round,

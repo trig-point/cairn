@@ -599,6 +599,21 @@ void test("a live round keeps its place while this process reads the capacity, a
   assert.equal(await admit("judge", () => Promise.resolve("granted")), "granted");
 });
 
+void test("a launch starts no program when the end time passes while it takes the launch lock", posix, async context => {
+  const { directory } = await paidFixture(context);
+  let now = 0;
+  const owner = await panelAdmission(context, directory, panelHost(() => now));
+  await owner.reserve("late", "fixture:fixture", context.signal, undefined, 1_000);
+  const cancellation = new AbortController();
+  let checks = 0;
+  // The second look at the signal is the one made inside the launch lock.
+  context.mock.method(cancellation.signal, "throwIfAborted", () => {
+    if (++checks === 2) now = 1_000 + reviewReservationMarginMs;
+  });
+  await assert.rejects(owner.launch("late", cancellation.signal, () => assert.fail("a program started past the end time")),
+    { message: reviewRanPastEnd });
+});
+
 void test("an unproven end frees the place while the owner lives", posix, async context => {
   const { directory, admit } = await paidFixture(context);
   const owner = await panelAdmission(context, directory, panelHost());

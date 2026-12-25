@@ -10,6 +10,8 @@ const sqlite = () => createRequire(import.meta.url)("node:sqlite") as typeof imp
 // A handle nothing refers to is collected and closed, which would free the lock under a running review.
 const held = new Set<object>();
 
+const reportedUnreadable = new Set<string>();
+
 /** Held until release or until this process ends, however it ends. */
 export function takeReservationLock(directory: string): ReservationLock {
   const name = `review-${randomUUID()}.lock`;
@@ -42,7 +44,8 @@ export function reservationLockHeld(directory: string, name: string): boolean {
     } finally { reader.close(); }
   } catch (error) {
     // Busy is the held lock. Any other failure also holds the place, up to the row's end time.
-    if ((((error as { errcode?: number }).errcode ?? 0) & 0xff) !== 5) {
+    if ((((error as { errcode?: number }).errcode ?? 0) & 0xff) !== 5 && !reportedUnreadable.has(path)) {
+      reportedUnreadable.add(path);
       process.stderr.write(`Review lock unreadable: ${error instanceof Error ? error.message : String(error)}\n`);
     }
     return true;

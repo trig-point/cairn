@@ -38,7 +38,7 @@ const hostUrl = new URL("../src/review-admission/admission-host.ts", import.meta
 
 function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id: string, mode = "reserve", slots = 1) {
   const messages = new Map<string, ReturnType<typeof Promise.withResolvers<number>>>();
-  for (const event of ["queued", "waiting", "granted", "worker"]) messages.set(event, Promise.withResolvers<number>());
+  for (const event of ["queued", "waiting", "granted", "worker", "running"]) messages.set(event, Promise.withResolvers<number>());
   let pending = "";
   const disconnected = Promise.withResolvers<Error>();
   const tool = startToolProcess({ command: process.execPath, cwd: fixture.root, env: process.env, signal: context.signal,
@@ -84,7 +84,7 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
           const { runWindowsReviewJob } = await import(${JSON.stringify(jobUrl)});
           await admission.launch(id, signal, record => runWindowsReviewJob({
             command: process.env.ComSpec, args: ["/d", "/c", "ping", "-n", "3600", "127.0.0.1"], cwd: process.cwd(),
-            deadline: Date.now() + 150_000, capture: ({ stdout, stderr }) => { stdout.resume(); stderr.resume(); },
+            deadline: Date.now() + 150_000, capture: ({ stdout, stderr }) => { stdout.once("data", () => send("running")); stdout.resume(); stderr.resume(); },
             record: pid => {
               record(pid);
               if (pid !== undefined) send("worker", pid);
@@ -339,6 +339,7 @@ void test("Windows ends a hard-killed round's reviewers with it and frees its pl
   const review = contender(context, fixture, "broken", "job");
   const owner = await review.next("queued");
   const worker = await review.next("worker");
+  await review.next("running");
   process.kill(owner, "SIGKILL");
   await review.tool.exited;
   while (reviewProcessIdentity(worker) !== "dead") {

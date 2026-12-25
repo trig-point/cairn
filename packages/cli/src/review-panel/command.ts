@@ -381,11 +381,12 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
         return operation && await (execution.storeApproach ?? storeApproachCheck)(operation);
       },
       patchRefusal: undefined,
-      run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void): Promise<PanelRun> => ({
+      run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
+        deadline: number): Promise<PanelRun> => ({
         result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
           unverifiedDrain();
           abort.abort(roundStop("Seat exit unverified"));
-        }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }))),
+        }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true })), deadline),
       }),
     };
   }
@@ -476,7 +477,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
   let held = false;
   let drained = true;
   try {
-    // Before admission, which refuses every start after a panel was killed, so its login copy still goes.
+    // Before admission, so a refused start still removes an ended panel's login copy.
     removeEndedSeatScratch(reviewSeatScratchRoot());
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
     const config = readReviewConfig();
@@ -501,7 +502,8 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     }
     held = true;
     const budget = AbortSignal.timeout(options.timeoutMs);
-    const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; })
+    const deadline = Date.now() + options.timeoutMs;
+    const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; }, deadline)
       .catch((error: unknown) => ({ result: failure(error) }));
     held = false;
     const activeAdmission = admission;

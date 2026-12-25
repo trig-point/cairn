@@ -228,6 +228,7 @@ export class ReviewAdmission {
   private readonly install: Installation;
   private readonly host: AdmissionHost;
   private readonly locks = new Map<string, ReservationLock>();
+  private readonly lookedForLeftovers = new WeakSet<ReservationLock>();
   private readonly calibrationMembers = new Map<string, number>();
   private calibrationBaseline?: ProcessBaseline;
   /** How many panels this machine's config lets run together while no measurement is valid. */
@@ -482,7 +483,11 @@ export class ReviewAdmission {
     const lock = this.locks.get(id);
     if (!lock) return;
     const own = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
-    if (own?.lock === lock.name) this.stopLeftovers(own);
+    // One look: each can take a second, and a busy store brings the caller back here.
+    if (own?.lock === lock.name && !this.lookedForLeftovers.has(lock)) {
+      this.stopLeftovers(own);
+      this.lookedForLeftovers.add(lock);
+    }
     const late = transaction(this.database, () => {
       this.authority();
       const panel = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
@@ -938,6 +943,8 @@ export class ReviewAdmission {
         signal.throwIfAborted();
         const attempt = this.reconcile(unknown => {
           const panel = this.panel(id);
+          // The observation was made before the launch lock, so the end time may have passed since.
+          if (!panel.step && this.expired(panel)) throw new Error(reviewRanPastEnd);
           // Another run's unknown row stops new starts, not a panel already under way.
           const underWay = !panel.step && (panel.phase === "burst" || panel.phase === "running");
           if (unknown && !underWay) throw new Error(unknownOwnership);
