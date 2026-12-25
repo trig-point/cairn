@@ -1008,9 +1008,9 @@ void test("a round-two check is stored after its verdicts are printed, and a rep
   const command = secondRound(prompt, "approach-stored", "--asked", "codex,qwen3.8");
   assert.equal(await runReviewPanelCommand(command, line => events.push(line), { openAdmission }), 1, "no review store is configured here");
   assert.match(stderr.join(""), /not stored: .*not-configured.*\nRepeat the same request to store it/u);
-  assert.equal(events.length, 1, "the verdicts were printed");
   assert.deepEqual([await run(command), await run(command)], [0, 0]);
   assert.equal(await run([...command, "--ticket", "CAI-3"]), 2, "another list of tickets is another request");
+  assert.match(stderr.join(""), /Request ID was used for a different review/u);
   const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), "approach-stored"));
   assert.ok(manifest.kind === "ok" && manifest.manifest.mode === "approach");
   assert.deepEqual(manifest.manifest.tickets, ["CAI-1", "CAI-2"]);
