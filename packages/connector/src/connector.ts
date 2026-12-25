@@ -2316,7 +2316,7 @@ export class FleetConnector {
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
       panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
-      this.geminiSessions === undefined ? undefined : (terminalId, session) => this.geminiSessions!.proven(terminalId, session),
+      (terminalId, session) => this.geminiSessions?.proven(terminalId, session) ?? true,
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
     // A write before the run is decided would move the records its missing agents are read from.

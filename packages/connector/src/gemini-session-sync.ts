@@ -91,26 +91,45 @@ export class GeminiSessionSync {
   }
 
   private async pass(agents: readonly GeminiListedAgent[]): Promise<void> {
+    this.forget(agents);
+    if (agents.length === 0) return;
+    const read = await this.readForegrounds(this.due(agents));
+    if (read.length === 0) return;
+    const held = await this.readLocks(read);
+    let reported = false;
+    for (const pane of read) reported = await this.apply(pane, held.get(pane.pid) ?? "unknown") || reported;
+    if (reported) this.options.refresh();
+  }
+
+  private forget(agents: readonly GeminiListedAgent[]): void {
     const listed = new Set(agents.map((agent) => agent.paneId));
     for (const paneId of this.panes.keys()) if (!listed.has(paneId)) this.panes.delete(paneId);
     const terminals = new Set(agents.map((agent) => agent.terminalId));
     for (const terminalId of this.held.keys()) if (!terminals.has(terminalId)) this.held.delete(terminalId);
-    if (agents.length === 0) return;
+  }
+
+  /** The panes whose lock is read on this list. */
+  private due(agents: readonly GeminiListedAgent[]): readonly GeminiListedAgent[] {
     const folder = this.options.folderStamp?.();
     const folderChanged = folder !== this.folder;
     this.folder = folder;
     const summaries = this.options.summariesStamp?.();
     const written = summaries !== this.summaries;
     this.summaries = summaries;
-    const due = agents.filter((agent) => {
-      const state = this.panes.get(agent.paneId);
-      return folderChanged || this.changed.has(agent.paneId) || state === undefined || state.again
-        || state.emptyLeft > 0 || state.terminalId !== agent.terminalId || state.session !== agent.session
-        // agy can save the row after the pane's last status change.
-        || (written && state.unsaved !== undefined && this.options.saved(state.unsaved));
-    });
+    return agents.filter((agent) => folderChanged || this.paneDue(agent, written));
+  }
+
+  private paneDue(agent: GeminiListedAgent, written: boolean): boolean {
+    const state = this.panes.get(agent.paneId);
+    if (state === undefined || this.changed.has(agent.paneId) || state.again || state.emptyLeft > 0) return true;
+    if (state.terminalId !== agent.terminalId || state.session !== agent.session) return true;
+    // agy can save the row after the pane's last status change.
+    return written && state.unsaved !== undefined && this.options.saved(state.unsaved);
+  }
+
+  private async readForegrounds(agents: readonly GeminiListedAgent[]): Promise<readonly (GeminiForeground & { paneId: string })[]> {
     const read: (GeminiForeground & { paneId: string })[] = [];
-    for (const agent of due) {
+    for (const agent of agents) {
       this.changed.delete(agent.paneId);
       const before = this.panes.get(agent.paneId);
       const same = before?.terminalId === agent.terminalId;
@@ -125,36 +144,40 @@ export class GeminiSessionSync {
         this.options.onDiagnostic(`Gemini pane ${agent.paneId}: processes not read.`, error);
       }
     }
-    if (read.length === 0) return;
-    let held: ReadonlyMap<number, HeldConversation>;
+    return read;
+  }
+
+  private async readLocks(read: readonly (GeminiForeground & { paneId: string })[]): Promise<ReadonlyMap<number, HeldConversation>> {
     try {
-      held = await this.options.readHeld(read.map((pane) => pane.pid));
+      return await this.options.readHeld(read.map((pane) => pane.pid));
     } catch (error: unknown) {
       for (const pane of read) this.panes.get(pane.paneId)!.again = true;
       throw error;
     }
-    let reported = false;
-    for (const pane of read) {
-      const state = this.panes.get(pane.paneId)!;
-      const lock = held.get(pane.pid) ?? "unknown";
-      if (lock === "unknown") {
-        state.again = true;
-      } else if (lock === "none") {
-        this.held.delete(pane.terminalId);
-        state.emptyLeft = Math.max(0, state.emptyLeft - 1);
-      } else {
-        state.emptyLeft = 0;
-        this.held.set(pane.terminalId, lock.conversation);
-        if (lock.conversation === pane.session) continue;
-        try {
-          reported = await this.move(pane, lock.conversation, state) || reported;
-        } catch (error: unknown) {
-          state.again = true;
-          this.options.onDiagnostic(`Gemini pane ${pane.paneId}: conversation not reported.`, error);
-        }
-      }
+  }
+
+  /** True when Herdr was told of another conversation. */
+  private async apply(pane: GeminiForeground & { paneId: string }, lock: HeldConversation): Promise<boolean> {
+    const state = this.panes.get(pane.paneId)!;
+    if (lock === "unknown") {
+      state.again = true;
+      return false;
     }
-    if (reported) this.options.refresh();
+    if (lock === "none") {
+      this.held.delete(pane.terminalId);
+      state.emptyLeft = Math.max(0, state.emptyLeft - 1);
+      return false;
+    }
+    state.emptyLeft = 0;
+    this.held.set(pane.terminalId, lock.conversation);
+    if (lock.conversation === pane.session) return false;
+    try {
+      return await this.move(pane, lock.conversation, state);
+    } catch (error: unknown) {
+      state.again = true;
+      this.options.onDiagnostic(`Gemini pane ${pane.paneId}: conversation not reported.`, error);
+      return false;
+    }
   }
 
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */
