@@ -128,9 +128,11 @@ export function pastConversationsView(
       const openIn = openSessions.get(entry.sessionId);
       const profile = entry.profileStatus === "unpinned" ? " · Unpinned"
         : entry.profileStatus === "unavailable" ? " · Profile unavailable" : "";
+      const paid = entry.paidRecord === "unreadable" ? " · Paid record unreadable"
+        : entry.paidKey === undefined ? "" : ` · Paid key: ${entry.paidKey}`;
       return openIn === undefined
-        ? { sessionId: entry.sessionId, label: `${entry.title}${profile} · ${relativeAge(entry.lastActiveAt, now)}` }
-        : { sessionId: entry.sessionId, label: `${entry.title}${profile} · Open in ${openIn}`, openIn };
+        ? { sessionId: entry.sessionId, label: `${entry.title}${profile}${paid} · ${relativeAge(entry.lastActiveAt, now)}` }
+        : { sessionId: entry.sessionId, label: `${entry.title}${profile}${paid} · Open in ${openIn}`, openIn };
     }),
     notes,
   };

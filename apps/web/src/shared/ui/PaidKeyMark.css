@@ -1,0 +1,5 @@
+.paid-key-mark {
+  flex: none;
+  color: var(--color-caution);
+  font-size: var(--step--1);
+}
