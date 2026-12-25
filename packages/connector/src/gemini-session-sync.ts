@@ -266,8 +266,8 @@ export class GeminiSessionSync {
   private async remember(pane: GeminiForeground & { paneId: string }, conversation: string): Promise<void> {
     const key = `${pane.terminalId} ${conversation}`;
     if (this.remembered.has(key)) return;
-    await this.options.record(pane, conversation);
-    this.remembered.add(key);
+    if (await this.options.record(pane, conversation)) this.remembered.add(key);
+    else this.onDiagnosticOnce(notReported(pane, conversation), new Error("Its route is not known."));
   }
 
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */

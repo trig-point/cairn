@@ -81,7 +81,7 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
 
 /** The reasons for which `cairn lane resume` is not refused by the checks behind them. */
 const BY_HAND: ReadonlySet<RestartReason> = new Set([
-  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you", "not started on Windows",
+  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you",
 ]);
 
 /** What this connection of Herdr has done about one record, in the terminal it was done in. */
