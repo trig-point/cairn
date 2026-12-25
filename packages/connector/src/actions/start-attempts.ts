@@ -111,7 +111,9 @@ export class StartAttempts {
         CREATE TABLE IF NOT EXISTS gemini_conversations (
           session TEXT NOT NULL, start TEXT NOT NULL, PRIMARY KEY (session, start)
         ) STRICT;
-        CREATE TABLE IF NOT EXISTS gemini_unclear (session TEXT PRIMARY KEY NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS gemini_unclear (
+          session TEXT PRIMARY KEY NOT NULL, unrouted INTEGER NOT NULL CHECK (unrouted IN (0, 1))
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS bulk_move_hold (
           singleton INTEGER PRIMARY KEY CHECK (singleton = 1), operation_id TEXT NOT NULL
         ) STRICT;
@@ -299,6 +301,11 @@ export class StartAttempts {
         AND json_extract(result, '$.launch.argvDigest') = ?
     `).get(requestId, attemptId, marker.link, marker.script, marker.argvDigest);
     return matching !== undefined && this.settleLaunch(requestId, "fenced");
+  }
+
+  /** For a launch only this connector settles, once its process has ended or never ran. */
+  public settleEndedLaunch(requestId: string): void {
+    if (!this.closed) this.settleLaunch(requestId, "fenced");
   }
 
   /** Settles ready with its proof, or returns the matching proof an earlier settle committed. */
@@ -491,9 +498,11 @@ export class StartAttempts {
 
   /** Never decided by terminal, which changes on upgrade and is released by own-login starts. */
   public geminiConversationRoute(sessionId: string, paneId: string, folder?: string): "gateway" | "own-login" | "unrecorded" {
+    const unclear = this.unclearGeminiConversation(sessionId);
+    if (unclear === "unrouted") return "unrecorded";
     if (this.geminiGatewayConversation(sessionId)) return "gateway";
     if (this.startedConversation(sessionId)) return "own-login";
-    if (this.unclearGeminiConversation(sessionId)) return "unrecorded";
+    if (unclear === "unread") return "unrecorded";
     const asked = folder === undefined ? undefined : folderKey(folder);
     return this.unsavedGatewayStarts().some(start => start.pane === paneId
       || (asked !== undefined && typeof start.folder === "string" && folderKey(start.folder) === asked))
@@ -502,7 +511,7 @@ export class StartAttempts {
 
   /** False for a recorded conversation, which gets its answer whatever folder is asked from. */
   public geminiFolderDecides(sessionId: string): boolean {
-    return !this.geminiGatewayConversation(sessionId) && !this.startedConversation(sessionId)
+    return this.unclearGeminiConversation(sessionId) === undefined && !this.geminiGatewayConversation(sessionId) && !this.startedConversation(sessionId)
       && this.unsavedGatewayStarts().some(start => typeof start.folder === "string");
   }
 
@@ -554,31 +563,45 @@ export class StartAttempts {
         return true;
       });
     }
+    this.open().prepare("DELETE FROM gemini_unclear WHERE session = ? AND unrouted = 0").run(sessionId);
     return true;
   }
 
-  /** A conversation seen in a gateway lane that could not be verified: no resume may pick a route for it. */
-  public recordUnclearGeminiConversation(sessionId: string): void {
+  /** An unrouted sighting stays; one left by a failed read lasts until the lane is verified. */
+  public recordUnclearGeminiConversation(sessionId: string, unrouted: boolean): void {
     if (this.geminiGatewayConversation(sessionId) || this.startedConversation(sessionId)) return;
-    this.open().prepare("INSERT OR IGNORE INTO gemini_unclear (session) VALUES (?)").run(sessionId);
+    this.open().prepare(`
+      INSERT INTO gemini_unclear (session, unrouted) VALUES (?, ?)
+      ON CONFLICT(session) DO UPDATE SET unrouted = max(unrouted, excluded.unrouted)
+    `).run(sessionId, Number(unrouted));
   }
 
-  private unclearGeminiConversation(sessionId: string): boolean {
-    return this.existingDatabase()?.prepare("SELECT 1 FROM gemini_unclear WHERE session = ?").get(sessionId) !== undefined;
+  private unclearGeminiConversation(sessionId: string): "unrouted" | "unread" | undefined {
+    const row = this.existingDatabase()?.prepare("SELECT unrouted FROM gemini_unclear WHERE session = ?").get(sessionId);
+    return row === undefined ? undefined : row.unrouted === 1 ? "unrouted" : "unread";
   }
 
-  /** The ticket read now by the newest earlier lane of this gateway conversation that has one. */
+  /** The ticket the newest earlier launch of this gateway conversation reads now; never an older one's. */
   public geminiConversationTicket(sessionId: string, exceptAttempt: string): string | undefined {
     const database = this.open();
-    const lanes = database.prepare(`
-      SELECT json_extract(result, '$.cairnAgentId') AS agent FROM start_attempts JOIN start_receipts USING (id)
-      WHERE started = 1 AND refusal IS NULL AND id <> ? AND json_type(result, '$.launch.childEnv') = 'object'
-        AND (${RECEIPT_HOLDS} OR id IN (SELECT start FROM gemini_conversations WHERE session = ?))
-      ORDER BY start_attempts.rowid DESC
-    `).all(exceptAttempt, sessionId, sessionId);
-    const agents = lanes.flatMap(lane => typeof lane.agent === "string" ? [lane.agent] : []);
-    const tickets = readLaneTickets(database, agents);
-    return agents.map(agent => tickets.get(agent)).find(ticket => ticket !== undefined);
+    const ticket = database.prepare("PRAGMA table_info(start_attempts)").all().some(column => column.name === "ticket")
+      ? "attempt.ticket" : "NULL";
+    const newest = database.prepare(`
+      SELECT json_extract(receipt.result, '$.cairnAgentId') AS agent, COALESCE(settlement.rowid, 0) AS launch,
+        settlement.outcome, ${ticket} AS ticket
+      FROM start_attempts AS attempt JOIN start_receipts AS receipt USING (id)
+        LEFT JOIN launch_settlements AS settlement ON settlement.attempt = attempt.id
+      WHERE attempt.started = 1 AND receipt.refusal IS NULL AND attempt.id <> ?
+        AND (settlement.outcome IS NULL OR settlement.outcome <> 'no-write')
+        AND json_type(receipt.result, '$.launch.childEnv') = 'object'
+        AND (${RECEIPT_HOLDS} OR attempt.id IN (SELECT start FROM gemini_conversations WHERE session = ?))
+      ORDER BY attempt.rowid DESC LIMIT 1
+    `).get(exceptAttempt, sessionId, sessionId);
+    if (typeof newest?.agent !== "string") return undefined;
+    const change = database.prepare("SELECT ticket, settlement FROM lane_ticket_changes WHERE agent = ?").get(newest.agent);
+    const read = change !== undefined && Number(change.settlement) >= Number(newest.launch) ? change.ticket
+      : newest.outcome === "ready" ? newest.ticket : undefined;
+    return isLaneTicketKey(read) ? read : undefined;
   }
 
   public geminiLaneHolds(id: string, sessionId: string): boolean {

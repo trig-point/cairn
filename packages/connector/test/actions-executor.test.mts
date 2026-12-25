@@ -42,6 +42,7 @@ import {
 import { PaneResizeDebouncer } from "../src/actions/pane-resize.ts";
 import { ConnectorFence } from "../src/actions/fence.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { loginShellAgent } from "../../../test-support/agent-cli.mts";
@@ -4839,8 +4840,8 @@ void test("a Gemini resume journals an unconfirmed launch and clears a disarmed 
     ownerExited = result !== "live";
     client.reset();
     queue(client, result === "ready" ? 14 : 5);
-    // A later phase first reads whether the earlier lane's terminal is free again.
-    if (result !== "exited") client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+    // After a ready launch, the next resume first reads whether that lane's terminal is free.
+    if (result === "live") client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
     client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
       assert.equal(store.inventoryReason(), "start-in-flight");
       const command = String(client.calls.findLast(call => call.method === "pane.send_input")?.params.text);
@@ -4864,7 +4865,7 @@ void test("a Gemini resume journals an unconfirmed launch and clears a disarmed 
     const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
     try {
       assert.equal(database.prepare("SELECT count(*) AS rows FROM unresolved_launches").get()?.rows,
-        result === "live" ? 2 : 1, result);
+        result === "live" ? 1 : 0, result);
     } finally { database.close(); }
   }
   assert.equal(client.calls.filter(call => call.method === "pane.send_input" && call.written).length, 4);
@@ -4950,24 +4951,29 @@ void test("shutdown drains a pending Gemini resume and a journal read failure ca
   }
 });
 
-void test("a gateway start without a host attempt records a full one and reuses its ended terminal", {
-  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
-}, async context => {
+const EARLIER_AGENT_ID = "11111111-1111-4111-8111-111111111111";
+
+/** A gemini pane whose conversation has an earlier gateway lane, with the identity store on. */
+async function endedGatewayLane(context: TestContext) {
   const { target, pane, options, cwd } = geminiResumeFixture(context);
   const store = new StartAttempts(cwd, NODE_ID);
   context.after(() => store.close());
   const settings = join(cwd, "agy.json");
   const childEnv = geminiChildEnvironment("http://127.0.0.1:18470");
-  const session = { agent: "agy", kind: "id", source: "herdr:antigravity_cli", value: target.sessionId };
-  // The conversation's earlier lane: same terminal, agy ended, and a ticket set after its launch.
-  store.consumeCreate("earlier", DAEMON_GENERATION);
-  store.bind("earlier", DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
-  store.consumeStart("earlier", DAEMON_GENERATION, pane.pane_id, pane.terminal_id, {
-    result: { paneId: pane.pane_id, agentId: pane.terminal_id, sessionId: target.sessionId },
-    cairnAgentId: "11111111-1111-4111-8111-111111111111", launch: { childEnv, folder: cwd },
-  } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
-  store.setLaneTicket("11111111-1111-4111-8111-111111111111", "CAI-7");
-  let ownerPid = 5150;
+  const session = { agent: "agy", kind: "id", source: "herdr:antigravity_cli", value: target.sessionId } as const;
+  const identities = fileIdentities(resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json")));
+  await identities.record({ cairnAgentId: EARLIER_AGENT_ID, agentKind: "gemini", herdrSession: "default",
+    tuple: { agent: session.agent, source: session.source, kind: "id", value: session.value },
+    launchPaneId: pane.pane_id, launchTerminalId: "term-ended", launchId: randomUUID(), launchedAtMs: 1 }, []);
+  const lane = (id: string, ticket: string, ready: boolean) => {
+    store.consumeCreate(id, DAEMON_GENERATION);
+    store.bind(id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
+    store.journalLaunch(`launch-${id}`, DAEMON_GENERATION, pane.pane_id, target.name, () => store.consumeStart(id, DAEMON_GENERATION,
+      pane.pane_id, pane.terminal_id, { result: { paneId: pane.pane_id, agentId: pane.terminal_id, sessionId: target.sessionId },
+        cairnAgentId: EARLIER_AGENT_ID, launch: { childEnv, folder: cwd } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]), id);
+    if (ready) store.settleLaunch(`launch-${id}`, "ready");
+    store.recordTicket(id, ticket);
+  };
   const client = new FakeDaemonClient();
   const unroutedGemini = new UnroutedGemini({
     attempts: store, clock: () => 0, timer: () => () => {}, generation: () => DAEMON_GENERATION, processStartResolutionMs: 1_000,
@@ -4976,7 +4982,7 @@ void test("a gateway start without a host attempt records a full one and reuses 
     read: method => Promise.resolve(method === "pane.get" ? { pane: { ...pane, agent_session: session } }
       : { process_info: shellAloneProcessInfo() }),
   });
-  const world = actionWorld(client, { ...options, startAttempts: store, unroutedGemini,
+  const world = actionWorld(client, { ...options, startAttempts: store, unroutedGemini, identities,
     launchRoute: () => ({ accepted: true, flags: ["--no-server", "--settings", settings],
       managedRoute: { label: "Gemini gateway", revision: "fixture" }, childEnv, verify: () => Promise.resolve(undefined) }),
     sessionLister: { list: () => assert.fail(), find: () => Promise.resolve(true) },
@@ -4984,11 +4990,12 @@ void test("a gateway start without a host attempt records a full one and reuses 
       read: () => Promise.resolve({ kind: "ok", rows: [{ kind: "valid", pid: 4242, parentPid: 1, basename: "bash" }] }) } as never },
   });
   context.mock.method(process, "kill", () => true);
-  for (const phase of ["local resume", "reopen"] as const) {
+  let ownerPid = 5150;
+  const launchesAs = () => {
     ownerPid += 1;
     client.reset();
     for (let count = 0; count < 24; count++) client.enqueue("pane.get", { result: { pane } });
-    for (let count = 0; count < 2; count++) client.enqueue("agent.list", { result: { agents: [] } });
+    for (let count = 0; count < 4; count++) client.enqueue("agent.list", { result: { agents: [] } });
     for (let count = 0; count < 2; count++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
     client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
       const command = String(client.calls.findLast(call => call.method === "pane.send_input")?.params.text);
@@ -4998,30 +5005,78 @@ void test("a gateway start without a host attempt records a full one and reuses 
       const argv = [link, "--no-server", "--settings", settings, "--conversation", target.sessionId];
       const foreground = { shell_pid: 4242, foreground_process_group_id: ownerPid, foreground_processes: [{ pid: ownerPid, argv }] };
       for (let count = 0; count < 14; count++) client.enqueue("pane.process_info", { result: processInfoResult(foreground) });
-      for (let count = 0; count < 4; count++) client.enqueue("agent.list", { result: { agents: [{ ...pane, agent: "agy", name: target.name,
-        agent_status: "idle", state_change_seq: 1, interactive_ready: true, agent_session: session }] } });
+      for (let count = 0; count < 4; count++) client.enqueue("agent.list", { result: { agents: [{ ...pane, agent: "agy",
+        name: target.name, agent_status: "idle", state_change_seq: 1, interactive_ready: true, agent_session: session }] } });
     } });
+  };
+  const reopen = async (requestId: string) => {
     const before = replies(world.link).length;
-    if (phase === "local resume") await world.executor.resumeInPane(target, 3);
-    else {
-      world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: target.name, paneId: target.paneId, args: [],
-        workingDirectory: cwd, resumeSessionId: target.sessionId, cairnAgentId: "33333333-3333-4333-8333-333333333333" }, "reopen"), world.link);
-      await until(() => replies(world.link).length > before, context.signal);
-      assert.equal(replies(world.link).at(-1)?.outcome, "ok", JSON.stringify(replies(world.link).at(-1)));
-    }
+    world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: target.name, paneId: target.paneId, args: [],
+      workingDirectory: cwd, resumeSessionId: target.sessionId, cairnAgentId: "33333333-3333-4333-8333-333333333333" }, requestId), world.link);
+    await until(() => replies(world.link).length > before, context.signal);
+    return replies(world.link).at(-1);
+  };
+  const newest = async () => {
+    // The ticket is written off the reply path, one turn later.
+    await new Promise(resolve => setImmediate(resolve));
     const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
     try {
-      const row = database.prepare(`
+      return database.prepare(`
         SELECT id, workspace, pane, terminal, started, ticket, json_extract(result, '$.expectedSessionId') AS session,
           json_extract(result, '$.launch.childEnv') IS NOT NULL AS gateway
         FROM start_attempts JOIN start_receipts USING (id) ORDER BY start_attempts.rowid DESC LIMIT 1
       `).get();
-      assert.ok(row !== undefined && row.id !== "earlier", phase);
-      if (phase === "reopen") assert.equal(row.id, "reopen");
-      assert.deepEqual({ ...row, id: "" }, { id: "", workspace: pane.workspace_id, pane: pane.pane_id, terminal: pane.terminal_id,
-        started: 1, ticket: "CAI-7", session: target.sessionId, gateway: 1 }, phase);
     } finally { database.close(); }
+  };
+  return { target, pane, store, world, lane, launchesAs, reopen, newest };
+}
+
+void test("a gateway start without a host attempt records a full one and reuses its ended terminal", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const { target, pane, world, lane, launchesAs, reopen, newest } = await endedGatewayLane(context);
+  lane("earlier", "CAI-7", true);
+  for (const phase of ["local resume", "reopen"] as const) {
+    launchesAs();
+    if (phase === "local resume") await world.executor.resumeInPane(target, 3);
+    else assert.equal((await reopen("reopen"))?.outcome, "ok", JSON.stringify(replies(world.link)));
+    const row = await newest();
+    assert.ok(row !== undefined && row.id !== "earlier", phase);
+    if (phase === "reopen") assert.equal(row.id, "reopen");
+    assert.deepEqual({ ...row, id: "" }, { id: "", workspace: pane.workspace_id, pane: pane.pane_id, terminal: pane.terminal_id,
+      started: 1, ticket: "CAI-7", session: target.sessionId, gateway: 1 }, phase);
   }
+});
+
+void test("a resume that names no ticket takes the newest earlier launch's, as it reads then", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  for (const [row, expected] of [["kept", "CAI-1"], ["changed", "CAI-2"], ["removed", null], ["newest unconfirmed", null]] as const) {
+    await context.test(row, async nested => {
+      const { store, world, lane, launchesAs, reopen, newest } = await endedGatewayLane(nested);
+      lane("first", "CAI-1", true);
+      if (row === "changed") store.setLaneTicket(EARLIER_AGENT_ID, "CAI-2");
+      if (row === "removed") store.setLaneTicket(EARLIER_AGENT_ID, "");
+      if (row === "newest unconfirmed") lane("second", "CAI-3", false);
+      launchesAs();
+      assert.equal((await reopen("reopen"))?.outcome, "ok", JSON.stringify(replies(world.link)));
+      const written = await newest();
+      assert.deepEqual([written?.id, written?.ticket ?? null], ["reopen", expected]);
+    });
+  }
+});
+
+void test("a gateway start whose record cannot be bound releases its pane and name", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const { store, world, launchesAs, reopen } = await endedGatewayLane(context);
+  const bind = context.mock.method(store, "bind", () => { throw new Error("database is full"); });
+  for (const requestId of ["first", "second"]) {
+    launchesAs();
+    const reply = await reopen(requestId);
+    assert.deepEqual([reply?.outcome, bind.mock.callCount()], ["refused", requestId === "first" ? 1 : 2], JSON.stringify(reply));
+  }
+  assert.equal(replies(world.link).length, 2);
 });
 
 void test("a disposable launch preserves the reserved roster entry and identity bytes on success and failure", async context => {

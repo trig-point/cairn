@@ -508,7 +508,7 @@ type PendingAction = {
   sent: boolean;
   fallbackBusy?: FallbackStartWrite | undefined;
   finishAfterFallbackCleanup?: (() => void) | undefined;
-  madeStart?: Readonly<{ id: string; release(): void }>;
+  madeStart?: { id: string; bound: boolean; release(): void };
   cancelled: boolean;
   deadlineTimer: (() => void) | undefined;
   readinessWaitCancel: (() => void) | undefined;
@@ -3311,14 +3311,19 @@ export class ActionExecutor {
     try {
       return await run();
     } catch (error: unknown) {
-      const made = entry.madeStart;
-      if (made !== undefined && entry.fallbackBusy === undefined) {
-        this.recordStartRefusal(entry, this.requireStartAttempts(entry), made.id, false, error);
-      }
+      this.recordMadeStartRefusal(entry, error);
       throw error;
     } finally {
       entry.madeStart?.release();
     }
+  }
+
+  /** A failure to record never replaces the error that caused it. */
+  private recordMadeStartRefusal(entry: PendingAction, error: unknown): void {
+    const made = entry.madeStart;
+    if (made?.bound !== true || entry.fallbackBusy !== undefined || this.startAttempts === undefined) return;
+    try { this.recordStartRefusal(entry, this.startAttempts, made.id, false, error); }
+    catch (writeError: unknown) { this.onDiagnostic("Could not record managed launch refusal", writeError); }
   }
 
   /** A gateway start the host sent no attempt for gets the same full record, under its request ID. */
@@ -3330,13 +3335,15 @@ export class ActionExecutor {
     const { target } = await this.readGeminiPane(entry, paneId);
     const id = request.requestId;
     const releaseLaunch = this.claimManagedLaunch(entry, paneId, name);
+    const releaseStore = this.claimStartStore(`agent.start:${id}`);
+    const claimed = { id, bound: false, release: () => { releaseLaunch(); releaseStore(); } };
+    // Held from here, so every way out releases both claims.
+    entry.madeStart = claimed;
     if (!attempts.consumeCreate(id, request.daemonGeneration)) {
-      releaseLaunch();
       throw new ActionRefusalError("not-authorized", "Attempt is unavailable");
     }
-    const releaseStore = this.claimStartStore(`agent.start:${id}`);
-    entry.madeStart = { id, release: () => { releaseLaunch(); releaseStore(); } };
     attempts.bind(id, request.daemonGeneration, target);
+    claimed.bound = true;
     const made = { ...request, payload: { ...request.payload, attempt: { id, terminalId: target.terminalId } } };
     entry.request = made;
     return made;
@@ -5251,7 +5258,7 @@ export class ActionExecutor {
       }
       throw error;
     } finally {
-      await this.finishMarkedLaunch(request, launcher, launch.written, process?.pid);
+      await this.finishMarkedLaunch(request, launcher, launch.written, process?.pid, entry.madeStart !== undefined);
     }
   }
 
@@ -5289,15 +5296,27 @@ export class ActionExecutor {
   }
 
   private async finishMarkedLaunch(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
-    launcher: PreparedManagedLauncher, sent: boolean, pid?: number) {
+    launcher: PreparedManagedLauncher, sent: boolean, pid?: number, onlyOurs = false) {
     const store = this.startAttempts;
     const requestId = request.requestId;
     const attemptId = request.payload.attempt?.id;
     try {
       const onError = (error: unknown) => this.onDiagnostic("Managed launch claim retirement failed", error);
-      await launcher.finish(pid, !launcher.durable || store === undefined || attemptId === undefined ? undefined : fenced =>
-        !sent || (fenced && store.settleFencedLaunch(requestId, attemptId, launcher.marker))
-          || store.canRetireLauncher(requestId), onError);
+      if (onlyOurs && sent && store !== undefined) {
+        // No host reads this attempt back, so its end is settled here, now or when the process exits.
+        const ended = () => {
+          try { store.settleEndedLaunch(requestId); }
+          catch (error) { onError(error); }
+        };
+        await launcher.finish(pid, fenced => {
+          if (fenced) ended();
+          return true;
+        }, onError, ended);
+      } else {
+        await launcher.finish(pid, !launcher.durable || store === undefined || attemptId === undefined ? undefined : fenced =>
+          !sent || (fenced && store.settleFencedLaunch(requestId, attemptId, launcher.marker))
+            || store.canRetireLauncher(requestId), onError);
+      }
     } catch (error) {
       this.onDiagnostic("Managed launch cleanup unverified", error);
     }
@@ -5354,6 +5373,8 @@ export class ActionExecutor {
     const store = this.startAttempts;
     const consume = attempt === undefined ? undefined
       : () => store!.consumeStart(attempt.id, daemonGeneration, paneId, attempt.terminalId, write.receipt!);
+    // Read before this start is journaled, so it can never read itself as the earlier launch.
+    const ticket = this.laneTicketFor(store, request);
     let journaled = false;
     let sent = false;
     let terminal: string | undefined;
@@ -5373,7 +5394,7 @@ export class ActionExecutor {
         onWritten: () => {
           sent = true;
           write.onWritten();
-          if (journaled && attempt !== undefined) this.recordLaneTicket(store!, attempt.id, request.payload);
+          if (journaled && attempt !== undefined) this.recordLaneTicket(store!, attempt.id, ticket);
         },
       });
       if (journaled) store!.acknowledgeLaunch(requestId);
@@ -5396,16 +5417,23 @@ export class ActionExecutor {
     } };
   }
 
+  /** A resume that names no ticket keeps the one its gateway conversation has now. */
+  private laneTicketFor(store: StartAttempts | undefined,
+    { requestId, payload }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): string | undefined {
+    const { kind, ticket, resumeSessionId, attempt } = payload;
+    if (ticket !== undefined || store === undefined || kind !== "gemini" || resumeSessionId === undefined) return ticket;
+    try { return store.geminiConversationTicket(resumeSessionId, attempt?.id ?? requestId); }
+    catch (error: unknown) {
+      this.onDiagnostic("Lane ticket not recorded; the lane reads Ticket unknown", error);
+      return undefined;
+    }
+  }
+
   /** After the write and off the reply path, so the ticket never refuses, delays or fails a launch. */
-  private recordLaneTicket(store: StartAttempts, attemptId: string,
-    { kind, ticket: asked, resumeSessionId }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): void {
-    if (asked === undefined && (kind !== "gemini" || resumeSessionId === undefined)) return;
+  private recordLaneTicket(store: StartAttempts, attemptId: string, ticket: string | undefined): void {
+    if (ticket === undefined) return;
     setImmediate(() => {
-      try {
-        // A resume that names no ticket keeps the one its gateway conversation has now.
-        const ticket = asked ?? store.geminiConversationTicket(resumeSessionId!, attemptId);
-        if (ticket !== undefined) store.recordTicket(attemptId, ticket);
-      }
+      try { store.recordTicket(attemptId, ticket); }
       catch (error: unknown) { this.onDiagnostic("Lane ticket not recorded; the lane reads Ticket unknown", error); }
     });
   }

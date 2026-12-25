@@ -155,13 +155,18 @@ export class UnroutedGemini {
     const lane = recorded ?? this.lane(target, conversation);
     if (lane === null) return { status: UNREAD, terminalId };
     if (lane === undefined) return { status: "clear" };
-    const verdict = await this.judgeAgy(target, lane, conversation, reported, pid, info, request, signal);
     const seen = conversation ?? reported;
-    // Whatever begins here while the lane cannot be verified has no route that can be trusted later.
-    if (verdict.status !== "verified" && lane.terminalId === terminalId && seen !== undefined) {
-      attempts.recordUnclearGeminiConversation(seen);
+    let status: Verdict["status"] = UNREAD;
+    try {
+      const verdict = await this.judgeAgy(target, lane, conversation, reported, pid, info, request, signal);
+      status = verdict.status;
+      return verdict;
+    } finally {
+      // Whatever begins here while the lane is not verified has no route that can be trusted yet.
+      if (status !== "verified" && lane.terminalId === terminalId && seen !== undefined) {
+        attempts.recordUnclearGeminiConversation(seen, status === UNROUTED);
+      }
     }
-    return verdict;
   }
 
   private async judgeAgy(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, lane: GeminiGatewayLane,

@@ -385,7 +385,7 @@ void test("a recorded gateway conversation is captured without reading the pane"
 });
 
 void test("a second conversation is recorded as a gateway one only inside a verified gateway lane", async context => {
-  const [first, second, unverified, ownLogin] = [1, 2, 3, 4].map(n => `${n}1111111-1111-4111-8111-111111111111`) as [string, string, string, string];
+  const [first, second, unverified, ownLogin, unread] = [1, 2, 3, 4, 5].map(n => `${n}1111111-1111-4111-8111-111111111111`) as [string, string, string, string, string];
   const root = await mkdtemp(join(tmpdir(), "cairn-agy-second-"));
   const attempts = new StartAttempts(root, NODE_ID);
   context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
@@ -407,7 +407,7 @@ void test("a second conversation is recorded as a gateway one only inside a veri
     argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex") }, first);
   await writeFile(join(root, "pid"), "11\n");
   let conversation = first;
-  let marked = true;
+  let marked: boolean | undefined = true;
   const clock = new StepClock();
   const detector = new UnroutedGemini({
     attempts, clock: clock.clock, timer: clock.timer, generation: () => 7, processStartResolutionMs: 1_000,
@@ -428,6 +428,14 @@ void test("a second conversation is recorded as a gateway one only inside a veri
   assert.equal(await check(ownLogin), "unrouted-agy");
   marked = false;
   assert.equal(await check(unverified), "unrouted-agy");
+  marked = true;
+  assert.equal(await check(unverified), undefined);
+  marked = undefined;
+  assert.equal(await check(unread), "agy-could-not-check");
+  assert.equal(attempts.geminiConversationRoute(unread, "w2:p2"), "unrecorded");
+  marked = true;
+  assert.equal(await check(unread), undefined);
+  assert.equal(attempts.geminiConversationRoute(unread, "w2:p2"), "gateway");
   attempts.settleStart("gateway", { paneId: current.paneId, agentId: current.terminalId, sessionId: null });
   assert.deepEqual([first, second, unverified, ownLogin].map(id => attempts.geminiConversationRoute(id, "w2:p2")),
     ["gateway", "gateway", "unrecorded", "own-login"]);
