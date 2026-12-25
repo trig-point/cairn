@@ -7,7 +7,7 @@ import { finished as streamDone } from "node:stream/promises";
 import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { openAtomicSession, type AtomicSession } from "../src/windows-atomic-client.ts";
+import { openAtomicSession, type AtomicLaunchIdentity, type AtomicSession } from "../src/windows-atomic-client.ts";
 import type { Frame } from "../src/windows-atomic-frame.ts";
 import { openAtomicSessionWith, spawnAtomicTransport, type AtomicOpenOptions } from "../src/windows-atomic-transport.ts";
 import { processSignal, startWindowsJobTool, type WindowsJobChecks, type WindowsJobTool } from "../src/windows-job-tool.ts";
@@ -170,14 +170,14 @@ async function exited(pid: number): Promise<void> {
 }
 
 void test("a guardian killed under a real job leaves a grandchild that is gone and a job shown gone", windows, async (context) => {
-  const script = "const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});process.stdout.write(String(child.pid));setInterval(()=>{},1000)";
+  const script = "import { spawn } from 'node:child_process';const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});process.stdout.write(String(child.pid));setInterval(()=>{},1000)";
   let guardian = 0;
   const open = (options: AtomicOpenOptions): Promise<AtomicSession> => {
+    if (options.target === undefined) throw new Error("expected a native target");
     const { beforeResume } = options;
-    if (beforeResume === undefined) throw new Error("expected a native target");
-    return openOnImage({ ...options, beforeResume: (identity, launch) => { guardian = launch.guardian.pid; return beforeResume(identity, launch); } });
+    return openOnImage({ ...options, beforeResume: (identity: AtomicLaunchIdentity, launch: Parameters<typeof beforeResume>[1]) => { guardian = launch.guardian.pid; return beforeResume(identity, launch); } });
   };
-  const tool = startWindowsJobTool({ executable: process.execPath, args: ["-e", script], cwd: tmpdir(), env: process.env, runMs: ceiling, signal: context.signal }, open);
+  const tool = startWindowsJobTool({ executable: process.execPath, args: ["--input-type=module", "-e", script], cwd: tmpdir(), env: process.env, runMs: ceiling, signal: context.signal }, open);
   tool.stderr.resume();
   const grandchild = Number(await new Promise<string>((resolve) => tool.stdout.once("data", (chunk: Buffer) => resolve(chunk.toString()))));
   assert.equal(processSignal(grandchild), "present");
