@@ -734,15 +734,13 @@ for (const [way, fail] of [
     if (fail !== undefined) fixture.launchctl.bootstrapFailureLabels.add(fail);
     const result = await install(fail === undefined ? () => Promise.reject(new Error("interrupted")) : undefined)
       .catch((error: unknown) => ({ status: "thrown" as const, error }));
-    assert.notEqual(result.status, "written");
+    if (result.status !== "refused") assert.fail(`${result.status}${"error" in result ? `: ${String(result.error)}` : ""}`);
     // The restore stays off only where this run started the connector again.
     assert.deepEqual(await pair(), [true, fail === undefined]);
-    if (result.status === "refused") {
-      const text = installCommandResult(result).stderr;
-      assert.match(text, /^herdr-resume-rerun \(w1:p1\): worker: .*run the same install again$/mu);
-      assert.match(text, /Run the same install again to bring 2 agents back\.\n$/u);
-      assert.doesNotMatch(text, /manual resume|Cairn restarts it/u);
-    }
+    const text = installCommandResult(result).stderr;
+    assert.match(text, /^herdr-resume-rerun \(w1:p1\): worker: .*run the same install again$/mu);
+    assert.match(text, /Run the same install again to bring 2 agents back\.\n$/u);
+    assert.doesNotMatch(text, /manual resume|Cairn restarts it/u);
     fixture.launchctl.bootstrapFailureLabels.clear();
     const again = await install();
     assert.equal(again.status, "written", again.status === "refused" ? again.reason : "");
@@ -894,6 +892,7 @@ for (const [way, restores, switched, connectorHasIt] of [
         if (line.startsWith("Removed service")) atRemoval ||= readFileSync(herdrConfig, "utf8");
         if (line.startsWith("Removed") && line.includes(way.endsWith("service is gone") ? "Removed service" : fixture.paths.configPath)) throw new Error("fixture removal failure");
       } }).catch((error: unknown) => error);
+      assert.notEqual(atRemoval, "", "the service removal was not reached");
       assert.doesNotMatch(atRemoval, /= false/u);
     }
     assert.equal(!/= false/u.test(await readFile(herdrConfig, "utf8")), restores);

@@ -130,7 +130,7 @@ void test("CAI-3724 win32: a cache file a running MCP server holds open stops th
   const context: UninstallContext = { ...windows.context, environment: { ...fixture.context.environment, LOCALAPPDATA: join(fixture.root, "local") },
     heldOpen: (path) => { assert.equal(windows.running.size, 0, "Cairn's reader must exit before checking held files"); return Promise.resolve(held && path === database); } };
   assert.equal(await runUninstallCommand(["--yes"], context), 1, fixture.output.join("\n"));
-  assert.deepEqual(fixture.output.filter(line => !line.startsWith("Command log: ")).slice(-3), [`In use by another program: ${database}`, "Nothing removed. Close Claude, Codex and the ChatGPT app, then rerun.", "Cairn is stopped."]);
+  assert.deepEqual(fixture.output.filter(line => !line.startsWith("Command log: ")).slice(-3), [`In use by another program: ${database}`, "Cairn was not removed. Close Claude, Codex and the ChatGPT app, then rerun.", "Cairn is stopped."]);
   for (const path of [database, fixture.paths.configPath, fixture.paths.recordPath]) assert.ok(await lstat(path), path);
   assert.equal(windows.tasks.size, 3);
   await assert.rejects(readFile(herdrConfig), { code: "ENOENT" });
