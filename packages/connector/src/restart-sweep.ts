@@ -470,15 +470,8 @@ export class RestartSweep {
     const reason = (value: RestartReason): Assessment => ({ kind: "reason", reason: value, paneId: pane?.paneId });
     if (pane === undefined) return reason("no pane");
     const { agentKind } = record;
-    if (agentKind === "gemini") {
-      if (this.options.platform === "win32") return reason("not started on Windows");
-      const moved = this.options.geminiMoved(record.cairnAgentId);
-      if (moved !== undefined && moved.held !== record.tuple.value) return reason(MOVED_REASONS[moved.why]);
-      if (moved !== undefined) this.options.clearGeminiMoved(record.cairnAgentId);
-      // A restored shell remembers a session, so a folder that is wrong says more than the pane does.
-      const folder = await this.folderReason(record, pane);
-      if (folder !== undefined) return reason(folder);
-    }
+    const gemini = agentKind === "gemini" ? await this.geminiReason(record, pane) : undefined;
+    if (gemini !== undefined) return reason(gemini);
     const held = heldElsewhere(record, records, pane, lists, this.options.run);
     if (held !== undefined) return reason(held);
     if (resumableKind(agentKind) === undefined) return reason("not supported yet");
@@ -497,6 +490,15 @@ export class RestartSweep {
       return reason("pinned profile");
     }
     return { kind: "candidate", pane };
+  }
+
+  private async geminiReason(record: AgentIdentityRecord, pane: ListedPane): Promise<RestartReason | undefined> {
+    if (this.options.platform === "win32") return "not started on Windows";
+    const moved = this.options.geminiMoved(record.cairnAgentId);
+    if (moved !== undefined && moved.held !== record.tuple.value) return MOVED_REASONS[moved.why];
+    if (moved !== undefined) this.options.clearGeminiMoved(record.cairnAgentId);
+    // A restored shell remembers a session, so a folder that is wrong says more than the pane does.
+    return await this.folderReason(record, pane);
   }
 
   private async folderReason(record: AgentIdentityRecord, pane: ListedPane): Promise<RestartReason | undefined> {

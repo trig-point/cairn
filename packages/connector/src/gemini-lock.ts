@@ -87,28 +87,34 @@ async function heldByLsof(file: string, options: GeminiLockOptions): Promise<boo
   return output.split(/^p/mu).slice(1).some((record) => Number(/^R(\d+)$/mu.exec(record)?.[1]) !== process.pid);
 }
 
+const gone = (error: unknown) => ["ENOENT", "ESRCH"].includes(String((error as NodeJS.ErrnoException).code));
+
 async function heldInProc(file: string, options: GeminiLockOptions): Promise<boolean> {
   const root = options.procRoot ?? "/proc";
-  const gone = (error: unknown) => ["ENOENT", "ESRCH"].includes(String((error as NodeJS.ErrnoException).code));
   for (const pid of (await readdir(root)).filter((name) => /^\d+$/u.test(name))) {
     try {
-      // Another user's processes cannot be read, and cannot be in this user's conversation.
-      if ((await stat(join(root, pid))).uid !== process.getuid?.()) continue;
-      for (const entry of await readdir(join(root, pid, "fd"))) {
-        const target = await readlink(join(root, pid, "fd", entry)).catch((error: unknown) => {
-          if (gone(error)) return undefined;
-          throw error;
-        });
-        if (target !== file) continue;
-        const status = await readFile(join(root, pid, "status"), "utf8");
-        if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== process.pid) return true;
-      }
+      if (await processHolds(join(root, pid), file)) return true;
     } catch (error: unknown) {
       if (gone(error)) continue;
       // sd-pam and ssh-agent hide their files from their own user. Only a hidden agy could hold the lock.
       if (!["EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException).code))) throw error;
       if ((await readFile(join(root, pid, "comm"), "utf8")).trim() === "agy") throw error;
     }
+  }
+  return false;
+}
+
+async function processHolds(folder: string, file: string): Promise<boolean> {
+  // Another user's processes cannot be read, and cannot be in this user's conversation.
+  if ((await stat(folder)).uid !== process.getuid?.()) return false;
+  for (const entry of await readdir(join(folder, "fd"))) {
+    const target = await readlink(join(folder, "fd", entry)).catch((error: unknown) => {
+      if (gone(error)) return undefined;
+      throw error;
+    });
+    if (target !== file) continue;
+    const status = await readFile(join(folder, "status"), "utf8");
+    if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== process.pid) return true;
   }
   return false;
 }
