@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,6 +75,28 @@ void test("a conversation is held while any process has its lock open, and a fai
     }
     assert.equal(await readLockHeld(FIRST, { geminiHome, platform: "darwin", lsofPath: join(geminiHome, "missing") }), undefined);
   } finally {
+    await rm(geminiHome, { recursive: true, force: true });
+  }
+});
+
+void test("another process holding the lock counts, also while it is stopped", { skip: process.platform === "win32" }, async () => {
+  const geminiHome = await mkdtemp(join(tmpdir(), "gemini-held-other-"));
+  const file = join(geminiPresenceFolder(geminiHome), `${FIRST}.lock`);
+  await mkdir(geminiPresenceFolder(geminiHome), { recursive: true });
+  await writeFile(file, "");
+  // A grandchild, because the reading leaves out the caller's own children.
+  const shell = spawn("/bin/sh", ["-c", `/bin/sh -c 'exec 3<"$0"; echo $$; read line' "$0"; :`, file], { stdio: ["pipe", "pipe", "ignore"] });
+  const closed = once(shell, "close");
+  let holder: number | undefined;
+  try {
+    holder = Number(String((await once(shell.stdout, "data"))[0]).trim());
+    assert.equal(await readLockHeld(FIRST, { geminiHome }), true);
+    process.kill(holder, "SIGSTOP");
+    assert.equal(await readLockHeld(FIRST, { geminiHome }), true, "stopped");
+  } finally {
+    if (holder !== undefined) process.kill(holder, "SIGKILL");
+    shell.stdin.end();
+    await closed;
     await rm(geminiHome, { recursive: true, force: true });
   }
 });
