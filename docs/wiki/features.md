@@ -167,6 +167,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
 - A paid key lane runs your hooks even if you switched them off.
+- A Codex conversation on a paid key resumes on that key or is refused. Codex's memories do not
+  work on one.
 - An operator can add an Anthropic API key, billed per use and off until a request names it,
   [in Settings](../claude-accounts-in-settings.md#paid-keys).
 - An operator can add an OpenAI API key, billed per use, to a gateway that serves Gemini. Only the
