@@ -49,7 +49,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; ready?: ReadonlySet<string>; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -62,7 +62,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const connections = options.connections ?? new Set(["linear"]);
   const diagnostics: unknown[] = [];
   const access: TrackedWorkAccess = {
-    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [], readsTeam: options.readsTeam ?? (() => true),
+    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), readyTickets: () => new Set(options.ready), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [], readsTeam: options.readsTeam ?? (() => true),
     readyWaits: options.readyWaits, mayStart: () => Promise.resolve({ kind: "ready" }),
     get connections() {
       return [...connections].map((connectionId) => ({ connectionId, ...(options.workspaces?.has(connectionId) ? { workspace: options.workspaces.get(connectionId)! } : {}) }));
@@ -430,6 +430,26 @@ function writeStartedPrs(store: TrackedWorkStore, issueRef: ExternalRef, repo: s
         state: "open", draft: index === 2, checks }, readAt, sourceChangedAt: null }).kind, "accepted");
   });
 }
+
+void test("the summary counts a merged pull request of a started ticket from the store, and a ready ticket's unread links make it incomplete", (context) => {
+  const ready = new Set<string>();
+  const { store, register, call } = harness(context, { ...SEEDED, mergeReader: true, ready });
+  assert.equal(register(registration()).type, "tracked-work.registered");
+  seed(store, [{ id: "CAI-1", title: "Merged", open: true, started: true, minute: 1 }, { id: "CAI-2", title: "Ready", open: true, minute: 2 }], new Map(), new Map(), { readAt: "2026-12-06T09:59:30.000Z" });
+  const issueRef = { connectionId: "linear", externalId: "CAI-1" };
+  writeStartedPrs(store, issueRef, "trig-point/cairn", ["passed"]);
+  const prRef = { connectionId: "github", externalId: "trig-point/cairn#1" };
+  const readAt = "2026-12-06T09:59:30.000Z";
+  const begun = store.beginRefresh(prRef, { role: "pr-status" }, readAt);
+  assert.equal(begun.kind, "begun");
+  assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" },
+    headOid: "a".repeat(40), state: "merged", draft: false, checks: "passed", openedAt: "2026-12-06T08:00:00.000Z", mergedAt: "2026-12-06T09:00:00.000Z" } }).kind, "accepted");
+  const number = () => summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: null }))).numbers?.openToMerge;
+  assert.partialDeepStrictEqual(number(), { state: "too-few", measured: 1, total: 1 });
+  const before = number()?.incomplete;
+  ready.add(JSON.stringify(["linear", "CAI-2"]));
+  assert.deepEqual([before, number()?.incomplete], [false, true]);
+});
 
 void test("started PR rows carry current checks and age out while completed delivery and the reducer stay the same", (context) => {
   const { store, register, read, call } = harness(context, SEEDED);
