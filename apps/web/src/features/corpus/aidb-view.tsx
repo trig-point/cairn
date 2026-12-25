@@ -9,6 +9,7 @@ import {buildLaunchPlan} from "./adapters/claude-code-launcher.ts";
 import {openPath} from "./adapters/opener.ts";
 import {ProjectResolver} from "./adapters/project-resolver.ts";
 import {useDebouncedValue} from "./adapters/use-debounced-value.ts";
+import {useLayoutRange} from "../../shared/layoutRange.ts";
 import {CorpusDesktop, ResizeHandle} from "./ui/index.ts";
 import {Button, Input} from "../../shared/ui/index.ts";
 import {DetailHost} from "./adapters/detail-host.tsx";
@@ -434,6 +435,7 @@ export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 	// move); `onCommit` persists on release. Collapse is a discrete toggle
 	// (double-click the handle): width 0 ↔ the last open width. Seeded once from
 	// settings at mount.
+	const phone = useLayoutRange() === "phone";
 	const updateSettings = useStore((s) => s.updateSettings);
 	const [railWidth, setRailWidth] = useState(
 		() => settings.peekRailWidth ?? PEEK_RAIL_DEFAULT_WIDTH,
@@ -595,29 +597,34 @@ export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 				// but-hidden below (scroll/focus preserved on Back); the rail is
 				// the visible minimap while reading.
 				<div className="flex h-full min-h-0 flex-1 overflow-hidden">
-					{railWidth > 0 ? (
-						<PeekRail
-							items={railItems}
-							activeId={readerDocPath}
-							selectedIds={selected}
-							onActivate={onRailActivate}
-							width={railWidth}
-							ariaLabel="Docs minimap"
-						/>
-					) : null}
-					{/* Resizable separator - drag to widen (titles appear past the
-					 *  threshold), double-click to collapse/restore. */}
-					<ResizeHandle
-						value={railWidth}
-						min={PEEK_RAIL_MIN_WIDTH}
-						max={PEEK_RAIL_MAX_WIDTH}
-						onResize={onRailResize}
-						onCommit={persistRailWidth}
-						onToggle={toggleRailCollapsed}
-						side="left"
-						ariaLabel="Resize document minimap"
-					/>
-					<div className="min-w-0 flex-1 pl-3">
+					{/* A phone has room for the document alone; Back returns to the list. */}
+					{phone ? null : (
+						<>
+							{railWidth > 0 ? (
+								<PeekRail
+									items={railItems}
+									activeId={readerDocPath}
+									selectedIds={selected}
+									onActivate={onRailActivate}
+									width={railWidth}
+									ariaLabel="Docs minimap"
+								/>
+							) : null}
+							{/* Resizable separator - drag to widen (titles appear past the
+							 *  threshold), double-click to collapse/restore. */}
+							<ResizeHandle
+								value={railWidth}
+								min={PEEK_RAIL_MIN_WIDTH}
+								max={PEEK_RAIL_MAX_WIDTH}
+								onResize={onRailResize}
+								onCommit={persistRailWidth}
+								onToggle={toggleRailCollapsed}
+								side="left"
+								ariaLabel="Resize document minimap"
+							/>
+						</>
+					)}
+					<div className={phone ? "min-w-0 flex-1" : "min-w-0 flex-1 pl-3"}>
 						<DetailHost
 							bareBody
 							header={
