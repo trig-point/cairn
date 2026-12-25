@@ -30,7 +30,8 @@ function settingsStand(path: string): boolean {
   try {
     return readFileSync(path, "utf8") === SETTINGS && (process.platform === "win32" || (statSync(path).mode & 0o777) === 0o600);
   } catch (error) {
-    if (code(error) !== "ENOENT") throw error;
+    // A folder where the file belongs is left to the write, which fails and says so.
+    if (code(error) !== "ENOENT" && code(error) !== "EISDIR") throw error;
     return false;
   }
 }
