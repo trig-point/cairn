@@ -306,6 +306,7 @@ const ACTION_AUTHORITY = {
   // Lists and changes the gateway's balancer accounts; no daemon or pane is touched, so no fence applies.
   "balancer.accounts": { mutation: false, scope: "read", evidence: "none" },
   "balancer.gatewayEndpoints": { mutation: false, scope: "read", evidence: "none" },
+  "balancer.providerKeys": { mutation: false, scope: "read", evidence: "none" },
 } as const satisfies Readonly<
   Record<
     UplinkActionName,

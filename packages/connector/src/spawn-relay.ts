@@ -106,7 +106,7 @@ export async function startSpawnRelayListener(options: Readonly<{
       const resume = parseLocalResume(value);
       const tokenRequest = localGitHubTokenRequestSchema.safeParse(value);
       const laneAttempts = localLaneAttemptsRequestSchema.safeParse(value);
-      let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | AgentRestartsResult | { ready: boolean } | SpawnReadiness | ResumeReply;
+      let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | AgentRestartsResult | { ready: boolean } | SpawnReadiness | ResumeReply | { error: string };
       if (resume !== undefined) {
         reply = await replyToLocalResume(resume, resumeInPane);
       } else if (bareRequestType(value) === LOCAL_RESUME_READY) {
@@ -120,7 +120,7 @@ export async function startSpawnRelayListener(options: Readonly<{
         if (!canAccessPrivateRequests) { socket.destroy(); return; }
         reply = await options.readLaneAttempts?.(laneAttempts.data.after, signal) ?? { kind: "unsupported" };
       } else if (bareRequestType(value) === AGENT_RESTARTS_REQUEST && canAccessPrivateRequests && options.agentRestarts !== undefined) {
-        reply = await options.agentRestarts();
+        reply = await options.agentRestarts().catch((error: unknown) => ({ error: `not-back list unread: ${String(error)}` }));
       } else {
         const request = parseSpawnRelayRequest(text);
         const refusal = request.startOnly === true || request.profile == null ? undefined : spawnProfileRefusal(request.profile);

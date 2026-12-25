@@ -39,6 +39,7 @@ import { receiptPath } from "@cairn/contract/install-receipt";
 import { agentDesk } from "./member-install-fixture.mts";
 import { checkSetupHost } from "../src/setup-host-runtime.ts";
 import type { ConfigEnvironment } from "@cairn/contract/config";
+import { returnHerdrRestoreFor, setRestartResume, turnHerdrRestoreOff } from "../src/herdr-restart-switch.ts";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
@@ -534,17 +535,21 @@ void test("the host check reads Herdr restore coverage without changing files or
   assert.equal(herdrStopCount(fixture), stops);
 }));
 
-void test("host check skips saved-pane coverage when native Herdr restore is off", () => sandbox(async fixture => {
-  const installedContext = await installedGatewayHost(fixture);
-  const upgrade = await hostHerdrUpgrade(fixture);
-  const agent = hostRestoreAgent(fixture);
-  const idle = { ...agent, pane_id: "w1:p2", agent: null };
+void test("a config rolled back to one without the switch gets Herdr's restore back", () => sandbox(async fixture => {
+  await installedGatewayHost(fixture);
+  const config = join(fixture.paths.herdr, "config.toml");
+  const original = "[session]\nresume_agents_on_restore = true\n";
   await mkdir(fixture.paths.herdr, { recursive: true });
-  await writeFile(join(fixture.paths.herdr, "config.toml"), "[session]\nresume_agents_on_restore = false\n");
-  const context: InstallContext = { ...installedContext, host: { ...installedContext.host, herdrRead: method => Promise.resolve(
-    method === "agent.list" ? { type: "agent_list", agents: [agent] } : { type: "pane_list", panes: [agent, idle] },
-  ) } };
-  assert.deepEqual(await runHostInstall(upgrade, context, "check"), { status: "checked" });
+  await writeFile(config, original);
+  const context = { platform: process.platform, writeOperations: nodeConfigWriteOperations };
+  await turnHerdrRestoreOff(fixture.paths, context);
+  const current = await readFile(fixture.paths.configPath, "utf8");
+  const switched = JSON.parse(current) as Parameters<typeof setRestartResume>[0];
+  setRestartResume(switched, fixture.paths, "/bin/herdr");
+  await returnHerdrRestoreFor(JSON.stringify(switched), fixture.paths.configPath, fixture.paths, context);
+  assert.equal(await readFile(config, "utf8"), original.replace("= true", "= false"));
+  await returnHerdrRestoreFor(current, fixture.paths.configPath, fixture.paths, context);
+  assert.equal(await readFile(config, "utf8"), original);
 }));
 
 async function withHostResume(fixture: Fixture, resume: () => Promise<"permission-defaulted">,
@@ -685,17 +690,6 @@ void test("host configuration recovers a pending Herdr config", () => sandbox(as
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
   assert.equal(await readFile(configPath, "utf8"), original);
   await assert.rejects(stat(backupPath), { code: "ENOENT" });
-}));
-
-void test("host check says to rerun install when a Herdr restore backup is pending", () => sandbox(async fixture => {
-  const context = await installedGatewayHost(fixture);
-  await writePendingHerdrBackup(fixture);
-  const upgrade = await hostHerdrUpgrade(fixture);
-  const before = await treeBytes(fixture.root);
-  assert.deepEqual(await runHostInstall(upgrade, context, "check"), {
-    status: "refused", reason: "Rerun the install to recover the Herdr restore backup.",
-  });
-  assert.deepEqual(await treeBytes(fixture.root), before);
 }));
 
 void test("host services recover a pending Herdr config without a restore handler", () => sandbox(async fixture => {

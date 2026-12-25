@@ -52,6 +52,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 2.18 CAI-6947 An update keeps a Herdr that Cairn manages running when the release wants another Herdr version, and finishes (depends on: 2.17)
 - [ ] 2.19 CAI-6951 A Mac update keeps Herdr running when only a start script now comes before the same Claude or Codex
 - [ ] 2.20 CAI-6959 With --restart-herdr, an update moves a Herdr that Cairn manages to the version the release wants, and its agents come back (depends on: 2.18)
+- [ ] 2.21 CAI-6972 The Windows guide says how to set up Docker in WSL for a gateway, and setup names what is missing there instead of only Docker Desktop
+- [ ] 2.22 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there
 
 ## 3. Setup and install say what is wrong
 
@@ -222,7 +224,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.6", "ticket": "CAI-5999", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.7", "ticket": "CAI-3167", "noPr": "OPS", "dependsOn": [], "waitsFor": "The next update of the live host.", "complexity": "standard", "gate": "none" },
     { "task": "2.8", "ticket": "CAI-3845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.9", "ticket": "CAI-5232", "noPr": null, "dependsOn": ["2.11"], "waitsFor": "A good install night; then the two test machines run once as a pair.", "complexity": "judgment", "gate": "none" },
+    { "task": "2.9", "ticket": "CAI-5232", "noPr": null, "dependsOn": ["2.11"], "waitsFor": "The real run of CAI-6982 on a Mac and on a Windows member.", "complexity": "judgment", "gate": "none" },
     { "task": "2.10", "ticket": "CAI-6702", "noPr": null, "dependsOn": ["2.8"], "waitsFor": "A Mac keeps more than two release folders after an upgrade, or a running process has lost its release folder.", "complexity": "standard", "gate": "none" },
     { "task": "2.11", "ticket": "CAI-6723", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.12", "ticket": "CAI-6763", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
@@ -234,6 +236,8 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.18", "ticket": "CAI-6947", "noPr": null, "dependsOn": ["2.17"], "complexity": "judgment", "gate": "none" },
     { "task": "2.19", "ticket": "CAI-6951", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.20", "ticket": "CAI-6959", "noPr": null, "dependsOn": ["2.18"], "waitsFor": "A release is to bring a Herdr version other than 0.9.5.", "complexity": "judgment", "gate": "none" },
+    { "task": "2.21", "ticket": "CAI-6972", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
+    { "task": "2.22", "ticket": "CAI-6982", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

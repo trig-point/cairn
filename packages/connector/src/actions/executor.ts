@@ -1,3 +1,4 @@
+import { transportDebugEnabled } from "@cairn/host-service";
 import { CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
@@ -186,8 +187,9 @@ import type { GatewayKeyActionName, GatewayKeyActions } from "../model-gateway/k
 import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
-import type { ProviderEndpointsRequest, ProviderEndpointsResult } from "@cairn/contract";
+import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysResult } from "@cairn/contract";
 import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
+import type { GatewayProviderKeysPort } from "../uplink/gateway-provider-keys.ts";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
 import type { CorpusPublisherPort } from "../corpus/publisher.ts";
 import { isDefinitePublisherReply, isUnconfirmedPublisherCode } from "../corpus/publisher-reply.ts";
@@ -387,7 +389,7 @@ export type ActionExecutorOptions = Readonly<{
    * leaves every agent.start unseeded and its reply without the outcome field.
    */
   seedTrust?: (
-    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv }>,
+    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; readTrusted?: true }>,
   ) => Promise<TrustSeedOutcome>;
   /**
    * The machine's process table, for the kill report's pane.processes and process.status. Absent,
@@ -421,6 +423,8 @@ export type ActionExecutorOptions = Readonly<{
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
+  /** Given only where the uplink may carry a key. */
+  providerKeys?: GatewayProviderKeysPort;
   /**
    * Where agent.prompt writes attached images. Absent, the hello does not offer them and a prompt
    * that carries any is refused before anything is typed.
@@ -535,6 +539,7 @@ type ActionResult =
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
   | ProviderEndpointsResult
+  | ProviderKeysResult
   | GatewayKeyStoreActionResult
   | GatewayKeysReconcileActionResult
   | TranscriptReadResult
@@ -785,6 +790,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   // It reads codex-lb over loopback; nothing reaches the daemon.
   "balancer.accounts": new Map(),
   "balancer.gatewayEndpoints": new Map(),
+  "balancer.providerKeys": new Map(),
   "terminal.open": new Map(),
   "terminal.list": new Map(),
   "terminal.close": new Map(),
@@ -802,6 +808,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   ...GATEWAY_KEY_ACTIONS,
   "balancer.accounts",
   "balancer.gatewayEndpoints",
+  "balancer.providerKeys",
   "pane.read",
   "agent.settings.read",
   "corpus.approval.read",
@@ -824,6 +831,7 @@ type LocalResumeAttempt = {
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
+  asks?: true;
   settledUnwritten?: Promise<boolean>;
   /** Herdr refused the typed start without effect, so nothing of it is in the pane. */
   startRefused?: true;
@@ -945,6 +953,7 @@ export class ActionExecutor {
   private readonly gatewayKeys: GatewayKeyActions | undefined;
   private readonly providerAccounts: BalancerAccounts | undefined;
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
+  private readonly providerKeys: GatewayProviderKeysPort | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
   /** The latest transcript.read per session, whose reply the next one on that session waits behind. */
   private readonly transcriptTails = new Map<string, PendingAction>();
@@ -1007,6 +1016,7 @@ export class ActionExecutor {
     this.gatewayKeys = options.gatewayKeys;
     this.providerAccounts = options.providerAccounts;
     this.providerEndpoints = options.providerEndpoints;
+    this.providerKeys = options.providerKeys;
     this.controlBufferedBytes = options.controlBufferedBytes;
     this.corpusInbox = options.corpusInbox;
     this.corpusApproval = options.corpusApproval;
@@ -1026,7 +1036,8 @@ export class ActionExecutor {
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
         && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
-        && (actionName !== "balancer.gatewayEndpoints" || options.providerEndpoints !== undefined)),
+        && (actionName !== "balancer.gatewayEndpoints" || options.providerEndpoints !== undefined)
+        && (actionName !== "balancer.providerKeys" || options.providerKeys !== undefined)),
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
@@ -1125,7 +1136,8 @@ export class ActionExecutor {
   public advertisedHelloActions(control: boolean) {
     const bulkMoveHold = control ? this.bulkMoveHold() : undefined;
     return {
-      capabilities: this.advertisedActions(),
+      // With transport debug on, Node would print a received key. Only the control hello offers to take one.
+      capabilities: this.advertisedActions().filter((action) => action !== "balancer.providerKeys" || (control && !transportDebugEnabled())),
       terminals: {
         ...(this.supportedActions.has("terminal.open") ? { terminals: true as const } : {}),
         ...(this.supportedActions.has("terminal.close") ? { terminalClose: true as const } : {}),
@@ -1196,7 +1208,7 @@ export class ActionExecutor {
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
     const argumentsRefused = reason.code === "daemon-refused"
       && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused);
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -1495,6 +1507,12 @@ export class ActionExecutor {
       case "balancer.gatewayEndpoints":
         if (this.providerEndpoints === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway endpoints");
         return await this.executeBalancerEndpoints(this.providerEndpoints, entry.request.payload, entry);
+      case "balancer.providerKeys": {
+        if (this.providerKeys === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys list");
+        const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+        const request = entry.request.payload;
+        return request.op === "list" ? await this.providerKeys.list(signal) : await this.providerKeys.add(request.key, signal);
+      }
     }
     throw new ActionRefusalError("unsupported-action", "Action is not supported");
   }
@@ -4492,7 +4510,8 @@ export class ActionExecutor {
       trustSeeded = profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted";
       if (request.payload.kind === "claude" && trustSeeded === "not-applicable") this.refuseClaudeHomeFolder(entry);
       // A kind with no trust step (not-applicable) resumes as a fresh start would; Claude's case was refused above.
-      if (local?.duringUpgrade === true && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
+      if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
+        this.noteAsks(request.requestId);
         throw new ActionRefusalError("not-authorized", "Resume workspace trust could not be confirmed.");
       }
       if (pinned !== undefined && resume !== undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
@@ -4587,14 +4606,17 @@ export class ActionExecutor {
     // Herdr's own agent.start inherits the pane shell, so an unmarked start carries its environment there.
     if (!setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const local = this.localResumes.get(request.requestId)?.target;
-    if (local?.duringUpgrade === true && kind === "codex") await this.confirmResumeHookTrust(entry, local, args);
+    const checked = (local?.duringUpgrade === true || local?.unasked === true) && kind === "codex"
+      ? await this.confirmResumeHookTrust(entry, local, args) : undefined;
     const probe = await this.checkCodexVersion(entry, { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
-    const launchArgs = kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args;
+    // A second listing could fail and drop the switch-off the first one passed with, and Codex would ask.
+    const unaskedArgs = local?.unasked === true && checked !== undefined ? [...args, ...checked] : undefined;
+    const launchArgs = unaskedArgs ?? (kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args);
     const fallback = attempt === undefined || receipt === undefined ? undefined : {
       requestId: request.requestId, attemptId: attempt.id, generation: request.daemonGeneration,
       paneId, terminalId: attempt.terminalId, name, receipt,
     };
-    const result = await this.writeFallbackStart(entry, request, launch, { args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
+    const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
   }
@@ -4666,7 +4688,8 @@ export class ActionExecutor {
     }
   }
 
-  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[]): Promise<void> {
+  /** The flags the passing verdict needs, which never include the trust bypass. */
+  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[]): Promise<readonly string[]> {
     const check = this.identities?.codexHookTrust;
     await this.checkLocalResumePane(entry, local);
     const target = this.platform === "win32" ? undefined : await this.resolvePaneExecutable(entry, local.paneId, "codex");
@@ -4676,9 +4699,15 @@ export class ActionExecutor {
       const verdict = await check({ ...context, executable: target.executable }, args, entry.abort.signal,
         entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
       this.onDiagnostic(verdict.message);
-      if (verdict.reviewNotNeeded === true) return;
+      if (verdict.reviewNotNeeded === true) return verdict.flags;
     }
+    this.noteAsks(entry.request.requestId);
     throw new ActionRefusalError("launch-precondition-failed", "Resume hook trust could not be confirmed.");
+  }
+
+  private noteAsks(requestId: string): void {
+    const attempt = this.localResumes.get(requestId);
+    if (attempt !== undefined) attempt.asks = true;
   }
 
   private async checkFallbackHookTrust(
@@ -5703,7 +5732,8 @@ export class ActionExecutor {
     try {
       const outcome = await this.seedTrust({ kind: request.payload.kind, workingDirectory,
         ...(request.payload.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}),
-        ...(pinnedClaude === undefined ? {} : { pinnedClaudeEnvironment: pinnedClaude.environment }) });
+        ...(pinnedClaude === undefined ? {} : { pinnedClaudeEnvironment: pinnedClaude.environment }),
+        ...(this.localResumes.get(request.requestId)?.target.unasked === true ? { readTrusted: true as const } : {}) });
       if (outcome !== "seeded" && outcome !== "already-trusted") {
         this.onDiagnostic(`agent ${request.payload.name} workspace trust: ${outcome} for ${workingDirectory}`);
       }

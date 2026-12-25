@@ -27,7 +27,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "tracked_work_may_start"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -43,6 +43,13 @@ const DISMISS = {name: "agents_not_back_dismiss", arguments: {machine: "alpha", 
 const LISTED = {nodeId: "alpha", state: "listed", since: "2026-12-24T10:00:00.000Z",
 	entries: [{cairnAgentId: "agent-2", name: "lane-two", kind: "claude", paneId: "w1:p2", reason: "pane closed", working: false}]};
 const SILENT = {nodeId: "beta", state: "no-answer", reason: "not connected"};
+const COMMAND = {name: "agent_command", arguments: {agent: "lane-one", command: "reconnect-tools"}};
+const LANE = {type: "agent.state", nodeId: "member", agentId: "agent-one", occurrenceId: "occurrence-one", name: "lane-one", sessionId: "session-one",
+	paneId: "w1:p2", parentAgentId: null, questionId: null, state: "waiting", agentKind: "claude"};
+/** The agent list, the reply that ends it, and then the command's lease notice ahead of its answer. */
+const LEASE_NOTICE = {type: "lease.released", nodeId: "member", sessionId: "session-one", epoch: 1, reason: "released"};
+const commandPlane = (answer: Record<string, unknown>) => (frame: Record<string, unknown>) =>
+	frame.type === "agent.feed.subscribe" ? LANE : frame.type === "lease.release" ? {type: "error", code: "no-lease", message: "none"} : [LEASE_NOTICE, {type: "agent.command.result", ...answer}];
 const restarts = (...machines: Record<string, unknown>[]) => ({type: ["agent", "restarts", "result"].join("."), machines});
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
 const ready = (name?: string) => ({name: "tracked_work_ready_read", arguments: name === undefined ? {} : {name}});
@@ -86,7 +93,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS | {name: string; arguments: Record<string, string>}) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -594,4 +601,36 @@ void test("a write that takes the host's whole deadline is not reported as faile
 	});
 	const {call} = await machine(context, sidecar.port);
 	assert.deepEqual(await call(change("off")), {text: "Turned off.", isError: false});
+});
+
+void test("agent_command sends the caller's pane and answers done, refused or not confirmed with its send ID", async context => {
+	for (const [answer, text, isError] of [
+		[{outcome: "done"}, "done", false],
+		[{outcome: "refused", reason: "you do not direct this agent"}, "refused: you do not direct this agent", true],
+		[{outcome: "not-confirmed", reason: "no output in time"}, "not-confirmed: no output in time", true],
+	] as const) {
+		const sidecar = await host(context, commandPlane(answer));
+		const {call} = await machine(context, sidecar.port);
+		const reply = await call(COMMAND);
+		const sent = sidecar.connections.at(-1)?.frames.at(-1);
+		assert.deepEqual(reply, {text: `${text} (send ID ${String(sent?.requestId)})`, isError});
+		assert.partialDeepStrictEqual(sent, {type: "agent.command.request", nodeId: "member", occurrenceId: "occurrence-one",
+			command: "reconnect-tools", senderRef: {kind: "pane", value: PANE}});
+	}
+});
+
+void test("agent_command with a send ID words a failure of its own as not-confirmed alone", async context => {
+	const sidecar = await host(context, commandPlane({type: "error", code: "internal", message: "broke"}));
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call({...COMMAND, arguments: {...COMMAND.arguments, sendId: "send-1"}}),
+		{text: "not-confirmed: do not send it again. (send ID send-1)", isError: true});
+});
+
+void test("agent_command behind a Mac host's shared process names the CLI command and connects nowhere", async context => {
+	const sidecar = await host(context, commandPlane({outcome: "done"}));
+	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await call(COMMAND), {text: "[pane-proof-needed] Run `cairn agent command lane-one reconnect-tools` instead.", isError: true});
+	assert.deepEqual(await call({name: "agent_command", arguments: {...COMMAND.arguments, machine: "alpha", sendId: "send-1"}}),
+		{text: "[pane-proof-needed] Run `cairn agent command lane-one reconnect-tools --machine alpha --send-id send-1` instead.", isError: true});
+	assert.equal(sidecar.connections.length, 0);
 });

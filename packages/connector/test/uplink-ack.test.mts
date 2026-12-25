@@ -32,6 +32,7 @@ function connectorOn(
   presence?: FleetConnectorOptions["agentCliPresence"],
   probePresence?: FleetConnectorOptions["probeAgentCliPresence"],
   neverOpened?: FleetConnectorOptions["probeClaudeNeverOpened"],
+  extra: Partial<FleetConnectorOptions> = {},
 ): FleetConnector {
   return new FleetConnector({
     nodeLock: { path: "/fixture/node.lock", release: () => Promise.resolve() },
@@ -65,6 +66,7 @@ function connectorOn(
     ...(directoryListing === undefined ? {} : { directoryListing }),
     ...(daemonClient === undefined ? {} : { daemonClient }),
     ...(fleetSettings === undefined ? {} : { fleetSettings }),
+    ...extra,
   });
 }
 
@@ -94,6 +96,7 @@ const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
 const NOT_OFFERED_HERE: readonly string[] = [
   "balancer.accounts",
   "balancer.gatewayEndpoints",
+  "balancer.providerKeys",
   ...CANONICAL_ONLY_ACTIONS,
   ...PROCESS_TABLE_ACTIONS,
   ...TRANSCRIPT_ACTIONS,
@@ -583,5 +586,71 @@ for (const kind of ["claude", "codex"] as const) void test(`FleetConnector re-pr
     assert.equal(reply?.type === "connector.action.reply" ? reply.outcome : undefined, "ok");
     assert.deepEqual(probed, [kind]);
     assert.deepEqual([calls.at(-1), calls.filter(method => method === "pane.send_input").length], ["agent.start", kind === "codex" ? 1 : 0]);
+  } finally { await connector.stop(); }
+});
+
+void test("a Gemini key action is offered only over TLS or loopback and with transport debug off", async (context) => {
+  const before = process.env.NODE_DEBUG;
+  context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
+  const providerKeys = { list: () => Promise.reject(new Error("unused")), add: () => Promise.reject(new Error("unused")) };
+  for (const [uplinkUrl, debug, offered] of [
+    ["wss://host.example/connector", "", true], ["ws://127.0.0.1:1/connector", "", true], ["ws://host.example/connector", "", false],
+    ["ws://10.0.0.2:1/connector", "", false], ["wss://host.example/connector", "stream", false],
+  ] as const) {
+    process.env.NODE_DEBUG = debug;
+    const socket = fakeSocket();
+    const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+      undefined, undefined, undefined, { uplinkUrl, providerKeys });
+    try {
+      connector.start();
+      socket.open();
+      const hello = parseConnectorFrame(socket.sent[0] ?? "");
+      assert.ok(hello.type === "connector.hello");
+      assert.equal(hello.capabilities?.includes("balancer.providerKeys") === true, offered, `${uplinkUrl} ${debug}`);
+    } finally { await connector.stop(); }
+  }
+});
+
+void test("after a reconnect that no longer offers the key action, a key request on the new link reaches nothing", async (context) => {
+  const before = process.env.NODE_DEBUG;
+  context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
+  let listed = 0;
+  const providerKeys = { list: () => { listed += 1; return Promise.resolve({ status: "available" as const, fingerprints: [] }); },
+    add: () => Promise.reject(new Error("unused")) };
+  const first = fakeSocket();
+  const second = fakeSocket();
+  const sockets = [first, second];
+  let redial = (): void => assert.fail("no redial was scheduled");
+  const diagnostics: string[] = [];
+  const connector = connectorOn(first, diagnostics, undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined,
+    () => sockets.shift()!, undefined, undefined, undefined, { providerKeys, reconnectDelayTimer: {
+      setTimeout: (callback: () => void) => { redial = callback; return 0; }, clearTimeout: () => undefined,
+    } });
+  const ask = (socket: FakeSocket, requestId: string) => socket.receive(JSON.stringify({ type: "connector.action.request", requestId,
+    nodeId: CREDENTIAL.nodeId, budgetMs: 30_000, fence: 0, daemonGeneration: 1, action: "balancer.providerKeys",
+    payload: { balancer: "gemini", op: "list" } }));
+  const ack = serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 });
+  const replied = (socket: FakeSocket, requestId: string) => socket.sent.some((text) => text.includes(requestId));
+  try {
+    connector.start();
+    first.open();
+    first.receive(ack);
+    ask(first, "offered-request");
+    assert.ok(await waitUntil(() => replied(first, "offered-request"), CONNECTOR_TEST_HANG_CEILING_MS), "the offered request was not answered");
+    assert.equal(listed, 1, "the offered link reaches the keys");
+    process.env.NODE_DEBUG = "stream";
+    first.remoteClose("gone", 1001);
+    redial();
+    second.open();
+    second.receive(ack);
+    ask(second, "unoffered-request");
+    delete process.env.NODE_DEBUG;
+    // An action this connector refuses, sent afterwards: its reply shows the earlier request has been handled.
+    second.receive(JSON.stringify({ type: "connector.action.request", requestId: "later-request", nodeId: CREDENTIAL.nodeId, budgetMs: 30_000,
+      fence: 0, daemonGeneration: 1, action: "balancer.accounts", payload: { balancer: "codex", op: "list" } }));
+    assert.ok(await waitUntil(() => replied(second, "later-request"), CONNECTOR_TEST_HANG_CEILING_MS), "the later request was not answered");
+    assert.equal(listed, 1);
+    assert.equal(replied(second, "unoffered-request"), false);
+    assert.equal(diagnostics.filter((line) => line === "connector ignored a key request on a link that did not offer the action").length, 1);
   } finally { await connector.stop(); }
 });

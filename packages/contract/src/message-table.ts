@@ -610,6 +610,7 @@ const actionCapabilitiesField = {
       "gateway.keys.reconcile",
       "balancer.accounts",
       "balancer.gatewayEndpoints",
+      "balancer.providerKeys",
     ],
   },
   optional: true,
@@ -875,7 +876,9 @@ const transcriptItemField = {
     },
     divider: {
       ...transcriptItemBaseFields,
-      reason: { kind: "enum", values: ["compaction", "rewind"] },
+      reason: { kind: "enum", values: ["compaction", "rewind", "tools-reconnected"] },
+      // Set by the host on "tools-reconnected" when an agent's command made the entry.
+      sender: transcriptSenderField,
     },
   },
 } as const;
