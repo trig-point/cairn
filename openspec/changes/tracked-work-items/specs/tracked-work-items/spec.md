@@ -625,6 +625,40 @@ The host SHALL read after a membership read and after the read of review rounds 
 - **WHEN** a ticket with a stored verdict moves to a started state
 - **THEN** its description is not read again and the verdict is dropped
 
+### Requirement: Each ticket on the board has one next step or one stop
+
+For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used.
+
+A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
+
+When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds, builds or cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
+
+#### Scenario: Main was merged into a pull request after it shipped
+
+- **WHEN** the last round is SHIP with only a low finding open, and the head is another commit
+- **THEN** the answer is the stop "head not reviewed", with the round's result and its worst finding
+- **AND** it names as not judged whether the new commits only merge main
+
+#### Scenario: A lane works on a pull request with findings
+
+- **WHEN** the last round is HOLD and the ticket's only lane is working
+- **THEN** the answer is nothing to do
+
+#### Scenario: The ticket's lane was on a machine that is asleep now
+
+- **WHEN** a pull request has open findings, no lane is seen, and the ticket's lane was last seen on a machine that is not connected
+- **THEN** the answer is the stop "lane not visible" with that machine's name, never a new lane
+
+#### Scenario: Another machine is asleep
+
+- **WHEN** a ticket is ready and the only machine that is not connected never had a lane of it
+- **THEN** the answer is start build, and it names the silent machines as not judged
+
+#### Scenario: The lanes could not be read
+
+- **WHEN** a ticket is ready and a machine's list of lanes is missing
+- **THEN** the answer is a stop that says the lanes were not read, never a step that starts a build
+
 ### Requirement: Agent delivery uses the store-first channel
 
 The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.

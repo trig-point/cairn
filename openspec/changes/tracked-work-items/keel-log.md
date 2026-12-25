@@ -38,3 +38,5 @@
 - 2026-12-25 | 9.21 | added | split | Split from 9.18: without this table no session can be matched to its ticket.
 - 2026-12-25 | 9.22 | added | split | Split from 9.18: the build lanes' tokens.
 - 2026-12-25 | 9.12 | dependency | split | It sends the numbered requirements that 9.19 stores.
+- 2026-12-25 | 9.23 | added | split | Split from 9.7: with this part it would pass 600 lines.
+- 2026-12-25 | 9.8 | dependency | split | It runs the function on the facts that 9.23 gathers.
