@@ -36,6 +36,7 @@ let selectModule!: { PastConversationsList: ComponentType<ListProps> };
 
 type FieldProps = Readonly<{
   paidKeys: readonly string[];
+  unread: string | null;
   chosen: string | undefined;
   resuming: boolean;
   saved: AgentSessionsListedMessage["entries"][number] | undefined;

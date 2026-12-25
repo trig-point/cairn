@@ -40,8 +40,7 @@ export class PaidPaneReader {
     const paid = this.read(event.agents);
     return { ...event, agents: event.agents.map((agent, index) => {
       const mark = paid[index];
-      // What the identities already found off its key keeps no key here.
-      if (mark === undefined || agent.paid_record !== undefined) return agent;
+      if (mark === undefined) return agent;
       return typeof mark === "string" ? { ...agent, paid_record: mark } : { ...agent, paid_key: mark.key };
     }) };
   }

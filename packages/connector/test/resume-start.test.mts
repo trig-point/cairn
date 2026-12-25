@@ -516,7 +516,7 @@ const ATTACHED = { cwd: "/srv/work" } as const;
 async function recordLaunch(path: string, kind: "claude" | "codex", paidKey: string | undefined,
   over: Readonly<Record<string, unknown>> = {}): Promise<void> {
   await recordAgentIdentity(path, keptIdentity(kind, { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID,
-    launchedAtMs: 1, launchProcess: { pid: 4242, startedAtMs: 1 }, attached: ATTACHED,
+    launchedAtMs: 1, attached: ATTACHED,
     launchSettings: { permissionMode: "default", ...(paidKey === undefined ? {} : { paidKey }) }, ...over }), []);
 }
 
@@ -2951,7 +2951,6 @@ void test("a paid key is not taken from a record of the conversation that anothe
   const rows: readonly (readonly [string, (harness: Harness) => Promise<unknown>])[] = [
     ["a closed agent's record", harness => recordLaunch(harness.path, "claude", "work", { attached: undefined })],
     ["an agent in another pane", harness => recordLaunch(harness.path, "claude", "work", { launchPaneId: "w2:p9" })],
-    ["an agent whose process was never read", harness => recordLaunch(harness.path, "claude", "work", { launchProcess: undefined })],
     ["its record followed this agent into this pane", harness => recordLaunch(harness.path, "claude", "work",
       { launchPaneId: "w2:p9", launchTerminalId: "term-a", lastBoundPaneId: "w1:p1", lastBoundTerminalId: "term-b" })],
     ["a later agent in the same pane", async (harness) => {
@@ -2978,12 +2977,8 @@ void test("a paid agent comes back on its key after a second restart too", async
   await recordLaunch(harness.path, "claude", "work");
   const target = { ...claudeResumeTarget(harness.directory), unasked: true as const, name: "lane" };
   await harness.resume(target, 0);
-  // What the next lists write once they see the agent in its pane and read its process.
-  const resumed = await readAgentIdentities(harness.path);
-  assert.ok(resumed.kind === "ok" && resumed.records[0]?.launchTerminalId !== undefined);
-  const [{ launchId, launchTerminalId, tuple }] = resumed.records as [AgentIdentityRecord & { launchTerminalId: string }];
-  await rewriteIdentityHints(harness.path, [{ cairnAgentId: KEPT_ID, lastBoundTerminalId: target.terminalId, lastBoundPaneId: target.paneId },
-    { cairnAgentId: KEPT_ID, launchProcess: { pid: 4343, startedAtMs: 2 }, launchId, launchTerminalId, tuple }]);
+  // What the next list writes once it sees the agent in its pane.
+  await rewriteIdentityHints(harness.path, [{ cairnAgentId: KEPT_ID, lastBoundTerminalId: target.terminalId, lastBoundPaneId: target.paneId }]);
   // A second Herdr restart: the same record, and no agent left running.
   const restarted = await paidWorld(context);
   await writeFile(restarted.path, await readFile(harness.path, "utf8"));

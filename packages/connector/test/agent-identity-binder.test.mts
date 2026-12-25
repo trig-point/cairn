@@ -689,34 +689,3 @@ void test("a status Herdr has not read yet keeps the last known turn and the res
     () => undefined, { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], run: new HerdrRun(), counts: { since: new Map() }, nowMs: 0 });
   assert.deepEqual(stamped.attachments, [{ cairnAgentId: CLAUDE_ID, attached: { cwd: "/work/two", working: true, tried: "term-1" } }]);
 });
-
-void test("another process in a paid launch's terminal ends the record's key at once, and its row offers none", async (t) => {
-  const folder = await mkdtemp(join(tmpdir(), "cairn-paid-process-"));
-  t.after(() => rm(folder, { recursive: true, force: true }));
-  const path = join(folder, "identities.json");
-  await recordAgentIdentity(path, record(CLAUDE_ID, "claude", CLAUDE_SESSION,
-    { launchTerminalId: "term-1", launchProcess: LAUNCH_PROCESS, launchSettings: { permissionMode: "default", paidKey: "work" } }), []);
-  const stored = async () => {
-    const read = await readAgentIdentities(path);
-    assert.ok(read.kind === "ok");
-    return read;
-  };
-  const listed = { ...agent("term-1", "w1:p1", "claude", CLAUDE_SESSION), paid_key: "work" };
-  const stamped = async (process: typeof LAUNCH_PROCESS | undefined) => stampFeedEvent({ event: "agent.list", agents: [listed] },
-    await stored(), "default", () => process === undefined ? undefined : { process, listedSession: CLAUDE_SESSION });
-  const row = ({ event }: Awaited<ReturnType<typeof stamped>>) => {
-    assert.ok(event.event === "agent.list");
-    return [event.agents[0]?.paid_key, event.agents[0]?.paid_record];
-  };
-
-  for (const process of [LAUNCH_PROCESS, undefined]) {
-    const kept = await stamped(process);
-    assert.deepEqual([row(kept), kept.paidKeysLeft], [["work", undefined], []]);
-  }
-  const replaced = await stamped({ pid: 5151, startedAtMs: LAUNCH_PROCESS.startedAtMs + 5_000 });
-  assert.deepEqual(row(replaced), [undefined, "unmatched"]);
-  await rewriteIdentityHints(path, replaced.paidKeysLeft);
-  assert.equal((await stored()).records[0]?.launchSettings?.paidKey, undefined);
-  const later = await stamped({ pid: 5151, startedAtMs: LAUNCH_PROCESS.startedAtMs + 5_000 });
-  assert.deepEqual([row(later), later.paidKeysLeft], [[undefined, "unmatched"], []]);
-});

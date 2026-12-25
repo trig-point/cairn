@@ -7624,15 +7624,14 @@ function resumeNotice(local: LocalResumeAttempt): LocalResumeNotice | undefined 
 
 /**
  * A conversation's record can outlive its agent, and another agent can open the conversation. So the
- * record must still be attached, in its launch terminal and this pane, with no later launch there, and
- * with its own process read, or nothing says the key was that process's.
+ * record must still be attached, in its launch terminal and this pane, with no later launch there.
  */
 function ranInPane(record: AgentIdentityRecord, stored: AgentIdentityStoreRead | undefined, paneId: string,
   herdrSession: string | undefined): boolean {
   if (stored?.kind !== "ok") return false;
   const { attached, launchedAtMs, launchTerminalId, lastBoundTerminalId = launchTerminalId } = record;
   const pane = (other: AgentIdentityRecord) => other.lastBoundPaneId ?? other.launchPaneId;
-  return record.herdrSession === herdrSession && record.launchProcess !== undefined && attached !== undefined && launchedAtMs !== undefined
+  return record.herdrSession === herdrSession && attached !== undefined && launchedAtMs !== undefined
     && launchTerminalId !== undefined && lastBoundTerminalId === launchTerminalId && pane(record) === paneId
     && stored.records.every((other) => other.cairnAgentId === record.cairnAgentId || other.herdrSession !== herdrSession
       || other.launchPaneId !== paneId && pane(other) !== paneId

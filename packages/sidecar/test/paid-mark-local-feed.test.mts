@@ -56,8 +56,6 @@ void test("a paid agent on the host's own machine is marked from the connector's
   assert.equal(lane.list().key, "work", "the record says which key, marker or not");
   await rm(join(lane.stateRoot, "paid-sessions", SESSION_ID));
   assert.equal(lane.list().key, undefined, "a session that was never recorded");
-  await writeFile(join(lane.stateRoot, "paid-sessions", SESSION_ID), "work");
-  assert.deepEqual(lane.list({ ...AGENT, paid_record: "unmatched" }), { key: undefined, record: "unmatched" }, "found off its key already");
 });
 
 void test("a paid record that cannot be read is said and carried, never read as no key", async (t) => {
