@@ -72,7 +72,9 @@ import {
   claudeSessionStatusReaderFor,
   claudeTranscriptReaderFromConfig,
   createPaneReaders,
+  paidPaneReader,
   stampAgentReadings,
+  type PaidPaneReader,
   type AgentReadings,
   machineLoadSampler,
   pushCheckSampler,
@@ -274,6 +276,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #identities: Readonly<{ cache: AgentIdentityCache; herdrSession: string }> | undefined;
   readonly #sessionStatus: ClaudeSessionStatusReader | undefined;
   readonly #laneTickets: LaneTicketReader | undefined;
+  readonly #paidPanes: PaidPaneReader | undefined;
   readonly #activeRuns: ActiveRunReader | undefined;
   readonly #paneReaders: PaneReaders | undefined;
   readonly #diagnostics: (message: unknown) => void;
@@ -298,6 +301,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     this.#paneReaders = options.paneReaders;
     this.#laneTickets = options.connectorStateRoot === undefined ? undefined
       : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
+    this.#paidPanes = options.connectorStateRoot === undefined ? undefined
+      : paidPaneReader(options.connectorStateRoot, (message) => options.diagnostics(message));
     this.nodeId = options.source.nodeId;
     if (options.source.heartbeatIntervalMs === undefined) {
       throw new Error("Local metadata feed source requires a heartbeat interval");
@@ -355,6 +360,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
       identities: { apply: (event) => stampGeminiRoute(this.#stamp(event), this.#laneTickets,
         (message, error) => this.#diagnostics(error ?? message)) },
       laneTickets: { apply: (event) => this.#stampTickets(event) },
+      paidPanes: this.#paidPanes,
       dispatchRoster: this.#roster ?? {
         apply: (event) => mergeDispatchRoster(event, new Map(), this.nodeId, (message) => this.#diagnostics(message)),
       },

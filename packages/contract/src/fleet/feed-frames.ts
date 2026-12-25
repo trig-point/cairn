@@ -151,6 +151,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
       : { observed_launch: parseObservedLaunch(asRecord(record.observed_launch, "observed_launch")) }),
     ...parseCairnAgentIdentity(record),
     ...parsePaidKey(record),
+    ...(record.paid_record === "unreadable" ? { paid_record: "unreadable" as const } : {}),
     ...parsePermissionMode(record),
     ...parseLivePermissionMode(record),
     ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),

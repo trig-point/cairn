@@ -92,6 +92,8 @@ export type RawAgentSnapshot = Readonly<{
   permission_mode?: "bypass";
   /** The paid key the Claude in this pane bills, read from the pane's open proxy port. */
   paid_key?: string;
+  /** The files that say whether the pane runs on a paid key could not be read. */
+  paid_record?: "unreadable";
   /** Present only for a Gemini lane on the gateway. */
   gemini_route?: "gateway";
   live_permission_mode?: LivePermissionMode;

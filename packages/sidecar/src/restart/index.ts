@@ -331,6 +331,7 @@ export class AgentRestartHandler {
     try {
       // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
       const paid = target.snapshot.paid_key;
+      if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, "Paid record unreadable.");
       if (paid !== undefined) {
         const refusal = this.#options.paidKeyRefusalFor === undefined ? "Paid keys could not be read. Try again."
           : await this.#options.paidKeyRefusalFor(message.nodeId, paid);
@@ -413,7 +414,7 @@ export class AgentRestartHandler {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
     const routeRefusal = (snapshot.gemini_route === "gateway" ? GEMINI_GATEWAY_REFUSAL : undefined)
-      ?? (snapshot.paid_key === undefined ? this.#options.accountRefusalFor(message.nodeId, kind) : undefined);
+      ?? (snapshot.paid_key === undefined && snapshot.paid_record === undefined ? this.#options.accountRefusalFor(message.nodeId, kind) : undefined);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
     return {
       kind: "ready",

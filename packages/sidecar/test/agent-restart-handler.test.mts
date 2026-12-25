@@ -1622,6 +1622,15 @@ void test("a permission switch the gateway has no account for leaves the running
   }
 });
 
+void test("a switch is refused while the paid record cannot be read, before anything is stopped", async () => {
+  const target = world({ snapshot: agent({ agent_status: "working", permission_mode: "default", paid_record: "unreadable" }), accountRefusalFor: () => "no subscription" });
+  let answer: ServerMessage | undefined;
+  void target.handler.handle(restartMessage({ permissionMode: "bypass" }), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+  await until(() => answer !== undefined || target.port.calls.length > 0, "the refusal or a first write");
+  assert.deepEqual(target.port.calls, []);
+  assert.equal(errorOf(answer!).message, "Paid record unreadable.");
+});
+
 void test("a switch of a paid agent asks for its exact row, not for a subscription, before anything is stopped", async () => {
   const asked: string[] = [];
   const target = world({ snapshot: agent({ agent_status: "working", permission_mode: "default", paid_key: "work" }), accountRefusalFor: () => "no account",

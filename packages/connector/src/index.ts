@@ -294,3 +294,5 @@ export { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 
 export { requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 export { paidAccount, paidConversationsPath } from "./paid-conversations.ts";
+export { paidPaneReader } from "./model-gateway/launch-route.ts";
+export type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
