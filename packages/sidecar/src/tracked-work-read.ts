@@ -624,8 +624,8 @@ export function createTrackedWorkDispositions(
     }
   }
 
-  function directorSetBoardSetting(store: TrackedWorkStore, { action: _action, ...change }: Extract<DirectorOperation, { action: "set-board-setting" }>, { ref, name }: NamedDirector): DirectorResult {
-    const result = store.changeBoardSetting(change, { kind: "director", ref, name });
+  function directorSetBoardSetting(store: TrackedWorkStore, { projects, limit, operatorFromRound }: Extract<DirectorOperation, { action: "set-board-setting" }>, { ref, name }: NamedDirector): DirectorResult {
+    const result = store.changeBoardSetting({ projects, limit, operatorFromRound }, { kind: "director", ref, name });
     switch (result.kind) {
       case "saved": return { kind: "board-setting", setting: result.setting };
       case "not-found": return refuseDirector("project-not-found");

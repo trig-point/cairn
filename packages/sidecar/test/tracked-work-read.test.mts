@@ -1464,7 +1464,7 @@ void test("the board setting changes for the director and for a command on the h
   const added = store.register(JSON.parse(registration()));
   assert.equal(added.kind, "registered");
   const projects = [added.itemId];
-  const command = (body: object, current: () => boolean = () => true) => call("tracked-work.board-setting.request", JSON.stringify(body), { setupHostCurrent: current });
+  const command = (body: object, current: () => boolean = () => true) => call("tracked-work.board-setting.request", JSON.stringify(body), { setupHostCurrent: () => current() });
   const setting = (reply: Reply) => (reply.type === "tracked-work.board-setting.result" ? reply.setting : assert.fail(code(reply)));
   assert.partialDeepStrictEqual(direct({ action: "set-board-setting", projects }), { kind: "board-setting", setting: { sequence: 1, projects, setBy: { kind: "director", name: "example-director" } } });
   assert.partialDeepStrictEqual(setting(command({})), { sequence: 1, projects });
