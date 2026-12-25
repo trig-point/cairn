@@ -5,21 +5,17 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { BACKUP_GITHUB_SSH_HOST, parseExistingConfig, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
-import { loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
+import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { serviceName, withSharedPowerShell, type ServiceDefinition, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import type { InstallContext } from "./support/isolated-install-commands.mts";
-import { prepareHostFixture, SOCKET_FIXTURE_PARENT, treeBytes } from "./host-install-fixture.mts";
-import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
+import { prepareHostFixture, treeBytes } from "./host-install-fixture.mts";
+import { memberFixture, memberRequest } from "./member-install-fixture.mts";
 import { windowsMember } from "./support/windows-member-fixture.mts";
-import type { HerdrResumeIssue, InstallOutcome } from "../src/install-shared-types.ts";
+import type { InstallOutcome } from "../src/install-shared-types.ts";
 import type { HostInstallRequest } from "../src/install-host.ts";
-import { memberHerdrRestore } from "../src/member-herdr-restore.ts";
-import { installCommandResult } from "../src/install-command-result.ts";
 import { readInstallRecord, type InstallRecord } from "../src/host-install-record.ts";
 import type { MemberInstallRecord } from "../src/install-shared-types.ts";
 
@@ -217,7 +213,6 @@ void test("a flagged host run that replaced Herdr and then failed elsewhere reru
 }));
 
 const nativeRestoreConfig = "# keep this comment\n[session]\nresume_agents_on_restore = true\n";
-const claudeSession = { agent: "claude", source: "herdr:claude", kind: "id", value: "11111111-1111-4111-8111-111111111111" };
 
 void test("a failed Herdr replace whose fresh plan still replaces names the flag, and an unflagged rerun refuses", schedulerOnly, () => hostSandbox(async (fixture) => {
   await installGatewayHost(fixture);

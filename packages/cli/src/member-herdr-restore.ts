@@ -6,7 +6,7 @@ import { parseExistingConfig, resolveDispatchRosterPath, resolveSpawnRelaySocket
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { AgentNotBack, RawAgentSnapshot } from "@cairn/contract/fleet";
 import { askAgentRestarts, HERDR_CONFIG_BACKUP, herdrUpgradeLockPath, isKeptHerdrBackup, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, readAgentIdentities, resolveAgentIdentitiesPath, type AgentIdentityRecord } from "@cairn/connector";
-import { decodeUnixSocketPath, HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
+import { HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
 import { herdrWindowsSocketPath, type RunLock } from "@cairn/host-service";
 import { parse, type TomlTable } from "smol-toml";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
@@ -102,6 +102,17 @@ function restoreEditedConfig(current: string, original: string | null): string {
   return edited;
 }
 
+/** What the config should hold again: Cairn's setting alone is undone, and a config the person removed since stays removed. */
+function configToPutBack(current: string | null, { original, disabled, lasting }: { original: string | null; disabled: string; lasting: boolean }): string | null {
+  if (current === null) return lasting ? null : original;
+  return current === disabled ? original : restoreEditedConfig(current, original);
+}
+
+/** A write leaves the file private; one that was there keeps the mode it had. */
+async function keepMode(path: string, present: Readonly<{ mode: number }> | undefined, platform: NodeJS.Platform): Promise<void> {
+  if (platform !== "win32" && present !== undefined) await chmod(path, present.mode & 0o777);
+}
+
 export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: NodeJS.Platform,
   writeOperations: ResolvedMemberContext["writeOperations"], kept: "leave" | "restore" = "leave"): Promise<void> {
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
@@ -121,15 +132,14 @@ export async function recoverMemberHerdrConfig(paths: RestorePaths, platform: No
     const path = join(paths.herdr, "config.toml");
     const current = await readHerdrConfig(path);
     const lasting = isKeptHerdrBackup(saved ?? "");
-    // A config the person removed since stays removed.
-    const restored = current === null && lasting ? null : current === disabled || current === null ? original : restoreEditedConfig(current, original);
+    const restored = configToPutBack(current, { original, disabled, lasting });
     const present = await herdrConfigFile(path);
     if (restored !== current) {
       if (await readHerdrConfig(path) !== current) throw new Error("Herdr config changed during recovery");
       if (restored === null) await unlink(path);
       else {
         await writeConfigFileAtomically(path, restored, { replaceExisting: current !== null }, writeOperations);
-        if (platform !== "win32" && present !== undefined) await chmod(path, present.mode & 0o777);
+        await keepMode(path, present, platform);
       }
     }
     if (await readHerdrConfig(path) !== restored) throw new Error("Herdr config restore readback failed");
@@ -304,11 +314,11 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       expected = [];
       return issues;
     },
-    async interrupted(reason = UPGRADE_INTERRUPTED): Promise<HerdrResumeIssue[]> {
+    interrupted(reason = UPGRADE_INTERRUPTED): Promise<HerdrResumeIssue[]> {
       release();
       const left = expected.map(agent => issue(agent, `${reason}; Cairn restarts it once the connector runs`));
       expected = [];
-      return left;
+      return Promise.resolve(left);
     },
     /** The agents a restart would bring back now, by name. */
     async attached(): Promise<string[]> {

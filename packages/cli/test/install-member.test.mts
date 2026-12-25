@@ -1,17 +1,12 @@
-import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import { appendFile, chmod, cp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { EventEmitter, once } from "node:events";
-import { createServer } from "node:net";
 import { hostname } from "node:os";
-import { createInterface } from "node:readline";
-import { ActionExecutor, ConnectorFence, deleteAgentIdentity, loadSpawnRelayKey, readAgentIdentities, recordAgentIdentity,
-  relaunchAgentIdentity, startSpawnRelayListener, UnwrittenResumeFenceError } from "@cairn/connector";
+import { loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { configSchema, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { HerdrDaemonClient } from "@cairn/herdr-client";
 import { setImmediate } from "node:timers";
 import type WebSocket from "ws";
 import { CONNECTOR_PROTOCOL_VERSION, type ConnectorJoinFrame, connectorJoinSchema, defaultMachineName, decodeMachineSubprotocol, FLEET_REFUSAL_HEADER, JOIN_CLOSE, JOIN_LABEL_SUBPROTOCOL } from "@cairn/contract/fleet";
@@ -19,7 +14,6 @@ import { runMachineRenameCommand } from "../src/machine-rename.ts";
 import { joinComparisonValue } from "@cairn/contract/fleet-revocation";
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import type { AdmissionSocketFactory } from "../src/admission-probe.ts";
-import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { runInstall, runInstallCommand, runMemberInstall, runUninstallCommand, memberAdmitLine } from "./support/isolated-install-commands.mts";
 import { installCommandResult } from "../src/install-command-result.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";

@@ -476,8 +476,8 @@
     "reason": "readLegacyCredential: catch without a binding; connectorServices: silent rejection handler; verifyManaged: silent rejection handler."
   },
   "packages/cli/src/member-herdr-restore.ts": {
-    "count": 8,
-    "reason": "planResumes: catch without a binding; paneTerminal: silent rejection handler; paneTerminal: catch without a binding; preflight: silent rejection handler (x2); prepare: silent rejection handler; prepare: catch without a binding; finish: silent rejection handler."
+    "count": 2,
+    "reason": "waitForReturn: silent rejection handler (x2); an unread key or agent list leaves the agent pending until the ceiling names it."
   },
   "packages/cli/src/member-install-config.ts": {
     "count": 5,
