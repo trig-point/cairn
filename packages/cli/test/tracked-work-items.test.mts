@@ -34,13 +34,15 @@ async function member(context: TestContext, uplinkUrl: string, secret: string, p
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(path, JSON.stringify(value), { mode: 0o600 });
   }
-  return Object.assign(async (...args: string[]) => {
-    const out: string[] = [];
-    const err: string[] = [];
-    const code = await runTrackedWorkCommand(args, { environment, progress, print: line => out.push(line), warn: line => err.push(line) });
-    return { code, out, err };
-  }, { environment });
+  return Object.assign(runner(environment, progress), { environment });
 }
+
+const runner = (environment: NodeJS.ProcessEnv, progress?: InstallProgress) => async (...args: string[]) => {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runTrackedWorkCommand(args, { environment, progress, print: line => out.push(line), warn: line => err.push(line) });
+  return { code, out, err };
+};
 
 /** A real host with one tracked item; its Linear key file is missing, so no read leaves the machine. */
 async function hostWithItem(context: TestContext) {
@@ -62,11 +64,16 @@ async function hostWithItem(context: TestContext) {
   if (registered.kind !== "registered") return assert.fail();
   const fleet = installed.sidecar.fleet!;
   const linear = { connections: { "linear-work": { tokenPath: join(root, "missing-linear.key"), reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 } } };
-  const sidecar = await composeSidecar(configSchema.parse({ ...installed, sidecar: { ...installed.sidecar, webBuildDirectory: undefined, port: 0,
-    authToken: randomBytes(32).toString("base64url"), linear, fleet: { ...fleet, statePath, uplink: { ...fleet.uplink!, port: 0 } } } }));
+  const input = { ...installed, sidecar: { ...installed.sidecar, webBuildDirectory: undefined, port: 0,
+    authToken: randomBytes(32).toString("base64url"), linear, fleet: { ...fleet, statePath, uplink: { ...fleet.uplink!, port: 0 } } } };
+  const sidecar = await composeSidecar(configSchema.parse(input));
+  const configPath = resolveConfigFilePath(environment);
+  await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
+  await writeFile(configPath, JSON.stringify({ ...input, sidecar: { ...input.sidecar, port: sidecar.address.port } }), { mode: 0o600 });
   context.after(async () => { await sidecar.close(); await rm(root, { recursive: true, force: true }); });
   const cairn = await member(context, `ws://127.0.0.1:${sidecar.connectorUplink!.address().port}`, secret);
-  return { cairn, itemId: registered.itemId };
+  const toPort = (port: number) => writeFile(configPath, JSON.stringify({ ...input, sidecar: { ...input.sidecar, port } }), { mode: 0o600 });
+  return { cairn, onHost: runner(environment), toPort, itemId: registered.itemId };
 }
 
 // Purpose: list reads over the /lane uplink that cairn ask post uses, so a member config with no host token can read.
@@ -449,4 +456,45 @@ void test("tracked-work show prints why the next step is next, or why none is", 
     const shown = await show("show", page.rail[0]!.itemId);
     assert.deepEqual(shown.out.filter(out => /^(?:Next|Nothing)/u.test(out)), [line], shown.err.join("\n"));
   }
+});
+
+// Purpose: the command crosses the host's own connection to a real host, and a member machine has no such connection.
+void test("tracked-work board-setting reads and changes the setting on the host, and is refused elsewhere and for bad values", SOCKET, async context => {
+  const { cairn, onHost, itemId } = await hostWithItem(context);
+  const first = ["Projects: none", "Limit: 1", "Operator from round: 4", "Never changed"];
+  assert.deepEqual(await onHost("board-setting"), { code: 0, out: first, err: [] });
+  assert.deepEqual(await cairn("board-setting", "--limit", "2"), { code: 1, out: [], err: ["cairn tracked-work: Run this command on the host"] });
+  assert.deepEqual(await onHost("board-setting", "--limit", "51"), { code: 1, out: [], err: ["cairn tracked-work: Use a limit of 1 to 50, a round of 1 to 10, and each project once."] });
+  assert.deepEqual((await onHost("board-setting", "--projects", "gone")).err, ["cairn tracked-work: No tracked project has that item ID"]);
+  for (const args of [["--limit"], ["--limit", "two"], ["--limit", "1", "--limit", "2"], ["--projects", "a,,b"], ["--tier", "now"], ["extra"]]) assert.equal((await onHost("board-setting", ...args)).code, 64, args.join(" "));
+  assert.deepEqual((await onHost("board-setting")).out, first);
+  const changed = await onHost("board-setting", "--projects", itemId, "--operator-from-round", "3");
+  assert.equal(changed.code, 0, changed.err.join("\n"));
+  assert.deepEqual(changed.out.map(line => line.replace(/: .* ET, /u, ": time, ")), [`Projects: ${itemId}`, "Limit: 1", "Operator from round: 3", "Change 1: time, command on the host", "Before: --projects none --limit 1 --operator-from-round 4"]);
+  assert.deepEqual((await onHost("board-setting", "--projects", "none", "--limit", "1", "--operator-from-round", "4")).out.slice(0, 3), first.slice(0, 3));
+});
+
+// Purpose: what the command says and how it ends when the host's answer is damaged or never comes.
+void test("tracked-work board-setting offers no way back it could not read, fails on a setting it could not read, and says what a lost reply means", SOCKET, async context => {
+  const { onHost, toPort } = await hostWithItem(context);
+  const first = { sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [] as string[], setAt: null, setBy: null };
+  const setting = { ...first, sequence: 2, limit: 2, setBy: { kind: "host-command" }, projects: [], skipped: [], previous: { ...first, sequence: 1 } };
+  let answer: object | "closed" = setting;
+  const plane = await startFakePlane({ statuses: [], trackedWorkReplies: message => {
+    if (answer === "closed") { plane.closePeers(); return []; }
+    const reply = { type: "tracked-work.board-setting.result", requestId: message.requestId, setting: answer };
+    return [reply as ServerMessage];
+  } });
+  context.after(plane.close);
+  await toPort(Number(new URL(plane.endpoint.url).port));
+  const before = (out: readonly string[]) => out.filter(line => line.startsWith("Before:"));
+  assert.deepEqual(before((await onHost("board-setting")).out), ["Before: --projects none --limit 1 --operator-from-round 4"]);
+  answer = { ...setting, previous: { ...setting.previous, unreadable: ["projects"] } };
+  const damaged = await onHost("board-setting");
+  assert.deepEqual([damaged.code, before(damaged.out)], [0, []]);
+  answer = { ...setting, sequence: null, previous: null, unreadable: ["projects", "limit", "operatorFromRound", "setAt", "setBy"] };
+  assert.deepEqual(await onHost("board-setting"), { code: 1, out: [], err: ["cairn tracked-work: The host could not read the board setting"] });
+  answer = "closed";
+  assert.deepEqual(await onHost("board-setting"), { code: 1, out: [], err: ["cairn tracked-work: The host did not answer"] });
+  assert.deepEqual(await onHost("board-setting", "--limit", "2"), { code: 1, out: [], err: ["cairn tracked-work: Not known if saved; read the setting again"] });
 });
