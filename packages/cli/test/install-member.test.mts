@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { appendFile, chmod, cp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -85,7 +86,7 @@ void test("member install runs the model registry helper in merge mode", async (
   const receipt = join(fixture.paths.home, "registry-helper-receipt.json");
   await mkdir(dirname(helper), { recursive: true });
   await writeFile(helper, `
-    import { writeFileSync } from "node:fs";
+    import { writeFileSync, readFileSync } from "node:fs";
     writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({
       arguments: process.argv.slice(2),
       home: process.env.HOME,
@@ -858,6 +859,8 @@ for (const [way, restores, switched, connectorHasIt] of [
         await nodeConfigWriteOperations.commitReplacing(temporary, target);
       } };
     if (way === "applying fails before the connector restarts") fixture.launchctl.bootstrapFailureLabels.add("cairn.connector");
+    const calls = fixture.launchctl.calls.length;
+    let atRemoval = "";
     await runMemberInstall(rerun, { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture), writeOperations,
       member: { ...fixture.context.member, herdrRead: restoredHerdr([]),
       ...(way === "readiness fails after the connector restarts" ? { readiness: () => Promise.resolve(false) } : {}) } }).catch((error: unknown) => error);
@@ -865,12 +868,14 @@ for (const [way, restores, switched, connectorHasIt] of [
       const uninstall = memberUninstallContext(fixture);
       await runUninstallCommand(["--yes"], { ...uninstall, print: line => {
         uninstall.print(line);
+        if (line.startsWith("Removed service")) atRemoval ||= readFileSync(herdrConfig, "utf8");
         if (line.startsWith("Removed") && line.includes(way.endsWith("service is gone") ? "Removed service" : fixture.paths.configPath)) throw new Error("fixture removal failure");
       } }).catch((error: unknown) => error);
+      assert.doesNotMatch(atRemoval, /= false/u);
     }
     assert.equal(!/= false/u.test(await readFile(herdrConfig, "utf8")), restores);
     assert.equal((await readFile(fixture.paths.configPath, "utf8").then(text => text.includes("restartResume"), () => false)), switched);
-    assert.equal(switched && fixture.launchctl.calls.some(call => call[1] === "bootstrap" && call.join(" ").includes("cairn.connector")) && !restores, connectorHasIt);
+    assert.equal(switched && fixture.launchctl.calls.slice(calls).some(call => call[1] === "bootstrap" && call.join(" ").includes("cairn.connector")) && !restores, connectorHasIt);
     if (way === "the Herdr config cannot be written safely") assert.ok(fixture.output.some(line => line.startsWith("Herdr keeps restoring agents itself: ")), fixture.output.join("\n"));
   }, SOCKET_FIXTURE_PARENT));
 }
