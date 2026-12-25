@@ -26,8 +26,7 @@ export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, ca
   const stop = new AbortController();
   const signal = AbortSignal.any([cancellation, stop.signal]);
   let cleanupStarted = false;
-  function armDeadline(deadline: number) {
-    const expire = () => stop.abort(paidDeadlineError());
+  function armDeadline(deadline: number, expire = () => stop.abort(paidDeadlineError())) {
     if (window.schedule) return window.schedule(deadline, expire);
     const timer = setTimeout(expire, Math.min(2_147_483_647, Math.max(0, Math.ceil(deadline - window.now()))));
     return () => clearTimeout(timer);
@@ -40,6 +39,14 @@ export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, ca
     pending.add(tracked);
     void tracked.then(() => pending.delete(tracked));
     return work;
+  }
+  // A program that will not end cannot hold the judge past this: its late result is dropped.
+  async function waitForPrograms() {
+    let overdue = () => {};
+    const deadline = new Promise<void>(resolve => { overdue = resolve; });
+    const cancel = armDeadline(window.drainDeadline?.() ?? window.drainUntil, () => { drained = false; overdue(); });
+    try { await Promise.race([Promise.all(pending), deadline]); }
+    finally { cancel(); }
   }
   const permit: PaidReviewPermit = {
     supervise(work) {
@@ -90,7 +97,7 @@ export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, ca
     cancelDeadline();
     signal.removeEventListener("abort", abort);
     stop.abort();
-    await Promise.all(pending);
+    await waitForPrograms();
     try { await finish(); }
     catch (error) {
       if (workError === undefined) throw new Error("Paid review drain unverified", { cause: error });
