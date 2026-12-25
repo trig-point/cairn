@@ -100,6 +100,21 @@ void test("usage checks authority and version before returning a strict bounded 
   assert.deepEqual(operator.sentFrames.at(-1), { type: "error", requestId: frame.requestId, code: "reply-over-cap", message: "Usage reply too large" });
 });
 
+void test("a Gemini read that fails or answers wrongly leaves the Claude and Codex parts as they are", async () => {
+  for (const gemini of [
+    () => Promise.reject(new Error("made-up")),
+    () => Promise.resolve({ status: "available", email: "made-up@example.invalid" } as never),
+  ]) {
+    const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
+      readUsageSnapshot: () => usage, readGeminiUsage: gemini });
+    const socket = connect(router, undefined, { operatorAuthenticated: true });
+    sendUsage(socket);
+    await flushDispatch();
+    const reply = socket.sentFrames.at(-1);
+    assert.deepEqual(reply?.type === "usage.snapshot" && JSON.parse(reply.snapshot), usage);
+  }
+});
+
 void test("usage drops expired, backpressured and no longer admitted replies at the send boundary", (context) => {
   let now = 0;
   let admitted = true;

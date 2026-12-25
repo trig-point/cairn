@@ -120,7 +120,9 @@ export function createProviderAccountsHandler(
   onDiagnostic: (message: string) => void = () => undefined,
 ) {
   return createOperatorPostHandler(config, {
-    path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema, label: "Provider accounts", dispatch,
+    // "usage" is the host's own read for usage.get; no browser asks for it.
+    path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema.refine((request) => request.op !== "usage"),
+    label: "Provider accounts", dispatch,
     poll: { op: "sign-in-status", ended: providerSignInEnded },
   }, verifier, onDiagnostic);
 }

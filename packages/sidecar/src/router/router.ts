@@ -23,7 +23,7 @@ import { TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTE
 import WebSocket, { type RawData } from "ws";
 import { MAX_IN_FLIGHT_FRAMES_PER_SESSION } from "../input/index.ts";
 import {
-  encodeUsageSnapshot, LANE_MESSAGE_TYPES, PROVIDER_USAGE_VERSION, withLaneSender, type UsageSnapshot,
+  encodeUsageSnapshot, LANE_MESSAGE_TYPES, PROVIDER_USAGE_VERSION, withLaneSender, type GeminiUsage, type UsageSnapshot,
 } from "@cairn/contract/fleet";
 import { isWebSpawnConnection, logWebSpawn, spawnLogRequestId, spawnLogTarget } from "./spawn-log.ts";
 import { serverMessageForPeer } from "./agent-state-version.ts";
@@ -93,6 +93,8 @@ export type MessageRouterOptions = Readonly<{
   pendingJoins?: PendingJoinStore;
   acceptingUsage?: () => boolean;
   readUsageSnapshot?: () => UsageSnapshot;
+  /** Added to the snapshot; its failure or absence leaves the rest of the reply as it is. */
+  readGeminiUsage?: () => Promise<GeminiUsage>;
   readFleetHealth?: () => Promise<FleetHealthSnapshotMessage["readings"]>;
   readReviewCredentials?: () => NonNullable<FleetHealthSnapshotMessage["reviewCredentials"]>;
   readGatewayKeyFailures?: () => FleetHealthSnapshotMessage["gatewayKeyFailures"];
@@ -485,14 +487,25 @@ export class MessageRouter {
     } else if (frame.type !== "usage.get" || !this.clientMessageTypes.has("usage.get")) {
       reply = { type: "error", code: "unknown-message-type", requestId, message: "Usage request unsupported" };
     } else {
+      const gemini = this.options.readGeminiUsage;
+      if (gemini !== undefined && usageGetSchema.safeParse(frame).success) {
+        void gemini()
+          .catch((error: unknown) => { console.error("usage: the Gemini read failed", error instanceof Error ? error.name : "unknown"); return undefined; })
+          .then((usage) => this.sendUsage(connection, this.readUsageReply(frame, requestId, canReply, usage), canReply));
+        return;
+      }
       reply = this.readUsageReply(frame, requestId, canReply);
     }
-    sendServerMessage(socket, reply, () => canReply()
-      && (reply.type !== "usage.snapshot" || laneNodeId !== undefined || isLiveOperator(connection) || isLiveAutomation(connection)));
+    this.sendUsage(connection, reply, canReply);
+  }
+
+  private sendUsage(connection: SidecarConnection, reply: ServerMessage, canReply: () => boolean): void {
+    sendServerMessage(connection.socket, reply, () => canReply()
+      && (reply.type !== "usage.snapshot" || connection.laneNodeId !== undefined || isLiveOperator(connection) || isLiveAutomation(connection)));
   }
 
   private readUsageReply(
-    frame: Record<string, unknown>, requestId: string | undefined, canReply: () => boolean,
+    frame: Record<string, unknown>, requestId: string | undefined, canReply: () => boolean, gemini?: GeminiUsage,
   ): ServerMessage {
     const request = usageGetSchema.safeParse(frame);
     if (!request.success || "attachments" in frame) {
@@ -505,7 +518,9 @@ export class MessageRouter {
       return { type: "error", code: "not-implemented", requestId, message: "Usage unavailable" };
     }
     try {
-      const snapshot = canReply() ? encodeUsageSnapshot(this.options.readUsageSnapshot()) : undefined;
+      const read = canReply() ? this.options.readUsageSnapshot() : undefined;
+      const snapshot = read === undefined ? undefined
+        : (gemini === undefined ? undefined : encodeUsageSnapshot({ ...read, gemini })) ?? encodeUsageSnapshot(read);
       if (snapshot !== undefined) {
         return { type: "usage.snapshot", requestId: request.data.requestId, snapshot };
       }

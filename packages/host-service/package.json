@@ -60,6 +60,10 @@
       "types": "./dist/windows-job-tool.d.ts",
       "import": "./dist/windows-job-tool.js"
     },
+    "./cliproxy-gemini-usage": {
+      "types": "./dist/cliproxy-gemini-usage.d.ts",
+      "import": "./dist/cliproxy-gemini-usage.js"
+    },
     "./cliproxy-google": {
       "types": "./dist/cliproxy-google.d.ts",
       "import": "./dist/cliproxy-google.js"

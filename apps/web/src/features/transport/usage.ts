@@ -15,7 +15,7 @@ import { createClientRequestId } from "./hello.ts";
 type Providers = UsageSnapshot["providers"];
 export type UsageReading =
   | { readonly kind: "loading" | "disconnected" | "unavailable" | "denied" }
-  | { readonly kind: "ready"; readonly providers: Providers };
+  | { readonly kind: "ready"; readonly providers: Providers; readonly gemini?: UsageSnapshot["gemini"] };
 
 export interface UsageReader {
   read: () => UsageReading;
@@ -64,9 +64,9 @@ export function createUsageReader(send: (text: string) => boolean, now = () => p
 
   function expire(): void {
     if (cutoff === undefined || now() < cutoff || reading.kind !== "ready") return;
-    const { claude, codex } = reading.providers;
+    const { gemini, providers: { claude, codex } } = reading;
     clearFreshness();
-    publish({ kind: "ready", providers: { claude: expireProvider(claude), codex: expireProvider(codex) } });
+    publish(ready({ claude: expireProvider(claude), codex: expireProvider(codex) }, gemini));
   }
 
   function scheduleFreshness(deadline: number): void {
@@ -126,19 +126,23 @@ export function createUsageReader(send: (text: string) => boolean, now = () => p
     failRead();
   }
 
+  /** A host without the Gemini part leaves no key behind. */
+  const ready = (providers: Providers, gemini: UsageSnapshot["gemini"]): UsageReading =>
+    ({ kind: "ready", providers, ...(gemini === undefined ? {} : { gemini }) });
+
   function accept(snapshot: UsageSnapshot, startedAt: number): void {
-    const { providers, nextFreshnessInMs } = snapshot;
+    const { providers, gemini, nextFreshnessInMs } = snapshot;
     const deadline = nextFreshnessInMs === null ? undefined : startedAt + nextFreshnessInMs;
     if (deadline !== undefined && now() >= deadline) {
       expire();
       if (reading.kind !== "ready") {
-        publish({ kind: "ready", providers: { claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) } });
+        publish(ready({ claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) }, gemini));
       }
       return;
     }
     clearFreshness();
     cutoff = deadline;
-    publish({ kind: "ready", providers });
+    publish(ready(providers, gemini));
     if (deadline !== undefined) scheduleFreshness(deadline);
   }
 

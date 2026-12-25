@@ -1553,6 +1553,7 @@ export class ActionExecutor {
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-configured" };
     if (request.op === "list") return await port.list(signal);
+    if (request.op === "usage") return await accounts.gemini!.usage(signal);
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);

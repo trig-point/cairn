@@ -203,3 +203,16 @@ void test("a link that cannot keep a code private takes no sign-in", async () =>
   assert.equal(reasonOf(await refusingSignIn(rig.port).signIn({ balancer: "gemini", op: "add" }, signal())), "unsafe-link");
   assert.deepEqual(rig.world.calls, []);
 });
+
+void test("the usage read sends counts and states and none of the balancer's eight identifying fields", async () => {
+  const hidden = ["name", "id", "label", "email", "account", "project_id", "path", "status_message"];
+  const entry = google(Object.fromEntries(hidden.map((field) => [field, `made-up-${field}`])));
+  const counted = { success: 3, failed: 1, recent_requests: Array.from({ length: 20 }, () => ({ time: "10:00-10:10", success: 0, failed: 0 })) };
+  const rig = balancer([{ ...entry, ...counted, disabled: false, requires_sign_in: false, quota_blocked: false }, geminiKey]);
+  const result = await rig.port.usage(signal());
+  assert.ok(result.status === "usage");
+  assert.deepEqual(result.accounts, { status: "read", rows: [{ state: "active", pausedUntil: null,
+    counts: { success: 3, failed: 1, recent: { success: 0, failed: 0 } } }] });
+  assert.doesNotMatch(JSON.stringify([result, rig.world.logged]), /made-up/u);
+  assert.deepEqual(rig.world.calls.filter((call) => !call.startsWith("GET ")), [], "the read changes nothing");
+});

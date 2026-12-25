@@ -71,6 +71,12 @@ void test("only an Access operator on the exact origin reaches the accounts acti
   assert.deepEqual(reached, [JSON.parse(body)]);
 });
 
+void test("the browser route refuses the host's own usage read", async (context) => {
+  const { reached, call } = await route(context, operator());
+  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "gemini", op: "usage" })), 400);
+  assert.deepEqual(reached, []);
+});
+
 void test("a bearer token is refused on a host without an Access verifier", async (context) => {
   const { reached, call } = await route(context, undefined);
   assert.equal(await call({ origin, authorization: "Bearer host-token" }), 403);

@@ -592,6 +592,20 @@ void test("snapshot and error replies from an earlier wake probe cannot settle t
   assert.equal(fleet.sockets.length, 2);
 });
 
+void test("the Gemini part reaches the page with the Claude and Codex rows", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const harness = createFleetHelloHarness();
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  context.after(usage.activate());
+  const gemini = { status: "not-installed" };
+  const reply = JSON.parse(usageReply(harness, null)) as { snapshot: string };
+  const snapshot = JSON.stringify({ ...JSON.parse(reply.snapshot) as object, gemini });
+  callbacks.onMessage({ data: JSON.stringify({ ...reply, snapshot }) } as MessageEvent);
+  assert.deepEqual(usage.read(), { kind: "ready", providers: noSources, gemini });
+});
+
 void test("usage refresh shares the authenticated socket and clears on close", () => {
   const harness = createFleetHelloHarness();
   const { usage, callbacks } = harness.bridge;

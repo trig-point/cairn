@@ -20,7 +20,7 @@ function parsed(body: string, message: string): unknown {
   }
 }
 
-function stateOf(entry: Record<string, unknown>): GoogleAccountState {
+export function googleAccountState(entry: Record<string, unknown>): GoogleAccountState {
   const message = typeof entry.status_message === "string" ? entry.status_message : "";
   if ((entry.tos_appeal_url ?? "") !== "" || (entry.tos_appeal_url_text ?? "") !== "" || message.includes("TOS_VIOLATION")) return "refused";
   if (entry.requires_sign_in === true) return "sign-in-required";
@@ -37,7 +37,7 @@ export async function readGoogleAccounts(manage: CliproxyManagement, signal?: Ab
   if (!Array.isArray(files)) throw new CliproxyReadError(BAD_LIST, "malformed-response");
   return files.map((file) => object(file, BAD_LIST)).filter((entry) => entry.provider === "antigravity").map((entry) => {
     if (typeof entry.name !== "string" || entry.name === "") throw new CliproxyReadError(BAD_LIST, "malformed-response");
-    return { name: entry.name, state: stateOf(entry), stamp: [entry.updated_at, entry.last_refresh, entry.modtime].map((value) => String(value)).join("|") };
+    return { name: entry.name, state: googleAccountState(entry), stamp: [entry.updated_at, entry.last_refresh, entry.modtime].map((value) => String(value)).join("|") };
   });
 }
 

@@ -1,5 +1,9 @@
+import type { GeminiAccountUsage, GeminiLists } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { cliproxyHttpReadFailure, cliproxyReadFailure, type CliproxyManagement, type CliproxyReadFailure } from "@cairn/host-service/cliproxy-management";
+import { googleAccountState } from "./cliproxy-google.ts";
+import {
+  CLIPROXY_GOOGLE_ACCOUNTS_PATH, cliproxyHttpReadFailure, cliproxyReadFailure, type CliproxyManagement, type CliproxyReadFailure,
+} from "./cliproxy-management.ts";
 
 const RECENT_BUCKETS = 20;
 const BUCKET_LABEL = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u;
@@ -10,10 +14,10 @@ type CredentialStatus = "active" | "pending" | "refreshing" | "error" | "disable
 export type Cooldown = Readonly<{ credentialSeconds: number; modelSeconds: number }>;
 type Credential = Readonly<{ status: CredentialStatus; cooldown: Cooldown | null }>;
 type Row = Readonly<{ fingerprint: string; counts: UsageCounts | null; credential: Credential | null }>;
+type Read<Value> = Readonly<{ rows: Value; failure: null }> | Readonly<{ rows: null; failure: CliproxyReadFailure }>;
+type Listing = Readonly<{ accounts: GeminiAccountUsage[]; credentials: Map<string, Credential> }>;
 
-export type GeminiUsage =
-  | Readonly<{ status: "available"; rows: readonly Row[]; credentialFailure: CliproxyReadFailure | null }>
-  | Readonly<{ status: "unavailable"; reason: CliproxyReadFailure | "not-installed" }>;
+export type GeminiReading = Readonly<{ accounts: Read<readonly GeminiAccountUsage[]>; keys: Read<readonly Row[]> }>;
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -88,7 +92,24 @@ function cooldown(value: unknown): Cooldown | null {
   return { credentialSeconds, modelSeconds };
 }
 
-function credentialsByFingerprint(body: unknown): Map<string, Credential> | undefined {
+function accountUsage(entry: Record<string, unknown>, now: number): GeminiAccountUsage {
+  let state: GeminiAccountUsage["state"] = googleAccountState(entry);
+  // A missing flag is "unknown", never "fine". A block by Google needs neither.
+  if (state !== "refused" && [entry.disabled, entry.requires_sign_in, entry.quota_blocked].some(flag => typeof flag !== "boolean")) state = "unknown";
+  let pausedUntil: string | null = null;
+  if (state === "active" && entry.quota_blocked === true) {
+    const until = typeof entry.next_retry_after === "string" ? Date.parse(entry.next_retry_after) : Number.NaN;
+    if (!(until <= now)) {
+      state = "paused";
+      pausedUntil = Number.isNaN(until) ? null : new Date(until).toISOString();
+    }
+  }
+  return { state, pausedUntil, counts: usageCounts(entry) ?? null };
+}
+
+/** Built field by field: the balancer's names, addresses, raw keys and messages stay here. */
+function listingOf(body: unknown, now: number): Listing | undefined {
+  const accounts: GeminiAccountUsage[] = [];
   const credentials = new Map<string, Credential>();
   const duplicates = new Set<string>();
   const files = record(body)?.files;
@@ -96,48 +117,63 @@ function credentialsByFingerprint(body: unknown): Map<string, Credential> | unde
   for (const value of files as unknown[]) {
     const row = record(value);
     if (row === undefined) return undefined;
+    if (row.provider === "antigravity") accounts.push(accountUsage(row, now));
     if (row.provider !== "gemini" || row.account_type !== "api_key" || typeof row.account !== "string") continue;
     const fingerprint = machineSecretHash(row.account);
     if (credentials.has(fingerprint)) duplicates.add(fingerprint);
     credentials.set(fingerprint, { status: credentialStatus(row), cooldown: cooldown(row.cooldowns) });
   }
   for (const fingerprint of duplicates) credentials.delete(fingerprint);
-  return credentials;
+  return { accounts, credentials };
 }
 
-export async function readCliproxyGeminiUsage(manage: CliproxyManagement,
-  readPool: (signal?: AbortSignal) => Promise<readonly string[]>, signal?: AbortSignal): Promise<GeminiUsage> {
+async function readListing(manage: CliproxyManagement, now: number, signal?: AbortSignal): Promise<Read<Listing>> {
+  try {
+    const response = await manage({ method: "GET", path: CLIPROXY_GOOGLE_ACCOUNTS_PATH }, signal);
+    if (response.status !== 200) return { rows: null, failure: cliproxyHttpReadFailure(response.status) };
+    const listing = listingOf(parseJson(response.body), now);
+    return listing === undefined ? { rows: null, failure: "malformed-response" } : { rows: listing, failure: null };
+  } catch (error) {
+    return { rows: null, failure: cliproxyReadFailure(error) };
+  }
+}
+
+type KeyCounts = Readonly<{ pool: readonly string[]; counts: ReadonlyMap<string, UsageCounts> }>;
+
+async function readKeyCounts(manage: CliproxyManagement,
+  readPool: (signal?: AbortSignal) => Promise<readonly string[]>, signal?: AbortSignal): Promise<Read<KeyCounts>> {
   try {
     const pool = await readPool(signal);
-    if (pool.length === 0) return { status: "available", rows: [], credentialFailure: null };
-
+    if (pool.length === 0) return { rows: { pool, counts: new Map() }, failure: null };
     const response = await manage({ method: "GET", path: "/observability/usage/api-keys" }, signal);
-    if (response.status !== 200) return { status: "unavailable", reason: cliproxyHttpReadFailure(response.status) };
+    if (response.status !== 200) return { rows: null, failure: cliproxyHttpReadFailure(response.status) };
     const counts = usageByFingerprint(parseJson(response.body));
-    if (counts === undefined) return { status: "unavailable", reason: "malformed-response" };
-
-    const listing = await readCredentials(manage, signal);
-    const rows = [...pool].sort().map(fingerprint => ({
-      fingerprint, counts: counts.get(fingerprint) ?? null, credential: listing.credentials?.get(fingerprint) ?? null,
-    }));
-    return { status: "available", rows, credentialFailure: listing.failure };
+    return counts === undefined ? { rows: null, failure: "malformed-response" } : { rows: { pool, counts }, failure: null };
   } catch (error) {
-    return { status: "unavailable", reason: cliproxyReadFailure(error) };
+    return { rows: null, failure: cliproxyReadFailure(error) };
   }
 }
 
-async function readCredentials(manage: CliproxyManagement, signal?: AbortSignal): Promise<
-  | { credentials: Map<string, Credential>; failure: null }
-  | { credentials?: never; failure: CliproxyReadFailure }
-> {
-  try {
-    const response = await manage({ method: "GET", path: "/credentials" }, signal);
-    if (response.status !== 200) return { failure: cliproxyHttpReadFailure(response.status) };
-    const credentials = credentialsByFingerprint(parseJson(response.body));
-    return credentials === undefined ? { failure: "malformed-response" } : { credentials, failure: null };
-  } catch (error) {
-    return { failure: cliproxyReadFailure(error) };
-  }
+/** The Google accounts and the keys of one balancer; either can fail without the other. */
+export async function readCliproxyGeminiUsage(manage: CliproxyManagement,
+  readPool: (signal?: AbortSignal) => Promise<readonly string[]>, signal?: AbortSignal, now = Date.now()): Promise<GeminiReading> {
+  const counted = await readKeyCounts(manage, readPool, signal);
+  const listing = await readListing(manage, now, signal);
+  return {
+    accounts: listing.rows === null ? listing : { rows: listing.rows.accounts, failure: null },
+    keys: counted.rows === null ? counted : { failure: null, rows: [...counted.rows.pool].sort().map(fingerprint => ({
+      fingerprint, counts: counted.rows.counts.get(fingerprint) ?? null, credential: listing.rows?.credentials.get(fingerprint) ?? null,
+    })) },
+  };
+}
+
+/** The reading as it may leave the gateway machine. */
+export function geminiLists({ accounts, keys }: GeminiReading): GeminiLists {
+  return {
+    accounts: accounts.rows === null ? { status: "not-read", reason: accounts.failure } : { status: "read", rows: [...accounts.rows] },
+    keys: keys.rows === null ? { status: "not-read", reason: keys.failure } : { status: "read",
+      rows: keys.rows.map(({ fingerprint, counts, credential }) => ({ fingerprint, counts, state: credential?.status ?? null })) },
+  };
 }
 
 function parseJson(body: string): unknown {

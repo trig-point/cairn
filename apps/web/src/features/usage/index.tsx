@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { PlaneUsageWindow, ProviderAccountState, UsageProviderState } from "@cairn/contract";
+import type { GeminiAccountUsage, GeminiKeyUsage, GeminiUsage, PlaneUsageWindow, ProviderAccountState, UsageProviderState } from "@cairn/contract";
 
 import { listenForPageWake, type UsageReader, type UsageReading } from "../transport/index.ts";
 
@@ -83,6 +83,69 @@ export function ProviderAccounts({ provider, listLabel }: {
             ))}
           </ul>
         ))}
+    </>
+  );
+}
+
+const geminiStateText: Record<GeminiAccountUsage["state"], string | null> = {
+  active: null, paused: "Paused by its quota", "sign-in-required": "Needs a new sign-in",
+  refused: "Blocked by Google", off: "Turned off", unknown: "State unknown",
+};
+
+const geminiReasonText: Partial<Record<Extract<GeminiUsage, { status: "unavailable" }>["reason"], string>> = {
+  reading: "Reading", unreachable: "Gateway unreachable", unsupported: "Gateway needs an update",
+  "authentication-failed": "Balancer refused the read", "container-stopped": "Balancer is stopped",
+};
+
+const reasonText = (reason: Extract<GeminiUsage, { status: "unavailable" }>["reason"]) => geminiReasonText[reason] ?? "Read failed";
+
+function GeminiRow({ name, state, counts }: {
+  name: string; state: React.ReactNode; counts: GeminiAccountUsage["counts"];
+}): React.JSX.Element {
+  return (
+    <li className="grid min-w-0 gap-3 rounded border border-border p-4 sm:grid-cols-[minmax(0,1fr)_2fr]">
+      <div className="min-w-0">
+        <h3 className="m-0 break-all text-step-0 font-semibold">{name}</h3>
+        {state !== null && <p className="m-0 text-step--1 text-caution">{state}</p>}
+      </div>
+      {counts === null ? <p className="m-0 text-step--1">Requests unknown</p> : (
+        <dl className="m-0 grid grid-cols-2 gap-3 text-step--1">
+          <div><dt className="font-semibold">Requests</dt><dd className="m-0">{counts.success} worked, {counts.failed} failed</dd></div>
+          <div><dt className="font-semibold">Recent</dt><dd className="m-0">{counts.recent.success} worked, {counts.recent.failed} failed</dd></div>
+        </dl>
+      )}
+    </li>
+  );
+}
+
+const keyStateText = (state: GeminiKeyUsage["state"]) => state === "active" ? null
+  : state === null ? "State not reported" : `State: ${state}`;
+
+export function GeminiAccounts({ gemini }: { gemini: GeminiUsage | undefined }): React.JSX.Element {
+  if (gemini === undefined || gemini.status === "not-installed") return <p role="status" className="m-0 text-ink-2">Not installed</p>;
+  if (gemini.status === "unavailable") return <p role="status" className="m-0 text-ink-2">Not read: {reasonText(gemini.reason)}</p>;
+  const { accounts, keys, readAt, stale } = gemini;
+  const empty = accounts.status === "read" && keys.status === "read" && accounts.rows.length === 0 && keys.rows.length === 0;
+  return (
+    <>
+      <p className="m-0 text-step--1 text-ink-2">
+        Since the balancer last started. Last read <Time value={readAt} />
+        {stale && <span className="ml-2 text-caution">Stale</span>}
+      </p>
+      {accounts.status === "not-read" && <p role="status" className="m-0 text-ink-2">Accounts not read: {reasonText(accounts.reason)}</p>}
+      {keys.status === "not-read" && <p role="status" className="m-0 text-ink-2">Keys not read: {reasonText(keys.reason)}</p>}
+      {empty ? <p role="status" className="m-0 text-ink-2">No accounts and no keys</p> : (
+        <ul className="m-0 grid list-none gap-2 p-0">
+          {accounts.status === "read" && accounts.rows.map((account, index) => (
+            <GeminiRow key={index} name={accounts.rows.length > 1 ? `Google account ${index + 1}` : "Google account"}
+              counts={account.counts} state={account.pausedUntil === null ? geminiStateText[account.state]
+                : <>{geminiStateText[account.state]} until <Time value={account.pausedUntil} /></>} />
+          ))}
+          {keys.status === "read" && keys.rows.map((row) => (
+            <GeminiRow key={row.fingerprint} name={`Key ${row.fingerprint}`} counts={row.counts} state={keyStateText(row.state)} />
+          ))}
+        </ul>
+      )}
     </>
   );
 }
