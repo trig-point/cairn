@@ -562,7 +562,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Split from 7.44.
 
-  The host asks with `agent.paid-model.read`, and the answer is served, not served or unreadable. A served answer carries the route of a start on that key. A start that names a paid Codex key is refused without an expected route, and asks again before it launches. Nothing calls the question before 7.41.
+  The host asks the machine, and the answer is served, not served or unreadable. A served answer carries the route of a start on that key. A start that names a paid Codex key is refused without an expected route, and asks again before it launches. Nothing calls the question before 7.41.
 
 ## 9. Other OpenAI-compatible endpoints
 
