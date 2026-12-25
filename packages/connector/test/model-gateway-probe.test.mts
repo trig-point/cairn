@@ -461,15 +461,18 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
   const restoreGate = new HerdrRestoreGate(generation => generation === 1 ? {
     configPath, executable: process.execPath, installConfigDirectory: paths.root,
   } : undefined, (path) => Promise.resolve({ path }), () => Promise.resolve(true));
+  const diagnostics: string[] = [];
   const member = new ModelGateway({ config: { ...common, mode: "client", gemini: { port: await freePort() } },
     secret: FLEET_SECRET, nodeId: "probe-node", stateRoot: join(paths.root, "member-state"), clock: harness.clock,
-    geminiRestoreGate: restoreGate, onDiagnostic: () => undefined });
+    geminiRestoreGate: restoreGate, onDiagnostic: message => { diagnostics.push(message); } });
   member.daemonGenerationChanged(1);
   assert.equal(await restoreGate.verify(), undefined);
   try {
     await (await member.start()).geminiReady;
     assert.match(JSON.stringify(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true)),
-      /gateway-offline/u);
+      // Test contract corrected because: a person reads one sentence, and the hop's own words go to the diagnostics.
+      /Model gateway unreachable\./u);
+    assert.match(diagnostics.join("\n"), /gateway-offline/u);
     await (await gateway.start()).geminiReady;
     const baseUrl = gateway.route.geminiBaseUrl;
     assert.ok(baseUrl);
