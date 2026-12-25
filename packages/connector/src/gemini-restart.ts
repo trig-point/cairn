@@ -53,7 +53,8 @@ export async function geminiIsBack(
   const held = (await readHeldConversations([pid], options.lock)).get(pid);
   if (typeof held !== "object" || held.conversation !== conversation) return false;
   const { attempts } = options;
-  if (attempts?.geminiConversationRoute(conversation, pane.paneId) === "own-login") return true;
+  // With no start store nothing here runs on the gateway.
+  if (attempts === undefined || attempts.geminiConversationRoute(conversation, pane.paneId) === "own-login") return true;
   const identity = options.daemonIdentity();
   const lane = identity === undefined ? undefined : attempts.geminiTerminalLane(pane.terminalId, identity);
   return lane !== undefined && markedProcess(info, lane.marker) === pid;

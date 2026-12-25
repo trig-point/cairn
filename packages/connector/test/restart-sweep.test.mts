@@ -1114,18 +1114,28 @@ for (const row of TEXTS) {
 }
 
 void test("the reasons the page reads again on are the words the sweep sends", async (context) => {
-  assert.deepEqual(RESTART_UNFINISHED_REASONS, ["restarting", "waiting", "gateway unreachable"]);
+  assert.deepEqual(RESTART_UNFINISHED_REASONS, ["restarting", "waiting", "gateway unreachable", "gateway port not ready",
+    "mode change pending", "Herdr config unchecked", "agy reader unavailable", "lock unreadable"]);
   const starting = await rig(context, [record(1)]);
   starting.state.answer = () => new Promise(() => undefined);
   starting.send([pane(1)]);
   await starting.sweep.idle();
   const held = await rig(context, [record(1)], { ready: () => false });
   await held.list([pane(1)]);
-  const unreachable = await rig(context, [gemini()]);
-  unreachable.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, false, false, false, false, "Model gateway unreachable."));
-  await unreachable.list([geminiPane()]);
-  await unreachable.list([geminiPane()]);
-  assert.deepEqual([...starting.reasons(), ...held.reasons(), ...unreachable.reasons()], RESTART_UNFINISHED_REASONS);
+  const sent: (string | undefined)[] = [...starting.reasons(), ...held.reasons()];
+  for (const [code, cause] of [["gateway-unreachable", "Model gateway unreachable."], ["gateway-unreachable", "Gemini gateway port not ready."],
+    ["gateway-unreachable", "Fleet mode change pending."], ["launch-precondition-failed", "Herdr's restore setting could not be checked."],
+    ["reader-unavailable", undefined]] as const) {
+    const made = await rig(context, [gemini()]);
+    made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", code, true, false, false, false, false, cause));
+    await made.list([geminiPane()]);
+    await made.list([geminiPane()]);
+    sent.push(...made.reasons());
+  }
+  const unread = await rig(context, [gemini()], { geminiHeld: () => Promise.resolve(undefined) });
+  await unread.list([geminiPane()]);
+  await unread.list([geminiPane()]);
+  assert.deepEqual([...sent, ...unread.reasons()], RESTART_UNFINISHED_REASONS);
 });
 
 void test("waiting for Herdr and an empty list are different answers, and the first-seen time outlasts a lost host link", async (context) => {
