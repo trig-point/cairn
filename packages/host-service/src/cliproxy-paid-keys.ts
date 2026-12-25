@@ -25,24 +25,21 @@ const storedKeys = (groups: readonly Entry[]): unknown[] => groups.flatMap(group
  * The paid OpenAI keys kept in the Gemini balancer, each reached only as `paid-<name>/<model>`.
  * Once a key is sent, the only answers are added and unconfirmed. `sent` is called as a removal's write leaves.
  */
-export function createCliproxyPaidKeys(manage: CliproxyManagement, unclear: (reason: string) => void = () => undefined) {
+export function createCliproxyPaidKeys(manage: CliproxyManagement, report: (reason: string) => void = () => undefined) {
   const list = async (signal?: AbortSignal): Promise<string[]> => paidKeyNames((await read(manage, signal)).codex!);
 
   /** A reply can be lost or wrong either way, so the list that follows is what counts. */
   async function put(body: readonly Entry[], etag: string, signal: AbortSignal | undefined, done: (groups: readonly Entry[]) => boolean): Promise<boolean> {
     // Fixed words only: an error from the balancer can quote what it was sent.
-    let write = "write-answered";
-    try {
-      const reply = await manage({ method: "PUT", path: CLIPROXY_CODEX_KEYS_PATH, ifMatch: etag, body }, signal);
-      if (reply.status !== 200) write = `write-http-${String(reply.status)}`;
-    } catch (error) {
-      write = `write-${cliproxyReadFailure(error)}`;
-    }
+    const write = await manage({ method: "PUT", path: CLIPROXY_CODEX_KEYS_PATH, ifMatch: etag, body }, signal).then(
+      reply => reply.status === 200 ? "write-answered" : `write-http-${String(reply.status)}`,
+      (error: unknown) => `write-${cliproxyReadFailure(error)}`,
+    );
     try {
       if (done((await read(manage, signal)).codex!)) return true;
-      unclear(`${write}, not-listed`);
+      report(`${write}, not-listed`);
     } catch (error) {
-      unclear(`${write}, read-${cliproxyReadFailure(error)}`);
+      report(`${write}, read-${cliproxyReadFailure(error)}`);
     }
     return false;
   }
