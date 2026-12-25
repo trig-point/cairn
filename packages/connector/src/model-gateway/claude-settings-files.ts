@@ -23,7 +23,6 @@ export type ClaudeSettingsFilesOptions = Readonly<{
 }>;
 
 type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void;
-  /** The paid key this file's port bills. */
   paidKey?: string };
 
 /** Where the connector writes the settings files it passes to Claude outside the gateway route. */
@@ -164,14 +163,12 @@ export class ClaudeSettingsFiles {
     }
   }
 
-  /** Subclass policy for each agent listing. */
   protected agentsListed?(agents: readonly RawAgentSnapshot[]): void;
 
   protected hasPaidFile(): boolean {
     return [...this.settingsFiles.values()].some((file) => file.paidKey !== undefined);
   }
 
-  /** The paid key of one of this route's own files; undefined for any other path or a subscription's file. */
   protected paidKeyOfSettings(path: string): string | undefined {
     const name = basename(path);
     return join(this.options.routeDirectory, name) === path ? this.settingsFiles.get(name)?.paidKey : undefined;

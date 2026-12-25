@@ -530,9 +530,6 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   The lasting form of the sign-in of Dec 24, 2026, which ran with the balancer's own command. The gateway install maps the four short model names, with or without an account. With an account in the pool, a Gemini key is refused, and the other way round. Operator only, never an MCP tool. Tests: added and listed, another account on a targeted sign-in, an expired or refused sign-in, a lost reply, a stopped container, names mapped once, key and account never together, the address in no reply or log line.
 
-- [ ] 7.51 The page, the session list and cairn-move know when a Claude conversation runs on a paid key (CAI-7008)
-      A `/resume` of a paid conversation typed in a running subscription pane runs on the subscriptions; Cairn cannot stop a typed command, so the page shows what the pane's port pays.
-
 ## 9. Other OpenAI-compatible endpoints
 
 - [x] 9.1 SPIKE (no PR): CLIProxyAPI serves an endpoint that the operator adds (CAI-6618)
@@ -697,7 +694,7 @@ Their numbers are not used again.
     { "task": "7.37", "ticket": "CAI-6902", "noPr": null, "dependsOn": ["7.17"], "complexity": "standard", "gate": "none" },
     { "task": "7.38", "ticket": "CAI-6926", "noPr": null, "dependsOn": ["7.31", "7.34"], "complexity": "judgment", "gate": "none" },
     { "task": "7.39", "ticket": "CAI-6927", "noPr": null, "dependsOn": ["7.34", "7.38"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.40", "ticket": "CAI-6928", "noPr": null, "dependsOn": ["7.51"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.40", "ticket": "CAI-6928", "noPr": null, "dependsOn": ["7.43"], "complexity": "judgment", "gate": "none" },
     { "task": "7.41", "ticket": "CAI-6929", "noPr": null, "dependsOn": ["7.40", "7.44"], "complexity": "judgment", "gate": "none" },
     { "task": "7.43", "ticket": "CAI-6943", "noPr": null, "dependsOn": ["7.38"], "complexity": "judgment", "gate": "none" },
     { "task": "7.44", "ticket": "CAI-6946", "noPr": null, "dependsOn": ["7.39", "7.43"], "complexity": "judgment", "gate": "none" },
@@ -707,7 +704,6 @@ Their numbers are not used again.
     { "task": "7.48", "ticket": "CAI-3183", "noPr": null, "dependsOn": ["7.35"], "waitsFor": "Urgent Operator asks reach the phone (CAI-5134).", "complexity": "judgment", "gate": "none" },
     { "task": "7.49", "ticket": "CAI-6977", "noPr": null, "dependsOn": ["7.50"], "complexity": "judgment", "gate": "none" },
     { "task": "7.50", "ticket": "CAI-6994", "noPr": null, "dependsOn": ["7.3", "7.34", "7.38", "4.45"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.51", "ticket": "CAI-7008", "noPr": null, "dependsOn": ["7.43"], "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "yo has a model that the operator wants lanes on.", "complexity": "judgment", "gate": "none" },

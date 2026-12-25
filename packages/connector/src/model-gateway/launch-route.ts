@@ -103,7 +103,6 @@ export type GatewayLaunchRouteOptions = Readonly<{
   windowsPrivacy?: WindowsPrivacy;
   readKey?: (path: string) => ClientKeyRead;
   now?: () => number;
-  /** The list a new session in a paid pane is added to. */
   paidConversationsPath?: string;
   /** Receives a line when a recovered lane's proxy port cannot be reopened. */
   onDiagnostic?: (message: string) => void;
@@ -130,7 +129,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   private claudeIngress: Promise<LaneIngress> | undefined;
   private geminiPort: number | undefined;
   private readProcessInfo: ((paneId: string) => Promise<unknown>) | undefined;
-  /** Pane and session pairs whose process has been read, so each is read once. */
   private readonly judged = new Set<string>();
   /** Paid sessions not yet on disk, by session ID; each listing retries them, even after their pane has gone. */
   private readonly unwritten = new Map<string, string>();
@@ -217,7 +215,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return settingsPaidKey(path) ?? undefined;
   }
 
-  /** How a listed Claude's command line is read; without it no new session in a paid pane is recorded. */
   public readsProcessesWith(readProcessInfo: (paneId: string) => Promise<unknown>): void {
     this.readProcessInfo = readProcessInfo;
   }
@@ -253,7 +250,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       this.writePaid();
     } catch (error: unknown) {
       this.judged.delete(pair);
-      this.tellPaidFailure(`a paid pane's process could not be read (${errorCode(error)})`);
+      this.logPaidFailure(`a paid pane's process could not be read (${errorCode(error)})`);
     }
   }
 
@@ -264,7 +261,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const [next] = this.unwritten;
     if (next === undefined) return;
     this.writingPaid = true;
-    void recordPaidConversation(path, ...next, (message) => this.tellPaidFailure(message)).then((written) => {
+    void recordPaidConversation(path, ...next, (message) => this.logPaidFailure(message)).then((written) => {
       this.writingPaid = false;
       if (!written) return;
       this.paidFailure = undefined;
@@ -272,8 +269,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     });
   }
 
-  /** One line per cause, not one per listing. */
-  private tellPaidFailure(message: string): void {
+  private logPaidFailure(message: string): void {
     if (message === this.paidFailure) return;
     this.paidFailure = message;
     this.gatewayOptions.onDiagnostic?.(`model gateway: ${message}`);
@@ -637,7 +633,6 @@ function settingsEnv(path: string): Readonly<Record<string, unknown>> | undefine
 }
 
 /** Undefined is a lane on the subscriptions; null is a name that cannot be trusted. */
-/** The command lines of a pane's foreground processes; undefined when the daemon gives none for this pane. */
 function paneCommandLines(processInfo: unknown, paneId: string): readonly (readonly string[])[] | undefined {
   const info = processInfo as { pane_id?: unknown; foreground_processes?: unknown } | null | undefined;
   if (info?.pane_id !== paneId || !Array.isArray(info.foreground_processes)) return undefined;

@@ -6,7 +6,6 @@ import { paidKeyName } from "@cairn/contract";
 import { writeStore } from "./agent-identities.ts";
 import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
 
-/** Which account a launch bills: a paid key's name, or null for the subscriptions. */
 export type LaunchAccount = string | null;
 
 const PAID_CONVERSATIONS_FILE_NAME = "paid-conversations.json";
@@ -45,7 +44,6 @@ export function paidAccount(path: string | undefined, sessionId: string, onDiagn
   return null;
 }
 
-/** Adds one conversation and removes none. False when it is not on disk. */
 export async function recordPaidConversation(path: string, sessionId: string, name: string,
   onDiagnostic: (message: string, error?: unknown) => void): Promise<boolean> {
   try {

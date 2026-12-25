@@ -39,7 +39,6 @@ export class LocalResumeRefusal extends Error {
   public readonly final: boolean;
   /** The CLI would have stopped to ask the operator, so nothing was started. */
   public readonly asks: boolean;
-  /** A paid conversation found no way to stay paid, so it was not started. */
   public readonly paid: boolean;
 
   public constructor(message: string, code: UplinkRefusalCode, unwritten: boolean, routeMissing = false, final = false, asks = false, paid = false) {

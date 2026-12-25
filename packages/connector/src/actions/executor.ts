@@ -362,7 +362,6 @@ export type ActionExecutorOptions = Readonly<{
   /** `waitMs` is how long the route may take before the action's own reply would be late. */
   launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
   /** The canonical machine's publisher. Absent, corpus.write is neither offered nor run. */
-  /** The list of conversations on a paid key. Absent, none is, and a paid start is refused. */
   paidConversationsPath?: string;
   corpusPublisher?: CorpusPublisherPort;
   reviewRoundCheckpoint?: ReviewRoundCheckpointQuery | undefined;
@@ -3980,10 +3979,7 @@ export class ActionExecutor {
     return gemini;
   }
 
-  /**
-   * The account an agent.start bills. A resume follows the list: a key it does not name is refused, and so is
-   * a relayed resume of a paid conversation, which only the person may spend on.
-   */
+  /** The account an agent.start bills. A resume follows the list, and only the person may spend a paid key. */
   private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount {
     if (resumeSessionId === undefined) {
       if (relayed === true && paidKey !== undefined) throw startRefusal("Start it in Cairn Web");
@@ -4000,14 +3996,12 @@ export class ActionExecutor {
     if (account !== null && pinned) throw this.paidRefusal(requestId);
   }
 
-  /** A paid launch goes through the gateway route or not at all. */
   private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string): void {
     if (account === null || (route.accepted && route.gateway === true)) return;
     if (route.accepted) route.release?.();
     throw this.paidRefusal(requestId, route.accepted ? undefined : route);
   }
 
-  /** Marks a local resume, so the restart sweep can name why it stays closed. */
   private paidRefusal(requestId: string, route?: Extract<LaunchRouteOutcome, { accepted: false }>): ActionRefusalError {
     const local = this.localResumes.get(requestId);
     // An unreachable gateway passes by itself; a missing route or a pinned profile does not.
