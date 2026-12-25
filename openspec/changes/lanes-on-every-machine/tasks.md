@@ -563,6 +563,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.87 CAI-7062 A permission switch works for a Claude agent in a worktree, instead of hanging at Claude Code's question or losing the worktree (depends on: 12.73)
   - Claude Code deletes an unchanged worktree at /exit and asks about a changed one; ended by a signal it does neither.
 - [ ] 12.88 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 12.66, 12.79)
+- [ ] 12.89 CAI-7063 On Windows, a permission switch no longer deletes a Claude agent's worktree or hangs at Claude Code's question (depends on: 12.87)
 
 ## Keel
 
@@ -818,7 +819,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
     { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" },
     { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.73"], "complexity": "standard", "gate": "none" },
-    { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "waitsFor": "CAI-6975, which opens Gemini starts on Windows", "complexity": "judgment", "gate": "none" }
+    { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "waitsFor": "CAI-6975, which opens Gemini starts on Windows", "complexity": "judgment", "gate": "none" },
+    { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.87"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

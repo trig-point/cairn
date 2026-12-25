@@ -69,3 +69,4 @@
 - 2026-12-25 | 12.86 | added | bug | The Windows proof of 12.81 left one agent out, because two old records claimed its pane ID
 - 2026-12-25 | 12.87 | added | bug | Found in the real proof of CAI-6990
 - 2026-12-25 | 12.88 | added | missed | The macOS and Linux half left Windows out
+- 2026-12-25 | 12.89 | added | bug | Windows half of 12.87, tried on Dec 25
