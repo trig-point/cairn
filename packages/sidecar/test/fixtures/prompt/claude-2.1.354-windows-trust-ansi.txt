@@ -3,7 +3,7 @@
 
  [0m[1mC:\fixture\operator\project[0m
 
- Files here can run code without asking. [0m[38;2;168;168;168mLearn more: https://code.claude.com/docs/en/permissions[0m
+ Files here can run code without asking. [0m[38;2;168;168;168mLearn more: (link removed)[0m
 
  [0m[38;2;177;185;249m❯ No, exit[0m
    Yes, I trust this folder

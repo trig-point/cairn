@@ -63,7 +63,7 @@ export function createPaneStreamLog(diagnostics: (message: string) => void, now:
   };
   return (context: RouterHandlerContext, machine: string, pane: string): PaneStreamLog => {
     let panes = connections.get(context);
-    if (panes === undefined) connections.set(context, panes = new Map());
+    if (panes === undefined) connections.set(context, panes = new Map<string, { sentAt: number | undefined }>());
     const key = JSON.stringify([machine, pane]);
     const earlier = panes.get(key);
     const output = { sentAt: earlier?.sentAt };

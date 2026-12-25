@@ -3,7 +3,7 @@
 
  C:\fixture\operator\project
 
- Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+ Files here can run code without asking. Learn more: (link removed)
 
  ❯ No, exit
    Yes, I trust this folder
