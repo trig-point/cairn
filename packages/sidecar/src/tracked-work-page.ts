@@ -332,17 +332,20 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
 }
 
 type MergedRead = Readonly<{ readAt: string; mergedAt: string | null; openedAt: string | null }>;
+type LinkedPull = { merged: MergedRead[]; settled: boolean; noAccess: boolean };
 type PullRead = Observation<"merge"> | Observation<"pr-status"> | undefined;
 
 /** What the stored reads say about linked pull requests, each once, and how complete those reads are. */
 class PullReads {
-  readonly pulls = new Map<string, { merged: MergedRead[]; settled: boolean }>();
+  readonly pulls = new Map<string, LinkedPull>();
   incomplete = false;
   oldestReadAt: string | null = null;
+  readonly windowStart: number;
   readonly #now: number;
 
   constructor(now: number) {
     this.#now = now;
+    this.windowStart = now - NUMBERS_WINDOW_DAYS * 86_400_000;
   }
 
   /** Counts one read that can still change. */
@@ -358,11 +361,14 @@ class PullReads {
     const confirmed = row !== undefined && "latest" in row ? row.confirmed : null;
     const snapshot = confirmed?.snapshot ?? null;
     const open = snapshot?.state === "open";
-    if (snapshot === null || open) this.cover(row, limitMs);
+    // Access is the operator's to give, so waiting for the next read would not complete the number.
+    const noAccess = confirmed === null && row !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS;
+    if (!noAccess && (snapshot === null || open)) this.cover(row, limitMs);
     const number = PULL_REQUEST_REF.exec(prRef.externalId)?.[3];
     const key = (snapshot === null || number === undefined ? prRef.externalId : `${snapshot.repositoryRef.externalId}#${number}`).toLowerCase();
-    const pull = this.pulls.get(key) ?? { merged: [], settled: false };
+    const pull = this.pulls.get(key) ?? { merged: [], settled: false, noAccess: false };
     this.pulls.set(key, pull);
+    pull.noAccess ||= noAccess;
     if (confirmed === null) return;
     if (snapshot?.state !== "merged") pull.settled ||= !open || !this.#isOld(confirmed.readAt, limitMs);
     else pull.merged.push({ readAt: confirmed.readAt, openedAt: snapshot.openedAt ?? null, mergedAt: ("mergedAt" in snapshot ? snapshot.mergedAt : confirmed.sourceChangedAt) ?? null });
@@ -388,17 +394,24 @@ function readProjectPulls(reads: PullReads, { item, evidence }: PageInput["items
       continue;
     }
     const links = linkRows.get(refKey(issueRef));
-    reads.cover(links, LINK_SWEEP_MS + staleAfterMs);
+    const doneAt = Date.parse(completion.sourceChangedAt);
+    const inWindow = doneAt >= reads.windowStart;
+    // The host stops reading a done ticket's links, so a good read begun after it was done is the last word.
+    const settled = links?.confirmed?.outcome === "read" && Date.parse(links.confirmed.startedAt) > doneAt;
+    if (inWindow && !settled) reads.cover(links, LINK_SWEEP_MS + staleAfterMs);
     for (const { prRef } of links?.confirmed?.snapshot?.links ?? []) {
       const rows = mergeRows.get(refKey(prRef)) ?? [];
-      for (const row of rows.length === 0 ? [undefined] : rows) reads.add(prRef, row, LINK_SWEEP_MS + staleAfterMs);
+      for (const row of rows.length === 0 ? [undefined] : rows) {
+        // An old ticket's pull request counts only for a merge, which can still lie in the window.
+        if (inWindow || row?.confirmed?.snapshot?.state === "merged") reads.add(prRef, row, LINK_SWEEP_MS + staleAfterMs);
+      }
     }
   }
 }
 
 /** How long a pull request took, or why it has no duration; null when it did not merge inside the window. */
-function openDuration({ merged, settled }: Readonly<{ merged: readonly MergedRead[]; settled: boolean }>, windowStart: number, now: number): number | "noOpeningTime" | "timesNotKnown" | "notRead" | null {
-  if (merged.length === 0) return settled ? null : "notRead";
+function openDuration({ merged, settled, noAccess }: LinkedPull, windowStart: number, now: number): number | "noOpeningTime" | "timesNotKnown" | "noAccess" | "notRead" | null {
+  if (merged.length === 0) return settled ? null : noAccess ? "noAccess" : "notRead";
   // Read as merged before the window opened, so it did not merge inside it, whatever its times.
   if (merged.some(({ readAt }) => Date.parse(readAt) < windowStart)) return null;
   const mergedAt = onlyTime(merged.map((read) => read.mergedAt));
@@ -414,22 +427,22 @@ function openToMergeOf(input: PageInput): OpenToMerge | undefined {
   const now = input.evaluatedAt;
   const reads = new PullReads(now);
   for (const entry of input.items) readProjectPulls(reads, entry, input);
-  const left = { noOpeningTime: 0, timesNotKnown: 0, notRead: 0 };
+  const left = { noOpeningTime: 0, timesNotKnown: 0, noAccess: 0, notRead: 0 };
   const durations: number[] = [];
   for (const pull of reads.pulls.values()) {
-    const found = openDuration(pull, now - NUMBERS_WINDOW_DAYS * 86_400_000, now);
+    const found = openDuration(pull, reads.windowStart, now);
     if (typeof found === "number") durations.push(found);
     else if (found !== null) left[found] += 1;
   }
   durations.sort((first, second) => first - second);
   const measured = durations.length;
   const merged = measured + left.noOpeningTime + left.timesNotKnown;
-  const shared = { measured, total: merged + left.notRead, ...left, incomplete: reads.incomplete, oldestReadAt: reads.oldestReadAt };
+  const shared = { measured, total: merged + left.noAccess + left.notRead, ...left, incomplete: reads.incomplete, oldestReadAt: reads.oldestReadAt };
   if (measured >= NUMBER_MIN_DURATIONS) {
     const median = (durations[Math.floor((measured - 1) / 2)]! + durations[Math.floor(measured / 2)]!) / 2;
     return { state: "measured", medianMs: Math.round(median), slowestTenthMs: durations[Math.ceil(measured * 0.9) - 1]!, ...shared };
   }
-  return { state: merged > 0 ? "too-few" : left.notRead > 0 || reads.incomplete ? "not-read" : "none-merged", ...shared };
+  return { state: merged > 0 ? "too-few" : left.notRead + left.noAccess > 0 || reads.incomplete ? "not-read" : "none-merged", ...shared };
 }
 
 /** The one instant that every known time names; null when none is known or two differ. */

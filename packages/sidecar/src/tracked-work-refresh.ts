@@ -1333,14 +1333,22 @@ export class TrackedWorkRefresher {
     return !("latest" in row) || (row.confirmed === null && OPEN_LINKS_REFUSALS.has(row.latest.failure ?? ""));
   }
 
-  /** Pull requests last read as open whose unfinished ticket no tick reads any more, and old enough that no other project's tick covers them. */
+  /** Pull requests of unfinished tickets that no tick reads any more: never answered, or last read as open or absent and old enough that no other project's tick covers them. */
   #leftOpenPrs(item: TrackedItem, linked: ReadonlyMap<string, unknown>): [string, Readonly<{ ref: ExternalRef }>][] {
     const unfinished = presentMembers(this.#store.readObservation(item.projectRef, { role: "membership" })).filter(({ category }) => category !== "completed");
     const left = new Map(unfinished.flatMap(({ issueRef }) => openLinksFor(this.#store, issueRef).map(({ prRef }) => [refKey(prRef), { ref: prRef }] as const)));
-    return [...left].filter(([key, { ref }]) => {
-      const read = confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }));
-      return !linked.has(key) && read?.snapshot.state === "open" && this.#now().getTime() - Date.parse(read.readAt) > PR_STATUS_MAX_AGE_MS;
+    const never: [string, Readonly<{ ref: ExternalRef }>][] = [];
+    const old = [...left].filter(([key, entry]) => {
+      if (linked.has(key)) return false;
+      const row = this.#store.readObservation(entry.ref, { role: "pr-status" });
+      const confirmed = "latest" in row ? row.confirmed : null;
+      if (confirmed === null) never.push([key, entry]);
+      return confirmed !== null && (confirmed.snapshot?.state ?? "open") === "open" && this.#now().getTime() - Date.parse(confirmed.readAt) > PR_STATUS_MAX_AGE_MS;
     });
+    // A shared read in flight may be asking for them now, so they wait for the next pass.
+    if (never.length === 0 || this.#statusRead !== undefined) return old;
+    const ticked = this.#linkedPrs(this.#store.listItems().filter((other) => this.#isActive(other)));
+    return [...old, ...never.filter(([key]) => !ticked.has(key))];
   }
 
   /** A pass asks again about its closed pull requests, since one can be reopened, and about the open ones that no tick reads. */

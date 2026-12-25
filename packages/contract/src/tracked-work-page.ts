@@ -443,9 +443,9 @@ export type ProjectDetail = zod.output<typeof projectDetailSchema>;
 export const NUMBER_MIN_DURATIONS = 10;
 export const NUMBERS_WINDOW_DAYS = 7;
 const milliseconds = zod.number().int().nonnegative();
-/** `measured` of `total` pull requests have a duration; the three reasons add up to the rest. `oldestReadAt` leaves out reads that are final. */
+/** `measured` of `total` pull requests have a duration; the four reasons add up to the rest. `oldestReadAt` leaves out reads that are final. */
 const openToMergeFields = {
-  measured: count, total: count, noOpeningTime: count, timesNotKnown: count, notRead: count,
+  measured: count, total: count, noOpeningTime: count, timesNotKnown: count, noAccess: count, notRead: count,
   incomplete: zod.boolean(), oldestReadAt: timestamp.nullable(),
 };
 const openToMergeSchema = zod.discriminatedUnion("state", [
@@ -469,7 +469,7 @@ function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) =>
   const coverage = ` (${number.measured} of ${number.total}${number.incomplete ? ", incomplete" : ""})`;
   const value = number.state === "measured" ? `${durationText(number.medianMs)} median, ${durationText(number.slowestTenthMs)} slowest tenth${coverage}`
     : number.state === "too-few" ? `too few to tell${coverage}` : number.state === "none-merged" ? "none merged" : "not read";
-  const rest = ([[number.noOpeningTime, "no opening time"], [number.timesNotKnown, "times not known"], [number.notRead, "not read"]] as const)
+  const rest = ([[number.noOpeningTime, "no opening time"], [number.timesNotKnown, "times not known"], [number.noAccess, "no access"], [number.notRead, "not read"]] as const)
     .flatMap(([left, reason]) => left === 0 ? [] : [`${left} ${reason}`]);
   return { line: `Opening to merge: ${value}`, detail: [
     `Last ${NUMBERS_WINDOW_DAYS} days, pull requests linked to a ticket`,

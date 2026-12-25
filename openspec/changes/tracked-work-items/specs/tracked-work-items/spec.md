@@ -532,7 +532,7 @@ Item input updates SHALL compare the caller's item version with the stored versi
 
 The Tracked work page SHALL show, above the projects, one line for each number over the last seven days, and no line for a number that has no source. The first number SHALL be the time from opening to merge, as the median and the slowest tenth (nearest rank), over every tracked project and not only the selected one. It SHALL count the pull requests linked to a ticket, finished or not, each one once by its repository and number, and only those whose merge time is within the seven days before the page was built. It SHALL come from stored observations: opening the page SHALL send no request to GitHub. The page, `cairn tracked-work show`, its JSON and both answers of the director's board read SHALL carry the same values, in the same words where they show words.
 
-The line SHALL say how many of the pull requests it could measure, and why the others are left out: no opening time, times not known, or not read. It SHALL say that it is incomplete when a membership, link, merge or status read that it needs is unread, failed, refused or past its limit, and SHALL give the time of the oldest good read that can still change.
+The line SHALL say how many of the pull requests it could measure, and why the others are left out: no opening time, times not known, no access, or not read. It SHALL say that it is incomplete when a membership, link, merge or status read that can still change the last seven days is unread, failed or past its limit, and SHALL give the time of the oldest good one of those reads. A ticket done before the window SHALL count for neither, and its pull request SHALL count only when it was read as merged inside the window. A done ticket's links SHALL be settled, at any age, once a good read of them began after the ticket was done. A pull request in a repository that the host may not read, and never read, SHALL be left out as "no access" and SHALL NOT make the line incomplete; one that was read before keeps that read, and its refusal is a failure.
 
 #### Scenario: Fewer than ten pull requests have a duration
 
@@ -562,6 +562,17 @@ The line SHALL say how many of the pull requests it could measure, and why the o
 - **WHEN** no poll reads the pull request any more
 - **THEN** the project's next pass reads it again, within the budget for status reads, until it is merged or closed
 - **AND** while its last read is past the limit it counts as not read
+- **AND** one whose status was never read is read by such a pass too
+
+#### Scenario: Old history cannot change the window
+
+- **WHEN** a ticket was done before the window and its links or pull requests are old, unread or refused
+- **THEN** the line is not incomplete because of them, and they are not in its count or its oldest read
+
+#### Scenario: The host may not read a repository
+
+- **WHEN** a ticket done inside the window links a pull request whose repository refused every read
+- **THEN** the pull request is counted as "no access" and the line is not incomplete because of it
 
 ### Requirement: The host keeps each open pull request's last review round
 

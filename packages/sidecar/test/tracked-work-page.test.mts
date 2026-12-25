@@ -1048,6 +1048,25 @@ function statusRow(state: "open" | "closed" | "merged", times: Readonly<{ opened
   return { ...read, latest: { ...read.latest, readAt: iso(readMinute) }, confirmed: { ...read.confirmed!, readAt: iso(readMinute) } };
 }
 
+type OneRead = Readonly<{ at: number; failure?: string }>;
+/** A row whose good read began at `good` (null for none) and whose newest attempt is `latest`. */
+function aged<Role extends EvidenceRole>(read: StoredObservation<Role>, good: number | null, latest: OneRead): StoredObservation<Role> {
+  const times = (minute: number) => ({ startedAt: iso(minute), readAt: iso(minute) });
+  return { ...read, latest: { ...read.latest, ...times(latest.at), ...(latest.failure === undefined ? {} : { outcome: "failed" as const, failure: latest.failure }) },
+    ...(good === null ? { confirmed: null, lastGood: null } : { confirmed: { ...read.confirmed!, ...times(good) } }) } as StoredObservation<Role>;
+}
+/** A project with one ticket done at `doneAt` that links #70, whose links read is `links` and whose merge read is `merge`. */
+function doneTicket(doneAt: number, links: readonly [number | null, OneRead], merge?: readonly [number | null, OneRead]): Readonly<{ item: TrackedItem; evidence: ItemEvidence }> {
+  const sourceChangedAt = iso(doneAt);
+  const completion = { sourceChangedAt, sequence: 1, startedAt: sourceChangedAt };
+  const done: Member = { ...member("late", "done"), sourceChangedAt, completedAt: sourceChangedAt, completion };
+  const prRef = ref("trig-point/cairn#70", "github");
+  const rows = evidence([done]);
+  return { item: item("late"), evidence: { ...rows,
+    links: [{ subject: done.issueRef, rows: [aged(row<"links">({ role: "links", completion }, { links: [{ prRef, linkGeneration: 1 }] }), ...links)] }],
+    merges: merge === undefined ? [] : [{ subject: prRef, rows: [aged(row<"merge">({ role: "merge", memberRef: done.issueRef, completion, linkGeneration: 1 }, { repositoryRef: cairnRepo, state: "open" }), ...merge)] }] } };
+}
+
 void test("opening to merge counts each merged pull request of every project once, and says what it could not count", () => {
   const started = [member("open-1", "doing")];
   const ofOpen = (status: StoredObservation<"pr-status">, pr = "trig-point/cairn#90"): Partial<PageInput> => ({ openTicketReads: () => ({ ready: false,
@@ -1057,6 +1076,11 @@ void test("opening to merge counts each merged pull request of every project onc
   const failed = { ...failedProject, evidence: { ...failedProject.evidence, membership: [{ ...membership!, latest: { ...membership!.latest, outcome: "failed", failure: "timeout" } as const, confirmed: null, lastGood: null }] } };
   const minutes = (median: number, slowest: number) => ({ state: "measured", medianMs: median * 60_000, slowestTenthMs: slowest * 60_000 });
   const nineAndOpen = [delivered("a", pulls(9), started)];
+  const limited: Partial<PageInput> = { policyFor: () => ({ ...policy, staleAfterMs: 10 * 60_000 }) };
+  const old = doneTicket(-8 * DAY, [0, { at: 0 }], [0, { at: 0 }]);
+  const [oldMerge] = old.evidence.merges;
+  const lateMerge = { ...old, evidence: { ...old.evidence, merges: [{ ...oldMerge!, rows: oldMerge!.rows.map((read) => ({ ...read, confirmed: { ...read.confirmed!, outcome: "read" as const, sourceChangedAt: iso(-60),
+    snapshot: { repositoryRef: cairnRepo, state: "merged" as const, deliveredRevision: "r1", openedAt: iso(-160) } } })) }] } };
   const cases: readonly [string, PageInput["items"], Partial<PageInput>, object][] = [
     ["an even number of durations", [delivered("a", pulls(10))], {}, { ...minutes(55, 90), measured: 10, total: 10, incomplete: false, oldestReadAt: iso(0) }],
     ["over two projects", [delivered("a", pulls(5)), delivered("b", pulls(6, 6))], {}, { ...minutes(30, 50), measured: 11, total: 11 }],
@@ -1074,6 +1098,15 @@ void test("opening to merge counts each merged pull request of every project onc
     ["a merged row stored without times", nineAndOpen, ofOpen(statusRow("merged")), { state: "too-few", measured: 9, total: 10, timesNotKnown: 1 }],
     ["a merged row without times, read before the window", nineAndOpen, ofOpen(statusRow("merged", {}, -8 * DAY)), { state: "too-few", measured: 9, total: 9, timesNotKnown: 0 }],
     ["last read open, too long ago", nineAndOpen, { ...ofOpen(statusRow("open", {}, -21)), policyFor: () => ({ ...policy, staleAfterMs: 10 * 60_000 }) }, { state: "too-few", measured: 9, total: 10, notRead: 1, incomplete: true, oldestReadAt: iso(-21) }],
+    ["a ticket done before the window, its links old and its pull request never read", [delivered("a", pulls(10)), doneTicket(-8 * DAY, [-9 * DAY, { at: -9 * DAY, failure: "timeout" }])], limited, { measured: 10, total: 10, notRead: 0, incomplete: false, oldestReadAt: iso(0) }],
+    ["a merge inside the window of a ticket done before it", [delivered("a", pulls(9)), lateMerge], limited, { ...minutes(55, 90), measured: 10, total: 10, incomplete: false }],
+    ["old links read after the ticket was done", [delivered("a", pulls(10)), doneTicket(-3 * DAY, [-3 * DAY + 1, { at: -2 * DAY, failure: "timeout" }], [0, { at: 0 }])], limited, { total: 10, incomplete: false, oldestReadAt: iso(0) }],
+    ["old links read before the ticket was done", [delivered("a", pulls(10)), doneTicket(-3 * DAY, [-3 * DAY - 1, { at: -3 * DAY - 1 }], [0, { at: 0 }])], limited, { total: 10, incomplete: true, oldestReadAt: iso(-3 * DAY - 1) }],
+    ["a repository the host may not read", [delivered("a", pulls(10)), doneTicket(-DAY, [0, { at: 0 }], [null, { at: -DAY, failure: "no-access" }])], limited, { measured: 10, total: 11, noAccess: 1, notRead: 0, incomplete: false }],
+    ["a repository refused after a good read", [delivered("a", pulls(10)), doneTicket(-DAY, [0, { at: 0 }], [-1, { at: 0, failure: "no-access" }])], limited, { measured: 10, total: 10, noAccess: 0, incomplete: true }],
+    ["another failure", [delivered("a", pulls(10)), doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "timeout" }])], limited, { measured: 10, total: 11, noAccess: 0, notRead: 1, incomplete: true }],
+    ["nothing but a repository the host may not read", [doneTicket(-DAY, [0, { at: 0 }], [null, { at: 0, failure: "no-access" }])], limited, { state: "not-read", total: 1, noAccess: 1, incomplete: false }],
+    ["a started ticket's old links", nineAndOpen, { ...limited, openTicketReads: () => ({ ready: false, pullRequests: [], links: aged(row<"open-links">({ role: "open-links" }, { links: [] }), -8 * DAY, { at: -8 * DAY }) }) }, { incomplete: true, oldestReadAt: iso(-8 * DAY) }],
   ];
   const input = { request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], mergeReader: true };
   for (const [name, items, options, expected] of cases) {
