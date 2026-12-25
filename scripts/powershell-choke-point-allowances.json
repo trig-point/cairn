@@ -2566,6 +2566,9 @@
     "packages/cli/src/review-request.ts#runReviewReport": {
       "reason": "runReviewReport starts PowerShell inside and hands callers data only"
     },
+    "packages/cli/src/review-request.ts#storeApproachCheck": {
+      "reason": "storeApproachCheck starts PowerShell inside and hands callers data only"
+    },
     "packages/cli/src/setup-answers.ts#setupAnswersStep": {
       "reason": "setupAnswersStep starts PowerShell inside and hands callers data only"
     },

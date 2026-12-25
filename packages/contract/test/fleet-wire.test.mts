@@ -396,7 +396,7 @@ void test("review history validates direction, wire size and mutation IDs", () =
 
 void test("history keeps the established review identities and leaves research on its existing route", () => {
   const expectedTools = [
-    "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
+    "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
     "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report",
     "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
   ];

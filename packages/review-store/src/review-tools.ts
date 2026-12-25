@@ -10,7 +10,7 @@ import type { ReceiptedReviewOperation, ReceiptedReviewResult } from "./receipts
 import { AmbiguousRepoError } from "./repo-key.ts";
 import { roundKey } from "./round/payload.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
-import { backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, MAX_REVIEWS_PULL_REQUESTS, queryInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
+import { approachRecordInput, backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, queryInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
 import { LEGACY_SCORECARD_PATHS, parseLegacyScorecards, type LegacyScorecardSource } from "./legacy-scorecards/parser.ts";
 import { analyzeLegacySupersession, type LegacyPreviewBaseline } from "./legacy-supersession.ts";
 import { planRunningTotals, SCORECARD_LIVE_PATH } from "./scorecard-markdown.ts";
@@ -86,7 +86,7 @@ export function dispatchReviewHistoryTool(
   const input = operation.arguments;
   try {
     if (operation.name.startsWith("judge.")) return judgeResult(operation, store, now);
-    if ((operation.name === "review_record" || operation.name === "review_disposition_record") &&
+    if ((operation.name === "review_record" || operation.name === "review_disposition_record" || operation.name === "approach_record") &&
       !isReviewReceiptId(operation.operationId)) {
       return toolError("BAD_INPUT", "Review write requires a valid operation ID");
     }
@@ -103,6 +103,9 @@ export function dispatchReviewHistoryTool(
       case "review_disposition_record":
         return withInput(dispositionInput, input, (patch) =>
           writeResult(store.write({ operation: "cluster-disposition", input: patch, timestamp: now })));
+      case "approach_record":
+        return withInput(approachRecordInput, input, (check) =>
+          writeResult(store.write({ operation: "approach-check", input: check, timestamp: now })));
       case "review_query":
         return withInput(queryInput, input, (filters) => {
           const dateError = reviewDateError(filters);
@@ -135,7 +138,9 @@ export function dispatchReviewHistoryTool(
       case "host_reviews":
         return withInput(reviewsInput, input, (asked) => asked.pullRequests.length > MAX_REVIEWS_PULL_REQUESTS
           ? toolError("TOO_MANY_PULL_REQUESTS", `${asked.pullRequests.length} pull requests asked for, at most ${MAX_REVIEWS_PULL_REQUESTS} allowed`)
-          : toolResult(store.queryLastRounds(asked)));
+          : asked.tickets.length > MAX_REVIEWS_TICKETS
+            ? toolError("TOO_MANY_TICKETS", `${asked.tickets.length} tickets asked for, at most ${MAX_REVIEWS_TICKETS} allowed`)
+            : toolResult(store.queryLastReviews(asked)));
       case "review_backfill":
         return withInput(backfillInput, input, (backfill) => {
           switch (backfillMode(backfill)) {

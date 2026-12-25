@@ -22,7 +22,7 @@ export function reviewStoreAnswer(answer: ReviewHistoryResult): Readonly<{ body:
   return { reason: oneLine(failure.success ? failure.data.message : text) || "the store reported an error" };
 }
 
-/** Asks for the last review round of each pull request, all in one request. */
+/** Asks for the last review round of each pull request and the last approach check of each ticket, all in one request. */
 export async function readReviews(read: HostReviewRead, asked: ReviewsInput, now: () => Date): Promise<RefreshResult<"reviews">> {
   const answer = reviewStoreAnswer(await read({ name: "host_reviews", arguments: asked }));
   const readAt = now().toISOString();

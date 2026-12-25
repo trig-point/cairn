@@ -9,7 +9,7 @@ import { judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type 
 import {
   easternDay, shiftDay, reportMarkdownFor,
 } from "@cairn/contract/review-report";
-import { isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
+import { approachRecorded, isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -231,6 +231,19 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
   return unconfirmed();
 }
 
+/** Only the store's own word that this run is stored, now or before, counts. */
+function confirmsApproach({ isError, content }: Readonly<{ isError?: boolean | undefined; content: readonly Record<string, unknown>[] }>, runId: unknown): boolean {
+  const body = content[0]?.text;
+  if (isError === true || typeof body !== "string") return false;
+  try {
+    const answer = approachRecorded.safeParse(JSON.parse(body));
+    return answer.success && answer.data.runId === runId;
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
+
 export async function runReviewRequest(args: readonly string[], io: RequestIO): Promise<number> {
   if (args.length !== 0) return refusal(io, { kind: "invalid-request" }, 2);
   const operation = await readOperation(io.input);
@@ -250,6 +263,9 @@ export async function runReviewRequest(args: readonly string[], io: RequestIO): 
       ...(tooLarge && { message: "The answer is too large. Ask for a shorter period or a lower `limit`." }) }, 1);
   }
 
+  if (operation.name === "approach_record" && !confirmsApproach(reply.result.result, operation.arguments.runId)) {
+    return refusal(io, { ...reply.result.result, operationId: operation.operationId }, 1);
+  }
   if (reply.result.result._meta?.moreRoundsMatch === true) io.warn("More rounds match than `limit` returned.");
   io.write(JSON.stringify(reply.result.result));
   return 0;
@@ -307,6 +323,14 @@ function installedRequestIO(input: RequestIO["input"], write: RequestIO["write"]
       return !("kind" in local) && local.unenrolledMember;
     },
   };
+}
+
+/** Sends one approach check to the review store; returns undefined once it is confirmed, otherwise why it is not. */
+export async function storeApproachCheck(operation: ReviewHistoryOperation): Promise<string | undefined> {
+  let refused = "";
+  const io = installedRequestIO(Readable.from([JSON.stringify(operation)]), () => undefined);
+  const exitCode = await runReviewRequest([], { ...io, warn: line => { refused = line; } });
+  return exitCode === 0 ? undefined : refused || "no reply";
 }
 
 export async function runInstalledReviewRequest(args: readonly string[]): Promise<number> {

@@ -44,7 +44,7 @@ interface ReviewRunDetails {
 type ReviewRunManifestWithStatus<Status extends string> = ReviewRunDetails & (
   | { readonly mode?: undefined; readonly repo: string; readonly targetBranch: string; readonly baseRemote: string;
       readonly baseCommit?: string }
-  | { readonly mode: "approach"; readonly ticket: string; readonly round: "R1" | "R2" | "R3"; readonly commit?: string }
+  | { readonly mode: "approach"; readonly tickets: readonly string[]; readonly round: "R1" | "R2" | "R3"; readonly commit?: string }
 ) & { readonly status?: Status };
 
 export type ReviewRunManifest = ReviewRunManifestWithStatus<ReviewRunTerminalStatus>;
@@ -202,7 +202,7 @@ export function ensureReviewRunDirectory(runDirectory: string): void {
 
 function reviewSubjectProblem(record: Record<string, unknown>): string | undefined {
   if (record["mode"] === "approach") {
-    if (typeof record["ticket"] !== "string" || !["R1", "R2", "R3"].some(round => round === record["round"])) {
+    if (!isStringArray(record["tickets"]) || !["R1", "R2", "R3"].some(round => round === record["round"])) {
       return "Expected an approach ticket and round";
     }
     const commit = record["commit"];
@@ -224,7 +224,9 @@ function validateReviewRunManifest(value: unknown):
   if (typeof value !== "object" || value === null) {
     return {ok: false, message: "run.json must contain an object"};
   }
-  const record = value as Record<string, unknown>;
+  // An approach run stored before a check could name several tickets holds one, as text.
+  const { ticket, ...rest } = value as Record<string, unknown>;
+  const record: Record<string, unknown> = typeof ticket === "string" && rest["tickets"] === undefined ? {...rest, tickets: [ticket]} : rest;
   const status = record["status"];
   const endedAt = record["endedAt"];
   if (typeof record["runId"] !== "string") return {ok: false, message: "runId must be a string"};
@@ -261,7 +263,7 @@ function validateReviewRunManifest(value: unknown):
   if ((status === undefined) !== (endedAt === undefined)) {
     return {ok: false, message: "status and endedAt must be present together"};
   }
-  return {ok: true, manifest: value as LegacyReviewRunManifest};
+  return {ok: true, manifest: record as unknown as LegacyReviewRunManifest};
 }
 
 function isStringArray(value: unknown): value is readonly string[] {
