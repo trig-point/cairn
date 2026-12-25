@@ -35,7 +35,7 @@ void test("CAI-2433 A1: stop failure disables the owned task, reports running st
   const herdrConfig = join(fixture.paths.herdr, "config.toml");
   assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
   // The install made Herdr's config to hold the setting off, so putting it back removes both files.
-  const otherFiles = async () => Object.fromEntries(Object.entries(await treeBytes(fixture.root)).filter(([path]) => !path.startsWith("/config/herdr/config.toml")));
+  const otherFiles = async () => Object.fromEntries(Object.entries(await treeBytes(fixture.root)).filter(([path]) => !path.startsWith(join("/config", "herdr", "config.toml"))));
   const before = await otherFiles();
   assert.equal(await runUninstallCommand(["--yes"], windows.context), 1);
   assert.ok(windows.disabled.has("cairn.sidecar"));

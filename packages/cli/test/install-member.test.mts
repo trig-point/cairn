@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { appendFile, chmod, cp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -86,7 +86,7 @@ void test("member install runs the model registry helper in merge mode", async (
   const receipt = join(fixture.paths.home, "registry-helper-receipt.json");
   await mkdir(dirname(helper), { recursive: true });
   await writeFile(helper, `
-    import { writeFileSync, readFileSync } from "node:fs";
+    import { writeFileSync } from "node:fs";
     writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({
       arguments: process.argv.slice(2),
       home: process.env.HOME,
