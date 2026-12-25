@@ -1,3 +1,5 @@
+import { geminiRefusal } from "../src/gemini-refusal.ts";
+import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn/contract/fleet";
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
@@ -20,7 +22,7 @@ import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalListActionResult } from "@cairn/contract/fleet";
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
-import { PROFILE_BINDING_LIMIT, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
+import { PROFILE_BINDING_LIMIT, readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
 import { LaneTicketReader } from "../src/lane-tickets.ts";
 import { DatabaseSync } from "node:sqlite";
 import { writeGitRelayConfig } from "../src/github-lane-environment.ts";
@@ -42,6 +44,7 @@ import {
 import { PaneResizeDebouncer } from "../src/actions/pane-resize.ts";
 import { ConnectorFence } from "../src/actions/fence.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { loginShellAgent } from "../../../test-support/agent-cli.mts";
@@ -60,6 +63,7 @@ import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
 import { freePort, portOf, StepClock, until } from "./support/relay-harness.mts";
+import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { GeminiGatewayAcpRefusal, geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import { MuseSessionError } from "../src/muse-session.ts";
 import { shellArguments } from "../src/managed-pane-launch.ts";
@@ -77,6 +81,7 @@ import { codexConfigurationPath } from "../src/trust/codex-trust.ts";
 import { fakeThreadServers, standardReply } from "./support/fake-app-server.mts";
 import { readWindowsProcessTable } from "../src/windows-process-end.ts";
 import { seedClaudePolicyTrust } from "../src/claude-profile-policy.ts";
+import { paidConversationsPath } from "../src/paid-conversations.ts";
 import { canonicalClaudeDirectory, claudeTrustStorageKey, resolvePinnedClaudeTrustKey } from "../src/trust/claude-trust.ts";
 
 const vector = JSON.parse(readFileSync(new URL("../../contract/test/fixtures/review-round-receipt.json", import.meta.url), "utf8")) as {
@@ -194,6 +199,11 @@ class FakeDaemonClient implements ActionDaemonRequestClient {
   public readonly calls: FakeDaemonCall[] = [];
   private readonly scripts = new Map<string, FakeDaemonScript[]>();
 
+  /** Drops replies an earlier phase of a test queued and never asked for. */
+  public reset(): void {
+    this.scripts.clear();
+  }
+
   public enqueue(method: string, script: FakeDaemonScript): void {
     const methodScripts = this.scripts.get(method) ?? [];
     methodScripts.push(script);
@@ -274,6 +284,10 @@ type ActionWorld = Readonly<{
   setCurrentLink(link: ActionControlLink | undefined): void;
 }>;
 
+function geminiModeOption(geminiMode: ActionExecutorOptions["geminiMode"]): Pick<ActionExecutorOptions, "geminiMode"> {
+  return geminiMode === undefined ? {} : { geminiMode };
+}
+
 function actionWorld(
   client: FakeDaemonClient,
   options: Readonly<{
@@ -297,18 +311,21 @@ function actionWorld(
     omitAgentPresence?: boolean;
     isAdmittedLink?: ActionExecutorOptions["isAdmittedLink"];
     launchRoute?: ActionExecutorOptions["launchRoute"];
+    geminiMode?: ActionExecutorOptions["geminiMode"];
     wallClock?: ActionExecutorOptions["wallClock"];
     launchClock?: Pick<ActionExecutorOptions, "readLaunchProcessClockMs" | "hasGeminiChildEnvironment">;
     workspaceEnvironment?: ActionExecutorOptions["workspaceEnvironment"];
     githubLane?: Pick<ActionExecutorOptions, "githubLaneCommands" | "githubLaneReady" | "processTable" | "supportsStartRefusalCause"> | undefined;
     verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
     claudeResume?: ActionExecutorOptions["claudeResume"];
+    records?: Pick<ActionExecutorOptions, "paidConversationsPath">;
     workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust">;
     authorizeSpawnProfile?: ActionExecutorOptions["authorizeSpawnProfile"];
     codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
     observesProfileEpoch?: ActionExecutorOptions["observesProfileEpoch"];
     refreshProfileEpoch?: ActionExecutorOptions["refreshProfileEpoch"];
     startAttempts?: ActionExecutorOptions["startAttempts"];
+    unroutedGemini?: ActionExecutorOptions["unroutedGemini"];
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
@@ -334,6 +351,7 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
+    ...options.records,
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,
     maxOutstandingActions: options.maxOutstandingActions ?? MAX_OUTSTANDING_ACTIONS,
@@ -358,6 +376,7 @@ function actionWorld(
     probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    ...geminiModeOption(options.geminiMode),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
     ...options.launchClock,
@@ -367,6 +386,7 @@ function actionWorld(
     ...(options.codexResumeIsLegacy === undefined ? {} : { codexResumeIsLegacy: options.codexResumeIsLegacy }),
     ...(options.startAttempts === undefined ? {} : { startAttempts: options.startAttempts }),
     startProcessReader: options.startProcessReader,
+    unroutedGemini: options.unroutedGemini,
     ...(options.observesProfileEpoch === undefined ? {} : { observesProfileEpoch: options.observesProfileEpoch }),
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
     ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
@@ -2088,8 +2108,17 @@ async function seedClaudeIdentity(identitiesPath: string, githubRepo: string, se
   assert.equal(outcome.kind, "recorded");
 }
 
+function seedPaidRecord(stateRoot: string, sessionId: string, paidKey: string | undefined): string {
+  const records = paidConversationsPath(stateRoot);
+  if (paidKey !== undefined) {
+    mkdirSync(records);
+    writeFileSync(join(records, sessionId), paidKey);
+  }
+  return records;
+}
+
 async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
-  launch: Readonly<{ model?: string; effort?: "high" }> = {}) {
+  launch: Readonly<{ model?: string; effort?: "high" }> = {}, paidKey?: string) {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-claude-windows-path-"));
   context.after(() => rmSync(cwd, { recursive: true, force: true }));
   const laneBin = savedRepo === undefined ? "C:\\fixture\\lane-bin\\launcher" : join(cwd, "bin", "launcher");
@@ -2097,6 +2126,7 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
   const sessionId = "11111111-1111-4111-8111-111111111111";
   const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
   const identitiesPath = resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json"));
+  const records = seedPaidRecord(cwd, sessionId, paidKey);
   if (savedRepo !== undefined) {
     await gitHubFixture(cwd, context.signal);
     mkdirSync(laneBin, { recursive: true });
@@ -2120,7 +2150,7 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
   const diagnostics: string[] = [];
   const paths: Array<string | undefined> = [];
   const placements: Array<readonly (string | undefined)[]> = [];
-  const world = actionWorld(client, { platform: "win32", diagnostics, githubLane: { githubLaneCommands: laneBin,
+  const world = actionWorld(client, { platform: "win32", diagnostics, records: { paidConversationsPath: records }, githubLane: { githubLaneCommands: laneBin,
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4 * 1024 * 1024,
       read: () => Promise.resolve({ kind: "ok", durationMs: 0, rows: [
         { kind: "valid", pid: shell.shell_pid, parentPid: 100, basename: "powershell.exe", startedAtMs: 1, state: undefined },
@@ -2152,6 +2182,11 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
     args: [], workingDirectory: cwd, resumeSessionId: sessionId, agentRole: "director", ...launch,
   }, "resume"), world.link);
   await until(() => replies(world.link).length === 2);
+  if (paidKey !== undefined) {
+    assert.equal(replies(world.link)[1]?.outcome, "refused");
+    assert.deepEqual(paths, [], "the profile's own login was never launched");
+    return;
+  }
   assert.equal(replies(world.link)[1]?.outcome, "ok", diagnostics.join("\n"));
   assert.deepEqual(paths, [`${laneBin};${nativePath}`]);
   assert.deepEqual(placements, [["director", undefined]]);
@@ -2167,6 +2202,10 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
 void test("a pinned Claude resume replies with the model and effort it starts with", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, context => provePinnedClaudeStart(context, undefined, { model: "opus", effort: "high" }));
+
+void test("a resume held for a pinned profile refuses a conversation on a paid key", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, context => provePinnedClaudeStart(context, undefined, {}, "work"));
 
 void test("a pinned Claude resume reports its recorded repository", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
@@ -3936,7 +3975,7 @@ void test("the occupant check writes only what still matches the pane", async (t
 
 const CLAUDE_ROUTE_FILE = "/srv/routes/teamclaude-settings.json";
 
-function claudeRoute(kind: string): ReturnType<NonNullable<ActionExecutorOptions["launchRoute"]>> {
+function claudeRoute(_account: string | null, kind: string): ReturnType<NonNullable<ActionExecutorOptions["launchRoute"]>> {
   return kind === "claude"
     ? { accepted: true, flags: ["--settings", CLAUDE_ROUTE_FILE] }
     : { accepted: true, flags: ["-c", "model_provider='codex-lb'"] };
@@ -4006,9 +4045,9 @@ void test("a claude launch route passes its settings file and nothing else is ad
     result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } },
   });
   let routedDirectory: string | undefined;
-  const world = actionWorld(client, { launchRoute: (kind, _paneId, _waitMs, workingDirectory) => {
+  const world = actionWorld(client, { launchRoute: (account, kind, _paneId, _waitMs, workingDirectory) => {
     routedDirectory = workingDirectory;
-    return claudeRoute(kind);
+    return claudeRoute(account, kind);
   } });
 
   world.executor.receive(
@@ -4066,7 +4105,7 @@ void test("a launch whose daemon call fails before the line is written releases 
   });
   const released: string[] = [];
   const world = actionWorld(client, {
-    launchRoute: (_kind, paneId) => ({ accepted: true, flags: ["--settings", `/state/${paneId}.json`], release: () => released.push(paneId) }),
+    launchRoute: (_account, _kind, paneId) => ({ accepted: true, flags: ["--settings", `/state/${paneId}.json`], release: () => released.push(paneId) }),
   });
 
   world.executor.receive(
@@ -4100,7 +4139,7 @@ void test("a start the daemon refuses with no effect releases the route; a start
   const diagnostics: string[] = [];
   const world = actionWorld(client, {
     diagnostics,
-    launchRoute: (_kind, paneId) => ({
+    launchRoute: (_account, _kind, paneId) => ({
       accepted: true,
       flags: ["--settings", `/state/${paneId}.json`],
       release: () => outcomes.push(`released ${paneId}`),
@@ -4130,7 +4169,7 @@ void test("a second start refused on an occupied pane leaves the running Claude 
     const client = new FakeDaemonClient();
     client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } } });
     client.enqueue("agent.start", { error: new HerdrDaemonResponseError("agent_pane_busy", "pane busy") });
-    const world = actionWorld(client, { launchRoute: async (kind, paneId) => await route.launchArgs(kind as "claude", paneId) });
+    const world = actionWorld(client, { launchRoute: async (_account, kind, paneId) => await route.launchArgs(null, kind as "claude", paneId) });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "first", kind: "claude", args: [] }, "first"), world.link);
     await until(() => replies(world.link).some((reply) => reply.requestId === "first"));
     assert.equal(replies(world.link).find((reply) => reply.requestId === "first")?.outcome, "ok");
@@ -4221,7 +4260,7 @@ void test("with a short budget and a relay that never answers, agent.start refus
     const table = new LaunchRouteTable({});
     const client = new FakeDaemonClient();
     const world = actionWorld(client, {
-      launchRoute: (kind, paneId, waitMs) => launchArgsWith(table, gateway, kind, paneId, waitMs, gateway.route),
+      launchRoute: (account, kind, paneId, waitMs) => launchArgsWith(account, table, gateway, kind, paneId, waitMs, gateway.route),
     });
 
     world.executor.receive(
@@ -4504,14 +4543,13 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
   const attempt = { id: "attempt", terminalId: "term-a" };
   const cases = [
     { label: "route missing", result: own, payload: { expectedRoute: managedRoute }, cause: "Gateway route missing." },
-    { label: "unbound resume", result: current, payload: { resumeSessionId: "22222222-2222-4222-8222-222222222222" }, cause: "Gemini gateway needs a managed start attempt" },
-    { label: "no attempt", result: current, payload: {}, cause: "Gemini gateway needs a managed start attempt" },
+    { label: "unserved model", result: current, payload: { attempt, model: "gemini-2.5-pro", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
     { label: "unadmitted link", result: current, payload: { attempt }, admitted: false, cause: "Gemini gateway marked launch unavailable" },
     { label: "win32", result: current, payload: { attempt }, platform: "win32" as const, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
     { label: "script", result: current, payload: { attempt }, executable: script, cause: "Gemini gateway agy resolved to a script" },
-    { label: "restore changed", result: { ...current, verify: () => Promise.resolve("the gemini launch route is unusable: herdr-native-restore-unverified" as const) },
-      payload: { attempt }, executable: process.execPath, cause: "the gemini launch route is unusable: herdr-native-restore-unverified" },
+    { label: "restore changed", result: { ...current, verify: () => Promise.resolve("Herdr still restores agents itself." as const) },
+      payload: { attempt }, executable: process.execPath, cause: "Herdr still restores agents itself." },
   ];
   for (const [index, row] of cases.entries()) {
     if (process.platform === "win32" && row.admitted !== false) continue;
@@ -4543,6 +4581,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
   await until(() => replies(world.link).length > 0);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
   assert.deepEqual(client.calls.map(({ method, params }) => [method, params.kind]), [["agent.start", "agy"]]);
+  assert.equal((replies(world.link)[0] as { result?: { route?: string } }).result?.route, "own-login");
 });
 
 void test("a local Gemini gateway resume verifies the marked child and checks the pane and route at the write", {
@@ -4561,13 +4600,13 @@ void test("a local Gemini gateway resume verifies the marked child and checks th
   const settings = join(root, "agy-gateway-settings.json");
   const childEnv = geminiChildEnvironment("http://127.0.0.1:18470");
   const pane = { pane_id: target.paneId, terminal_id: target.terminalId, workspace_id: "work-a", cwd: root };
-  const cause = "the gemini launch route is unusable: herdr-native-restore-unverified" as const;
+  const cause = "Herdr still restores agents itself." as const;
   for (const changed of ["neither", "route", "pane", "before lookup"] as const) {
     let connected = false;
     let readEnvironment = false;
     const client = new FakeDaemonClient();
-    for (let read = 0; read < 6; read++) {
-      const reading = read === 2 && changed === "pane" ? { ...pane, cwd: join(root, "changed") } : pane;
+    for (let read = 0; read < 12; read++) {
+      const reading = read === 3 && changed === "pane" ? { ...pane, cwd: join(root, "changed") } : pane;
       client.enqueue("pane.get", { result: { pane: reading } });
     }
     for (let read = 0; read < 2; read++) client.enqueue("agent.list", { result: { agents: [] } });
@@ -4585,16 +4624,18 @@ void test("a local Gemini gateway resume verifies the marked child and checks th
       writeFileSync(join(dirname(executable!), "pid"), "5150");
       const argv = [executable, "--settings", passedSettings, "--conversation", conversation];
       const foreground = { ...startupChildProcessInfo(), foreground_process_group_id: 5150, foreground_processes: [{ pid: 5150, argv }] };
-      for (let read = 0; read < 6; read++) client.enqueue("pane.process_info", { result: processInfoResult(foreground) });
-      client.enqueue("agent.list", { result: { agents: [{ ...pane, agent: "agy", name: target.name,
-        agent_status: "idle", interactive_ready: true,
+      for (let read = 0; read < 14; read++) client.enqueue("pane.process_info", { result: processInfoResult(foreground) });
+      for (let list = 0; list < 4; list++) client.enqueue("agent.list", { result: { agents: [{ ...pane, agent: "agy", name: target.name,
+        agent_status: "idle", interactive_ready: true, state_change_seq: 1,
         agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: target.sessionId } }] } });
     } });
     client.enqueue("agent.start", { result: { agent: pane } });
     const route = { accepted: true, flags: ["--settings", settings], childEnv,
       managedRoute: { label: "Gemini gateway", revision: "fixture" },
       verify: () => Promise.resolve(changed === "before lookup" || (connected && changed === "route") ? cause : undefined) } as const;
-    const world = actionWorld(client, {
+    const startAttempts = new StartAttempts(root, `resume-${changed}`);
+    context.after(() => startAttempts.close());
+    const world = actionWorld(client, { startAttempts, ...settlingClock(),
       fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
       isAdmittedLink: () => true,
       launchClock: { readLaunchProcessClockMs: () => Promise.resolve(1), hasGeminiChildEnvironment: (pid, expected) => {
@@ -4666,8 +4707,19 @@ void test("a managed Gemini start passes its admitted route to ACP session creat
   });
 });
 
-void test("a Gemini conversation refused for want of a sign-in is named so, and any other refusal stays internal", async context => {
-  for (const [rpcCode, reason] of [[-32000, { code: "gemini-signed-out" }], [-32603, { code: "internal" }]] as const) {
+// Test contract corrected because: a gateway start must never tell anyone to sign in to Google.
+void test("an agy authentication error asks for a Google sign-in only off the gateway", async context => {
+  const refused = { code: "launch-precondition-failed", cause: "Gateway refused the Gemini start." } as const;
+  // Test contract corrected because: every gateway start that is not made says why in a table sentence.
+  for (const [rpcCode, gateway, reason, failure, expectedRevision] of [
+    [-32000, true, refused],
+    [-32000, false, { code: "gemini-signed-out" }],
+    [-32603, true, refused],
+    [undefined, true, refused, new MuseSessionError("eof", "agy ended")],
+    [undefined, true, refused, new MuseSessionError("malformed-reply", "no conversation id")],
+    [-32603, false, { code: "internal" }],
+    [undefined, true, { code: "launch-precondition-failed", cause: "Gemini gateway route changed" }, undefined, "earlier"],
+  ] as const) {
   const root = mkdtempSync(join(tmpdir(), "cairn-gateway-acp-"));
   const store = new StartAttempts(root, NODE_ID);
   context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
@@ -4675,10 +4727,10 @@ void test("a Gemini conversation refused for want of a sign-in is named so, and 
   const pane = { pane_id: "pane-a", workspace_id: "work-a", terminal_id: attempt.terminalId };
   store.consumeCreate(attempt.id, DAEMON_GENERATION);
   store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
-  const route = { accepted: true, flags: ["--settings", join(root, "agy.json")],
+  const route = gateway ? { accepted: true, flags: ["--settings", join(root, "agy.json")],
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"),
     managedRoute: { label: "Gemini gateway", revision: "fixture" },
-    verify: () => Promise.resolve(undefined) } as const;
+    verify: () => Promise.resolve(undefined) } as const : { accepted: true, flags: [] } as const;
   const unexpected = () => assert.fail("unexpected identity operation");
   const client = new FakeDaemonClient();
   client.enqueue("pane.get", { result: { pane } });
@@ -4687,19 +4739,107 @@ void test("a Gemini conversation refused for want of a sign-in is named so, and 
     isAdmittedLink: () => true,
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
     githubLane: { supportsStartRefusalCause: () => true },
+    agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present", gemini: "present" }),
     launchRoute: () => route,
     identities: {
       herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
       record: unexpected, relaunch: unexpected, forget: unexpected, newClaudeSessionId: unexpected,
       openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected,
-      openGeminiSession: () => Promise.reject(new MuseSessionError("rpc-error", "agy refused the request", rpcCode)),
+      openGeminiSession: () => Promise.reject(failure ?? new MuseSessionError("rpc-error", "agy refused the request", rpcCode)),
     },
   });
   world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: pane.pane_id,
-    args: [], attempt, workingDirectory: root, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-acp"), world.link);
+    args: [], attempt, ...(expectedRevision === undefined ? {} : { expectedRoute: { label: "Gemini gateway", revision: expectedRevision } }), workingDirectory: root, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-acp"), world.link);
   await until(() => replies(world.link).length > 0);
   assert.partialDeepStrictEqual(refusalReason(world.link), reason, String(rpcCode));
   assert.deepEqual(client.calls.map(call => call.method), ["pane.get"], String(rpcCode));
+  }
+});
+
+void test("a marked gateway launch saves the pane's folder", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const { options, queue, cwd } = geminiResumeFixture(context);
+  const store = new StartAttempts(cwd, NODE_ID);
+  context.after(() => store.close());
+  const attempt = { id: "create-marked", terminalId: "term-a" };
+  const paneFolder = join(cwd, "pane-folder");
+  const pane = { pane_id: "pane-a", workspace_id: "work-a", terminal_id: attempt.terminalId, cwd: paneFolder };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
+  const client = new FakeDaemonClient();
+  for (let count = 0; count < 4; count++) client.enqueue("pane.get", { result: { pane } });
+  queue(client, 0);
+  client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  let saved: unknown;
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+    const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
+    try { saved = database.prepare("SELECT json_extract(result, '$.launch.folder') AS folder FROM start_receipts").get()?.folder; }
+    finally { database.close(); }
+  } });
+  const unexpected = () => assert.fail("unexpected identity operation");
+  const world = actionWorld(client, { ...options, startAttempts: store,
+    githubLane: { supportsStartRefusalCause: () => true },
+    launchRoute: () => ({ accepted: true, flags: ["--settings", join(cwd, "agy.json")],
+      managedRoute: { label: "Gemini gateway", revision: "fixture" },
+      childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) }),
+    identities: {
+      herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
+      record: () => Promise.resolve({ kind: "recorded" as const }), relaunch: unexpected, forget: () => Promise.resolve(true),
+      newClaudeSessionId: unexpected, openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected,
+      openGeminiSession: () => Promise.resolve({ sessionId: "33333333-3333-4333-8333-333333333333", reap: () => Promise.resolve() }),
+    },
+  });
+  world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: pane.pane_id, args: [], attempt,
+    workingDirectory: cwd, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-marked"), world.link);
+  await until(() => saved !== undefined || replies(world.link).length > 0);
+  assert.equal(saved, paneFolder, JSON.stringify(replies(world.link)));
+});
+
+void test("a Gemini resume whose pane cannot be read is refused by name", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-gemini-unread-"));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  store.consumeCreate("unsaved", DAEMON_GENERATION);
+  store.bind("unsaved", DAEMON_GENERATION, { paneId: "pane-b", workspaceId: "work-a", terminalId: "term-b" });
+  store.consumeStart("unsaved", DAEMON_GENERATION, "pane-b", "term-b", { result: { sessionId: null },
+    launch: { childEnv: { set: {}, unset: [] }, folder: "/work/repo" } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.get", { error: new Error("pane unavailable") });
+  const world = actionWorld(client, { startAttempts: store });
+  world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: "pane-a", args: [],
+    workingDirectory: "/work/repo", resumeSessionId: "22222222-2222-4222-8222-222222222222" }, "unread"), world.link);
+  await until(() => replies(world.link).length > 0, context.signal);
+  assert.deepEqual(refusalReason(world.link), { code: "not-authorized" });
+});
+
+/** A gateway launch settles ready only after time passes, so each launch poll steps the clock past it. */
+function settlingClock() {
+  const clock = new FakeClock();
+  const timer: ActionTimer = (callback, delayMs) => {
+    if (delayMs > 50) return clock.timer(callback, delayMs);
+    clock.advance(1_000);
+    setImmediate(callback);
+    return () => {};
+  };
+  return { clock, timer };
+}
+
+void test("every Gemini gateway refusal reads as its own sentence to a new start and to a resume", async context => {
+  const { target, options, queue, cwd } = geminiResumeFixture(context);
+  for (const reason of Object.keys(GEMINI_GATEWAY_REFUSALS) as GeminiGatewayRefusalReason[]) {
+    const sentence = GEMINI_GATEWAY_REFUSALS[reason];
+    const client = new FakeDaemonClient();
+    queue(client, 8);
+    const world = actionWorld(client, { ...options, githubLane: { supportsStartRefusalCause: () => true },
+      launchRoute: () => geminiRefusal(reason) });
+    world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: target.paneId, args: [],
+      workingDirectory: cwd, expectedRoute: { label: "Gemini gateway", revision: "fixture" } }, `start-${reason}`), world.link);
+    await until(() => replies(world.link).length > 0);
+    assert.partialDeepStrictEqual(refusalReason(world.link), { cause: sentence }, reason);
+    await assert.rejects(world.executor.resumeInPane(target, 0), { message: sentence }, reason);
   }
 });
 
@@ -4718,9 +4858,11 @@ function geminiResumeFixture(context: TestContext) {
   const startProcessReader = new AgentProcessReader({
     readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(2),
   });
+  const startAttempts = new StartAttempts(cwd, "fixture");
+  context.after(() => startAttempts.close());
   const options = {
     fence: { admit: () => ({ kind: "ok" as const }), outstandingChanged: () => undefined },
-    isAdmittedLink: () => true, startProcessReader,
+    isAdmittedLink: () => true, startProcessReader, startAttempts, ...settlingClock(),
     launchClock: { readLaunchProcessClockMs: () => Promise.resolve(1), hasGeminiChildEnvironment: () => Promise.resolve(true) },
   } satisfies Parameters<typeof actionWorld>[1];
   const queue = (client: FakeDaemonClient, paneReads: number, lists = 2) => {
@@ -4731,7 +4873,7 @@ function geminiResumeFixture(context: TestContext) {
   return { target, pane, options, queue, cwd };
 }
 
-void test("an exited or disarmed Gemini resume clears its journal before the next successful resume", {
+void test("a Gemini resume journals an unconfirmed launch and clears a disarmed or ready one", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async context => {
   const { target, pane, options, queue, cwd } = geminiResumeFixture(context);
@@ -4756,7 +4898,10 @@ void test("an exited or disarmed Gemini resume clears its journal before the nex
   });
   for (const result of ["exited", "disarmed", "ready", "live"] as const) {
     ownerExited = result !== "live";
-    queue(client, result === "ready" ? 6 : 4);
+    client.reset();
+    queue(client, result === "ready" ? 14 : 5);
+    // After a ready launch, the next resume first reads whether that lane's terminal is free.
+    if (result === "live") client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
     client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
       assert.equal(store.inventoryReason(), "start-in-flight");
       const command = String(client.calls.findLast(call => call.method === "pane.send_input")?.params.text);
@@ -4769,13 +4914,22 @@ void test("an exited or disarmed Gemini resume clears its journal before the nex
       }
       const argv = [link, "--settings", settings, "--conversation", target.sessionId];
       const foreground = { shell_pid: 4242, foreground_process_group_id: ownerPid, foreground_processes: [{ pid: ownerPid, argv }] };
-      for (let count = 0; count < 6; count++) client.enqueue("pane.process_info", { result: processInfoResult(foreground) });
-      client.enqueue("agent.list", { result: { agents: [{ ...pane, agent: "agy", name: target.name, agent_status: "idle",
-        interactive_ready: true, agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: target.sessionId } }] } });
+      for (let count = 0; count < 14; count++) client.enqueue("pane.process_info", { result: processInfoResult(foreground) });
+      for (let count = 0; count < 4; count++) client.enqueue("agent.list", { result: { agents: [{ ...pane, agent: "agy", name: target.name,
+        agent_status: "idle", state_change_seq: 1, interactive_ready: true,
+        agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: target.sessionId } }] } });
     } });
     if (result === "ready") await world.executor.resumeInPane(target, 3);
     else await assert.rejects(world.executor.resumeInPane(target, 3), { message: "Session resume is unconfirmed." }, result);
-    assert.equal(store.inventoryReason(), result === "live" ? "start-unconfirmed" : "coverage-unproven", result);
+    // A launcher that may still run stays journaled, as for any managed start.
+    const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
+    try {
+      // Only a launcher seen ending after it ran is marked; one fenced before it ran made no conversation.
+      assert.equal(database.prepare("SELECT json_extract(result, '$.launch.ran') AS ran FROM start_receipts ORDER BY rowid DESC LIMIT 1").get()?.ran,
+        result === "exited" ? 1 : null, result);
+      assert.equal(database.prepare("SELECT count(*) AS rows FROM unresolved_launches").get()?.rows,
+        result === "live" ? 1 : 0, result);
+    } finally { database.close(); }
   }
   assert.equal(client.calls.filter(call => call.method === "pane.send_input" && call.written).length, 4);
 });
@@ -4796,14 +4950,14 @@ void test("a Gemini resume refuses a rotated gateway key before lookup or the da
   await gateway.startGeminiIngress();
   for (const phase of ["write", "lookup"] as const) {
     writeFileSync(clientKeyPath, "before-key", { mode: 0o600 });
-    const route = await gateway.launchArgs("gemini", target.paneId);
+    const route = await gateway.launchArgs(null, "gemini", target.paneId);
     assert.ok(route.accepted && route.childEnv !== undefined);
     const rotate = () => {
       writeFileSync(clientKeyPath, "after-key");
       assert.notEqual(gateway.managedRoute("gemini")?.revision, route.managedRoute.revision);
     };
     const client = new FakeDaemonClient();
-    queue(client, 3);
+    queue(client, 4);
     client.enqueue("pane.send_input", { result: {}, beforeAdmission: rotate });
     let lookups = 0;
     const world = actionWorld(client, { ...options,
@@ -4834,7 +4988,7 @@ void test("shutdown drains a pending Gemini resume and a journal read failure ca
         childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) }),
       sessionLister: { list: () => assert.fail(), find: () => Promise.resolve(true) },
     });
-    queue(client, 4);
+    queue(client, 6);
     client.enqueue("pane.process_info", { result: processInfoResult({}) });
     const wrote = Promise.withResolvers<void>();
     client.enqueue("pane.send_input", { afterAdmission: () => wrote.resolve() });
@@ -4858,6 +5012,174 @@ void test("shutdown drains a pending Gemini resume and a journal read failure ca
     try { assert.deepEqual(database.prepare("SELECT id FROM unresolved_launches").all(), [], phase); }
     finally { database.close(); }
   }
+});
+
+const EARLIER_AGENT_ID = "11111111-1111-4111-8111-111111111111";
+
+/** A gemini pane whose conversation has an earlier gateway lane, with the identity store on. */
+async function endedGatewayLane(context: TestContext, overrides: Partial<Parameters<typeof actionWorld>[1]> = {}) {
+  const { target, pane, options, cwd } = geminiResumeFixture(context);
+  const store = new StartAttempts(cwd, NODE_ID);
+  context.after(() => store.close());
+  const settings = join(cwd, "agy.json");
+  const childEnv = geminiChildEnvironment("http://127.0.0.1:18470");
+  const session = { agent: "agy", kind: "id", source: "herdr:antigravity_cli", value: target.sessionId };
+  const identities = fileIdentities(resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json")));
+  await identities.record({ cairnAgentId: EARLIER_AGENT_ID, agentKind: "gemini", herdrSession: "default",
+    tuple: { agent: session.agent, source: session.source, kind: "id", value: session.value },
+    launchPaneId: pane.pane_id, launchTerminalId: "term-ended", launchId: randomUUID(), launchedAtMs: 1 }, []);
+  const lane = (id: string, ticket: string, ready: boolean, { agent = EARLIER_AGENT_ID, journal = true }: { agent?: string | null; journal?: boolean } = {}) => {
+    store.consumeCreate(id, DAEMON_GENERATION);
+    store.bind(id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
+    const journaled = () => {
+      store.journalLaunch(`launch-${id}`, DAEMON_GENERATION, pane.pane_id, target.name, () => store.consumeStart(id, DAEMON_GENERATION,
+        pane.pane_id, pane.terminal_id, { result: { paneId: pane.pane_id, agentId: pane.terminal_id, sessionId: target.sessionId },
+          ...(agent === null ? {} : { cairnAgentId: agent }), launch: { childEnv, folder: cwd } } as unknown as
+          Parameters<StartAttempts["consumeStart"]>[4]), id);
+      if (ready) store.settleLaunch(`launch-${id}`, "ready");
+      store.recordTicket(id, ticket);
+    };
+    if (journal) journaled();
+    return journaled;
+  };
+  const client = new FakeDaemonClient();
+  const unroutedGemini = new UnroutedGemini({
+    attempts: store, clock: () => 0, timer: () => () => {}, generation: () => DAEMON_GENERATION, processStartResolutionMs: 1_000,
+    coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "daemon",
+    listedAgent: () => undefined, readBirth: () => Promise.resolve(undefined), diagnose: () => {},
+    read: method => Promise.resolve(method === "pane.get" ? { pane: { ...pane, agent_session: session } }
+      : { process_info: shellAloneProcessInfo() }),
+  });
+  const world = actionWorld(client, { ...options, startAttempts: store, unroutedGemini, identities,
+    rosterMutation: { clearParent: () => Promise.resolve(), setParent: () => Promise.resolve() } as unknown as ActionRosterMutation,
+    launchRoute: () => ({ accepted: true, flags: ["--no-server", "--settings", settings],
+      managedRoute: { label: "Gemini gateway", revision: "fixture" }, childEnv, verify: () => Promise.resolve(undefined) }),
+    sessionLister: { list: () => assert.fail(), find: () => Promise.resolve(true) },
+    githubLane: { processTable: { platform: "linux", identityPlatform: "linux", maxBufferBytes: 1024,
+      read: () => Promise.resolve({ kind: "ok", rows: [{ kind: "valid", pid: 4242, parentPid: 1, basename: "bash" }] }) } as never },
+    ...overrides,
+  });
+  context.mock.method(process, "kill", () => true);
+  let ownerPid = 5150;
+  const launchesAs = () => {
+    ownerPid += 1;
+    client.reset();
+    for (let count = 0; count < 24; count++) client.enqueue("pane.get", { result: { pane } });
+    for (let count = 0; count < 4; count++) client.enqueue("agent.list", { result: { agents: [] } });
+    for (let count = 0; count < 2; count++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+    client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const command = String(client.calls.findLast(call => call.method === "pane.send_input")?.params.text);
+      const script = readFileSync(/'([^']+\/launch)'$/u.exec(command)?.[1] ?? assert.fail(command), "utf8");
+      const link = /^exec '([^']+\/agy)' '--no-server' '--settings'/mu.exec(script)?.[1] ?? assert.fail(script);
+      writeFileSync(join(dirname(link), "pid"), String(ownerPid));
+      const argv = [link, "--no-server", "--settings", settings, "--conversation", target.sessionId];
+      const foreground = { shell_pid: 4242, foreground_process_group_id: ownerPid, foreground_processes: [{ pid: ownerPid, argv }] };
+      for (let count = 0; count < 14; count++) client.enqueue("pane.process_info", { result: processInfoResult(foreground) });
+      for (let count = 0; count < 4; count++) client.enqueue("agent.list", { result: { agents: [{ ...pane, agent: "agy",
+        name: target.name, agent_status: "idle", state_change_seq: 1, interactive_ready: true, agent_session: session }] } });
+    } });
+  };
+  const reopen = async (requestId: string) => {
+    const before = replies(world.link).length;
+    world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: target.name, paneId: target.paneId, args: [],
+      workingDirectory: cwd, resumeSessionId: target.sessionId, cairnAgentId: "33333333-3333-4333-8333-333333333333" }, requestId), world.link);
+    await until(() => replies(world.link).length > before, context.signal);
+    return replies(world.link).at(-1);
+  };
+  const newest = async () => {
+    // The ticket is written off the reply path, one turn later.
+    await new Promise(resolve => setImmediate(resolve));
+    const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
+    try {
+      return database.prepare(`
+        SELECT id, workspace, pane, terminal, started, ticket, json_extract(result, '$.expectedSessionId') AS session,
+          json_extract(result, '$.launch.childEnv') IS NOT NULL AS gateway
+        FROM start_attempts JOIN start_receipts USING (id) ORDER BY start_attempts.rowid DESC LIMIT 1
+      `).get();
+    } finally { database.close(); }
+  };
+  return { cwd, target, pane, store, world, lane, launchesAs, reopen, newest };
+}
+
+void test("a gateway start without a host attempt records a full one and reuses its ended terminal", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const { cwd, target, pane, world, lane, launchesAs, reopen, newest } = await endedGatewayLane(context);
+  lane("earlier", "CAI-7", true);
+  for (const phase of ["local resume", "reopen"] as const) {
+    launchesAs();
+    if (phase === "local resume") await world.executor.resumeInPane(target, 3);
+    else assert.equal((await reopen("reopen"))?.outcome, "ok", JSON.stringify(replies(world.link)));
+    const row = await newest();
+    assert.ok(row !== undefined && row.id !== "earlier", phase);
+    if (phase === "reopen") {
+      assert.equal(row.id, "reopen");
+      // A replay answers from this receipt, so it holds what the reply said.
+      const reply = replies(world.link).at(-1) as { result?: unknown };
+      const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
+      const saved = database.prepare("SELECT json_extract(result, '$.result') AS saved FROM start_receipts WHERE id = 'reopen'").get();
+      database.close();
+      assert.deepEqual(JSON.parse(String(saved?.saved)), JSON.parse(JSON.stringify(reply.result)));
+    }
+    assert.deepEqual({ ...row, id: "" }, { id: "", workspace: pane.workspace_id, pane: pane.pane_id, terminal: pane.terminal_id,
+      started: 1, ticket: "CAI-7", session: target.sessionId, gateway: 1 }, phase);
+  }
+});
+
+void test("a link replaced after the launch leaves a running start a success", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  let admitted = true;
+  const { lane, launchesAs, reopen } = await endedGatewayLane(context, {
+    isAdmittedLink: () => admitted,
+    rosterMutation: { clearParent: () => { admitted = false; return Promise.resolve(); } } as unknown as ActionRosterMutation,
+  });
+  lane("earlier", "CAI-7", true);
+  launchesAs();
+  assert.equal((await reopen("reopen"))?.outcome, "ok");
+});
+
+void test("a resume that names no ticket takes the newest earlier launch's, as it reads then", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  for (const [row, expected] of [["kept", "CAI-1"], ["changed", "CAI-2"], ["removed", null], ["newest unconfirmed", null],
+    ["newest fenced", "CAI-1"], ["journaled last", "CAI-1"], ["newest without an agent ID", "CAI-1"]] as const) {
+    await context.test(row, async nested => {
+      const { store, world, lane, launchesAs, reopen, newest } = await endedGatewayLane(nested);
+      const other = "44444444-4444-4444-8444-444444444444";
+      if (row === "journaled last") {
+        // Created first and journaled last, so it is the newer launch.
+        const first = lane("first", "CAI-1", true, { journal: false });
+        lane("second", "CAI-3", true, { agent: other });
+        first();
+      } else lane("first", "CAI-1", true);
+      if (row === "newest without an agent ID") lane("second", "CAI-3", true, { agent: null });
+      if (row === "newest fenced") {
+        lane("second", "CAI-3", false, { agent: other });
+        store.settleLaunch("launch-second", "fenced");
+      }
+      if (row === "changed") store.setLaneTicket(EARLIER_AGENT_ID, "CAI-2");
+      if (row === "removed") store.setLaneTicket(EARLIER_AGENT_ID, "");
+      if (row === "newest unconfirmed") lane("second", "CAI-3", false);
+      launchesAs();
+      assert.equal((await reopen("reopen"))?.outcome, "ok", JSON.stringify(replies(world.link)));
+      const written = await newest();
+      assert.deepEqual([written?.id, written?.ticket ?? null], ["reopen", expected]);
+    });
+  }
+});
+
+void test("a gateway start whose record cannot be bound releases its pane and name", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const { store, world, launchesAs, reopen } = await endedGatewayLane(context);
+  const bind = context.mock.method(store, "bind", () => { throw new Error("database is full"); });
+  for (const requestId of ["first", "second"]) {
+    launchesAs();
+    const reply = await reopen(requestId);
+    assert.deepEqual([reply?.outcome, bind.mock.callCount()], ["refused", requestId === "first" ? 1 : 2], JSON.stringify(reply));
+  }
+  assert.equal(replies(world.link).length, 2);
 });
 
 void test("a disposable launch preserves the reserved roster entry and identity bytes on success and failure", async context => {
@@ -5597,4 +5919,110 @@ void test("a Claude account change reaches the Claude port and not codex-lb", as
   world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "remove", handle: "a".repeat(43) }, "claude-remove"), world.link);
   await until(() => replies(world.link).length > 0, context.signal);
   assert.deepEqual(asked, ["remove"]);
+});
+
+void test("the saved Gemini mode picks a new start's route and leaves a conversation on its own", async () => {
+  const gatewayAsked: (boolean | undefined)[] = [];
+  const resumed = "22222222-2222-4222-8222-222222222222";
+  const rows = [
+    { mode: "api", asked: true }, { mode: "cli", asked: false }, { mode: undefined, asked: false },
+    { mode: "api", asked: false, resumeSessionId: resumed },
+    { mode: "unreadable", asked: undefined, cause: "Provider mode cannot be read." },
+  ] as const;
+  for (const [index, row] of rows.entries()) {
+    const client = new FakeDaemonClient();
+    client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", workspace_id: "work-a" } } });
+    const before = gatewayAsked.length;
+    const world = actionWorld(client, {
+      geminiMode: () => row.mode,
+      startAttempts: { geminiConversationRoute: () => "own-login", geminiFolderDecides: () => false, hasGeminiGatewayLane: () => false } as unknown as StartAttempts,
+      launchRoute: (_account, _kind, _paneId, _waitMs, _folder, _managed, requireGateway) => {
+        gatewayAsked.push(requireGateway);
+        return { accepted: false, reason: "route stop" };
+      },
+      githubLane: { supportsStartRefusalCause: () => true },
+    });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "gemini", args: [],
+      ...("resumeSessionId" in row ? { resumeSessionId: row.resumeSessionId } : {}) }, `mode-${index}`), world.link);
+    await until(() => replies(world.link).length > 0);
+    assert.deepEqual(gatewayAsked.slice(before), row.asked === undefined ? [] : [row.asked], String(index));
+    if ("cause" in row) assert.equal((refusalReason(world.link) as { cause?: string } | undefined)?.cause, row.cause);
+  }
+});
+
+void test("a restart ends the launches only this connector settles, unless their process still runs", context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-own-launch-"));
+  const first = new StartAttempts(root, NODE_ID);
+  const rows = [
+    { name: "never ran", owner: undefined, own: true, ticket: "CAI-7" },
+    { name: "unreadable", owner: null, own: true, ticket: undefined },
+    { name: "link in the root", owner: undefined, own: true, ticket: undefined },
+    { name: "fenced", owner: "fenced:claim\n", own: true, ticket: "CAI-7" },
+    { name: "exited", owner: "999999999\n", own: true, ticket: "CAI-7" },
+    { name: "running", owner: `${process.pid}\n`, own: true, ticket: undefined },
+    { name: "host attempt", owner: "999999999\n", own: false, ticket: undefined },
+  ].map((row, index) => ({ ...row, agent: randomUUID(), pane: `pane-${index}b`,
+    ran: row.name === "exited" || row.name === "running" || row.name === "host attempt" || row.name === "unreadable" || row.name === "link in the root",
+    folder: row.name === "link in the root" ? first.launcherRoot : join(first.launcherRoot, `cairn-agent-${randomUUID()}`) }));
+  const launch = (row: typeof rows[number], id: string, pane: string, ready: boolean) => {
+    const request = row.own ? id : `request-${id}`;
+    first.consumeCreate(id, DAEMON_GENERATION);
+    first.bind(id, DAEMON_GENERATION, { paneId: pane, workspaceId: "work-a", terminalId: "term-a" });
+    first.journalLaunch(request, DAEMON_GENERATION, pane, "lane", () => first.consumeStart(id, DAEMON_GENERATION, pane, "term-a",
+      { result: { paneId: pane, agentId: "term-a", sessionId: null }, cairnAgentId: row.agent,
+        launch: { link: join(row.folder, "agy"), childEnv: {} } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]), id);
+    if (ready) first.settleLaunch(request, "ready");
+  };
+  for (const [index, row] of rows.entries()) {
+    launch(row, `earlier-${index}`, `pane-${index}a`, true);
+    first.recordTicket(`earlier-${index}`, "CAI-7");
+    mkdirSync(row.folder, { recursive: true });
+    // A directory where the claim goes can be neither written nor read.
+    if (row.owner === null) mkdirSync(join(row.folder, "pid"));
+    else if (row.owner !== undefined) writeFileSync(join(row.folder, "pid"), row.owner);
+    launch(row, `later-${index}`, `pane-${index}b`, false);
+  }
+  first.close();
+  const reported: string[] = [];
+  const restarted = new StartAttempts(root, NODE_ID, undefined, message => reported.push(message));
+  context.after(() => { restarted.close(); rmSync(root, { recursive: true, force: true }); });
+  restarted.sourceHold();
+  const database = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
+  const tickets = readLaneTickets(database, rows.map(row => row.agent));
+  database.close();
+  for (const row of rows) {
+    assert.equal(tickets.get(row.agent), row.ticket, row.name);
+    assert.equal(existsSync(row.folder), row.ticket === undefined, row.name);
+    // Only a launch that never ran can have made no conversation.
+    assert.equal(restarted.geminiConversationRoute("unknown-conversation", row.pane), row.ran ? "unrecorded" : "own-login", row.name);
+  }
+  assert.deepEqual(reported, ["An unfinished launch could not be ended at start."]);
+});
+
+void test("a Gemini start passes its trusted folder in the launch's own settings file", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-agy-trust-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const settings = join(root, "agy.json");
+  writeFileSync(settings, JSON.stringify({ modelProvider: "gemini" }));
+  const start = async (flags: readonly string[], requestId: string) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    const world = actionWorld(client, { agentCliPresence: () => ({ gemini: "present" }),
+      launchRoute: () => ({ accepted: true, flags }), workspaceTrust: { seedTrust: () => Promise.resolve("seeded") } });
+    world.executor.receive(actionRequest("agent.start",
+      { paneId: "pane-a", name: "lane", kind: "gemini", args: [], workingDirectory: root }, requestId), world.link);
+    await until(() => replies(world.link).length > 0);
+    const reply = replies(world.link)[0] as { result?: { trustSeeded?: string } };
+    return { args: client.calls.find(call => call.method === "agent.start")?.params.args as string[], trust: reply.result?.trustSeeded };
+  };
+
+  const carried = await start(["--settings", settings], "carried");
+  assert.equal(carried.trust, "seeded");
+  assert.equal(carried.args.filter(flag => flag === "--settings").length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(carried.args[1]!, "utf8")), { modelProvider: "gemini", trustedWorkspaces: [root] });
+  assert.equal(readFileSync(settings, "utf8"), JSON.stringify({ modelProvider: "gemini" }));
+
+  assert.deepEqual(await start([], "nowhere"), { args: [], trust: "failed" });
 });

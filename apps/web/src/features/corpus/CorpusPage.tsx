@@ -186,18 +186,15 @@ export function CorpusPage(): React.JSX.Element {
     transport.requestListing?.(nodeId);
   }, [listingAbsent, resolvedSearch.nodeId, transport]);
   const corpusHost = useUnreachableCorpusHost(resolvedSearch.nodeId);
-  if (corpusHost !== undefined) {
-    return (
-      <CorpusDesktop className="flex h-screen flex-col">
-        <CorpusProvenance {...resolvedSearch} readerAvailable={false} />
-        <p role="status" className="p-4 text-caution">host-unreachable · {corpusHost}</p>
-      </CorpusDesktop>
-    );
-  }
+  // Stands above what is shown, never in its place: the host still reads its live folder itself.
+  const unreachable = corpusHost === undefined
+    ? null
+    : <p role="status" className="p-4 text-caution">host-unreachable · {corpusHost}</p>;
   if (listing?.kind === "no-corpus") {
     return (
       <CorpusDesktop className="flex h-screen flex-col">
         <CorpusProvenance {...resolvedSearch} readerAvailable={false} />
+        {unreachable}
         <NoCorpusConfigured />
       </CorpusDesktop>
     );
@@ -207,6 +204,7 @@ export function CorpusPage(): React.JSX.Element {
     // to resolve against; without it, the shell is content-tall.
     <CorpusDesktop className="flex h-screen flex-col">
       <CorpusProvenance {...resolvedSearch} />
+      {unreachable}
       <TabStrip />
       <div className="min-h-0 flex-1">
         <CorpusBrowser

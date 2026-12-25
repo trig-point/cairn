@@ -33,7 +33,7 @@ export { snapshotGitEnvironment } from "./seat-snapshot.ts";
 export { discoverSeatTools, externalToolPath, trustedSeatPath, unofferedSeatTools } from "./seat-tools.ts";
 export { installedAdmissionDirectory, privateReviewFile, reviewBootIdentity, reviewProcessIdentity } from "./review-admission/admission-host.ts";
 export { apiStageBudgetMs, reviewSlotWaitMs } from "./review-time-limits.ts";
-export { installedReviewAdmissionService, namesHoldingRun, provisionReviewAdmission, ReviewAdmission, ReviewRequestTaken } from "./review-admission/admission.ts";
+export { installedReviewAdmissionService, provisionReviewAdmission, ReviewAdmission, ReviewRequestTaken, reviewRanPastEnd } from "./review-admission/admission.ts";
 export type { RecoverySample, ReviewAdmissionService, ReviewCapacitySnapshot, ReviewRequestResult, ReviewRequestState, ReviewStep } from "./review-admission/admission.ts";
 export { observeCalibrationProcesses } from "./review-admission/calibration-processes.ts";
 export type { CalibrationLaunch } from "./review-admission/calibration-processes.ts";
@@ -43,7 +43,7 @@ export { defaultReviewPanelSeats, pausedSeatIds, refusePausedSeats, reviewPanelR
 export type { ReviewPanelSeat, ReviewProfileInput } from "./review-admission/profile.ts";
 export { resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";
 export { readMuseContributorMode, viewProgram } from "./seat-cli-profile.ts";
-export { approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeats, approachVerdict, launchApproachSeat } from "./approach-seat.ts";
+export { approachAnswerLimit, approachBriefLimit, approachLauncher, approachRequirements, approachSeats, approachVerdict, launchApproachSeat } from "./approach-seat.ts";
 export type { ApproachAnswer, ApproachRound, ApproachSeat } from "./approach-seat.ts";
 export { COMMITTED_VIEW_DIRECTORY, createApproachView, OPERATOR_RULES_PATH, setViewDirectories, type ApproachRepository, type ApproachView } from "./approach-view.ts";
 export { acquireFileLineEvidence } from "./judge-evidence.ts";

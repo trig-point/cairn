@@ -27,6 +27,8 @@ import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-boo
 import { mcpSafeState, previewMcp, removeMcp, reportMcp } from "./uninstall-mcp.ts";
 import { stopUninstallMux } from "./uninstall-mux.ts";
 import { applyHerdrSigning, previewHerdrSigning, reportHerdrSigning } from "./uninstall-herdr-signing.ts";
+import { putKeptBack } from "./herdr-restart-switch.ts";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { herdrSocketEntry, removeStaleHerdrSocket, type HerdrSocketState } from "./herdr-socket.ts";
 import { bootstrapRoot, CLI_ONLY_RECEIPT_WRITER } from "@cairn/contract/install-receipt";
 import { applyReplay, deleteRecordedTunnels, loadReceipt, planReplay, previewReplay, removeReceipt, removeReceiptContainers, removeRecordedWindowsHolder, replayRoots, replayWork, type LoadedReceipt, type ReplayBase, type ReplayContext, type ReplayPlan } from "./uninstall-receipt.ts";
@@ -242,6 +244,9 @@ async function checkBeforeChanges(plan: UninstallPlan): Promise<(path: string) =
   return guardEveryRemoval(plan);
 }
 
+const restoreHerdrSetting = (plan: UninstallPlan, context: UninstallContext) =>
+  putKeptBack(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print: context.print });
+
 async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: UninstallContext, reportedDockerLeftovers: Set<string> | undefined): Promise<boolean> {
   const print = context.print;
   printLeft(plan, print);
@@ -252,6 +257,8 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     printHostCleanupUnconfirmed(plan, print);
     throw error;
   });
+  // Before the first change: an uninstall that breaks off then leaves Herdr restoring its own agents.
+  await restoreHerdrSetting(plan, context);
   if (keepOwnershipThroughReplay(plan.record.member)) await saveRetainedMember(plan);
   // Before any key file goes, and a DELETE GitHub did not confirm stops here, so the rerun still has the record and the .pub (CAI-3202).
   const unconfirmed = await deleteDeployKeys(plan.deployKeys, githubWithoutProblems(plan, context), print);
@@ -575,11 +582,14 @@ async function prepareUninstall(plan: UninstallPlan, manager: ServiceManager, co
     }
   }
   const preStopped = context.platform === "win32" && plan.record.member === undefined;
-  if (preStopped) await stopWindowsServices(plan, manager, context);
+  if (preStopped) {
+    await restoreHerdrSetting(plan, context);
+    await stopWindowsServices(plan, manager, context);
+  }
   const held = await heldCacheFiles(plan, context);
   if (held.length > 0) {
     held.forEach((path) => context.print(`In use by another program: ${path}`));
-    context.print("Nothing removed. Close Claude, Codex and the ChatGPT app, then rerun.");
+    context.print("Cairn was not removed. Close Claude, Codex and the ChatGPT app, then rerun.");
     if (preStopped) context.print("Cairn is stopped.");
     return undefined;
   }

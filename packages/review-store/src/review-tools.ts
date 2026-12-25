@@ -1,5 +1,5 @@
 import type { TypedCorpusDocument } from "@cairn/contract";
-import type { CorpusReadResult, ReviewHistoryOperation, ReviewHistoryResult } from "@cairn/contract/fleet";
+import type { CorpusReadResult, ReviewHistoryResult, ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { ReviewHistoryError } from "./history-path.ts";
 import type { ReviewToolReads } from "./history.ts";
 import { buildReviewRecurrenceAlertReport } from "./recurrence-report.ts";
@@ -10,7 +10,7 @@ import type { ReceiptedReviewOperation, ReceiptedReviewResult } from "./receipts
 import { AmbiguousRepoError } from "./repo-key.ts";
 import { roundKey } from "./round/payload.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
-import { backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, queryInput, reviewDateError, recurrenceInput, reportInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
+import { approachRecordInput, backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, queryInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
 import { LEGACY_SCORECARD_PATHS, parseLegacyScorecards, type LegacyScorecardSource } from "./legacy-scorecards/parser.ts";
 import { analyzeLegacySupersession, type LegacyPreviewBaseline } from "./legacy-supersession.ts";
 import { planRunningTotals, SCORECARD_LIVE_PATH } from "./scorecard-markdown.ts";
@@ -61,7 +61,7 @@ const judgeRefusals = new Map<string, RefusedOperation>([
 ]);
 
 // The fleet relay drops any tool-result reply to a judge operation, so every judge outcome, errors included, is a judge-result.
-function judgeResult(operation: ReviewHistoryOperation, store: ReviewToolStore, now: string): ReviewHistoryResult {
+function judgeResult(operation: ReviewHistoryServeOperation, store: ReviewToolStore, now: string): ReviewHistoryResult {
   if (operation.name === "judge.claim") return refuseJudgeClaim();
   const refusal = judgeRefusals.get(operation.name);
   if (refusal !== undefined) return { outcome: "judge-result", result: { ...refuseReviewMutation(refusal) } };
@@ -81,12 +81,12 @@ function judgeResult(operation: ReviewHistoryOperation, store: ReviewToolStore, 
 }
 
 export function dispatchReviewHistoryTool(
-  operation: ReviewHistoryOperation, store: ReviewToolStore, now = new Date().toISOString(),
+  operation: ReviewHistoryServeOperation, store: ReviewToolStore, now = new Date().toISOString(),
 ): ReviewHistoryResult {
   const input = operation.arguments;
   try {
     if (operation.name.startsWith("judge.")) return judgeResult(operation, store, now);
-    if ((operation.name === "review_record" || operation.name === "review_disposition_record") &&
+    if ((operation.name === "review_record" || operation.name === "review_disposition_record" || operation.name === "approach_record") &&
       !isReviewReceiptId(operation.operationId)) {
       return toolError("BAD_INPUT", "Review write requires a valid operation ID");
     }
@@ -103,6 +103,9 @@ export function dispatchReviewHistoryTool(
       case "review_disposition_record":
         return withInput(dispositionInput, input, (patch) =>
           writeResult(store.write({ operation: "cluster-disposition", input: patch, timestamp: now })));
+      case "approach_record":
+        return withInput(approachRecordInput, input, (check) =>
+          writeResult(store.write({ operation: "approach-check", input: check, timestamp: now })));
       case "review_query":
         return withInput(queryInput, input, (filters) => {
           const dateError = reviewDateError(filters);
@@ -132,6 +135,12 @@ export function dispatchReviewHistoryTool(
         });
       case "review_report":
         return withInput(reportInput, input, ({ date }) => toolResult(store.queryReport(date, now)));
+      case "host_reviews":
+        return withInput(reviewsInput, input, (asked) => asked.pullRequests.length > MAX_REVIEWS_PULL_REQUESTS
+          ? toolError("TOO_MANY_PULL_REQUESTS", `${asked.pullRequests.length} pull requests asked for, at most ${MAX_REVIEWS_PULL_REQUESTS} allowed`)
+          : asked.tickets.length > MAX_REVIEWS_TICKETS
+            ? toolError("TOO_MANY_TICKETS", `${asked.tickets.length} tickets asked for, at most ${MAX_REVIEWS_TICKETS} allowed`)
+            : toolResult(store.queryLastReviews(asked)));
       case "review_backfill":
         return withInput(backfillInput, input, (backfill) => {
           switch (backfillMode(backfill)) {

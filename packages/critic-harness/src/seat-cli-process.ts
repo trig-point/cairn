@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import type { SeatLaunchRecord } from "./seat-launch-record.ts";
 import { Writable } from "node:stream";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { reviewProcessBaseline } from "./seat-process-ownership.ts";
 import { inspectReviewProcess, retryIncompleteCensus, reviewProcessCensus, signalCalibrationProcess, type ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { runWindowsReviewJob } from "./review-job-windows.ts";
-import type { SeatLaunchRecord } from "./review-admission/job-holder.ts";
 
 const ROW_LIMIT = 1024 * 1024;
 const STREAM_LIMIT = 128 * ROW_LIMIT;
@@ -23,6 +23,7 @@ const realDrainClock: SeatDrainClock = {
   },
 };
 
+export type { SeatLaunchRecord };
 export type SeatProcessWindow = Readonly<{ now(): number; executeUntil: number; drainUntil: number; drainDeadline?: () => number; schedule?: (deadline: number, callback: () => void) => () => void }>;
 
 export interface CliSeatCommand {
@@ -51,7 +52,6 @@ export interface CliSeatCapture {
   readonly buffers?: { readonly limit: number; stdout: (chunk: Buffer) => void; stderr: (chunk: Buffer) => void };
 }
 
-export type { SeatLaunchRecord };
 
 export type SeatProcessGate = (<TResult>(
   start: (record: SeatLaunchRecord) => TResult,

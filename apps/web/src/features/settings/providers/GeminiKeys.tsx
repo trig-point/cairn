@@ -1,0 +1,168 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef, useState, type FormEvent } from "react";
+import {
+  otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult,
+  type ProviderKeysUnavailable,
+} from "@cairn/contract";
+import { Button } from "../../../shared/ui/button.tsx";
+import { Input } from "../../../shared/ui/input.tsx";
+
+type Balancer = ProviderKeysRequest["balancer"];
+
+const views = {
+  gemini: { title: "Gemini keys", field: "Google API key", add: "Add key", reasons: PROVIDER_KEYS_REASON_TEXT },
+  // The command the Gemini text names would add an Anthropic key switched on, so it is not offered here.
+  claude: { title: "Paid key", field: "Anthropic API key", add: "Add paid key",
+    reasons: { ...PROVIDER_KEYS_REASON_TEXT, unsupported: "Gateway machine can't take a key" } },
+  // Codex's paid key is kept in the Gemini balancer.
+  codex: { title: "Paid key", field: "OpenAI API key", add: "Add paid key",
+    reasons: { ...PROVIDER_KEYS_REASON_TEXT, "not-configured": "Needs the Gemini balancer", unsupported: "Gateway machine can't take a key" } },
+} satisfies Record<Balancer, { title: string; field: string; add: string; reasons: Record<ProviderKeysUnavailable, string> }>;
+
+/** What a send came to. A lost reply reads as not confirmed: the page never infers "Added" or "Removed". */
+function notice(request: ProviderKeysRequest, result: ProviderKeysResult | undefined, reasons: Record<ProviderKeysUnavailable, string>): string {
+  if (result?.status === "added") return "Added";
+  if (result?.status === "removed") return "Removed. Delete the key at OpenAI too";
+  if (result?.status !== "unavailable") return "Not confirmed";
+  return request.op === "remove" && (result.reason === "conflict" || result.reason === "write-refused") ? "Not removed" : reasons[result.reason];
+}
+
+/** The request the form asks for, or why it sends none. */
+function addRequest(balancer: Balancer, name: string, key: string, reasons: Record<ProviderKeysUnavailable, string>): ProviderKeysRequest | string {
+  if (balancer !== "gemini" && !paidKeyName.safeParse(name).success) return "Name: a-z, 0-9 and hyphens, up to 32";
+  if (!providerKey.safeParse(key).success) return "Not a valid key";
+  const wrong = otherProvidersKey(balancer, key);
+  if (wrong !== undefined) return reasons[wrong];
+  return balancer === "gemini" ? { balancer, op: "add", key } : { balancer, op: "add", name, key };
+}
+
+function Fingerprints({ fingerprints }: { readonly fingerprints: readonly string[] }): React.JSX.Element {
+  if (fingerprints.length === 0) return <p className="m-0 text-ink-2">No keys. Paste a Google API key to add one.</p>;
+  return (
+    <ul aria-label="Gemini key fingerprints" className="m-0 grid list-none gap-1 p-0">
+      {fingerprints.map((fingerprint) => <li key={fingerprint}><code className="break-all">{fingerprint}</code></li>)}
+    </ul>
+  );
+}
+
+/** Codex's paid keys by name, each removed after asking. */
+function PaidNames({ names, onRemove }: {
+  readonly names: readonly string[]; readonly onRemove: (name: string) => Promise<void>;
+}): React.JSX.Element | null {
+  const [confirming, setConfirming] = useState<string>();
+  if (names.length === 0) return null;
+  return (
+    <ul aria-label="Paid OpenAI keys" className="m-0 grid list-none gap-2 p-0">
+      {names.map((name) => (
+        <li key={name} className="grid justify-items-start gap-2 rounded border border-border p-4">
+          <h4 className="m-0 break-words text-step-0 font-semibold">{name}</h4>
+          <p className="m-0 text-step--1 text-ink-2">Paid key</p>
+          {confirming === name ? (
+            <>
+              <p className="m-0 break-words">Remove {name}? Delete the key at OpenAI too.</p>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" onClick={() => void onRemove(name)}>Confirm remove</Button>
+                <Button type="button" variant="outline" onClick={() => setConfirming(undefined)}>Cancel</Button>
+              </div>
+            </>
+          ) : <Button type="button" variant="outline" onClick={() => setConfirming(name)}>Remove</Button>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** What stands above the form: Gemini's fingerprints, or a paid key's spending limit and Codex's names. */
+function HeldKeys({ balancer, list, onRemove }: {
+  readonly balancer: Balancer; readonly list: ProviderKeysResult; readonly onRemove: (name: string) => Promise<void>;
+}): React.JSX.Element | null {
+  if (balancer === "gemini") return list.status === "available" ? <Fingerprints fingerprints={list.fingerprints} /> : null;
+  return (
+    <>
+      <p className="m-0 text-step--1 text-ink-2">Set the spending limit at {balancer === "claude" ? "Anthropic" : "OpenAI"}</p>
+      {list.status === "paid" ? <PaidNames names={list.names} onRemove={onRemove} /> : null}
+    </>
+  );
+}
+
+/**
+ * A field that sends a key to one balancer, shown only once the host has said a key may be sent. The key lives only in
+ * that field until then. Gemini's keys are listed here by fingerprint and Codex's paid
+ * keys by name; Claude's paid keys are rows of the accounts list.
+ */
+export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
+  readonly operator: boolean; readonly balancer?: Balancer; readonly onSent?: () => void;
+}): React.JSX.Element | null {
+  const view = views[balancer];
+  const queryKey = ["settings", "provider-keys", balancer];
+  const [told, setTold] = useState<string | null>(null);
+  const [pending, setPending] = useState<"add" | "remove">();
+  // Set at the call, so a second click before the page redraws sends nothing.
+  const sending = useRef(false);
+  const client = useQueryClient();
+  const live = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => requestProviderKeys({ balancer, op: "list" }, signal),
+    enabled: operator,
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 60_000,
+  });
+  // Sent without React Query, which would keep the key among its variables.
+  const send = async (request: ProviderKeysRequest) => {
+    sending.current = true;
+    setPending(request.op === "remove" ? "remove" : "add");
+    setTold(null);
+    try {
+      let result: ProviderKeysResult | undefined;
+      try {
+        result = await requestProviderKeys(request);
+      } catch (error) {
+        // A lost or unreadable reply leaves the result unset.
+        if (!(error instanceof Error)) throw error;
+      }
+      setTold(notice(request, result, view.reasons));
+      onSent?.();
+      // Drops the list from before the send, and any read of it still under way.
+      void client.resetQueries({ queryKey });
+    } finally {
+      setPending(undefined);
+      sending.current = false;
+    }
+  };
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (sending.current) return;
+    const fields = new FormData(event.currentTarget);
+    const text = (field: string) => { const value = fields.get(field); return typeof value === "string" ? value.trim() : ""; };
+    const key = text("key");
+    const name = text("name");
+    // The name stays for a second try; the key never does.
+    event.currentTarget.querySelector<HTMLInputElement>("input[type=password]")!.value = "";
+    const request = addRequest(balancer, name, key, view.reasons);
+    if (typeof request === "string") return setTold(request);
+    void send(request);
+  };
+  const read = live.isError ? undefined : live.data;
+  if (!operator || (balancer !== "codex" && read?.status === "unavailable" && read.reason === "not-configured")) return null;
+  const available = (read?.status === "available" || read?.status === "paid") && pending === undefined ? read : undefined;
+  const reason = read?.status === "unavailable" ? view.reasons[read.reason] : live.isError ? "request refused" : null;
+  return (
+    <section aria-labelledby={`${balancer}-keys-heading`} className="grid gap-2 border-t border-border py-3">
+      <h3 id={`${balancer}-keys-heading`} className="m-0 text-step-0 font-semibold">{view.title}</h3>
+      {told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{told}</p>}
+      {pending === undefined ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{pending === "add" ? "Adding" : "Removing"}</p>}
+      {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{reason}</p>}
+      {available === undefined ? null : (
+        <>
+          <HeldKeys balancer={balancer} list={available} onRemove={(name) => send({ balancer: "codex", op: "remove", name })} />
+          <form className="flex flex-wrap gap-2" onSubmit={submit}>
+            {balancer !== "gemini" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
+            <Input type="password" name="key" aria-label={view.field} autoComplete="new-password" required />
+            <Button type="submit" variant="outline">{view.add}</Button>
+          </form>
+        </>
+      )}
+    </section>
+  );
+}

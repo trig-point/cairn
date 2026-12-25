@@ -12,7 +12,14 @@ Once [Git](../onboarding.md#before-you-start) is installed, let it use long path
 git config --global core.longpaths true
 ```
 
-Download **Installer bundle** and **Installer SHA-256 checksum** from the [Cairn downloads page][downloads] into the same folder. Open a non-elevated PowerShell window in that folder, verify and unpack the bundle with the block below, then follow the Host or Member section.
+Open the [latest Cairn release][downloads]. Under **Assets**, take these two files and save them in the same folder:
+
+- `cairn-bootstrap-<commit>.tar.gz`
+- `cairn-bootstrap-<commit>.tar.gz.sha256`
+
+`<commit>` is a long string of letters and numbers, the same in both names. You don't need the other files.
+
+Open a non-elevated PowerShell window in that folder, verify and unpack the bundle with the block below, then follow the Host or Member section.
 If checking or unpacking fails, see [Download and unpack problems](troubleshooting.md#download-and-unpack-problems).
 
 ```powershell
@@ -29,7 +36,7 @@ If checking or unpacking fails, see [Download and unpack problems](troubleshooti
 }
 ```
 
-[downloads]: https://cairn-downloads.pages.dev
+[downloads]: https://github.com/trig-point/cairn/releases/latest
 
 ## Host
 

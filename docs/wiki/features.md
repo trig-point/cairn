@@ -164,7 +164,13 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   puts the old one back if the new one fails. Run it again if it was stopped partway.
 - The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
   lanes keep their machine's own login. Setup doesn't ask about it:
-  [add or remove Gemini](install/reference.md#gemini-on-the-gateway).
+  [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
+  operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
+- A paid key lane runs your hooks even if you switched them off.
+- An operator can add an Anthropic API key, billed per use and off until a request names it,
+  [in Settings](../claude-accounts-in-settings.md#paid-keys).
+- An operator can add an OpenAI API key, billed per use, to a gateway that serves Gemini. Only the
+  key's own model names reach it: [in Settings](../gemini-keys-in-settings.md#paid-openai-key).
 
 ## Keel wave map
 
@@ -193,8 +199,14 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 - A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
+- The keel block can carry an optional `next` list beside `tasks`: the task numbers that go first,
+  such as `"next": ["6.2", "6.1"]`. **Next step** names a ready
+  ticket with nobody on it: the listed tasks first, then the one with the most tasks waiting behind
+  it, then the larger class, then plan order. It names none when that could not be checked.
 - In Issues, a ready ticket that nobody works on says since when. See
   [Tracked work states](tracked-work-states.md#ready-tickets-with-nobody-on-them).
+- In Issues, each open pull request shows its last review round, such as `Round 2: SHIP`, or says that
+  it has none or could not be read. `cairn tracked-work show <item id>` prints the same words.
 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
@@ -211,14 +223,15 @@ line: date, tasks, what, reason and words.
 
 - Separate several tasks with `, `. The words are one line of 1 to 200 characters, without `|`.
 - What: `added`, `removed`, `renumbered`, `dependency`, `out-of-order`, `stalled` (work on a task
-  stopped).
-- Reason: `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
+  stopped), `order` (the open tasks in `next` changed order).
+- Reason: `urgent` (it cannot wait for its turn), `shared-files` (it touches the same files as running
+  work), `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
   project's keel), `other`.
 - Headings and prose are fine. A list line in any other form is refused with its line number.
 
 `cairn keel check <tasks.md> --base main` compares the keel with its version at the point your branch
-left `main`. When a task was added, removed or renumbered, a dependency changed, or a task is ticked
-while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
+left `main`. When a task was added, removed or renumbered, a dependency changed, the order of the open
+tasks in `next` changed, or a task is ticked while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
 An `out-of-order` line also covers that task's dependency change. Ticking a task in order, editing
 words and moving rows need no line; write `stalled` lines yourself. The command works in any
 repository, and a repository can run it in its own CI.
@@ -295,12 +308,24 @@ day and holds nothing. From a terminal, `cairn lane starts list --machine <node>
 ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
 has not ended.
 
+After a reboot or a Herdr restart, Cairn starts the Claude and Codex agents it has been following again, in
+their own panes and with their sessions. An install turns Herdr's own agent restore off for this, keeps the
+earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
+non-zero with the names of those that are not back. Agents started outside Cairn, and Gemini agents for now,
+come back as a shell.
+
+After a Herdr restart, the home page shows, for each machine, the agents that did not come back, each
+with its reason, **Dismiss**, and the command that resumes it where there is one. While a machine is
+still working, it reads `Restarting agents`. `No answer` means the machine did not answer the last read.
+`Not dismissed` beside an agent means its dismissal did not happen. A machine that is not set to resume
+agents shows nothing.
+
 After a Herdr restart, `cairn lane not-back` lists the agents on this machine that did not come back,
 each with its reason and, where one can be given, the command that resumes it on that machine. Add
 `--machine <node>` for another machine or `--all` for every machine.
 `cairn lane not-back dismiss <agent id>` drops an entry, or says why it did not and exits 1. An agent
 stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
-unless it is set to resume agents after a Herdr restart. The director session reads the same list
+until an install with this behaviour has run on it. The director session reads the same list
 with the `agents_not_back_read` tool and drops an entry with `agents_not_back_dismiss`.
 
 ## Corpus and agent documents

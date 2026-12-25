@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { classifyTransition, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type RefreshScope } from "../src/tracked-work.ts";
+import { classifyTransition, pullRequestReview, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type ReviewRound, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
 
 const ref = (externalId: string, connectionId = "linear-work") => ({ connectionId, externalId });
 const completion = { sourceChangedAt: "2026-12-05T10:00:00.000Z", sequence: 3, startedAt: "2026-12-05T10:01:00.000Z" };
@@ -111,6 +111,10 @@ void test("CAI-5910: a transition parses with both state names, with null names,
 void test("CAI-5369: both snapshot maps cover every role, with shared source links and distinct stored shapes", () => {
   const prRef = ref("7", "github");
   const prStatus = { repositoryRef: ref("cairn", "github"), state: "open", draft: false, checks: "pending", headOid: "a".repeat(40) };
+  const reviews = { pullRequests: [{ repository: "trig-point/cairn", number: 7, round: null }], tickets: [{ ticket: "CAI-1", check: null }] };
+  const reviewTokens = { unnamedRounds: [], pullRequests: [{ repository: "trig-point/cairn", number: 7, rounds: 0, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null }] };
+  const buildSession = { nodeId: "box", agentKind: "claude", sessionId: "s1", spans: [[0, 1]], counts: null, gap: "machine-off", unknownTime: false, final: false, askedAt: null };
+  const buildTokens = { pullRequests: [{ repository: "trig-point/cairn", number: 7, sessions: [buildSession] }] };
   const fixtures = {
     project: [{ name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }, { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }],
     membership: [{ members: [present] }, { members: [{ ...present, completion }] }],
@@ -120,8 +124,11 @@ void test("CAI-5369: both snapshot maps cover every role, with shared source lin
     keel: [{ sections: [], tasks: [] }, { sections: [], tasks: [] }],
     "open-links": [{ links: [{ prRef }] }, { links: [{ prRef }] }],
     "pr-status": [prStatus, prStatus],
+    reviews: [reviews, reviews],
+    "review-tokens": [reviewTokens, reviewTokens],
+    "build-tokens": [buildTokens, buildTokens],
   } as const;
-  const roles = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status"] as const;
+  const roles = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens", "build-tokens"] as const;
   for (const [column, schemas] of [sourceSnapshotSchemas, storedSnapshotSchemas].entries()) {
     assert.deepEqual(Object.keys(schemas).sort(), [...roles].sort());
     for (const role of roles) {
@@ -132,6 +139,52 @@ void test("CAI-5369: both snapshot maps cover every role, with shared source lin
       }
     }
   }
+});
+
+void test("the stored review read answers not read yet, none, a round against the head commit, or could not be read", () => {
+  const [head, older] = ["a".repeat(40), "b".repeat(40)];
+  const round: ReviewRound = { number: 2, result: "HOLD", commit: head, at: "2026-12-05T10:00:00.000Z", worst: "none", touches: [] };
+  const good = { sequence: 1, startedAt: "2026-12-05T11:00:00.000Z", readAt: "2026-12-05T11:00:00.000Z", sourceChangedAt: null,
+    snapshot: { pullRequests: [{ repository: "Owner/Repo", number: 7, round }, { repository: "Owner/Repo", number: 8, round: null }] } };
+  const scope = { role: "reviews" } as const;
+  const read = { scope, latest: { ...good, outcome: "read", failure: null }, confirmed: { ...good, outcome: "read" }, lastGood: good } as const;
+  const failed = { ...read, latest: { ...read.latest, sequence: 2, outcome: "failed", failure: "data-host-unavailable" } } as const;
+  const failure = "data-host-unavailable";
+  const cases: [string, Observation<"reviews">, number, string | null, PullRequestReview][] = [
+    ["no read yet", { outcome: "unread" }, 7, head, { state: "not-read" }],
+    ["not in the list", read, 9, head, { state: "not-read" }],
+    ["no round", read, 8, head, { state: "none" }],
+    ["the current commit", read, 7, head, { state: "round", round, judged: "current-commit" }],
+    ["another commit", read, 7, older, { state: "round", round, judged: "other-commit" }],
+    ["no confirmed head", read, 7, null, { state: "round", round, judged: "current-commit-unknown" }],
+    ["a failed read", failed, 7, head, { state: "failed", failure, lastGood: { review: { state: "round", round, judged: "current-commit" }, ageMs: 600_000 } }],
+    ["only failed reads", { ...failed, confirmed: null, lastGood: null }, 7, head, { state: "failed", failure, lastGood: null }],
+  ];
+  for (const [name, evidence, number, commit, expected] of cases) {
+    assert.deepEqual(pullRequestReview(evidence, { repository: "owner/repo", number }, commit, Date.parse("2026-12-05T11:10:00.000Z")), expected, name);
+  }
+});
+
+void test("a ticket's approach check reads not read yet, none, the check, or could not be read, and a row stored without tickets still reads", () => {
+  const check = { runId: "approach-1", result: "approved", approved: 3, asked: 3, at: "2026-12-05T10:00:00.000Z" } as const;
+  const row = (tickets: object) => {
+    const good = { sequence: 1, startedAt: "2026-12-05T11:00:00.000Z", readAt: "2026-12-05T11:00:00.000Z", sourceChangedAt: null,
+      snapshot: storedSnapshotSchemas.reviews.parse({ pullRequests: [], ...tickets }) };
+    return { scope: { role: "reviews" }, latest: { ...good, outcome: "read", failure: null }, confirmed: { ...good, outcome: "read" }, lastGood: good } as const;
+  };
+  const read = row({ tickets: [{ ticket: "CAI-1", check }, { ticket: "CAI-2", check: null }] });
+  const counted = { ...check, result: "approved-with-requirements" as const, requirements: [{ seatId: "codex", count: 2 }, { seatId: "muse-wonder", count: "not-recorded" as const }] };
+  const failed = { ...read, latest: { ...read.latest, outcome: "failed", failure: "busy" } } as const;
+  const cases: [string, Observation<"reviews">, string, TicketApproach][] = [
+    ["no read yet", { outcome: "unread" }, "CAI-1", { state: "not-read" }],
+    ["a row stored without tickets", row({}), "CAI-1", { state: "not-read" }],
+    ["not asked for", read, "CAI-3", { state: "not-read" }],
+    ["no check", read, "CAI-2", { state: "none" }],
+    ["a check", read, "CAI-1", { state: "check", check }],
+    ["a check with requirement counts", row({ tickets: [{ ticket: "CAI-1", check: counted }] }), "CAI-1", { state: "check", check: counted }],
+    ["a failed read", failed, "CAI-1", { state: "failed", failure: "busy", lastGood: { review: { state: "check", check }, ageMs: 600_000 } }],
+  ];
+  for (const [name, evidence, ticket, expected] of cases) assert.deepEqual(ticketApproach(evidence, ticket, Date.parse("2026-12-05T11:10:00.000Z")), expected, name);
 });
 
 void test("CAI-5376: a reopen needs a terminal-to-open move and a same-category move adds no event", () => {

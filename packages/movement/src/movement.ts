@@ -1355,7 +1355,7 @@ function parseManifestBytes(manifestBytes: Uint8Array, manifestPath: string): Mo
   };
 }
 
-async function readManifest(bundlePath: string): Promise<MovementManifest> {
+export async function readManifest(bundlePath: string): Promise<MovementManifest> {
   const manifestPath = join(bundlePath, BUNDLE_MANIFEST_FILE_NAME);
   let manifestBytes: Buffer;
   try {

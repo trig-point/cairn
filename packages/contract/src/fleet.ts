@@ -13,6 +13,7 @@ export {
   type ReviewCapacityWireSample,
 } from "./fleet/review-capacity.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./fleet/roster.ts";
 export * from "./fleet/provider-usage-wire.ts";
 export { REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "./fleet/review-credentials.ts";
 export { LANE_LOGIN_TTL_MS, type LaneCredential, type LaneCredentials } from "./fleet/lane-credentials.ts";
@@ -20,7 +21,7 @@ export { GATEWAY_HEALTH_TTL_MS, type GatewayHealth } from "./fleet/gateway-healt
 export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 export { isNativeGeminiRoute, isNativeMuseRoute, sameManagedRoute, type ManagedRoute, type ManagedRoutes, MAX_SPAWN_RELAY_BYTES, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS, type SpawnStartupReason, parseSpawnRelayRequest, parseSpawnRelayReply, type SpawnRelayRequest, type SpawnRelayReply, type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame } from "./fleet/spawn-relay.ts";
 export { isProfileSpawnRefusal, spawnProfileRefusal, spawnRelayReplyForLegacyPeer, type ProfileSpawnRefusal, type SpawnProfile } from "./fleet/spawn-relay.ts";
-export { LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsResultSchema, localLaneAttemptsRequestSchema,
+export { isManagedLaneRow, LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsResultSchema, localLaneAttemptsRequestSchema,
   type AttemptRow, type OpenAttempt, type LaneAttemptsResult, type LaneAttemptsRequestFrame, type LaneAttemptsReplyFrame } from "./fleet/lane-attempts.ts";
 export { isAgentRole } from "./agent-role.ts";
 export { effectiveFleetRole, fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew, memberAdmissionRefusal, sameFleetAssignment, type FleetNodeRole } from "./fleet/registry-role.ts";
@@ -116,9 +117,10 @@ export {
   CONNECTOR_PROTOCOL_VERSION,
   MCP_LIST_REFUSAL_CAUSES,
   START_REFUSAL_CAUSES,
+  GEMINI_GATEWAY_REFUSALS,
+  type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,
   GIT_LONG_PATHS_OFF_CAUSE,
-  GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
   type StartRefusalCause,
   projectConnectorAgentReport,
   managedStartForeground,
@@ -148,6 +150,13 @@ export {
   type AgentSettingsReadResult,
   type AgentCommandProof,
   type AgentSessionsListActionResult,
+  type AgentSessionsTokensActionResult,
+  MAX_SESSION_TOKENS_SESSIONS,
+  MAX_SESSION_TOKENS_SPANS,
+  type SessionTokens,
+  type SessionTokensQuery,
+  CONVERSATION_CHECKS,
+  type ConversationCheck,
   CAIRN_AGENT_ID_PATTERN,
   type AgentIdentityRecordOutcome,
   type AgentIdentityUnrecordedReason,
@@ -157,6 +166,7 @@ export {
   parseMemberQualification,
   type MemberQualification,
   type MemberLaunchReadiness,
+  type FleetGeminiMode,
   type MemberLaunchVersions,
   parseAgentParentLink,
   parseSidecarFrame,
@@ -351,10 +361,10 @@ export {
   parseLocalReviewHistoryOperation, parseLocalReviewHistoryResult, localReviewHistoryResultLimit, parseReviewRequest,
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_LOCAL_JUDGE_REPLY_BYTES, parseLocalReviewJudgeRequest, parseLocalReviewJudgeReply,
   type LocalReviewJudgeRequest, type LocalReviewJudgeReply, type LocalReviewJudgeTier,
-  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, hostReviewReportRequest, authorizeReviewHistoryServe,
+  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, hostReviewRequest, authorizeReviewHistoryServe,
   acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryRequest, type ReviewHistoryServe, type ReviewHistoryReply, type ReviewHistoryServeReply,
-  type ReviewHistoryLeg, type ReviewHistoryOperation, type ReviewHistoryResult, type ReviewHistoryRelay,
+  type HostReviewOperation, type ReviewHistoryLeg, type ReviewHistoryOperation, type ReviewHistoryServeOperation, type ReviewHistoryResult, type ReviewHistoryRelay,
 } from "./fleet/review-history.ts";
 export {
   isReviewHistoryPart, isReviewHistoryControl, parseReviewHistoryControl, ReviewHistorySender, ReviewHistoryTransfer,

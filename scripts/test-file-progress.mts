@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, globSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import type { TestEvent } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,8 @@ import { isMainModule } from "./main-module.mts";
 
 export const TEST_FILE_PROGRESS_DIRECTORY = "test-file-progress";
 export const TEST_FILE_DURATIONS_DIRECTORY = "test-file-durations";
+/** Names a JSON list of the files this run was given, so a run cut off midway can name the ones it never started. */
+export const TEST_FILE_PLAN_VARIABLE = "CAIRN_TEST_FILE_PLAN";
 export const TOUCHED_NIGHTLY_PROGRESS_SCOPE = "touched-nightly";
 
 function progressDirectory(runnerTemp: string, touchedNightly: boolean): string {
@@ -39,6 +41,8 @@ export type TestFileProgress = Readonly<{
   complete: boolean;
   started: number;
   unfinishedOrFailed: readonly string[];
+  /** Planned files the run has not started; empty when it was given no plan. */
+  notStarted?: readonly string[];
   /** Set only when the package's CI shard held none of its files ("index/total"). */
   emptyShard?: string;
 }>;
@@ -59,6 +63,33 @@ export function recordEmptyShard(runnerTemp: string | undefined, packageName: st
   } catch (error) {
     return `TEST_FILE_PROGRESS_UNAVAILABLE ${errorCode(error)}\n`;
   }
+}
+
+/** Writes the plan for one run and returns its path; undefined when there is nowhere to write it. */
+export function writeTestFilePlan(runnerTemp: string | undefined, files: readonly string[]): string | undefined {
+  if (runnerTemp === undefined) return undefined;
+  try {
+    const directory = join(runnerTemp, "test-file-plan");
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, `${String(process.pid)}.json`);
+    writeFileSync(path, JSON.stringify(files));
+    return path;
+  } catch (error) {
+    process.stderr.write(`TEST_FILE_PLAN_UNAVAILABLE ${errorCode(error)}\n`);
+    return undefined;
+  }
+}
+
+/** Packages that recorded an empty shard in this job. */
+export function emptyShardPackages(runnerTemp: string | undefined): ReadonlySet<string> {
+  const names = new Set<string>();
+  if (runnerTemp === undefined) return names;
+  const directory = progressDirectory(runnerTemp, false);
+  for (const entry of globSync("*.json", { cwd: directory })) {
+    const progress = readRecord(join(directory, entry));
+    if (typeof progress !== "string" && progress.emptyShard !== undefined) names.add(progress.package);
+  }
+  return names;
 }
 
 export type TestFileProgressSummary = Readonly<{
@@ -122,6 +153,7 @@ function recordNightlyFailure(event: TestEvent, output: string, collectionErrors
 
 class ProgressRecord {
   private readonly notPassed = new Set<string>();
+  private readonly notStarted = new Set<string>();
   private started = 0;
   private complete = false;
   private progressFile: string | undefined;
@@ -138,6 +170,14 @@ class ProgressRecord {
       return;
     }
     this.progressFile = join(directory, progressFileName(packageName));
+    const plan = process.env[TEST_FILE_PLAN_VARIABLE];
+    if (plan !== undefined) {
+      try {
+        for (const file of JSON.parse(readFileSync(plan, "utf8")) as string[]) this.notStarted.add(relative(process.cwd(), file));
+      } catch (error) {
+        this.unavailableLine = `TEST_FILE_PLAN_UNAVAILABLE ${errorCode(error)}\n`;
+      }
+    }
     this.write();
   }
 
@@ -149,6 +189,7 @@ class ProgressRecord {
     const displayPath = relative(process.cwd(), file);
     if (event.type === "test:dequeue") {
       this.started += 1;
+      this.notStarted.delete(displayPath);
       this.notPassed.add(displayPath);
       this.write();
       return `TEST_FILE_STARTED ${displayPath}\n`;
@@ -176,6 +217,7 @@ class ProgressRecord {
     if (this.progressFile === undefined) return;
     const progress: TestFileProgress = {
       package: this.packageName, complete: this.complete, started: this.started, unfinishedOrFailed: [...this.notPassed].sort(),
+      ...(this.notStarted.size > 0 ? { notStarted: [...this.notStarted].sort() } : {}),
     };
     try {
       writeFileSync(this.progressFile, `${JSON.stringify(progress)}\n`);
@@ -228,6 +270,14 @@ export function expectedPackagesFromSelection(selectionFile: string, excluded: R
   return [...packages].sort();
 }
 
+function recordProblem(progress: TestFileProgress, entry: string): string | undefined {
+  if (!progress.complete) return `${progress.package} progress record stopped before its run ended (${entry})`;
+  // Node can close its reporter cleanly on a signal, so a complete record can still have unstarted files.
+  if ((progress.notStarted ?? []).length > 0) return `${progress.package} ended with planned test files unstarted (${entry})`;
+  if (progress.started === 0 && progress.emptyShard === undefined) return `${progress.package} ran the progress reporter but started no test files (${entry})`;
+  return undefined;
+}
+
 export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: readonly string[], touchedNightly = false): TestFileProgressSummary {
   const directory = progressDirectory(runnerTemp, touchedNightly);
   let progressFiles: string[] = [];
@@ -244,6 +294,7 @@ export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: 
   const problems: string[] = [];
   const unfinishedLines: string[] = [];
   const recordedPackages = new Set<string>();
+  const notReached: string[] = [];
   for (const entry of progressFiles) {
     const progress = readRecord(join(directory, entry));
     if (typeof progress === "string") {
@@ -252,11 +303,9 @@ export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: 
     }
     recordedPackages.add(progress.package);
     unfinishedLines.push(...progress.unfinishedOrFailed.map((file) => `${progress.package}: ${file}`));
-    if (!progress.complete) {
-      problems.push(`${progress.package} progress record stopped before its run ended (${entry})`);
-    } else if (progress.started === 0 && progress.emptyShard === undefined) {
-      problems.push(`${progress.package} ran the progress reporter but started no test files (${entry})`);
-    }
+    notReached.push(...(progress.notStarted ?? []).map((file) => `${progress.package}: ${file}`));
+    const problem = recordProblem(progress, entry);
+    if (problem !== undefined) problems.push(problem);
   }
   // A package whose reporter never wrote a record would otherwise vanish from the summary.
   for (const packageName of expectedPackages) {
@@ -269,6 +318,7 @@ export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: 
   if (progressFiles.length === 0 && problems.length === 0) return { exitCode: 0, text: "No package test files started.\n" };
   const sections: string[] = [];
   if (unfinishedLines.length > 0) sections.push(`Package test files that did not finish or failed:\n${unfinishedLines.join("\n")}\n`);
+  if (notReached.length > 0) sections.push(`Cut off before these package test files started:\n${notReached.join("\n")}\n`);
   if (problems.length > 0) sections.push(`Test file progress is incomplete:\n${problems.join("\n")}\n`);
   if (sections.length === 0) {
     return { exitCode: 0, text: `Every started package test file passed (${String(progressFiles.length)} test runs).\n` };
@@ -276,43 +326,52 @@ export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: 
   return { exitCode: problems.length > 0 ? 1 : 0, text: sections.join("") };
 }
 
-async function main(): Promise<number> {
-  const runnerTemp = process.env.RUNNER_TEMP;
-  const argumentsList = process.argv.slice(2);
+type ReportArguments = Readonly<{ selectionFile: string; excluded: ReadonlySet<string>; only: ReadonlySet<string> }>;
+
+/** Undefined means the arguments are unusable. */
+function parseReportArguments(argumentsList: readonly string[]): ReportArguments | undefined {
   let selectionFile: string | undefined;
   const excluded = new Set<string>();
   const only = new Set<string>();
-  let validArguments = true;
   for (let index = 0; index < argumentsList.length; index += 2) {
     const flag = argumentsList[index];
     const value = argumentsList[index + 1];
-    if (value === undefined || value.startsWith("--")) {
-      validArguments = false;
-      break;
-    }
+    if (value === undefined || value.startsWith("--")) return undefined;
     if (flag === "--selection" && selectionFile === undefined) selectionFile = value;
     else if (flag === "--exclude") excluded.add(value);
     else if (flag === "--only") only.add(value);
-    else validArguments = false;
+    else return undefined;
   }
+  if (selectionFile === undefined || (only.size > 0 && excluded.size > 0)) return undefined;
+  return { selectionFile, excluded, only };
+}
+
+async function main(): Promise<number> {
+  const runnerTemp = process.env.RUNNER_TEMP;
+  const parsed = parseReportArguments(process.argv.slice(2));
   if (runnerTemp === undefined) {
     process.stderr.write("RUNNER_TEMP is not set; there is no test file progress to report.\n");
     return 1;
   }
-  if (!validArguments || selectionFile === undefined || (only.size > 0 && excluded.size > 0)) {
+  if (parsed === undefined) {
     process.stderr.write("Usage: test-file-progress.mts --selection <turbo --dry=json file> [--exclude <package> | --only <package>]...\n");
     return 64;
   }
+  const { selectionFile, excluded, only } = parsed;
   let expectedPackages: readonly string[] = [];
   let selectionFailed = false;
   try {
-    expectedPackages = expectedPackagesFromSelection(selectionFile, excluded, only);
+    // A macOS pull request tests only the packages it changed, so only those owe a record.
+    const { macosTestPackages } = await import("./macos-test-packages.mts");
+    expectedPackages = macosTestPackages(expectedPackagesFromSelection(selectionFile, excluded, only), "test", process.env);
   } catch (error) {
     process.stdout.write(`Test package selection could not be read: ${error instanceof Error ? error.message : String(error)}\n`);
     selectionFailed = true;
   }
   const summary = summarizeTestFileProgress(runnerTemp, expectedPackages);
   process.stdout.write(summary.text);
+  const stepSummary = process.env.GITHUB_STEP_SUMMARY;
+  if (stepSummary && /did not finish|Cut off|is incomplete|could not be read/u.test(summary.text)) appendFileSync(stepSummary, `### Unfinished test files\n\n\`\`\`\n${summary.text}\`\`\`\n`);
   let touchedFailed = false;
   const touched = process.env.CAIRN_TOUCHED_NIGHTLY_TESTS;
   if (touched) {

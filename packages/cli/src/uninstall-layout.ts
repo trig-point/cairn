@@ -1,10 +1,11 @@
+import { agyAcpFolder } from "@cairn/host-service";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
-import { resolveArchitectureStorePath, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
+import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -22,11 +23,16 @@ type Paths = ReturnType<typeof resolveHostInstallPaths>;
 
 // The images the operator sent, which the sidecar keeps in a folder named after its fleet state file.
 const SENT_IMAGES_SUFFIX = ".sent-images";
+// The sidecar's run lock, its holder records and SQLite's side files, named after the fleet state file.
+function runLockFiles(statePath: string): string[] {
+  const { runLockPath } = resolveFleetStateLockPaths(statePath);
+  return [...withJournals(runLockPath), ...Object.values(installLockDiagnosticPaths(runLockPath))];
+}
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
 const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "corpus", "narrowed-folders", "ask-receipts", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
 const STATE_FILES = ["setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
-  "fleet-revocation.json", "fleet-revocation.json.lock", "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
+  "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
   "fleet-revocation.json.architecture.json"];
 // The atomic writer's staging name, left only when a write was cut off.
 const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
@@ -58,7 +64,7 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]):
     const store = resolveArchitectureStorePath(configured.fleetState);
     const folder = dirname(store);
     const staged = (await directoryNames(folder)).filter((name) => name.startsWith(basename(store)) && WRITER_STAGE.test(name.slice(basename(store).length)));
-    groups.push(["sidecar.fleet.statePath", folder, [store, ...staged.map((name) => join(folder, name))], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`]]);
+    groups.push(["sidecar.fleet.statePath", folder, [store, ...staged.map((name) => join(folder, name)), ...runLockFiles(configured.fleetState)], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`]]);
   }
   const entries: StateEntry[] = [];
   for (const [setting, folder, files, trees = []] of groups) {
@@ -170,6 +176,19 @@ export async function installedConfigFiles(paths: Paths, includePublisher: boole
   return files;
 }
 
+/** Cairn's settings folder inside agy's home, which a person may have linked elsewhere or keep in Git: then it stays, and only it. */
+async function agyFolderEntry(home: string, kept: KeptPath[]): Promise<StateEntry[]> {
+  const path = agyAcpFolder(home);
+  try {
+    if (await entryAt(path) === undefined) return [];
+    await qualifyPath(dirname(path), []);
+    return [{ path, kind: "tree" }];
+  } catch (error) {
+    kept.push({ path, reason: error instanceof Error ? error.message : String(error), removable: true });
+    return [];
+  }
+}
+
 /** Every path setup and install write outside the install record, by name; nothing else under these folders is touched. */
 export async function stateLayout(paths: Paths, environment: UninstallEnvironment, platform: NodeJS.Platform, protectedRoots: readonly string[],
   runningProgram: string, recordedPaths: readonly string[], producerKeys: boolean, proofs: readonly KeptPath[], configured: ConfiguredState = {}): Promise<StateLayout> {
@@ -199,6 +218,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     ...legacyProducerEntries(paths, platform, producerKeys),
     { path: join(home, SETUP_PROBE_DIRECTORY), kind: "tree" },
     { path: cacheFolder(home), kind: "tree" },
+    ...await agyFolderEntry(home, kept),
     { path: join(cairnState, MCP_REGISTRATION_FILE), kind: "file" },
     ...namespaces.map((name) => ({ path: join(home, ".cm", name), kind: "tree" as const })),
     ...recordedPaths.map((path) => ({ path, kind: "tree" as const })),

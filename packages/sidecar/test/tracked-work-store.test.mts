@@ -963,6 +963,18 @@ void test("a store of the version before keeps its items and takes outside ticke
   store.close();
 });
 
+void test("a store of the version before keeps its items and takes ticket requirements, which survive a reopen until their connection goes", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length);
+  const entries = new Map([["issue-1", { answer: { readAt: at(1), checkRun: "run-2", verdict: { outcome: "not-in-ticket", headingRun: null, missing: ["codex 1"], uncounted: [] } }, failure: null }]] as const);
+  let store = openStore(path);
+  for (const connectionId of ["linear-work", "gone-work"]) assert.equal(store.saveTicketRequirements(connectionId, entries).kind, "saved");
+  store.close();
+  store = openStore(path);
+  assert.equal(store.keepTicketRequirements(new Set(["linear-work"])).kind, "kept");
+  assert.deepEqual([store.listItems().length, store.ticketRequirements("linear-work"), store.ticketRequirements("gone-work").size], [2, entries, 0]);
+  store.close();
+});
+
 void test("CAI-6167: the membership stamp moves on every confirmed project or membership commit, in order or not, and on a drop, but not on a failed read or a keel commit", (context) => {
   const store = openStore(scratch(context));
   const first = itemId(store.register(registration("project-1")));

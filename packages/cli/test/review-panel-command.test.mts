@@ -11,10 +11,10 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
+import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
   refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
-import { parseApproachOptions } from "../src/review-panel/approach.ts";
+import { parseApproachOptions, readApproachRun } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
@@ -107,12 +107,41 @@ void test("approach accepts brief-only rounds and requires a full commit for rep
 void test("approach preserves the verdict formats for all three rounds", () => {
   assert.equal(approachVerdict("Reason\nAPPROVE\n", "R1"), "APPROVE");
   assert.equal(approachVerdict("F1: AGREE\nREVISE Change the command", "R2"), "REVISE Change the command");
+  for (const round of ["R1", "R2"] as const) assert.equal(approachVerdict("1. Name the owner.\nAPPROVE WITH REQUIREMENTS", round), "APPROVE WITH REQUIREMENTS");
+  assert.equal(approachVerdict("APPROVE WITH REQUIREMENTS: name the owner", "R2"), undefined);
   assert.equal(approachVerdict("CHOICE: AC-EQUIVALENT\nWHY: Same effect.", "R3"), "CHOICE: AC-EQUIVALENT\nWHY: Same effect.");
   assert.equal(approachVerdict("VERDICT: UNSOUND\nTOP-CONCERN: Missing result.", "R3"), "VERDICT: UNSOUND\nTOP-CONCERN: Missing result.");
   assert.equal(approachVerdict("VERDICT: SHIP", "R1"), undefined);
   assert.equal(approachVerdict("CHOICE: A", "R3"), undefined);
   assert.equal(approachVerdict("APPROVE\nREVISE Change the command", "R2"), undefined);
   assert.equal(approachVerdict("CHOICE: A\nWHY: First.\nCHOICE: B\nWHY: Second.", "R3"), undefined);
+});
+
+void test("approach stores a requirement count only for one list numbered from 1", () => {
+  const list = (...numbers: number[]) => numbers.map(number => `Requirement ${number}: Name the owner.`).join("\n");
+  const cases: [string, string, number | "not-numbered"][] = [
+    ["three", list(1, 2, 3), 3],
+    ["indented, with prose between", `F1: AGREE\n  ${list(1)}\nReason.\n${list(2)}`, 2],
+    ["a gap", list(1, 3), "not-numbered"],
+    ["a repeat", list(1, 2, 2), "not-numbered"],
+    ["out of order", list(2, 1, 3), "not-numbered"],
+    ["no start at 1", list(2, 3), "not-numbered"],
+    ["none", "1. Name the owner.", "not-numbered"],
+    ["named inside a line", "See Requirement 1: below.", "not-numbered"],
+    ["given again after a follow-up", `${list(1, 2, 3)}\n\n${list(1, 2)}`, "not-numbered"],
+    ["restarted in a second group", list(1, 2, 1), "not-numbered"],
+    ["one decorated line", `${list(1)}\n**Requirement 2:** Name the limit.\n- > ### Requirement 3: Name the test.`, 3],
+    ["given only before a follow-up", `${list(1, 2)}\n\nDone.`, 2],
+  ];
+  const third: [string, number | "not-numbered"][] = [["Also Requirement 3:", "not-numbered"], ["**Requirement** 3:", "not-numbered"],
+    ["- [x] Requirement 3:", 3], ["Requirement #3:", "not-numbered"]];
+  cases.push(...third.map(([line, expected]): (typeof cases)[number] => [line, `${list(1, 2)}\n${line} Name the test.`, expected]),
+    ["a table row beside the list", `${list(1)}\n| Storage | Requirement 2: a |`, "not-numbered"],
+    ["a table of requirements", "| Requirement 1: a | Requirement 2: b |", "not-numbered"],
+    ["a mention beside an unnumbered list", "Requirement 1 of the ticket is met.\n1. Name the owner.", "not-numbered"],
+    ["a wrapped mention", `${list(1)} See\nRequirement 2 of the release checklist.`, "not-numbered"],
+    ["a mention after the colon", `${list(1)}\nRequirement 2: Keep requirement 1 true.`, 2]);
+  for (const [name, body, expected] of cases) assert.equal(approachRequirements(`${body}\nAPPROVE WITH REQUIREMENTS\n`), expected, name);
 });
 
 void test("approach replays an in-flight ID and starts a separate run for a new ID", posix, async context => {
@@ -716,20 +745,6 @@ void test("matches a stepped reservation model for caps and start spacing", posi
   await assert.rejects(waiting, { name: "AbortError" });
 });
 
-void test("reclaims a dead reservation and retains an unresolved launch", posix, async context => {
-  const directory = await admissionFixture(context);
-  let identity = "holder";
-  const admission = await ReviewAdmission.open(directory, fixtureHost(undefined, () => identity));
-  context.after(() => admission.close());
-  const signal = new AbortController().signal;
-  await admission.reserve("before-spawn", "unknown", signal);
-  identity = "successor";
-  await admission.reserve("after-reclaim", "unknown", signal);
-  await admission.launch("after-reclaim", signal, () => {});
-  identity = "another-successor";
-  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /^Error: Review held by run after-reclaim \(process \d+\); restart this machine to clear it$/u);
-});
-
 void test("retains calibration exclusivity through stop and recovery", posix, async context => {
   const directory = await admissionFixture(context);
   let now = 100;
@@ -919,16 +934,16 @@ void test("a granted panel whose start is refused is released and never queued a
   assert.deepEqual(phases(), { first: "running" });
 });
 
-void test("an unaccounted run stops new starts and leaves a panel under way", posix, async context => {
+void test("an unaccounted calibration member stops new starts and leaves a panel under way", posix, async context => {
   const { clock, admission, database, signal, launch, run, phases } = await slotFixture(context, 4);
   await run("under-way", "seats-one");
   clock.now += 30_000;
   await admission.reserve("granted", "seats-two", signal);
-  database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='under-way'");
+  database.exec("INSERT INTO panels (id,boot,pid,birth,profile,step,phase) SELECT 'uncertain',boot,pid,birth,profile,'measured','unresolved' FROM panels WHERE id='under-way'");
   await launch("under-way");
-  await assert.rejects(launch("granted"), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
+  await assert.rejects(launch("granted"), { message: "Review ownership unknown" });
   admission.enqueue("new", "seats-three");
-  await assert.rejects(admission.grant("new", signal), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
+  await assert.rejects(admission.grant("new", signal), { message: "Review ownership unknown" });
   assert.deepEqual(phases(), { "under-way": "running", granted: "reserved", uncertain: "unresolved" });
 });
 
@@ -954,7 +969,7 @@ void test("the config's slot setting reaches admission, and an unreadable config
   assert.deepEqual(await read("slots-invalid", "{"), [1, 1]);
 });
 
-async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void,
+async function approachGateway(context: TestContext, asked: (database: DatabaseSync) => string | undefined,
   opened: (admission: ReviewAdmission) => void = () => {}) {
   const { scratch, prompt } = requestSandbox(context);
   const directory = await admissionFixture(context);
@@ -963,8 +978,8 @@ async function approachGatewayRound(context: TestContext, asked: (database: Data
   const server = createHttpServer((request, response) => {
     void text(request).then(body => {
       const { model } = JSON.parse(body) as { model: string };
-      asked(database);
-      response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
+      const review = asked(database);
+      if (review !== undefined) response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model, review));
     });
   }).listen(0, "127.0.0.1");
   context.after(() => server.close());
@@ -984,10 +999,82 @@ async function approachGatewayRound(context: TestContext, asked: (database: Data
     opened(admission);
     return admission;
   };
+  return { prompt, scratch, stderr, database, openAdmission };
+}
+
+async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void, opened?: (admission: ReviewAdmission) => void) {
+  const { prompt, stderr, database, openAdmission } = await approachGateway(context, seen => { asked(seen); return shipReview; }, opened);
   const args = [...approachArgs(prompt, "approach-gateway"), "--include", "qwen3.8"];
   const exitCode = await runReviewPanelCommand(args, () => {}, { openAdmission });
   return { exitCode, stderr: stderr.join(""), rows: database.prepare("SELECT phase FROM panels").all().map(row => row.phase) };
 }
+
+const secondRound = (prompt: string, id: string, ...more: string[]) =>
+  ["--mode", "approach", "--prompt-file", prompt, "--request-id", id, "--ticket", "cai-2,CAI-1,CAI-2", "--round", "R2", "--include", "qwen3.8", ...more];
+
+void test("a round-two check is stored after its verdicts are printed, and a repeat after a failed store sends the same record", posix, async context => {
+  let asked = 0;
+  let reply = "Requirement 1: Name the owner.\nRequirement 2: Name the limit.\nRequirement 3: Name the test.\nAPPROVE WITH REQUIREMENTS";
+  const { prompt, scratch, stderr, openAdmission } = await approachGateway(context, () => { asked += 1; return reply; });
+  const events: unknown[] = [];
+  const storeApproach = (operation: unknown) => { events.push(operation); return Promise.resolve(undefined); };
+  const run = (args: string[], more: object = {}) => runReviewPanelCommand(args, line => events.push(line), { openAdmission, storeApproach, ...more });
+  const command = secondRound(prompt, "approach-stored", "--asked", "codex,qwen3.8");
+  assert.equal(await runReviewPanelCommand(command, line => events.push(line), { openAdmission }), 1, "no review store is configured here");
+  assert.match(stderr.join(""), /not stored: .*not-configured.*\nRepeat the same request to store it/u);
+  assert.deepEqual([await run(command), await run(command)], [0, 0]);
+  assert.equal(await run([...command, "--ticket", "CAI-3"]), 2, "another list of tickets is another request");
+  assert.match(stderr.join(""), /Request ID was used for a different review/u);
+  const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), "approach-stored"));
+  assert.ok(manifest.kind === "ok" && manifest.manifest.mode === "approach");
+  assert.deepEqual(manifest.manifest.tickets, ["CAI-1", "CAI-2"]);
+  const [printed, , sent] = events;
+  assert.deepEqual(events, [printed, printed, sent, printed, sent]);
+  assert.deepEqual((sent as { arguments: unknown }).arguments, { tickets: ["CAI-1", "CAI-2"], runId: "approach-stored", round: "R2", complete: true, endedAt: manifest.manifest.endedAt,
+    seats: [{ seatId: "qwen3.8", word: "APPROVE WITH REQUIREMENTS", requirements: 3 }, { seatId: "codex", noWord: "not-run" }] });
+  const replayed = (stdout: string) => {
+    const options = parseApproachOptions(command);
+    if (options === "help") assert.fail("Expected approach options");
+    return readApproachRun({ exitCode: 0, stdout, stderr: "" }, resolveReviewRunsRoot(), options)?.arguments;
+  };
+  // A run finished before counts were kept has a receipt without them, and its stored record has none.
+  const earlier = JSON.parse(printed as string) as { seats: { requirements?: number }[] };
+  for (const seat of earlier.seats) delete seat.requirements;
+  assert.deepEqual((replayed(JSON.stringify(earlier)) as { seats: unknown }).seats,
+    [{ seatId: "qwen3.8", word: "APPROVE WITH REQUIREMENTS" }, { seatId: "codex", noWord: "not-run" }]);
+  assert.equal(asked, 1);
+  events.length = 0;
+  assert.equal(await run([...approachArgs(prompt, "approach-round-one"), "--include", "qwen3.8"]), 0);
+  assert.equal(await run(secondRound(prompt, "approach-isolated"), { artifactRoot: join(scratch, "isolated", "runs") }), 0);
+  assert.deepEqual(events.map(event => typeof event), ["string", "string"], "round one and an isolated run store nothing");
+  for (const [id, answer, expected] of [["approach-revise", "REVISE Name the owner", { word: "REVISE" }], ["approach-plain", "Requirement 1: Spare.\nAPPROVE", { word: "APPROVE" }],
+    ["approach-unnumbered", "Name the owner.\nAPPROVE WITH REQUIREMENTS", { word: "APPROVE WITH REQUIREMENTS", requirements: "not-numbered" }], ["approach-silent", "No verdict", { noWord: "no-verdict" }]] as const) {
+    reply = answer;
+    assert.equal(await run(secondRound(prompt, id, "--asked", "qwen3.8")), 0);
+    assert.deepEqual((events.at(-1) as { arguments: { seats: unknown } }).arguments.seats, [{ seatId: "qwen3.8", ...expected }]);
+  }
+});
+
+void test("a round-two check at its time limit is stored as not complete, with the limit as the seat's reason", posix, async context => {
+  const limit = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => milliseconds === 654_321 ? limit.signal : timeout(milliseconds));
+  const { prompt, openAdmission } = await approachGateway(context, () => { limit.abort(new DOMException("Expired", "TimeoutError")); return undefined; });
+  const stored: { arguments: unknown }[] = [];
+  const storeApproach = (operation: { arguments: unknown }) => { stored.push(operation); return Promise.resolve(undefined); };
+  assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-limit", "--timeout-ms", "654321", "--asked", "qwen3.8"), () => {}, { openAdmission, storeApproach }), 2);
+  const { complete, seats } = stored[0]!.arguments as { complete: boolean; seats: unknown };
+  assert.deepEqual([complete, seats], [false, [{ seatId: "qwen3.8", noWord: "time-limit" }]]);
+});
+
+void test("a wrong ticket key or asked seat stops an approach round before admission", async context => {
+  const { prompt } = requestSandbox(context);
+  const openAdmission = () => assert.fail("The round reached admission");
+  for (const more of [["--ticket", "not a key"], ["--ticket", ""], ["--asked", "codex"], ["--asked", "qwen3.8,nobody"], []]) {
+    assert.throws(() => parseApproachOptions(secondRound(prompt, "approach-wrong", ...more)), /--ticket: Expected a ticket key|--asked requires|R2 requires --asked: name every/u, more.join(" "));
+    assert.equal(await runReviewPanelCommand(secondRound(prompt, "approach-wrong", ...more), () => {}, { openAdmission }), 2);
+  }
+});
 
 void test("an approach round's start phase ends once every seat has launched or ended without a launch", posix, async context => {
   const seen: unknown[] = [];
@@ -1374,18 +1461,19 @@ void test("keeps calibration runs and sidecars out of production history", posix
 
 void test("finalizes a dead holder's accepted request and replays it to the waiter", posix, async context => {
   const directory = await admissionFixture(context);
-  let identity = "holder";
-  const admission = await ReviewAdmission.open(directory, fixtureHost(undefined, () => identity));
-  context.after(() => admission.close());
+  const admission = await ReviewAdmission.open(directory, fixtureHost());
+  const waiter = await ReviewAdmission.open(directory, fixtureHost());
+  context.after(() => waiter.close());
   assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), { kind: "queued" });
   await admission.grant("held-request", new AbortController().signal);
   assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), { kind: "wait" });
   assert.throws(() => admission.admit("held-request", "unknown", "print-b"), /different review/u);
-  assert.deepEqual(admission.lookup("held-request", "print-a"), { kind: "wait" });
-  identity = "successor";
+  assert.deepEqual(waiter.lookup("held-request", "print-a"), { kind: "wait" });
+  // Closing gives up the lock, as the holder's end does.
+  admission.close();
   const ended = { kind: "finished", result: { exitCode: 2, stdout: "", stderr: "Review run held-request ended without a result" } };
-  assert.deepEqual(admission.lookup("held-request", "print-a"), ended);
-  assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), ended);
+  assert.deepEqual(waiter.lookup("held-request", "print-a"), ended);
+  assert.deepEqual(waiter.admit("held-request", "unknown", "print-a"), ended);
 });
 
 void test("activates only when no review run outside admission is still running", posix, async context => {
@@ -1434,29 +1522,24 @@ void test("capacity snapshot reads committed WAL and leaves dead reservations fo
   const zero = { activity: { activePanelCount: 0, observedAt: 100 }, calibration: null };
   assert.equal(existsSync(path + "-wal"), false);
   assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()), zero);
-  const writer = await ReviewAdmission.open(directory, fixtureHost());
+  // A judge reads the real clock, so the round beside it must be written on it.
+  const host = () => fixtureHost(() => Number(process.hrtime.bigint() / 1_000_000n));
+  const writer = await ReviewAdmission.open(directory, host());
   const pending = new DatabaseSync(path);
   const signal = new AbortController().signal;
   try {
     await writer.reserve("reserved", "profile", signal);
     assert.ok(statSync(path + "-wal").size > 32);
-    pending.exec("BEGIN IMMEDIATE; UPDATE panels SET phase='unresolved'");
-    assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost())).activity?.activePanelCount, 1);
+    pending.exec("BEGIN IMMEDIATE; UPDATE panels SET phase='queued'");
+    assert.equal((await ReviewAdmission.readCapacity(service, host())).activity?.activePanelCount, 1);
     pending.exec("ROLLBACK");
-    const judgeBirth = process.platform === "darwin" ? "darwin:1:0" : "linux:1";
-    pending.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('@paid:judge',?,1,?,'judge','running')")
-      .run(reviewBootIdentity(), judgeBirth);
-    const withJudge = { ...fixtureHost(), inspect: (pid: number) => pid === 1 ? judgeBirth : fixtureBirth };
-    assert.equal((await ReviewAdmission.readCapacity(service, withJudge)).activity?.activePanelCount, 1);
-    pending.exec("DELETE FROM panels WHERE id='@paid:judge'");
-    assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "dead")), zero);
+    const window = { now: () => 0, executeUntil: 60_000, drainUntil: 120_000 };
+    await ReviewAdmission.runPaid(service, "judge", "judge", window, signal, async () => {
+      assert.equal((await ReviewAdmission.readCapacity(service, host())).activity?.activePanelCount, 1);
+    });
+    pending.exec("UPDATE panels SET lock='review-gone.lock'");
+    assert.deepEqual(await ReviewAdmission.readCapacity(service, host()), zero);
     assert.equal(pending.prepare("SELECT phase FROM panels").get()?.phase, "reserved");
-    assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "unknown"))).activity, null);
-    const raced = await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => {
-      pending.exec("UPDATE panels SET phase='burst'; INSERT INTO launches (run, pid) VALUES ('reserved', 123)");
-      return "dead";
-    }));
-    assert.equal(raced.activity, null);
   } finally { pending.close(); writer.close(); }
 });
 
@@ -1900,8 +1983,8 @@ void test("a seat process that fails unverified is named as the stop and keeps i
   assert.equal(stoppedAtExit, true);
 });
 
-function reviewStream(model: string): string {
-  const review = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+const shipReview = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+function reviewStream(model: string, review = shipReview): string {
   return [
     { model, choices: [{ index: 0, delta: { role: "assistant", content: review }, finish_reason: null }] },
     { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
@@ -1929,13 +2012,12 @@ void test("a seat launch that cannot be recorded stops the round", posix, async 
   assertStopped(round, stop, { "qwen3.8-gw": stop });
 });
 
-void test("a launch refused by a held machine stops the round with the holding run", posix, async context => {
-  const held = "Review held by run approach-1234 (process 4242); restart this machine to clear it";
+void test("a launch refused by a round past its end stops the round with that reason", posix, async context => {
   const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
     seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal,
-      () => action(() => { throw new Error(held); }), role, seat),
+      () => action(() => { throw new Error("Review ran past its end time"); }), role, seat),
   });
-  const stop = `Launch refused for seat qwen3.8-gw: ${held}`;
+  const stop = "Launch refused for seat qwen3.8-gw: Review ran past its end time";
   assertStopped(round, stop, { "qwen3.8-gw": stop });
 });
 

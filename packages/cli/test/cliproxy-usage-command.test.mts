@@ -47,6 +47,7 @@ async function gateway(context: TestContext, secondKey?: string) {
   let configuredPool = "[]";
   const pool = createCliGeminiPool(request => {
     if (request.method === "GET") return Promise.resolve({ status: 200, body: configuredPool, etag: ETAG });
+    if (request.method !== "PUT") throw new Error("unexpected method");
     configuredPool = JSON.stringify(request.body);
     return Promise.resolve({ status: 200, body: '{"status":"ok"}', etag: '"' + "d".repeat(64) + '"' });
   });
@@ -192,7 +193,7 @@ void test("Gemini usage distinguishes zero counters from missing counters and an
 
   fixture.responses.set(POOL, { status: 200, etag: ETAG, body: "[]" });
   assert.equal(await fixture.run(), 0);
-  assert.deepEqual(fixture.stdout, ["No Gemini credentials in the pool."]);
+  assert.deepEqual(fixture.stdout, ["No Gemini keys in the pool."]);
   assert.deepEqual(fixture.requests, [POOL]);
 });
 

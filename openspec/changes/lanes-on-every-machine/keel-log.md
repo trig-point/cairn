@@ -35,3 +35,32 @@
 - 2026-12-24 | 12.65 | added | operator | A machine had to be emptied by hand before its update.
 - 2026-12-24 | 12.66 | added | split | The Gemini half of 12.32, which can't be tried before a sign-in.
 - 2026-12-24 | 12.6 | dependency | split | It also waits for 12.66, the Gemini half of 12.32.
+- 2026-12-24 | 12.67 | added | split | The setting edit and the read of 12.6, which came to well over 800 lines.
+- 2026-12-24 | 12.68 | added | operator | A lane kept open for its review looks idle, as if someone forgot it.
+- 2026-12-24 | 12.6 | dependency | split | It waits for 12.67, and no longer for Gemini agents on a machine's own sign-in.
+- 2026-12-24 | 12.33 | dependency | other | The list it shows is built, so it can be made beside 12.6.
+- 2026-12-24 | 12.69 | added | operator | Gemini agents go through the gateway on every machine, and no start asked for it.
+- 2026-12-24 | 2.2, 12.66 | dependency | operator | Both need lanes that start through the gateway.
+- 2026-12-24 | 12.21 | dependency | operator | Only one-shot lanes are closed by Cairn, so it starts from the close that exists.
+- 2026-12-24 | 12.70 | added | split | The whole of 12.6 was too large for a reviewer to read in one piece.
+- 2026-12-24 | 12.6 | dependency | split | It waits for its first part.
+- 2026-12-24 | 12.71, 12.72 | added | split | The approach gate of 12.69 asks for the record and the refusals before the switch.
+- 2026-12-24 | 12.69 | dependency | split | The switch comes after its two parts, which wait for CAI-5996 themselves.
+- 2026-12-24 | 2.2 | dependency | other | The saved mode in Providers decides new starts, so it waits for that step (CAI-6985).
+- 2026-12-24 | 12.66 | dependency | split | It needs the record of a gateway lane, not the switch.
+- 2026-12-24 | 12.73 | added | bug | On Dec 24 a permission switch did not find the conversation of an agent in a worktree.
+- 2026-12-25 | 12.74 | added | split | 12.6 had grown past what a reviewer can read in one piece.
+- 2026-12-25 | 12.6 | dependency | split | It waits for its second part.
+- 2026-12-25 | 12.75 | added | split | The command and the web of a one-shot lane are too much for one pull request.
+- 2026-12-25 | 12.76 | added | missed | A real run on jetragon showed agy waiting at its folder trust question.
+- 2026-12-25 | 12.77 | added | split | Deciding the route and showing it are too much for one pull request.
+- 2026-12-25 | 2.2 | dependency | missed | The proof on real machines needs both.
+- 2026-12-25 | 12.78 | added | split | The switch and the permission change are too large for one review.
+- 2026-12-25 | 12.69 | dependency | split | It waits for 12.78.
+- 2026-12-25 | 12.66 | dependency | split | It waits for 12.79, its own first half, split off for its size
+- 2026-12-25 | 12.79 | added | split | The first half of 12.66: Cairn follows a Gemini agent's conversation
+- 2026-12-25 | 12.80 | added | bug | The reboot proof of 12.6 found a wrong "is back" line in the install
+- 2026-12-25 | 12.81 | added | missed | With 12.6 nothing reopens Codex agents on Windows, and 12.32 had left them out
+- 2026-12-25 | 12.21 | dependency | other | It waits for a trigger, because few new empty panes appear now
+- 2026-12-25 | 12.82 | added | missed | The cleanup tool would close the pane of an agent that has not come back
+- 2026-12-25 | 12.83 | added | missed | Lane starts on the host Mac are refused as busy for minutes

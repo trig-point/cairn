@@ -4,7 +4,7 @@ import { SpawnRelayRequester } from "../src/spawn-relay.ts";
 import { parseConnectorFrame } from "@cairn/contract/fleet";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
-const request = { relay: 1 as const, nodeId: "target", name: "lane", kind: "codex" as const, workingDirectory: "/work", keepOpen: false, firstPrompt: "PRIVATE-CANARY" };
+const request = { relay: 1 as const, nodeId: "target", name: "lane", kind: "codex" as const, workingDirectory: "/work", oneShot: false, firstPrompt: "PRIVATE-CANARY" };
 void test("four pending relays refuse a fifth and a reply frees capacity", options, async () => {
   const sent: string[] = [];
   const link = { sendChecked(text: string) { sent.push(text); return true; } };
@@ -58,15 +58,15 @@ void test("timeout clears pending state and a later call uses a new link without
   assert.equal(sent.length, 2);
   assert.equal(tasks.size, 0);
 });
-void test("the uplink frame carries the request's keepOpen", options, async () => {
-  for (const keepOpen of [true, false]) {
+void test("the uplink frame carries the request's oneShot", options, async () => {
+  for (const oneShot of [true, false]) {
     const sent: string[] = [];
     const link = { sendChecked(text: string) { sent.push(text); return true; } };
     const requester = new SpawnRelayRequester(() => link);
-    const pending = requester.relay({ ...request, keepOpen });
+    const pending = requester.relay({ ...request, oneShot });
     const frame = parseConnectorFrame(sent[0]!);
     assert.equal(frame.type, "connector.agent.spawn");
-    assert.equal("keepOpen" in frame ? frame.keepOpen : undefined, keepOpen);
+    assert.equal("oneShot" in frame ? frame.oneShot : undefined, oneShot);
     requester.linkGone(link);
     await pending;
   }
@@ -78,7 +78,7 @@ void test("the canary deadline bounds an in-flight relay and prevents a late sen
   const link = { sendChecked(text: string) { sent.push(text); return true; } };
   const requester = new SpawnRelayRequester(() => link);
   const canary = { relay: 1, startOnly: true, requestId: "canary", nodeId: "target", name: "cairn-lane-canary",
-    kind: "claude", workingDirectory: "/work", keepOpen: false, deadlineAt: 1_040 } as const;
+    kind: "claude", workingDirectory: "/work", oneShot: false, deadlineAt: 1_040 } as const;
   try {
     const pending = requester.relay(canary);
     assert.partialDeepStrictEqual(parseConnectorFrame(sent[0]!), { deadlineAt: canary.deadlineAt });
