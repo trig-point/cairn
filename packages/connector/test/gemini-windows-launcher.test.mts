@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { isMarkedGeminiAgent } from "../src/gemini-agent-proof.ts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import { runGeminiStarter } from "../src/gemini-starter.ts";
-import { expireGeminiLaunches, geminiLaunchLine, prepareGeminiWindowsLauncher, protectGeminiLaunchRoot } from "../src/gemini-windows-launcher.ts";
+import { endGeminiLaunch, expireGeminiLaunches, geminiLaunchLine, prepareGeminiWindowsLauncher, protectGeminiLaunchRoot } from "../src/gemini-windows-launcher.ts";
 import { retireLauncherAfterExit } from "../src/managed-pane-launch.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 
@@ -228,4 +228,20 @@ void test("retiring a launcher removes a marker folder and never a real program'
   retireLauncherAfterExit(join(marker, "agy"), 2_147_483_600);
   while (existsSync(marker)) await new Promise(setImmediate);
   assert.ok(existsSync(program));
+});
+
+void test("a restart keeps a launch whose starter runs and ends one whose starter is gone", bounded, async context => {
+  const { root } = await fixture(context);
+  const claimed = async (id: string, pid: number) => {
+    await writeFile(join(root, `${id}.claim-${pid}`), "");
+    await writeFile(join(root, `${id}.taken`), "");
+    return endGeminiLaunch(join(root, `${id}.args.json`));
+  };
+  assert.equal(await claimed("11111111-1111-1111-1111-111111111111", process.pid), undefined);
+  assert.equal(await claimed("22222222-2222-2222-2222-222222222222", 2_147_483_600), "ran");
+  // A starter that is gone says nothing about its agy: the record names it, and it may still run.
+  await writeFile(join(root, "33333333-3333-3333-3333-333333333333.record.json"), JSON.stringify({ processId: process.pid }));
+  assert.equal(await claimed("33333333-3333-3333-3333-333333333333", 2_147_483_600), undefined);
+  assert.deepEqual((await readdir(root)).sort(), ["11111111-1111-1111-1111-111111111111", "33333333-3333-3333-3333-333333333333"].flatMap(id => id.startsWith("1")
+    ? [`${id}.claim-${process.pid}`, `${id}.taken`] : [`${id}.claim-2147483600`, `${id}.record.json`, `${id}.taken`]));
 });

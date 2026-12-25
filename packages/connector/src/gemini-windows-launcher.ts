@@ -1,5 +1,6 @@
+import { existsSync, linkSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { quotePowerShell } from "@cairn/host-service";
@@ -79,9 +80,9 @@ export function isRunning(pid: number, onError?: (error: unknown) => void): bool
 }
 
 /** agy's ID from the starter's record: null without a record, undefined when the record holds none. */
-async function recordedPid(root: string, id: string): Promise<number | null | undefined> {
+function recordedPid(root: string, id: string): number | null | undefined {
   try {
-    const record = JSON.parse(await readFile(join(root, `${id}.record.json`), "utf8")) as { processId?: unknown } | null;
+    const record = JSON.parse(readFileSync(join(root, `${id}.record.json`), "utf8")) as { processId?: unknown } | null;
     return processId(record?.processId);
   } catch (error) {
     if (isMissing(error)) return null;
@@ -90,15 +91,18 @@ async function recordedPid(root: string, id: string): Promise<number | null | un
   }
 }
 
-/** "unknown" is an ID or a record that can't be read; "unseen" is a launch with no process to look for. */
-async function launchState(root: string, id: string, agentPid: number | undefined,
-  onError?: (error: unknown) => void): Promise<"running" | "ended" | "unknown" | "unseen"> {
-  const claim = claimName(await readdir(root), id);
+/**
+ * The one answer to "is this launch still running". "unknown" is an ID or a record that can't be read; "unseen"
+ * is a launch with no process to look for. Synchronous, for the restart cleanup that runs as the records open.
+ */
+function launchState(root: string, id: string, agentPid: number | undefined,
+  onError?: (error: unknown) => void): "running" | "ended" | "unknown" | "unseen" {
+  const claim = claimName(readdirSync(root), id);
   const starterPid = claimPid(id, claim);
   const pids = [agentPid, starterPid].filter(pid => pid !== undefined);
   if (pids.some(pid => isRunning(pid, onError))) return "running";
   // Read after the starter is seen gone, so a record it wrote last is not missed.
-  const recorded = await recordedPid(root, id);
+  const recorded = recordedPid(root, id);
   if (typeof recorded === "number" && isRunning(recorded, onError)) return "running";
   if (recorded === undefined || (claim !== undefined && starterPid === undefined)) return "unknown";
   return pids.length > 0 || recorded !== null ? "ended" : "unseen";
@@ -114,11 +118,36 @@ async function removeLaunchFiles(root: string, id: string): Promise<void> {
   if (failed !== undefined) throw failed.reason;
 }
 
+/**
+ * For a restart: how a launch an earlier connector typed has ended, or undefined while it can still be running.
+ * An unclaimed input is cancelled, so it can never run. A launch that is over has its files removed.
+ */
+export function endGeminiLaunch(argumentsFile: string, onError?: (error: unknown) => void): "never-ran" | "ran" | undefined {
+  const root = dirname(argumentsFile);
+  const id = basename(argumentsFile, ".args.json");
+  if (!existsSync(root)) return "ran";
+  try {
+    linkSync(argumentsFile, join(root, `${id}.taken`));
+    renameSync(argumentsFile, join(root, `${id}.cancelled`));
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "EEXIST" && code !== "ENOENT") throw error;
+  }
+  const names = readdirSync(root).filter(name => LAUNCH_FILE.exec(name)?.[1] === id);
+  // Taken but still here: its starter is between the two steps of its claim.
+  if (claimName(names, id) === undefined && names.includes(`${id}.args.json`)) return undefined;
+  const state = launchState(root, id, undefined, onError);
+  if (state === "running" || state === "unknown") return undefined;
+  const end = names.includes(`${id}.cancelled`) ? "never-ran" : "ran";
+  for (const name of names) rmSync(join(root, name), { force: true });
+  return end;
+}
+
 /** Removes this launch's own files, and nothing of agy's, once its processes are seen to have ended. */
 async function removeAfterExit(root: string, id: string, agentPid: number | undefined,
   onError?: (error: unknown) => void, onExit?: () => void, seenRunning = false): Promise<void> {
   try {
-    const state = await launchState(root, id, agentPid, onError);
+    const state = launchState(root, id, agentPid, onError);
     if (state === "running") {
       setTimeout(() => { void removeAfterExit(root, id, agentPid, onError, onExit, true); }, EXIT_POLL_MS).unref();
       return;
@@ -195,7 +224,7 @@ export async function expireGeminiLaunches(root: string, maxAgeMs: number, nowMs
         if (isMissing(error)) return Infinity;
         throw error;
       })));
-      if (nowMs - Math.max(...changed) <= maxAgeMs || await launchState(root, id, undefined, onError) === "running") continue;
+      if (nowMs - Math.max(...changed) <= maxAgeMs || launchState(root, id, undefined, onError) === "running") continue;
       // Taken before it is removed, so a starter running now either wins the file or gets nothing.
       const taken = await takeGeminiArguments(join(root, `${id}.args.json`));
       // Taken by its starter since the listing: the launch is live, and the next sweep decides.

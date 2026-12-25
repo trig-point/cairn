@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
 import { writeFileDurablyExclusive } from "../durable-write.ts";
+import { endGeminiLaunch } from "../gemini-windows-launcher.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 import type { MarkedAgentKind, AgentProfileIdentity, BulkMoveHoldResult, ManagedStartSettlement, RawAgentSnapshot, StartAttemptActionResult, StartResultReceipt, UplinkRefusalCode, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
@@ -857,20 +858,24 @@ function launcherEnd(folder: string): "never-ran" | "ran" | undefined {
  */
 function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnostic: (message: string, error: unknown) => void): void {
   const left = database.prepare(`
-    SELECT settlement.request AS request, settlement.attempt AS attempt, json_extract(receipt.result, '$.launch.link') AS link
+    SELECT settlement.request AS request, settlement.attempt AS attempt, json_extract(receipt.result, '$.launch.link') AS link,
+      json_extract(receipt.result, '$.launch.script') AS script
     FROM launch_settlements AS settlement JOIN start_receipts AS receipt ON receipt.id = settlement.attempt
     WHERE settlement.attempt = settlement.request AND settlement.outcome IS NULL
   `).all();
-  for (const { request, attempt, link } of left) {
+  const windowsRoot = join(dirname(launcherRoot), "gemini-windows");
+  for (const { request, attempt, link, script } of left) {
     // Only a folder directly under the root is ever removed, so a wrong link cannot take the root with it.
-    if (typeof link !== "string" || dirname(dirname(link)) !== launcherRoot) continue;
-    const folder = dirname(link);
+    const folder = typeof link === "string" && dirname(dirname(link)) === launcherRoot ? dirname(link) : undefined;
+    // On Windows the link is agy itself; what belongs to the launch are its files beside the arguments file.
+    const argumentsFile = typeof script === "string" && dirname(script) === windowsRoot ? script : undefined;
+    if (folder === undefined && argumentsFile === undefined) continue;
     // Each launch on its own: none may keep the connector from starting.
     try {
-      const end = launcherEnd(folder);
+      const end = folder === undefined ? endGeminiLaunch(argumentsFile!) : launcherEnd(folder);
       if (end === undefined) continue;
       if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(String(attempt));
-      rmSync(folder, { recursive: true, force: true });
+      if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
       database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
     } catch (error: unknown) {
       onDiagnostic("An unfinished launch could not be ended at start.", error);

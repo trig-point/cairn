@@ -6032,7 +6032,7 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
 });
 
 /** A Windows pane whose typed line runs the real starter, with this Node standing in for agy. */
-function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false) {
+function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false, instead?: () => void) {
   const root = mkdtempSync(join(tmpdir(), "cairn-gemini-windows-"));
   const previous = process.env.CAIRN_AGY_PATH;
   process.env.CAIRN_AGY_PATH = process.execPath;
@@ -6071,7 +6071,8 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
       assert.equal(options.admission?.admit().kind ?? "ok", "ok");
       typed.push(String(params.text));
       options.onAdmitted?.(DAEMON_GENERATION);
-      launching = launch(typed.at(-1)!);
+      if (instead === undefined) launching = launch(typed.at(-1)!);
+      else instead();
       return {};
     }
     if (method === "pane.get") return { pane };
@@ -6109,7 +6110,13 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
     return world.link.frames.map(frame => JSON.parse(frame) as { outcome?: string; reason?: { cause?: string } }).at(-1)!;
   };
   const begin = (name: string) => { child = name; };
-  return { world, typed, run, begin, left: () => existsSync(launches) ? readdirSync(launches) : [] };
+  /** What the next connector does as it opens its records. */
+  const restart = () => {
+    const next = new StartAttempts(root, NODE_ID);
+    next.hasGeminiGatewayLane(pane.pane_id);
+    next.close();
+  };
+  return { restart, world, typed, run, begin, left: () => existsSync(launches) ? readdirSync(launches) : [] };
 }
 
 const windowsStarts = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
@@ -6146,4 +6153,13 @@ void test("a Windows gateway terminal is released only when the shell has no chi
   // The starter is the shell's child. agy is below it, and Herdr lists neither.
   begin("node.exe");
   assert.equal(await ended(), false);
+});
+
+void test("a restart cancels a Windows launch of the connector's own whose line never ran", windowsStarts, async context => {
+  let atRestart: string[] = [];
+  // The next connector opens the records as the line reaches the shell, before anything has run it.
+  const { typed, run, left, restart } = windowsGeminiStart(context, "powershell.exe", false, () => { restart(); atRestart = left(); });
+  await run();
+  assert.equal(typed.length, 1);
+  assert.deepEqual(atRestart, []);
 });
