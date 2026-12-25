@@ -110,7 +110,7 @@ export const BOARD_SETTING_FIELDS = ["projects", "limit", "operatorFromRound", "
 export const BOARD_SETTING_REFUSED = `Use a limit of ${BOARD_SETTING_LIMIT.min} to ${BOARD_SETTING_LIMIT.max}, a round of ${BOARD_SETTING_OPERATOR_FROM_ROUND.min} to ${BOARD_SETTING_OPERATOR_FROM_ROUND.max}, and each project once.`;
 
 const boundedNumber = ({ min, max }: Readonly<{ min: number; max: number }>) => zod.number().int().min(min).max(max);
-/** A change as the host's own command sends it. Bad values pass, so that they get their named refusal after the sender check; an unknown field does not. */
+/** A change as the host's own command sends it. Bad values pass, so they get their named refusal after the sender check; an unknown field does not. */
 export const boardSettingChangeRequestSchema = zod.object({
   projects: zod.array(zod.string().min(1)),
   limit: zod.number().int(),
