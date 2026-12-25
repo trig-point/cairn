@@ -630,9 +630,9 @@ From the agent lists it already holds, the host SHALL store one row per machine,
 
 ### Requirement: A machine answers how many tokens a session used in given times
 
-On the host's request, a machine SHALL count the tokens that named Claude and Codex sessions used inside given time spans, and change nothing. The answer SHALL have one entry for each session, in the order asked. An entry SHALL hold new input, cached input and output as three numbers, never as one sum, with the time the session's files were last written, or else one reason why there is no count: no reader for this kind, file missing, file unreadable, no use recorded, or not reached. A file that records no use SHALL never count as 0. No text of a conversation and no path SHALL leave the machine.
+On the host's request, a machine SHALL count the tokens that named Claude and Codex sessions used inside given time spans, and change nothing. The answer SHALL have one entry for each session, in the order asked. An entry SHALL hold new input, cached input and output as three numbers, never as one sum, with the time the session's files were last written, or else one reason why there is no count: no reader for this kind, file missing, file unreadable, no use recorded, or not reached. A file that records no use SHALL never count as 0. A count that may lack use, because a sub-agent's file or folder could not be read or because a use line at the end of a file was cut off, SHALL be marked as partial; a file whose only use line was cut off SHALL read "file unreadable". No text of a conversation and no path SHALL leave the machine.
 
-A Claude message SHALL count once, from the last line that carries its ID, and the session's sub-agents SHALL count by the same spans. A Codex session SHALL count as its running total at the end of a span less the total at its start. Its sub-agents and `codex exec` runs are sessions of their own, and a total that a sub-agent took over from its parent SHALL NOT count as its use.
+A Claude message SHALL count once, from the last line that carries its ID, and the session's sub-agents SHALL count by the same spans, at any depth below the session's own folder and without following a linked folder. A Codex session SHALL count as its running total at the end of a span less the total at its start. Its sub-agents and `codex exec` runs are sessions of their own, and a total that a sub-agent took over from its parent SHALL NOT count as its use.
 
 #### Scenario: A session worked on a ticket twice
 
@@ -648,6 +648,16 @@ A Claude message SHALL count once, from the last line that carries its ID, and t
 
 - **WHEN** a Claude session's own file can be read and the file of one of its sub-agents cannot
 - **THEN** the entry has the count of the files that could be read and is marked as partial
+
+#### Scenario: A sub-agent's file lies in a deeper folder
+
+- **WHEN** a Claude session has one sub-agent file in its sub-agent folder and one in a folder below that
+- **THEN** both count
+
+#### Scenario: The last use line was cut off
+
+- **WHEN** the last line of a session's file is a use line that was cut off, and nothing else was used inside the span
+- **THEN** the count is 0 and is marked as partial
 
 #### Scenario: The time runs out
 

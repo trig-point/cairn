@@ -60,11 +60,14 @@ function timeOf(record: Readonly<Record<string, unknown>>): number {
 }
 
 /**
- * Hands over each record whose line holds the marker, oldest first, and returns the last write time.
+ * Hands over each record whose line holds the marker, oldest first.
  * The chat's page reader goes backwards and node's readline splits on U+2028, which JSON may hold.
  */
+type FileRead = Readonly<{ writtenAtMs: number; cutOff: boolean }>;
+
 async function readRecords(path: string, marker: string, stopped: () => boolean,
-  take: (record: Readonly<Record<string, unknown>>) => void): Promise<number> {
+  take: (record: Readonly<Record<string, unknown>>) => void): Promise<FileRead> {
+  let cutOff = false;
   const takeLine = (line: Buffer, ended: boolean): void => {
     if (!line.includes(marker)) return;
     let record: unknown;
@@ -72,8 +75,9 @@ async function readRecords(path: string, marker: string, stopped: () => boolean,
       record = JSON.parse(line.toString("utf8"));
     } catch (error: unknown) {
       if (!(error instanceof SyntaxError)) throw error;
-      // Only the last line may be half written.
+      // Only the last line may be half written, and its use is then missing from the count.
       if (ended) throw new NotCounted("file-unreadable");
+      cutOff = true;
       return;
     }
     const fields = object(record);
@@ -100,17 +104,17 @@ async function readRecords(path: string, marker: string, stopped: () => boolean,
       held.push(buffer.subarray(start, bytesRead));
     }
     takeLine(Buffer.concat(held), false);
-    return mtimeMs;
+    return { writtenAtMs: mtimeMs, cutOff };
   } finally {
     await handle.close();
   }
 }
 
-type ClaudeFile = Readonly<{ messages: ReadonlyMap<string, Use>; writtenAtMs: number }>;
+type ClaudeFile = FileRead & Readonly<{ messages: ReadonlyMap<string, Use> }>;
 
 async function readClaudeFile(path: string, stopped: () => boolean): Promise<ClaudeFile> {
   const messages = new Map<string, Use>();
-  const writtenAtMs = await readRecords(path, '"usage"', stopped, (record) => {
+  const file = await readRecords(path, '"usage"', stopped, (record) => {
     const message = object(record.message);
     const usage = object(message?.usage);
     if (record.type !== "assistant" || usage === undefined) return;
@@ -123,14 +127,25 @@ async function readClaudeFile(path: string, stopped: () => boolean): Promise<Cla
     // Claude Code's own notices, such as an API error, carry a usage of zeros and used nothing.
     if (!isZero(counts)) messages.set(message.id, { atMs: timeOf(record), counts });
   });
-  return { messages, writtenAtMs };
+  return { ...file, messages };
 }
 
-/** Undefined when the folder is there and cannot be listed. */
-async function claudeSubagentFiles(sessionFile: string): Promise<readonly string[] | undefined> {
-  const folder = join(sessionFile.slice(0, -".jsonl".length), "subagents");
-  const names = await readdir(folder).catch((error: unknown) => isMissing(error) ? [] : undefined);
-  return names?.filter((name) => CLAUDE_SUBAGENT_FILE_PATTERN.test(name)).map((name) => join(folder, name));
+/** The sub-agents' files at any depth below the session's folder; `complete` is false when a folder could not be listed. */
+async function claudeSubagentFiles(sessionFile: string, stopped: () => boolean): Promise<Readonly<{ paths: readonly string[]; complete: boolean }>> {
+  const folders = [join(sessionFile.slice(0, -".jsonl".length), "subagents")];
+  const paths: string[] = [];
+  let complete = true;
+  for (const folder of folders) {
+    if (stopped()) throw new NotCounted("not-reached");
+    const entries = await readdir(folder, { withFileTypes: true }).catch((error: unknown) => isMissing(error) ? [] : undefined);
+    if (entries === undefined) complete = false;
+    for (const entry of entries ?? []) {
+      if (CLAUDE_SUBAGENT_FILE_PATTERN.test(entry.name)) paths.push(join(folder, entry.name));
+      // A linked folder is no directory here, so the search stays below the session's own.
+      else if (entry.isDirectory()) folders.push(join(folder, entry.name));
+    }
+  }
+  return { paths, complete };
 }
 
 async function countClaude(claudeHome: string, sessionId: string, spans: readonly Span[], stopped: () => boolean): Promise<SessionTokens> {
@@ -139,17 +154,17 @@ async function countClaude(claudeHome: string, sessionId: string, spans: readonl
   });
   if (path === undefined) throw new NotCounted("file-missing");
   const main = await readClaudeFile(path, stopped);
-  if (main.messages.size === 0) throw new NotCounted("no-use");
+  if (main.messages.size === 0) throw new NotCounted(main.cutOff ? "file-unreadable" : "no-use");
   const messages = new Map(main.messages);
   let writtenAtMs = main.writtenAtMs;
-  let partial = false;
-  const subagentFiles = await claudeSubagentFiles(path);
-  if (subagentFiles === undefined) partial = true;
-  for (const subagentPath of subagentFiles ?? []) {
+  const subagentFiles = await claudeSubagentFiles(path, stopped);
+  let partial = main.cutOff || !subagentFiles.complete;
+  for (const subagentPath of subagentFiles.paths) {
     try {
       const subagent = await readClaudeFile(subagentPath, stopped);
       for (const [messageId, use] of subagent.messages) messages.set(messageId, use);
       writtenAtMs = Math.max(writtenAtMs, subagent.writtenAtMs);
+      partial ||= subagent.cutOff;
     } catch (error: unknown) {
       if (error instanceof NotCounted && error.reason === "not-reached") throw error;
       partial = true;
@@ -192,7 +207,7 @@ async function countCodex(codexHome: string, sessionId: string, spans: readonly 
   let last: Counts | undefined;
   let starts: Counts[] = [];
   let ends: Counts[] = [];
-  const writtenAtMs = await readRecords(path, '"token_count"', stopped, (record) => {
+  const { writtenAtMs, cutOff } = await readRecords(path, '"token_count"', stopped, (record) => {
     const payload = object(record.payload);
     const info = object(payload?.info);
     const usage = object(info?.total_token_usage);
@@ -216,9 +231,9 @@ async function countCodex(codexHome: string, sessionId: string, spans: readonly 
       if (atMs < span.toMs) ends[index] = running;
     }
   });
-  if (last === undefined) throw new NotCounted("no-use");
+  if (last === undefined) throw new NotCounted(cutOff ? "file-unreadable" : "no-use");
   const total = ends.reduce((sum, end, index) => combine(sum, combine(end, starts[index]!, -1), 1), NO_TOKENS);
-  return { state: "counted", ...total, lastWrittenAt: new Date(writtenAtMs).toISOString() };
+  return { state: "counted", ...total, lastWrittenAt: new Date(writtenAtMs).toISOString(), ...(cutOff ? { partial: true } : {}) };
 }
 
 export function createSessionTokensReader(homes: Readonly<{ claudeHome: string; codexHome: string }>): SessionTokensReader {

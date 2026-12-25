@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -95,6 +95,37 @@ void test("a Claude session counts its sub-agents by the same spans, and says wh
   assert.deepEqual(await read([claude()]), [{ ...counted(24_770, 121_514, 7_627, LATER), partial: true }]);
 });
 
+void test("a Claude sub-agent's file in a deeper folder counts, and a linked folder is not followed", async (context) => {
+  const { root, save, read } = await homes(context);
+  await save(claudeFile(), fileText(await captured("claude-session")));
+  const agent = await captured("claude-subagent");
+  const agentNamed = (id: string): string => fileText(agent.map((row) => ({ ...row, message: { ...row.message, id } })));
+  await save(subagentFile("one"), agentNamed("direct"));
+  const folder = dirname(subagentFile("one"));
+  await save(join(folder, "deeper", "run", "agent-two.jsonl"), agentNamed("deeper"));
+  await save(join(folder, "deeper", "run", "agent-two.meta.json"), agentNamed("description"));
+  await save(join(folder, "deeper", "calls.jsonl.record"), agentNamed("record"));
+  await save(join("elsewhere", "agent-three.jsonl"), agentNamed("linked"));
+  // A junction needs no special right on Windows; other systems ignore the type.
+  await symlink(join(root, "elsewhere"), join(root, folder, "linked"), "junction");
+  assert.deepEqual(await read([claude()]), [counted(28_800, 121_514, 8_272)]);
+});
+
+void test("a use line that was cut off makes the count partial, also when its span holds nothing else", async (context) => {
+  const { save, read } = await homes(context);
+  const cutOff = async (name: string): Promise<string> => fileText(await captured(name)).slice(0, -20);
+  await save(codexFile(codexId(CODEX_STARTED)), await cutOff("codex-session"));
+  await save(claudeFile(), fileText((await captured("claude-session")).slice(0, -1)).slice(0, -20));
+  assert.deepEqual(await read([
+    codex(), codex([{ from: "2026-12-24T22:50:50.000Z", to: "2026-12-24T23:00:00.000Z" }]),
+    claude(), claude([{ from: "2026-12-01T02:03:00.000Z", to: "2026-12-01T03:00:00.000Z" }]),
+  ]), [counted(45_304, 59_036, 674), counted(0, 0, 0), counted(13_266, 73_853, 5_013), counted(0, 0, 0)]
+    .map((entry) => ({ ...entry, partial: true })));
+  await save(claudeFile(), fileText(await captured("claude-session")));
+  await save(subagentFile("one"), await cutOff("claude-subagent"));
+  assert.deepEqual(await read([claude()]), [{ ...counted(24_770, 121_514, 7_627), partial: true }], "in a sub-agent's file");
+});
+
 void test("a session without a count says why, and never answers 0", async (context) => {
   const { root, save, read } = await homes(context);
   const [prompt, ...uses] = await captured("claude-session");
@@ -115,7 +146,8 @@ void test("a session without a count says why, and never answers 0", async (cont
     ["codex", "a total with 0 in every part, and a line without counts", fileText([meta, emptyParts, noInfo]), gap("no-use")],
     ["codex", "no file", undefined, gap("file-missing")],
     ["codex", "a total that falls", fileText([meta, secondUse, firstUse]), gap("file-unreadable")],
-    ["codex", "a last line that is half written", `${fileText([meta, firstUse])}{"payload":{"type":"token_count"`, counted(26_324, 0, 171)],
+    ["claude", "a prompt and a use line that was cut off", fileText([prompt, uses[0]]).slice(0, -20), gap("file-unreadable")],
+    ["codex", "only a use line that was cut off", fileText([meta, firstUse]).slice(0, -20), gap("file-unreadable")],
   ];
   for (const [kind, name, text, expected] of cases) {
     const path = kind === "claude" ? claudeFile() : codexFile(codexId(CODEX_STARTED));

@@ -1222,9 +1222,10 @@ type AgentSessionsTokensActionPayload = Readonly<{ sessions: readonly SessionTok
 const SESSION_TOKENS_GAPS = ["no-reader", "file-missing", "file-unreadable", "no-use", "not-reached"] as const;
 
 /**
- * Tokens of one session inside its spans, or the one reason there is no count. A Claude count holds
- * the session's sub-agents, and `partial` says that one of them could not be read. A Codex count does
- * not: Codex sub-agents and codex exec runs are sessions of their own.
+ * Tokens of one session inside its spans, or the one reason there is no count. `partial` says that a
+ * part of the use could not be read: a sub-agent's file, or a line that was cut off. A Claude count
+ * holds the session's sub-agents. A Codex count does not: Codex sub-agents and codex exec runs are
+ * sessions of their own.
  */
 export type SessionTokens =
   | Readonly<{ state: "counted"; newInput: number; cachedInput: number; output: number; lastWrittenAt: string; partial?: true }>
