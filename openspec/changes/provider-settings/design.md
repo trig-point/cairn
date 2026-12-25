@@ -65,13 +65,14 @@ With `allow-remote` disabled, the published port returned HTTP 403. Management w
 
 With the control panel enabled, the probe observed a management page download at startup. That code was outside the image pin. Disable the control panel at install and verify it stays off. Client key and upstream key PUTs took effect without a restart, and an open stream stayed up. Apply pool updates without restarting the balancer. Explicit machine revocation still closes that machine's relay streams.
 
-API keys make up the entire production pool. At most one expendable Google AI Ultra OAuth account may be used in a separate test harness. That account cannot serve `gemini-3.1-flash-lite-preview` and returns HTTP 501 for `countTokens`. Keep quota-exceeded model switching disabled. The totality test independently lists all nine model IDs. The first six come from [the connector's effort flags](../../../packages/connector/src/actions/launch-flags.ts#L70) and the Antigravity title call. Cairn's Gemini tooling calls `gemini-4-hydrogen` and `gemini-3.8-flash`. The review judge and the prose checker call `gemini-helium`.
+API keys make up the entire production pool. At most one expendable Google AI Ultra OAuth account may be used in a separate test harness. That account cannot serve `gemini-3.1-flash-lite-preview` and returns HTTP 501 for `countTokens`. Keep quota-exceeded model switching disabled. The totality test independently lists all ten model IDs. `gemini-3.1-flash-lite-preview` was the title model of older agy versions; Google shut it down, and it stays only for key pools that hold it. The first six come from [the connector's effort flags](../../../packages/connector/src/actions/launch-flags.ts#L70) and the Antigravity title call. Cairn's Gemini tooling calls `gemini-4-hydrogen` and `gemini-3.8-flash`. The review judge and the prose checker call `gemini-helium`.
 
 - `gemini-4-neon`
 - `gemini-4-neon-low`
 - `gemini-4-neon-medium`
 - `gemini-4-neon-high`
 - `gemini-4-neon-xhigh`
+- `gemini-3.1-flash-lite`
 - `gemini-3.1-flash-lite-preview`
 - `gemini-4-hydrogen`
 - `gemini-3.8-flash`
