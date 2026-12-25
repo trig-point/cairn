@@ -23,7 +23,7 @@ export async function turnHerdrRestoreOff(paths: HerdrSettingPaths, context: Swi
   else if (outcome.changed) context.print?.("Turned off Herdr's own agent restore; Cairn restarts agents.");
 }
 
-/** A setting that cannot be put back is said, with its cause and the way out, so the uninstall or rollback goes on. */
+/** A failed put-back prints its cause and the manual fix, and the uninstall or rollback goes on. */
 async function putKeptBack(paths: HerdrSettingPaths, context: SwitchContext, wanted: () => boolean): Promise<void> {
   try {
     // Only a kept value is this switch's to put back; an open upgrade's backup stays for its own recovery.
