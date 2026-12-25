@@ -362,7 +362,7 @@ async function main(): Promise<number> {
   let selectionFailed = false;
   try {
     // A macOS pull request tests only the packages it changed, so only those owe a record.
-    const { macosTestPackages } = await import("./package-task-report.mts");
+    const { macosTestPackages } = await import("./macos-test-packages.mts");
     expectedPackages = macosTestPackages(expectedPackagesFromSelection(selectionFile, excluded, only), "test", process.env);
   } catch (error) {
     process.stdout.write(`Test package selection could not be read: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -386,12 +386,9 @@ async function main(): Promise<number> {
   return selectionFailed || touchedFailed ? 1 : summary.exitCode;
 }
 
-async function run(): Promise<void> {
+if (isMainModule(process.argv[1], import.meta.url)) {
   const started = process.hrtime.bigint();
   try { process.exitCode = await main(); } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
   const { emitHelperRun } = await import("../packages/cli/src/command-telemetry.ts");
   await emitHelperRun("test-file-progress.mts", started, Number(process.exitCode), process.env);
 }
-
-// No top-level await: main imports package-task-report, which imports this module and would wait on it forever.
-if (isMainModule(process.argv[1], import.meta.url)) void run();

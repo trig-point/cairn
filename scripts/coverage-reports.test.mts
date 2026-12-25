@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addedTime, checkPackageCoverage, COVERAGE_STEP, rewriteLcov, SHARDED_MARKER, type Job } from "./coverage-reports.mts";
+import { addedTime, checkPackageCoverage, COVERAGE_STEP, rewriteLcov, type Job } from "./coverage-reports.mts";
+import { SHARDED_MARKER } from "./ci-test-shard.mts";
 
 const record = (path: string) => `TN:\nSF:${path}\nDA:1,1\nend_of_record\n`;
 

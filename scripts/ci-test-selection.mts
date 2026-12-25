@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { availableParallelism } from "node:os";
 import { isMainModule } from "./main-module.mts";
-import { SHARDED_MARKER } from "./coverage-reports.mts";
+import { SHARDED_MARKER } from "./ci-test-shard.mts";
 import { ciTestBudget } from "./run-package-tests.mts";
 
 /** The legs of build-test-rest; ci.yml's matrix must list the same two. */

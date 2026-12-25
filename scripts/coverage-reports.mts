@@ -5,12 +5,11 @@ import { basename, join, relative, resolve } from "node:path";
 import { repositoryRoot } from "./ci-nightly-selection.mts";
 import { readPackages } from "./ci-package-selection.mts";
 import { classifyRunner, ghApiJson, percentile, readPages } from "./ci-timing-report.mts";
+import { SHARDED_MARKER } from "./ci-test-shard.mts";
 import { emptyShardPackages } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 
-/** Written beside the reports by a sharded test step, which this check cannot otherwise tell from a whole run. */
-export const SHARDED_MARKER = "test-shard.txt";
 export const COVERAGE_STEP = "Check coverage reports";
 const TEST_STEP = "Test and typecheck selected packages";
 const REFERENCE_MS = 14 * 24 * 60 * 60 * 1000;
