@@ -1295,7 +1295,6 @@ async function composeStartedSidecar(
   const invalidateLaneAdmissionConfig = (): void => {
     laneConfigEpoch += 1;
     reservations?.invalidatePolicy();
-    laneAutoClose?.updateSettings(undefined);
   };
   uplink?.useSelfRevokeHandler(createSelfRevokeHandler({ environment: process.env, registry: machineRegistry,
     reloader: fleetReloader, rows: (next) => fleetRegistryRows(next, diagnostics),
@@ -1335,7 +1334,6 @@ async function composeStartedSidecar(
       if (candidatePolicy === undefined || (explicitLaneMode && !hasMode)) reservations?.invalidatePolicy();
       else reservations?.updatePolicy(candidatePolicy);
       explicitLaneMode ||= hasMode;
-      laneAutoClose?.updateSettings(nextConfig.sidecar.laneAutoClose);
     });
     diagnostics(`${new Date().toISOString()} fleet registry reload ${outcome.kind}`);
     return outcome;
@@ -1619,7 +1617,7 @@ async function composeStartedSidecar(
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
   laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, reservations, leases, input: inputHandler, port: killPort,
-    diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer }, config.sidecar.laneAutoClose);
+    diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer });
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
   const terminalView = createTerminalView({ record: terminalRecord, authority: machineAuthority, paneSources,

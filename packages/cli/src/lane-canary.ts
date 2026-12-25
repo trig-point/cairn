@@ -59,7 +59,7 @@ export async function runLaneCanaryCommand(args: readonly string[], options: Can
     stage = "relay";
     const { credential, key } = await options.loadRelayIdentity();
     nodeId = credential.nodeId;
-    const payload = { relay: 1, startOnly: true, requestId, kind, name, nodeId, workingDirectory, keepOpen: false,
+    const payload = { relay: 1, startOnly: true, requestId, kind, name, nodeId, workingDirectory, oneShot: false,
       ...(deadlineAt === undefined ? {} : { deadlineAt }) } as const;
     const reply = await installWait({ ...options, elapsed: true }, "Running canary", installProgressClock,
       () => requestSpawnRelay(resolveSpawnRelaySocketPath(connector.paths.stateRoot), key, payload, () => signal));

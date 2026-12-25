@@ -42,9 +42,9 @@ void test("cairn lane start --template supplies defaults, explicit flags overrid
   const { environment, templatesPath } = await makeSandbox(context);
   await writeFile(templatesPath, JSON.stringify(SAMPLES), "utf8");
   assert.deepEqual(parseLaneStartArguments(["start", "quick-lane", "--template", "box-a", "--brief", "brief.md"], environment),
-    { name: "quick-lane", nodeId: "machine-a", kind: "claude", workingDirectory: "projects", model: "opus", effort: "medium", keepOpen: false, briefPath: "brief.md" });
+    { name: "quick-lane", nodeId: "machine-a", kind: "claude", workingDirectory: "projects", model: "opus", effort: "medium", oneShot: false, briefPath: "brief.md" });
   assert.deepEqual(parseLaneStartArguments(["start", "quick-lane", "--template", "box-a", "--machine", "machine-b", "--kind", "agy", "--cwd", "C:\\other", "--model", "gemini-2.5", "--effort", "high", "--bypass", "--brief", "brief.md"], environment),
-    { name: "quick-lane", nodeId: "machine-b", kind: "gemini", workingDirectory: "C:\\other", model: "gemini-2.5", effort: "high", permissionMode: "bypass", keepOpen: false, briefPath: "brief.md" });
+    { name: "quick-lane", nodeId: "machine-b", kind: "gemini", workingDirectory: "C:\\other", model: "gemini-2.5", effort: "high", permissionMode: "bypass", oneShot: false, briefPath: "brief.md" });
   assert.throws(() => parseLaneStartArguments(["start", "quick-lane", "--template", "box-a"], environment), /lane-start-usage/u);
   await writeFile(templatesPath, JSON.stringify({ risky: { machine: "machine-a", kind: "codex", folder: "/dev", model: "gpt-test", effort: "high", bypass: true } }), "utf8");
   assert.equal("permissionMode" in parseLaneStartArguments(["start", "quick-lane", "--template", "risky", "--brief", "brief.md"], environment), false);

@@ -1,5 +1,4 @@
 import { fleetParentRefFromWire, resolveFleetParentRef } from "@cairn/contract";
-import type { CairnConfig } from "@cairn/contract/config";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import type { AuthoritativeList, DaemonAgentStatus, FeedConsumer } from "../feed/index.ts";
 import type { SessionInputHandler } from "../input/index.ts";
@@ -10,7 +9,18 @@ import type { NoticeTarget, QueuedReport, ReportPrompts } from "./report-prompts
 import type { RouterDiagnostics } from "./router.ts";
 
 const CLOSE_DELAY_MS = 30_000;
-type Settings = CairnConfig["sidecar"]["laneAutoClose"];
+/** Skips the parent is not told about: the lane is working or gone, or there is no parent to tell. */
+const QUIET_SKIPS = new Set(["not-one-shot", "not-parent", "awaiting-follow-up", "lane-changed", "parent-departed", "parent-blocked", "shutdown"]);
+const WHY_OPEN: Readonly<Record<string, string>> = {
+  "unsupported-kind": "this kind cannot be closed",
+  "not-reopenable": "it could not be reopened",
+  "missing-saved-row": "no saved record",
+  "invalid-saved-row": "its saved record is unreadable",
+  "report-unconfirmed": "its report was not confirmed",
+  "live-child": "it has lanes of its own",
+  "lane-in-use": "someone is using it",
+  "departure-unconfirmed": "the close was not confirmed",
+};
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "laneCountInventory" | "locateOccurrence" | "lookupKillTarget" | "onAuthoritativeList" | "registerPendingKill" | "subscribe">;
   reports: Pick<ReportPrompts, "onReportAttempts" | "submitNotice">;
@@ -32,6 +42,7 @@ type Lane = {
 type Candidate = {
   report: QueuedReport;
   sender: NoticeTarget;
+  name: string;
   parent: NoticeTarget;
   headline: string;
   state: CloseState;
@@ -52,12 +63,10 @@ export class LaneAutoClose {
   private readonly listeners: readonly (() => void)[];
   private readonly timer: FenceReadinessTimer;
   private readonly options: Options;
-  private settings: Settings;
   private closed = false;
 
-  public constructor(options: Options, settings: Settings) {
+  public constructor(options: Options) {
     this.options = options;
-    this.settings = settings;
     this.timer = options.timer ?? ((callback, delay) => {
       const timer = setTimeout(callback, delay).unref();
       return () => clearTimeout(timer);
@@ -82,14 +91,6 @@ export class LaneAutoClose {
       } })];
   }
 
-  public updateSettings(settings: Settings): void {
-    this.settings = settings;
-    for (const lane of this.lanes.values()) {
-      const candidate = lane.candidate;
-      if (candidate !== undefined && !closeWasSent(candidate) && !this.enabled(candidate.sender.nodeId)) this.clear(lane, "cancel", "disabled");
-    }
-  }
-
   public inputWritten(nodeId: string, occurrenceId: string, startedAfterWrite = false): void {
     const lane = this.lanes.get(laneKey(nodeId, occurrenceId));
     if (lane === undefined || lane.stopped === "unsupported-kind" || closeWasSent(lane.candidate)) return;
@@ -104,11 +105,6 @@ export class LaneAutoClose {
     for (const unsubscribe of this.listeners) unsubscribe();
     for (const lane of this.lanes.values()) this.clear(lane, "cancel", "shutdown");
     this.lanes.clear();
-  }
-
-  private enabled(nodeId: string): boolean {
-    const machines = this.settings?.machines;
-    return machines !== undefined && Object.hasOwn(machines, nodeId) ? machines[nodeId] === true : this.settings?.enabled === true;
   }
 
   private listed({ nodeId, turns, complete }: AuthoritativeList): void {
@@ -157,11 +153,10 @@ export class LaneAutoClose {
     }
     this.clear(lane, "cancel", "newer-report");
     if (completionHeadline === undefined || target.occurrenceId === undefined) return;
-    lane.candidate = { report, sender: { ...sender, sessionId: sender.sessionId },
-      parent: { ...target, occurrenceId: target.occurrenceId }, headline: completionHeadline, state: { kind: "awaiting-report" } };
-    if (!this.enabled(sender.nodeId)) return this.clear(lane, "skip", "disabled");
     const roster = this.roster();
     const source = roster.find(row => row.nodeId === sender.nodeId && row.occurrenceId === sender.occurrenceId);
+    lane.candidate = { report, sender: { ...sender, sessionId: sender.sessionId }, name: source?.name ?? "",
+      parent: { ...target, occurrenceId: target.occurrenceId }, headline: completionHeadline, state: { kind: "awaiting-report" } };
     const parent = source?.parentRef === undefined ? undefined : resolveFleetParentRef(roster, fleetParentRefFromWire(source.parentRef));
     if (source?.role !== "lane" || parent === undefined || parent.nodeId !== target.nodeId || parent.sessionId !== target.sessionId
       || parent.occurrenceId !== target.occurrenceId) return this.clear(lane, "skip", "not-parent");
@@ -200,7 +195,7 @@ export class LaneAutoClose {
 
   private check(candidate: Candidate) {
     const { sender, parent } = candidate;
-    if (this.closed || !this.enabled(sender.nodeId)) return { kind: "disabled" } as const;
+    if (this.closed) return { kind: "shutdown" } as const;
     const roster = this.roster();
     const source = roster.find(row => row.nodeId === sender.nodeId && row.occurrenceId === sender.occurrenceId && row.sessionId === sender.sessionId);
     const raw = source === undefined ? undefined : this.options.feed.lookupKillTarget(sender.nodeId, source.agentId);
@@ -335,6 +330,14 @@ export class LaneAutoClose {
     }
     this.pending.delete(candidate.report.attemptId);
     this.log(candidate, event, reason);
+    if (event === "skip" && reason !== undefined && !QUIET_SKIPS.has(reason)) this.tellStaysOpen(candidate, reason);
+  }
+
+  private tellStaysOpen({ name, parent }: Candidate, reason: string): void {
+    const text = reason === "reopen-record-unavailable"
+      ? `one-shot lane ${name} closed, but cannot be reopened`
+      : `one-shot lane ${name} stays open: ${WHY_OPEN[reason] ?? "the close failed"}`;
+    this.options.reports.submitNotice(parent, `Automated notice: ${text}.`);
   }
 
   private log({ sender, report }: { sender: NonNullable<QueuedReport["sender"]>; report: QueuedReport },

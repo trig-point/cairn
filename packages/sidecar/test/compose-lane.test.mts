@@ -143,7 +143,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     timing?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "fenceReadinessClock" | "fenceReadinessTimer">;
     diagnostics?: string[];
     parentSet?: true;
-    autoCloseConfig?: unknown;
+    closesLanes?: true;
     terminalPane?: true;
     savedLanes?: readonly (object | undefined)[];
     killTiming?: Partial<CairnConfig["kill"]>;
@@ -171,7 +171,6 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
   if (profile?.gatewayOnLane) await putGatewayOnLane(config, root);
-  if (report?.autoCloseConfig !== undefined) Object.assign(config.sidecar, { laneAutoClose: report.autoCloseConfig });
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
   if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
   if (report?.terminalPane) {
@@ -282,7 +281,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     control.send(serializeFrame({
       type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
       daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
-        ...(report?.autoCloseConfig !== undefined ? ["pane.close"] : []),
+        ...(report?.closesLanes === true ? ["pane.close"] : []),
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
@@ -811,7 +810,7 @@ function savedCompletingLane(extra: object = {}, identity = defaultIdentity) {
   return {
     request: { requestId: identity.requestId, nodeId: LANE_NODE_ID, name: identity.name, kind: "codex" },
     id: identity.requestId, principal: "fixture", digest: "digest", phase: "live", workingDirectory: "C:/work/lane",
-    binding: { paneId: identity.pane, terminalId: identity.terminal, workspaceId: identity.workspace },
+    binding: { paneId: identity.pane, terminalId: identity.terminal, workspaceId: identity.workspace }, oneShot: true,
     live: { occurrenceId: identity.occurrence, sessionId: identity.session, confirmed: true }, ...extra,
   };
 }
@@ -839,7 +838,7 @@ async function autoCloseHost(context: TestContext, options: NonNullable<Paramete
   const timer = new ManualSourceTimer();
   const diagnostics: string[] = [];
   let now = 0;
-  const world = await startWorld(context, undefined, { autoCloseConfig: { enabled: true }, savedLanes: [savedCompletingLane()], ...options,
+  const world = await startWorld(context, undefined, { closesLanes: true, savedLanes: [savedCompletingLane()], ...options,
     diagnostics, timing: { fenceReadinessClock: () => now, fenceReadinessTimer: (callback, delay) => {
       const handle = timer.setTimeout(callback, delay);
       return () => timer.clearTimeout(handle);
@@ -1038,7 +1037,9 @@ void test("an unknown close without departure expires and leaves no watch across
   assert.equal(rig.skipped(), false);
   rig.advance(1);
   assert.ok(rig.diagnostics.some(line => line.includes('"reason":"departure-unconfirmed"')));
-  assert.deepEqual(rig.timer.timeoutDelays(), []);
+  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"
+    && request.payload.text.includes("stays open: the close was not confirmed.")), "the parent hears why it stays open");
+  await waitFor(() => rig.timer.timeoutDelays().length === 0, "the notice settles");
   assert.equal(rig.savedPhase(), "live");
   rig.world.control.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable" }));
   rig.world.control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
@@ -1228,6 +1229,8 @@ void test("an unsupported close stays final after a confirmed follow-up", async 
   assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
   rig.advance(30_000);
   assert.equal(rig.closes().length, 1);
+  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"
+    && request.payload.text.includes("stays open: this kind cannot be closed.")), "the parent hears why it stays open");
 });
 
 void test("the latest report of the sending turn decides whether it closes", async (context) => {
@@ -1241,22 +1244,44 @@ void test("the latest report of the sending turn decides whether it closes", asy
   assert.deepEqual(rig.closes(), []);
 });
 
-void test("keep-open, malformed and missing saved rows never arm", async (context) => {
-  const rows = [["keep-open", { keepOpen: true }], ["invalid-saved-row", { keepOpen: false }], ["missing-saved-row", undefined]] as const;
+void test("only a matching one-shot row arms, and the parent hears why a one-shot lane stays open", async (context) => {
+  const rows = [
+    { label: "no mark", reason: "not-one-shot", extra: { oneShot: undefined } },
+    { label: "row saved before the mark", reason: "not-one-shot", extra: { oneShot: undefined, keepOpen: true } },
+    { label: "no saved row", reason: "not-one-shot", extra: undefined },
+    { label: "row of another pane", reason: "missing-saved-row", why: "no saved record",
+      extra: { binding: { paneId: "other-pane", terminalId: "other-terminal", workspaceId: "other-workspace" } } },
+    { label: "unreadable row", reason: "invalid-saved-row", why: "its saved record is unreadable", extra: { replyFields: { permissionMode: "nonsense" } } },
+  ];
   const identities = rows.map((_row, index) => completingIdentity(index + 1));
-  const host = await autoCloseHost(context, { savedLanes: rows.map(([, extra], index) =>
+  const host = await autoCloseHost(context, { savedLanes: rows.map(({ extra }, index) =>
     extra === undefined ? undefined : savedCompletingLane(extra, identities[index])) });
-  for (const [index, [reason, extra]] of rows.entries()) {
-    await host.subcase(context, reason, identities[index]!, async rig => {
+  for (const [index, { label, reason, why, extra }] of rows.entries()) {
+    await host.subcase(context, label, identities[index]!, async rig => {
       assert.equal(rig.savedPhase(), extra === undefined ? undefined : "live");
       await rig.send();
       await rig.finish();
-      assert.ok(rig.laneDiagnostics().some(line => line.includes(`"reason":"${reason}"`)));
+      assert.ok(rig.laneDiagnostics().some(line => line.includes(`"reason":"${reason}"`)), rig.laneDiagnostics().join("\n"));
       assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
       rig.advance(30_000);
       assert.deepEqual(rig.closes(), []);
+      const told = () => rig.world.actionRequests.filter(request => request.action === "agent.prompt"
+        && request.payload.text.includes(`one-shot lane ${rig.identity.name} `));
+      if (why !== undefined) await waitFor(() => told().some(request => request.action === "agent.prompt"
+        && request.payload.text.includes(`stays open: ${why}.`)), "the parent hears why");
+      else assert.deepEqual(told(), []);
     });
   }
+});
+
+void test("a question after the DONE keeps a one-shot lane open", async (context) => {
+  const rig = await autoCloseWorld(context);
+  await rig.send();
+  await rig.finish();
+  rig.world.control.send(agentList("idle", [{ ...completingLane, agent_status: "blocked", state_change_seq: 3 }]));
+  await waitFor(() => rig.diagnostics.some(line => line.includes('"reason":"later-turn"')), "the close is cancelled");
+  rig.advance(30_000);
+  assert.deepEqual(rig.closes(), []);
 });
 
 void test("a live child or a blocked or departed parent keeps the lane open at the deadline", async (context) => {
@@ -1295,33 +1320,13 @@ void test("a disconnected DONE report stays unconfirmed and leaves the lane open
   const reconnected = await openLane(rig.world);
   assert.equal((await reportStatus(reconnected, "00005925")).status, "possibly-written");
   const notices = () => rig.world.actionRequests.filter(request => request.action === "agent.prompt" && request.payload.text.includes("Automated notice:"));
-  await waitFor(() => notices().length === 1 || rig.diagnostics.some(line => line.startsWith("notice not sent")), "finished notice settles");
-  assert.equal(notices().length, 1, rig.diagnostics.join("\n"));
-  assert.ok(notices().some(request => request.action === "agent.prompt" && request.payload.text.includes("delivery is unconfirmed (send 00005925)")));
+  const told = (text: string) => notices().some(request => request.action === "agent.prompt" && request.payload.text.includes(text));
+  await waitFor(() => told("delivery is unconfirmed (send 00005925)") && told("stays open: its report was not confirmed."),
+    "the parent gets the finished notice and why the lane stays open");
   endCompletingTurn(rig.world);
   rig.advance(30_000);
-  assert.equal(notices().length, 1);
+  assert.equal(notices().length, 2);
   assert.deepEqual(rig.closes(), []);
-});
-
-void test("auto-close defaults off, applies machine overrides and cancels on config reload", async (context) => {
-  for (const config of [undefined, { enabled: true, machines: { [LANE_NODE_ID]: false } },
-    { enabled: false, machines: { [LANE_NODE_ID]: true } }]) {
-    const enabled = config?.machines[LANE_NODE_ID] === true;
-    await context.test(config === undefined ? "absent config" : enabled ? "machine turns it on" : "machine turns it off", async sub => {
-      const rig = await autoCloseWorld(sub, { autoCloseConfig: config });
-      await rig.send();
-      await rig.finish();
-      assert.equal(rig.timer.timeoutDelays().includes(30_000), enabled);
-      if (enabled) {
-        const next = { ...rig.world.config, sidecar: { ...rig.world.config.sidecar, laneAutoClose: { enabled: false } } };
-        assert.notEqual((await rig.world.sidecar.reloadFleet(next)).kind, "refused");
-        assert.ok(rig.diagnostics.some(line => line.includes('"action":"cancel"') && line.includes('"reason":"disabled"')));
-      }
-      rig.advance(30_000);
-      assert.deepEqual(rig.closes(), []);
-    });
-  }
 });
 
 void test("an unsupported close is final for the lane", async (context) => {
@@ -1334,6 +1339,8 @@ void test("an unsupported close is final for the lane", async (context) => {
   assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
   rig.advance(30_000);
   assert.equal(rig.closes().length, 1);
+  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"
+    && request.payload.text.includes("stays open: this kind cannot be closed.")), "the parent hears why it stays open");
 });
 
 void test("held reports keep the browser epoch and deliver in FIFO order after release", async (context) => {
