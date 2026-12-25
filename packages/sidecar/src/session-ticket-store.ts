@@ -13,13 +13,13 @@ export const SESSION_TICKET_LIMITS = Object.freeze({
   deleteEveryMs: DAY_MS,
 });
 
-export type TicketReading = Readonly<{ kind: "ticket"; key: string }> | Readonly<{ kind: "none" | "unknown" }>;
+type TicketReading = Readonly<{ kind: "ticket"; key: string }> | Readonly<{ kind: "none" | "unknown" }>;
 /** One session on one ticket. A null `sessionId` is an agent that has not reported a session. */
-export type SessionTicketRow = Readonly<{
+type SessionTicketRow = Readonly<{
   nodeId: string; agentKind: string | null; sessionId: string | null; name: string | null; reading: TicketReading; firstSeenMs: number; lastSeenMs: number;
 }>;
 export type SessionTicketRows = Readonly<{ kind: "read"; rows: readonly SessionTicketRow[] }> | Readonly<{ kind: "unavailable" }>;
-export type SessionTicketStoreOptions = Readonly<{ path: string; onDiagnostic?: ((message: string, error: unknown) => void) | undefined }>;
+type SessionTicketStoreOptions = Readonly<{ path: string; onDiagnostic?: ((message: string, error: unknown) => void) | undefined }>;
 
 type Sighting = Readonly<{ nodeId: string; agentId: string; agentKind: string | null; sessionId: string | null; name: string | null; reading: TicketReading }>;
 /** `seq` orders the rows, so the newest is right even after the clock steps back. `savedMs` is the stored last-seen time. */
@@ -67,7 +67,7 @@ function rowOf(stored: Record<string, SQLOutputValue>): Row {
 /**
  * Which agent session worked on which ticket, and from when to when, in its own file beside the host's others.
  *
- * It sees only what the agent lists hold when a pass runs: a session that lives shorter than one interval may be missed,
+ * It sees only what the agent lists hold when a pass runs: a session shorter than one interval may be missed,
  * and a stored last-seen time may be a minute early after a host stop. The rows are kept in memory and the file follows,
  * so a write that fails is repeated by the next pass with its own times. No method throws.
  */
@@ -225,7 +225,7 @@ export class SessionTicketStore {
 
   #read(where: string, value: string): SessionTicketRows {
     const database = this.#open();
-    // Rows that could not be written are missing from the file, so its answer would be short.
+    // Rows that could not be written are missing from the file, so reading it would miss them.
     if (database === undefined || this.#reported.has("written")) return { kind: "unavailable" };
     try {
       const rows = database.prepare(`SELECT * FROM session_tickets WHERE ${where} ORDER BY seq`).all(value).map(rowOf);
