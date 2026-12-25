@@ -426,7 +426,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The launch settings are saved now. What is missing is a change made inside the session.
 - [x] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it is recorded in (depends on: 12.3, 12.7)
   - Same resume path as 12.3.
-- [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.32, 12.39, 12.52, 12.55, 12.67, 12.70)
+- [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.32, 12.39, 12.52, 12.55, 12.67, 12.70, 12.74)
   - Its approach gate is done and covers 12.29 to 12.33. Built in the order 12.29, 12.30, 12.31, 12.52, 12.32, 12.6, 12.33. It also waits for CAI-6477 in setup-uninstall-and-deploys, and replaces CAI-5387 there.
   - Holds CAI-5708 too: Herdr's own restore of agy lanes.
 - [x] 12.7 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 12.3)
@@ -539,6 +539,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.71 CAI-6983 Every Gemini lane on the gateway leaves a full record on its machine, so reopening or restarting it never moves its conversation to another account
 - [ ] 12.72 CAI-6984 A Gemini start through the gateway that can't be made says why, and is never sent twice after a lost answer
 - [ ] 12.73 CAI-6990 A permission switch works for an agent that has moved into a worktree, and such an agent comes back after a Herdr restart
+- [ ] 12.74 CAI-6999 Cairn's restart switch and Herdr's own restore setting are set and put back together, by one function (depends on: 12.70)
+  - Second part split from 12.6. It changes nothing for a user before 12.6.
+- [ ] 12.75 CAI-6996 The web form starts a one-shot lane, and the fleet list marks it (depends on: 12.9)
 
 ## Keel
 
@@ -712,7 +715,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.3", "ticket": "CAI-5289", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.4", "ticket": "CAI-5336", "noPr": null, "dependsOn": ["12.3", "12.5"], "complexity": "judgment", "gate": "none" },
     { "task": "12.5", "ticket": "CAI-5318", "noPr": null, "dependsOn": ["12.3", "12.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31", "12.32", "12.39", "12.52", "12.55", "12.67", "12.70"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31", "12.32", "12.39", "12.52", "12.55", "12.67", "12.70", "12.74"], "complexity": "judgment", "gate": "none" },
     { "task": "12.7", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["12.3"], "complexity": "standard", "gate": "none" },
     { "task": "12.8", "ticket": "CAI-5310", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.9", "ticket": "CAI-5926", "noPr": null, "dependsOn": ["1.66", "1.69", "1.70"], "complexity": "standard", "gate": "none" },
@@ -779,7 +782,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.70", "ticket": "CAI-6981", "noPr": null, "dependsOn": ["12.67"], "complexity": "standard", "gate": "none" },
     { "task": "12.71", "ticket": "CAI-6983", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.72", "ticket": "CAI-6984", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.73", "ticket": "CAI-6990", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.73", "ticket": "CAI-6990", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.74", "ticket": "CAI-6999", "noPr": null, "dependsOn": ["12.70"], "complexity": "standard", "gate": "none" },
+    { "task": "12.75", "ticket": "CAI-6996", "noPr": null, "dependsOn": ["12.9"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
