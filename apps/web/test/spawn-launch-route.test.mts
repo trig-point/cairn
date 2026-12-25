@@ -263,3 +263,29 @@ void test("a Gemini preview names the gateway or the own sign-in, and an offered
   const offer = { kind: "gemini", nodeId: "mac", route: { label: "Gemini gateway" } } as unknown as Parameters<typeof offeredLaunchRoute>[0];
   assert.equal(offeredLaunchRoute(offer, gateway).route.value, "Gateway");
 });
+
+void test("a resumed Gemini conversation is neither previewed nor refused by the machine's route", () => {
+  const snapshot = snapshotWith({
+    agentCliPresence: { codex: "present", gemini: "present" },
+    launchRoutes: { gemini: { route: "unusable", reason: "mode-unreadable" }, codex: { route: "configured", label: "codex-lb pool" } },
+  });
+  const resumed = (kind: string): string => renderToStaticMarkup(createElement(spawnFormModule.SpawnForm, {
+    snapshot,
+    initialDraft: { machine: "mac", kind, name: "route-check", workingDirectory: "/workspace/route-check", resumeSessionId: "session-1" },
+  }));
+
+  assert.doesNotMatch(resumed("gemini"), /data-route-state/u);
+  assert.equal(submitDisabled(resumed("gemini")), false);
+  // Controls: a new Gemini start is still refused, and another CLI's resume still previews its route.
+  assert.equal(submitDisabled(renderForm(snapshot, "gemini")), true);
+  assert.match(resumed("codex"), /data-route-state="configured"/u);
+});
+
+void test("a Gemini route's refusal key reads as its sentence, and an unknown one stays as sent", () => {
+  const view = (reason: string): LaunchRouteView | null =>
+    launchRouteView("gemini", macFeed(snapshotWith({ launchRoutes: { gemini: { route: "unusable", reason } } })));
+
+  assert.equal(view("mode-unreadable")?.route.value, "Unusable: Provider mode cannot be read.");
+  assert.equal(view("mode-unreadable")?.refusal, "mac's route for Gemini is unusable: Provider mode cannot be read. Nothing was created.");
+  assert.equal(view("toString")?.route.value, "Unusable (toString)");
+});

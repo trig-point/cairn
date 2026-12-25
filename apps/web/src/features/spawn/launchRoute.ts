@@ -3,6 +3,7 @@ import {
   SUPPORTED_AGENT_KINDS,
   type SupportedAgentKind,
 } from "@cairn/contract";
+import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 
 import type { MachineFeed, MachineLaunchEnvironment } from "../../shared/fleet/model.ts";
 import type { SpawnRouteOffer } from "./state.ts";
@@ -98,10 +99,15 @@ function cliLoginBilling(machine: string, cli: string, environment: MachineLaunc
   return { value: "Unknown", detail: "Per token if ANTHROPIC_API_KEY turns out to be set." };
 }
 
-/** Null until both a machine and a supported CLI are chosen. */
-export function launchRouteView(kind: string, machineFeed: MachineFeed | undefined): LaunchRouteView | null {
+function geminiRefusalSentence(kind: SupportedAgentKind, reason: string): string | undefined {
+  if (kind !== "gemini" || !Object.hasOwn(GEMINI_GATEWAY_REFUSALS, reason)) return undefined;
+  return GEMINI_GATEWAY_REFUSALS[reason as keyof typeof GEMINI_GATEWAY_REFUSALS];
+}
+
+/** Null until both a machine and a supported CLI are chosen, and for a resumed Gemini conversation, which keeps its own route. */
+export function launchRouteView(kind: string, machineFeed: MachineFeed | undefined, resumeSessionId?: string): LaunchRouteView | null {
   const agentKind = supportedKind(kind);
-  if (agentKind === undefined || machineFeed === undefined) {
+  if (agentKind === undefined || machineFeed === undefined || (agentKind === "gemini" && resumeSessionId !== undefined)) {
     return null;
   }
   const machine = machineFeed.machine;
@@ -134,14 +140,17 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
         apiKey,
         refusal: null,
       };
-    case "unusable":
+    case "unusable": {
+      const sentence = geminiRefusalSentence(agentKind, reported.reason);
+      const why = sentence === undefined ? ` (${reported.reason}).` : `: ${sentence}`;
       return {
         routeState: "unusable",
-        route: { value: `Unusable (${reported.reason})`, detail: `${machine} reported this route as unusable.` },
+        route: { value: sentence === undefined ? `Unusable (${reported.reason})` : `Unusable: ${sentence}`, detail: `${machine} reported this route as unusable.` },
         billing: { value: "None", detail: "Cairn will not fall back to the CLI login." },
         apiKey,
-        refusal: `${machine}'s route for ${cli} is unusable (${reported.reason}). Nothing was created.`,
+        refusal: `${machine}'s route for ${cli} is unusable${why} Nothing was created.`,
       };
+    }
   }
 }
 

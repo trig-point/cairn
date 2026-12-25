@@ -450,7 +450,7 @@ function prepareSpawnDraft(
   const machineRefusal = normalized.machine === "" ? null : machineSelectionError(machine);
   if (machineRefusal !== null) return machineRefusal;
   if (!kindAvailable) return "Choose an installed agent type.";
-  const refusal = bypassSubmitRefusal(normalized, bypass) ?? launchRouteView(normalized.kind, machine?.feed)?.refusal ?? null;
+  const refusal = bypassSubmitRefusal(normalized, bypass) ?? launchRouteView(normalized.kind, machine?.feed, normalized.resumeSessionId)?.refusal ?? null;
   if (refusal !== null) return refusal;
   const resolvedParent = resolveSpawnParentNode(normalized, snapshot);
   if (resolvedParent.kind === "ambiguous") {
@@ -653,7 +653,7 @@ export function SpawnForm({
     : availableAgentKinds(selectedMachineOption?.feed);
   const selectedAgentKind = agentKinds.find((kind) => kind === draft.kind) ?? "";
   const kindAvailable = selectedAgentKind.length > 0;
-  const routeView = launchRouteView(selectedAgentKind, selectedMachineOption?.feed);
+  const routeView = launchRouteView(selectedAgentKind, selectedMachineOption?.feed, draft.resumeSessionId);
   const routeRefusal = routeView?.refusal ?? null;
 
   useEffect(() => {
