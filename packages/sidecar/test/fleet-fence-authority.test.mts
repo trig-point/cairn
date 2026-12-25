@@ -76,6 +76,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "agent.parent.set", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.ticket.set", mutation: true, scope: "spawn", evidence: "none" },
   { action: "agent.sessions.list", mutation: false, scope: "read", evidence: "none" },
+  { action: "agent.sessions.tokens", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.restarts", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.settings.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.command.proof", mutation: false, scope: "read", evidence: "none" },

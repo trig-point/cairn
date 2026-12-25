@@ -106,6 +106,7 @@ import {
   type AgentRenameActionResult,
   type AgentRestartsResult,
   type AgentSettingsReadResult,
+  type AgentSessionsTokensActionResult,
   type AgentCommandProof,
   type AgentSessionsListActionResult,
   type ConversationCheck,
@@ -140,6 +141,7 @@ import {
 } from "@cairn/contract/fleet";
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
+import type { SessionTokensReader } from "../sessions/tokens.ts";
 import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, SessionSavedTwice, type SessionLister } from "../sessions/index.ts";
 import type { SessionFindRequest } from "../sessions/types.ts";
 import type {
@@ -438,6 +440,8 @@ export type ActionExecutorOptions = Readonly<{
    * neither offered nor run; it also needs a configured root, since the directory is resolved first.
    */
   sessionLister?: SessionLister;
+  /** Counts the tokens of sessions from their files; absent, agent.sessions.tokens is not run. */
+  sessionTokens?: SessionTokensReader | undefined;
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
   commandProof?: CommandProofReader | undefined;
@@ -540,6 +544,7 @@ type PendingAction = {
 
 type ActionResult =
   | AgentSettingsReadResult
+  | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
   | GatewayKeyIssueActionResult
@@ -596,6 +601,8 @@ const RECENT_REREAD_TIME_FACTOR = 1.25;
 const RECENT_READ_REPLY_RESERVE_MS = 250;
 
 const CLOSE_REPLY_RESERVE_MS = 250;
+// Held back from the action budget so the sessions counted so far still reach the host.
+const SESSION_TOKENS_REPLY_RESERVE_MS = 250;
 const TERMINAL_RUN_REPLY_RESERVE_MS = 250;
 const shellNotAtPrompt = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
 // Herdr's one send refusal known to have typed nothing: the shell was not at its prompt yet.
@@ -783,6 +790,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "transcript.item.read": new Map(),
   // A list reads session stores, never the daemon.
   "agent.sessions.list": new Map(),
+  // Reads session files, never the daemon.
+  "agent.sessions.tokens": new Map(),
   // The restart list reads the connector's marks and its last agent list.
   "agent.restarts": new Map(),
   // It reads a session's transcript and the saved launch.
@@ -817,6 +826,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "balancer.providerKeys",
   "pane.read",
   "agent.settings.read",
+  "agent.sessions.tokens",
   "corpus.approval.read",
   "review-round.checkpoint",
   "terminal.list",
@@ -963,6 +973,7 @@ export class ActionExecutor {
   private readonly transcriptTails = new Map<string, PendingAction>();
   private readonly promptAttachments: PromptAttachmentPort | undefined;
   private readonly sessionLister: SessionLister | undefined;
+  private readonly sessionTokens: SessionTokensReader | undefined;
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
@@ -1062,6 +1073,7 @@ export class ActionExecutor {
     this.seedTrust = options.seedTrust;
     this.promptAttachments = options.promptAttachments;
     this.sessionLister = options.sessionLister;
+    this.sessionTokens = options.sessionTokens;
     this.agentRestarts = options.agentRestarts;
     this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
@@ -1100,6 +1112,7 @@ export class ActionExecutor {
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
         && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.settings.read"
+        && actionName !== "agent.sessions.tokens"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
         && (actionName !== "corpus.write" || this.corpusPublisher !== undefined)
@@ -1494,6 +1507,8 @@ export class ActionExecutor {
         return await this.executeTranscriptItemRead(entry);
       case "agent.sessions.list":
         return await this.executeAgentSessionsList(entry);
+      case "agent.sessions.tokens":
+        return await this.executeSessionTokens(entry, entry.request.payload);
       case "agent.settings.read":
         return await this.readResumedSettings(entry, entry.request.payload);
       case "agent.restarts":
@@ -1628,6 +1643,15 @@ export class ActionExecutor {
       }
       throw error;
     }
+  }
+
+  private async executeSessionTokens(
+    entry: PendingAction, { sessions }: Extract<ConnectorActionRequestFrame, { action: "agent.sessions.tokens" }>["payload"],
+  ): Promise<AgentSessionsTokensActionResult> {
+    if (this.sessionTokens === undefined) throw new ActionRefusalError("unsupported-action", "This connector counts no session tokens");
+    this.assertRunnable(entry);
+    return { sessions: await this.sessionTokens(sessions,
+      () => entry.abort.signal.aborted || entry.deadline.remainingMs() <= SESSION_TOKENS_REPLY_RESERVE_MS) };
   }
 
   private async claudeListProfile(

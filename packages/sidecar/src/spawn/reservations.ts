@@ -1130,6 +1130,15 @@ export class LaneReservations {
     return { starts, ticketNotRecorded };
   }
 
+  /** The machine of each open start that named no ticket, as a resume never does; null while no machine is chosen. */
+  public openStartsWithoutTicket(): readonly (string | null)[] {
+    this.requireStorage();
+    const claimed = [...this.#active].filter(([key, { ticket }]) => ticket === null && !this.#rows.has(key)).map(([, { machine }]) => machine ?? null);
+    const saved = [...this.#charged.values()].flatMap(keys => [...keys]).map(key => this.#rows.get(key)!)
+      .filter(row => row.ticket === null && (row.phase === "held" || awaitsConfirmation(row)));
+    return [...claimed, ...saved.map(row => row.request.nodeId)];
+  }
+
   private listedStart(row: Row): AgentSpawnStuckListedMessage["starts"][number] {
     const reason = paneGoneText(row) ?? this.unconfirmedReason(row);
     return { startAttemptId: row.id, name: row.request.name,

@@ -63,9 +63,11 @@ void test("the page shows one line for each connection Linear has paused, and no
 
 void test("a number above the projects opens to its detail, and none leaves no list", () => {
   const openToMerge = { state: "too-few", measured: 4, total: 5, noOpeningTime: 1, timesNotKnown: 0, noAccess: 0, notRead: 0, incomplete: false, oldestReadAt: "2026-12-25T18:06:00.000Z" } as const;
+  const reviewTokens = { state: "too-few", measured: 4, total: 5, repositoryNotKnown: 0, noRound: 1, noCounts: 0, noPool: 0, notRead: 0, runsCounted: 9, runs: 9, unnamedRounds: 0, mergeNoAccess: 0, mergeNotRead: 0, incomplete: false, readAt: "2026-12-25T18:06:00.000Z" } as const;
   const markup = (numbers: Parameters<typeof NumberLinesComponent>[0]["numbers"]) => renderToStaticMarkup(createElement(NumberLines, { numbers }));
-  assert.deepEqual(/<summary>(.*?)<\/summary>(.*?)<\/details>/u.exec(markup({ openToMerge }))?.slice(1), ["Opening to merge: too few to tell (4 of 5)",
-    "Last 7 days, pull requests linked to a ticket. Left out: 1 with no opening time. Oldest read Dec 25, 1:06 PM ET"]);
+  assert.deepEqual([...markup({ openToMerge, reviewTokens }).matchAll(/<summary>(.*?)<\/summary>(.*?)<\/details>/gu)].flatMap((found) => found.slice(1)), ["Opening to merge: too few to tell (4 of 5)",
+    "Last 7 days, pull requests linked to a ticket. Left out: 1 with no opening time. Oldest read Dec 25, 1:06 PM ET",
+    "Review tokens: too few to tell (4 of 5)", "Last 7 days, merged pull requests linked to a ticket. Left out: 1 with no review round. Counted 9 of 9 seat runs. Not counted: the judge, Claude&#x27;s cache writes, seats without a meter, builds. Read Dec 25, 1:06 PM ET"]);
   assert.equal(markup(undefined), "");
 });
 
