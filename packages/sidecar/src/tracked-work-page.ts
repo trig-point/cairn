@@ -34,7 +34,7 @@ import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention
 import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
-import { outsideCategories, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
+import { outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
 import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import { planNextStep, readyTicketRows, readyWaitsCount, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { closedSinceReader, planHolds, projectStatus, type ClosedSince, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
@@ -237,8 +237,12 @@ export function planTaskStates(snapshot: StoredSnapshot<"keel">, present: readon
   return { plan, planned, states, gaps };
 }
 
-/** The tickets of every project's ready tasks, by `refKey`, whichever tracked project holds the ticket. `answersOf` gives a connection's categories of outside tickets, which decide states but are never listed. */
-export function readyTickets(items: readonly KeelItem[], answersOf: (connectionId: string) => Categories = () => new Map()): ReadonlySet<string> {
+/**
+ * The tickets of every project's ready tasks, by `refKey`, whichever tracked project holds the ticket. `answersOf` gives a connection's
+ * categories of outside tickets. Those are not in the set: `onOutside` gets each ready one with the plan's uppercase key.
+ */
+export function readyTickets(items: readonly KeelItem[], answersOf: (connectionId: string) => Categories = () => new Map(),
+  onOutside: (item: TrackedItem, key: string) => void = () => {}): ReadonlySet<string> {
   const ordered = railOrder(items);
   // The clock and stale limit decide only `namedElsewhere`, which is not used here.
   const ticketsOf = buildKeelTicketResolver(ordered, 0, () => null);
@@ -252,6 +256,7 @@ export function readyTickets(items: readonly KeelItem[], answersOf: (connectionI
     return snapshot.tasks.flatMap(({ task, ticket }) => {
       if (ticket === null || states.get(task) !== "ready") return [];
       const member = byIdentifier.get(ticket.toUpperCase()) ?? placed.tracked.get(ticket.toUpperCase())?.member;
+      if (member === undefined && placed.outside.has(ticket.toUpperCase())) onOutside(item, ticket.toUpperCase());
       return member === undefined ? [] : [refKey(member.issueRef)];
     });
   }));
@@ -483,7 +488,11 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null, tickets, input, answers);
   const heldMembers = [...selection.present ?? [], ...[...selection.resolvedTickets.values()].map(({ member }) => member)];
   const answer = input.readyWaits?.get(derived.item.itemId);
-  const ready = readyTicketRows(answer, selection.keel, heldMembers);
+  const unheld = (selection.keel?.tasks ?? []).flatMap(({ ticket }) => {
+    const found = ticket?.where === "external" ? outsideMemberOf(entries, connectionId, ticket.identifier.toUpperCase()) : undefined;
+    return found === undefined ? [] : [found];
+  });
+  const ready = readyTicketRows(answer, selection.keel, [...heldMembers, ...unheld]);
   return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, answer, ready.readyTickets),
     keelCheck: keelCheck(derived, input, { closedSince, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
 }
@@ -501,14 +510,19 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
   const own = new Map((selection.present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
   const { connectionId } = item.projectRef;
   const outside: OutsideEntries = input.outsideTickets?.(connectionId) ?? new Map();
-  const outsideMember = (key: string) => {
-    const ticket = outside.get(key)?.answer?.ticket;
-    return ticket ? { issueRef: { connectionId, externalId: ticket.issueId }, identifier: ticket.key } : undefined;
-  };
+  const outsideMember = (key: string) => outsideMemberOf(outside, connectionId, key);
+  const held = new Set(input.claims.filter((claim) => claim.live && claim.connectionId === connectionId).map((claim) => claim.ticketKey.toUpperCase()));
+  // No claim names an outside ticket, so its lanes are found in the roster, under either key of a moved one.
+  const stamped = new Set((input.fleet?.roster ?? []).flatMap(({ nodeId, message: { ticket } }) =>
+    ticket?.status === "known" && input.fleet!.stamping.has(nodeId) ? [ticket.key.toUpperCase()] : []));
+  for (const { ticket } of selection.keel?.tasks ?? []) {
+    const found = ticket?.where === "external" ? outsideMember(ticket.identifier.toUpperCase()) : undefined;
+    if (found !== undefined && (stamped.has(ticket!.identifier.toUpperCase()) || stamped.has(found.identifier.toUpperCase()))) held.add(found.identifier.toUpperCase());
+  }
   return planNextStep({
     current: reads?.kind === "current", keel: selection.keel, next: keelSnapshot(item, evidence)?.next ?? [], answer, readyTickets,
     memberOf: (key) => own.get(key.toUpperCase()) ?? selection.resolvedTickets.get(key.toUpperCase())?.member ?? outsideMember(key.toUpperCase()),
-    held: new Set(input.claims.filter((claim) => claim.live && claim.connectionId === connectionId).map((claim) => claim.ticketKey.toUpperCase())),
+    held,
   });
 }
 
