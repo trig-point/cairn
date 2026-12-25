@@ -16,7 +16,7 @@ const bounded = { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS };
 
 type Seen = Readonly<{ method: string; url: string; authorization: string | undefined; keys: unknown[]; body: string }>;
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, models?: string) {
   const seen: Seen[] = [];
   const balancer = createServer((incoming, response) => {
     let body = "";
@@ -26,7 +26,7 @@ async function fixture(context: TestContext) {
         keys: [incoming.headers["x-api-key"], incoming.headers["x-goog-api-key"]], body });
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.end(incoming.url === "/v1/models"
-        ? JSON.stringify({ data: ["gemini-4-neon", "paid-work/gpt-5.5", "paid-other/gpt-5.5", "paid-workshop/x"].map(id => ({ id })) })
+        ? models ?? JSON.stringify({ data: ["gemini-4-neon", "paid-work/gpt-5.5", "paid-other/gpt-5.5", "paid-workshop/x"].map(id => ({ id })) })
         : "data: ok\n\n");
     });
   }).listen(0, "127.0.0.1");
@@ -78,6 +78,13 @@ void test("the paid Codex port refuses every other model, method, path and upgra
   await assert.rejects(send("GET", "/paid/work/v1/responses", undefined, { connection: "Upgrade", upgrade: "websocket" }));
   assert.deepEqual(seen, []);
   assert.ok(port > 0);
+});
+
+void test("a model list that can't be read is answered with 502, not a cut-off 200", bounded, async context => {
+  for (const models of ["not json", "{}", "null"]) {
+    const { send } = await fixture(context, models);
+    assert.equal((await send("GET", "/paid/work/v1/models")).status, 502, models);
+  }
 });
 
 void test("a body over the paid port's limit is refused unsent", bounded, async context => {

@@ -292,6 +292,14 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       const flags = await this.codexLaneFlags(account);
       return flags === undefined ? refuse("route-target-unreadable") : { accepted: true, flags, ...routeField(key.key) };
     }
+    const outcome = await this.claudeLaneLaunch(port, account, paneId, profileSettings, refuse);
+    return outcome.accepted ? { ...outcome, ...routeField(key.key) } : outcome;
+  }
+
+  private async claudeLaneLaunch(
+    port: number, account: LaunchAccount, paneId: string, profileSettings: Readonly<Record<string, unknown>> | undefined,
+    refuse: (reason: LaunchRouteUnusableReason) => LaunchRouteOutcome,
+  ): Promise<LaunchRouteOutcome> {
     if (!await this.ensurePrivateDirectory()) return refuse("route-target-unreadable");
     const file = this.settingsName(paneId);
     const paid = account === null ? undefined : { key: account, marker: join(`${this.gatewayOptions.routeDirectory}.ran`, file) };
@@ -303,7 +311,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       if (paid !== undefined) paidFields = paidSettings(folder!, paid);
       ingress = await this.openIngress(port, undefined, undefined, paid);
     } catch (error: unknown) {
-      this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorCode(error)})`);
+      this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorReason(error)})`);
       return refuse("route-target-unreadable");
     }
     const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
@@ -321,7 +329,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (paid !== undefined) this.openPaid.set(name, paid);
     const outcome = await this.settingsOutcome(name, profileSettings === undefined ? undefined : settings);
     if (outcome === undefined) return refuse("route-target-unreadable");
-    return { ...outcome, ...routeField(key.key), ...(paid === undefined ? {} : { resumesRecorded: () => leaveMarker(paid.marker) }) };
+    return { ...outcome, ...(paid === undefined ? {} : { resumesRecorded: () => leaveMarker(paid.marker) }) };
   }
 
   private async codexLaneFlags(account: LaunchAccount): Promise<readonly string[] | undefined> {
@@ -329,7 +337,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       return account === null ? this.codexFlags((await this.openCodexIngress()).port)
         : toFlags(codexPaidProviderSettings((await this.openPaidCodexIngress()).port, account));
     } catch (error: unknown) {
-      this.gatewayOptions.onDiagnostic?.(`model gateway: no Codex port (${errorCode(error)})`);
+      this.gatewayOptions.onDiagnostic?.(`model gateway: no Codex port (${errorReason(error)})`);
       return undefined;
     }
   }
@@ -426,7 +434,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return this.codexIngress;
   }
 
-  /** This machine's own Gemini port is bound, so what answers there is the balancer. */
+  /**
+   * On a member the connector itself now holds the Gemini port, so its relay answers there. On the gateway machine the
+   * balancer holds it and nothing checks that, as with that machine's Claude and Codex ports.
+   */
   public geminiUpstreamBound(): void {
     this.geminiUpstreamIsOurs = true;
   }
@@ -649,6 +660,12 @@ export function removeClaudePortFile(path: string, onDiagnostic?: (message: stri
 
 function errorCode(error: unknown): string {
   return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+}
+
+/** The code, or the words of an error made here, which has none. */
+function errorReason(error: unknown): string {
+  const code = errorCode(error);
+  return code === "unknown" && error instanceof Error ? error.message : code;
 }
 
 function listenerRefusal(error: unknown): string {

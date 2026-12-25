@@ -1975,6 +1975,21 @@ void test("a paid Codex lane keeps its port's number across a restart, and takes
   assert.equal((await flags(unreadable)).accepted, false);
 });
 
+void test("a paid Codex launch waits for the Gemini port and asks only whether its balancer answers", async (context) => {
+  const paths = scratch(context);
+  const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    paidCodexIngressPortPath: join(paths.root, "state", "paid-codex-ingress-port"), platform: "linux",
+    readKey: () => ({ kind: "read", key: KEY, identity: "fixture" }) });
+  context.after(() => route.stop());
+  const probes: unknown[] = [];
+  const gateway = { route,
+    probe: (kind: string, _waitMs: number, reachOnly?: boolean) => { probes.push([kind, reachOnly]); return Promise.resolve({ reachable: true } as const); },
+    waitForGeminiPort: () => { route.geminiUpstreamBound(); return Promise.resolve(); } };
+  const outcome = await launchArgsBilling("work", new LaunchRouteTable(undefined), gateway, "codex", "w1:p1", 1_000, paths.files, paths.root);
+  assert.equal(outcome.accepted, true);
+  assert.deepEqual(probes, [["gemini", true]]);
+});
+
 void test("a paid Codex launch without a gateway route is refused, never sent to a configured route or own login", async (context) => {
   const paths = scratch(context);
   const table = new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } });
