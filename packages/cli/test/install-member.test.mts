@@ -758,7 +758,7 @@ const listed = (entries: readonly AgentNotBack[]): AgentRestartsResult => ({ sta
 
 void test("a start that was not seen yet is waited out, and an agent the connector then drops is back", launchdOnly, async context => {
   let asked = 0;
-  const { install } = await upgradeUnderAgents(context, agents => agents, () => listed(asked++ < 3 ? [notBack("stuck", "started but not seen")] : []));
+  const { install } = await upgradeUnderAgents(context, agents => asked > 3 ? agents : [], () => listed(asked++ < 3 ? [notBack("stuck", "started but not seen")] : []));
   const result = await install();
   assert.equal(installCommandResult(result).exitCode, 0, installCommandResult(result).stderr);
 });
