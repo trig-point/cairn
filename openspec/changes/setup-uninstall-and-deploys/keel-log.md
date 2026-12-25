@@ -58,3 +58,4 @@
 - 2026-12-24 | 2.21 | added | bug | On a clean Windows machine the guide and setup did not say how to use Docker in WSL
 - 2026-12-24 | 2.22 | added | operator | One Update button, asked for after a host update left four machines out of date
 - 2026-12-25 | 2.23 | added | split | 2.22 was larger than one pull request: the machine reports its system first, then the button
+- 2026-12-25 | 2.22 | dependency | split | The button needs the machine to report its system first
