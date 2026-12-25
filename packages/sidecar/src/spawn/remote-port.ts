@@ -450,7 +450,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
 
   private requireManagedRoute(nodeId: string, expected: SpawnRequester["expectedRoute"]): void {
     if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {
-      throw new SpawnAdapterFailure("Launch route changed", { agentPresent: false, dispatch: "not dispatched" });
+      const line = expected.route.label === "Gemini gateway" ? GEMINI_GATEWAY_REFUSALS["route-changed"] : "Launch route changed";
+      throw new SpawnAdapterFailure(line, { agentPresent: false, dispatch: "not dispatched" });
     }
   }
 

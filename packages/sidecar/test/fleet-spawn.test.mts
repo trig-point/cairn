@@ -1632,3 +1632,16 @@ void test("a gateway machine's Gemini route refuses no caller that names none, a
     assert.equal(harness.dispatcher.actions.includes("agent.start"), spawned, name);
   }
 });
+
+void test("a gateway Gemini start whose route changed says so in the table's sentence and sends nothing", async () => {
+  const route = { label: "Gemini gateway", revision: "fixture" } as const;
+  let current: { label: string; revision: string } = route;
+  const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => current });
+  const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
+    expectedRoute: { kind: "gemini", route } };
+  const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  current = { ...route, revision: "rotated" };
+  await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "gemini", args: [] }, requester),
+    { message: /^Gemini gateway route changed /u });
+  assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
+});
