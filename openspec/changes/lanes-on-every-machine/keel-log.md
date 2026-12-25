@@ -42,3 +42,16 @@
 - 2026-12-24 | 12.69 | added | operator | Gemini agents go through the gateway on every machine, and no start asked for it.
 - 2026-12-24 | 2.2, 12.66 | dependency | operator | Both need lanes that start through the gateway.
 - 2026-12-24 | 12.21 | dependency | operator | Only one-shot lanes are closed by Cairn, so it starts from the close that exists.
+- 2026-12-24 | 12.70 | added | split | The whole of 12.6 was too large for a reviewer to read in one piece.
+- 2026-12-24 | 12.6 | dependency | split | It waits for its first part.
+- 2026-12-24 | 12.71, 12.72 | added | split | The approach gate of 12.69 asks for the record and the refusals before the switch.
+- 2026-12-24 | 12.69 | dependency | split | The switch comes after its two parts, which wait for CAI-5996 themselves.
+- 2026-12-24 | 2.2 | dependency | other | The saved mode in Providers decides new starts, so it waits for that step (CAI-6985).
+- 2026-12-24 | 12.66 | dependency | split | It needs the record of a gateway lane, not the switch.
+- 2026-12-24 | 12.73 | added | bug | On Dec 24 a permission switch did not find the conversation of an agent in a worktree.
+- 2026-12-25 | 12.74 | added | split | 12.6 had grown past what a reviewer can read in one piece.
+- 2026-12-25 | 12.6 | dependency | split | It waits for its second part.
+- 2026-12-25 | 12.75 | added | split | The command and the web of a one-shot lane are too much for one pull request.
+- 2026-12-25 | 12.76 | added | missed | A real run on jetragon showed agy waiting at its folder trust question.
+- 2026-12-25 | 12.77 | added | split | Deciding the route and showing it are too much for one pull request.
+- 2026-12-25 | 2.2 | dependency | missed | The proof on real machines needs both.

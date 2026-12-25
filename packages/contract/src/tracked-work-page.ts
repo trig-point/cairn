@@ -113,6 +113,16 @@ const readyTicketSchema = zod.union([
 ]);
 export type ReadyTicket = zod.output<typeof readyTicketSchema>;
 
+/** `listed` when the plan's `next` list names the task, else the length of the longest chain of unfinished tasks behind it. */
+export type NextWhy = "listed" | number;
+
+/** Why the next step is next, in the words the page and the command share. */
+export const nextStepText = (why: NextWhy): string =>
+  why === "listed" ? "first in the plan's list" : why === 0 ? "next in the plan" : why === 1 ? "1 task waits behind it" : `${why} tasks wait behind it`;
+
+export const noNextStepText = (none: NonNullable<ProjectDetail["noNextStep"]>): string => none.state === "not-read" ? "not read"
+  : `Nothing ready: ${none.task} waits for${none.event === undefined ? ` ${none.after.join(", ")}` : `: ${none.event}`}`;
+
 export const readyTicketText = (ticket: ReadyTicket, formatTime: (timestamp: string) => string): string =>
   "since" in ticket ? `Ready, no lane, seen since ${formatTime(ticket.since)}` : `Cannot tell if waiting: ${READY_DOUBT_TEXT[ticket.reason]}`;
 
@@ -387,7 +397,13 @@ export const projectDetailSchema = zod.object({
     rowState: rowStateSchema,
     since: timestamp.nullable(),
   }).strict()),
-  nextStep: zod.object({ issueRef: externalRefSchema, identifier: label(200) }).strict().nullable(),
+  nextStep: zod.object({ issueRef: externalRefSchema, identifier: label(200), why: zod.union([zod.literal("listed"), count]).optional() }).strict().nullable(),
+  /** Why a project with a plan names no next step. Absent when it names one, or has none to name. */
+  noNextStep: zod.discriminatedUnion("state", [
+    zod.object({ state: zod.literal("not-read") }).strict(),
+    /** `after` is the open earlier tasks `task` waits for; `event` is its outside event when there are none. */
+    zod.object({ state: zod.literal("nothing-ready"), task: taskNumber, after: zod.array(taskNumber), event: label(KEEL_WAITS_FOR_MAX).optional() }).strict(),
+  ]).optional(),
   /** Null when the project has no keel the host could read. */
   keel: keelSchema.nullable(),
   /** The tickets the rail's `readyWaits` counts: the longest wait first, then those that cannot be judged. Absent with it. */
@@ -514,7 +530,7 @@ export type TrackedWorkSlice = zod.output<typeof trackedWorkSliceSchema>;
 
 const refKey = (ref: ExternalRef) => JSON.stringify([ref.connectionId, ref.externalId]);
 
-type PageRole = Exclude<EvidenceRole, "deploy" | "open-links" | "pr-status">;
+type PageRole = Exclude<EvidenceRole, "deploy" | "open-links" | "pr-status" | "reviews">;
 type StoredRow<Role extends EvidenceRole> = Exclude<Observation<Role>, { outcome: "unread" }>;
 /** One stored scope row and the subject it was read for. */
 export type SubjectRow<Role extends EvidenceRole> = Readonly<{ subject: ExternalRef; observation: StoredRow<Role> }>;

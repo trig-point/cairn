@@ -14,6 +14,9 @@ export type ExternalRef = zod.output<typeof externalRefSchema>;
 /** The deploy record has no configured connection, so deploy subjects use this one with the target key as external ID. */
 export const DEPLOY_RECORD_CONNECTION_ID = "host-deploy-record";
 
+/** The one subject of the host's review store read, which covers every project's pull requests. */
+export const REVIEWS_SUBJECT: ExternalRef = { connectionId: "host-review-history", externalId: "reviews" };
+
 /** The only V1 done check: every PR linked to the completed members is merged or closed, with at least one merged. */
 export const doneCheckSchema = zod.object({ kind: zod.literal("merged-prs") }).strict();
 export type DoneCheck = zod.output<typeof doneCheckSchema>;
@@ -119,7 +122,7 @@ export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   version: number;
 }>;
 
-export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status"]);
+export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews"]);
 export type EvidenceRole = zod.output<typeof evidenceRoleSchema>;
 
 export const workflowCategorySchema = zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]);
@@ -277,6 +280,8 @@ const keelSnapshotSchema = zod.object({
     /** The outside event the task waits for; absent when unset. */
     waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
   }).strict()),
+  /** The tasks the plan says go first, in order; absent when it names none. */
+  next: zod.array(keelTaskNumber).optional(),
 }).strict();
 
 /** The project's name and link, plus the OpenSpec change its Keel link names, or that the link does not name one; absent on reads stored before the link was read. */
@@ -292,6 +297,18 @@ const prStatusSnapshotSchema = prStatusFields.extend({
   headOid: zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
   firstFailureAt: timestamp.optional(),
 }).strict();
+/** `at` is when the round's first seat started, or when the round was recorded if no start is known. */
+const reviewRoundSchema = zod.object({
+  number: sequence,
+  result: zod.enum(["SHIP", "HOLD", "not-recorded"]),
+  commit: zod.string().min(1),
+  at: timestamp,
+}).strict();
+export type ReviewRound = zod.output<typeof reviewRoundSchema>;
+/** The review store's answer: every pull request it was asked for, with its last round or null for none. */
+const reviewsSnapshotSchema = zod.object({
+  pullRequests: zod.array(zod.object({ repository: zod.string().min(1), number: sequence, round: reviewRoundSchema.nullable() }).strict()),
+}).strict();
 const openLinksSnapshotSchema = zod.object({ links: zod.array(linkInputSchema) }).strict().superRefine(checkLinks);
 
 /** What a reader hands the store. Completion identity and link generations are the store's to set, so they are absent here. */
@@ -306,6 +323,7 @@ export const sourceSnapshotSchemas = {
   keel: keelSnapshotSchema,
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
+  reviews: reviewsSnapshotSchema,
 } as const;
 
 /** What the store holds and returns: membership members carry their completion observation and retained history, links their generation. */
@@ -323,6 +341,7 @@ export const storedSnapshotSchemas = {
   keel: keelSnapshotSchema,
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
+  reviews: reviewsSnapshotSchema,
 } as const;
 
 export type SourceSnapshot<Role extends EvidenceRole> = zod.output<(typeof sourceSnapshotSchemas)[Role]>;
@@ -374,6 +393,7 @@ export const refreshScopeSchema = zod.discriminatedUnion("role", [
   zod.object({ role: zod.literal("membership") }).strict(),
   zod.object({ role: zod.literal("open-links") }).strict(),
   zod.object({ role: zod.literal("pr-status") }).strict(),
+  zod.object({ role: zod.literal("reviews") }).strict(),
   zod.object({ role: zod.literal("links"), completion: completionObservationSchema }).strict(),
   zod.object({
     role: zod.literal("merge"),
@@ -436,6 +456,30 @@ export type Observation<Role extends EvidenceRole> =
     confirmed: ConfirmedResult<Role> | null;
     lastGood: GoodResult<Role> | null;
   }>;
+
+type KnownReview = Readonly<{ state: "none" }> | Readonly<{ state: "round"; round: ReviewRound; judged: "current-commit" | "other-commit" | "current-commit-unknown" }>;
+/** `lastGood` is null when no read has ever succeeded. */
+export type PullRequestReview = KnownReview | Readonly<{ state: "not-read" }>
+  | Readonly<{ state: "failed"; failure: string; lastGood: Readonly<{ review: KnownReview; ageMs: number }> | null }>;
+
+/**
+ * What the stored review read says about one pull request, for every surface that shows or acts on it. `head` is the
+ * confirmed head commit, or null when none is known. A pull request the last good read was not asked for is `not-read`,
+ * also while later reads fail.
+ */
+export function pullRequestReview(evidence: Observation<"reviews">, pullRequest: Readonly<{ repository: string; number: number }>, head: string | null, now: number): PullRequestReview {
+  if (!("latest" in evidence)) return { state: "not-read" };
+  const { latest, lastGood } = evidence;
+  const failure = latest.outcome === "failed" ? latest.failure ?? "unknown" : null;
+  if (lastGood === null) return failure === null ? { state: "not-read" } : { state: "failed", failure, lastGood: null };
+  const repository = pullRequest.repository.toLowerCase();
+  const entry = lastGood.snapshot.pullRequests.find((asked) => asked.number === pullRequest.number && asked.repository.toLowerCase() === repository);
+  if (entry === undefined) return { state: "not-read" };
+  const { round } = entry;
+  const review: KnownReview = round === null ? { state: "none" }
+    : { state: "round", round, judged: head === null ? "current-commit-unknown" : round.commit === head ? "current-commit" : "other-commit" };
+  return failure === null ? review : { state: "failed", failure, lastGood: { review, ageMs: Math.max(0, now - Date.parse(lastGood.readAt)) } };
+}
 
 /** Board states. Missing is a confirmed absence; Not read yet means a required project or membership read was never confirmed. */
 export const TRACKED_STATES = ["abandoned", "not-started", "in-progress", "in-review", "done", "missing", "not-read-yet"] as const;

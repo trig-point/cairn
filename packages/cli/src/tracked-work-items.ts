@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type MayStartAnswer } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
-  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, KEEL_NOT_READ_WORDS, readyTicketText, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, readyTicketText, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type NamedOrchestrator, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
@@ -124,7 +124,8 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     `Linear: ${sourceText(summary.sources.linear)}. GitHub: ${sourceText(summary.sources.github)}.`,
     ...(detail.noAccess ?? []).map(owner => `No access to ${printable(owner)} on GitHub`),
     `Orchestrator: ${orchestratorText(entry)}`,
-    ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
+    ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}${detail.nextStep.why === undefined ? "" : ` (${nextStepText(detail.nextStep.why)})`}`]),
+    ...(detail.noNextStep === undefined ? [] : [printable(detail.noNextStep.state === "not-read" ? `Next step: ${noNextStepText(detail.noNextStep)}` : noNextStepText(detail.noNextStep))]),
     ...waits,
     ...unread,
     ...readyLines(entry, detail),

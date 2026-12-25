@@ -15,6 +15,7 @@ export type AgentRestartsOptions = Readonly<{
   members: () => Iterable<string>;
   callDeadlineMs: number;
   clock?: MonotonicClock;
+  diagnostics: (error: unknown) => void;
 }>;
 
 type MachineRestarts = AgentRestartsResultMessage["machines"][number];
@@ -49,7 +50,7 @@ async function askMachine(options: AgentRestartsOptions, nodeId: string, dismiss
 
 /** Asks one machine or all of them at once; one that does not answer is named, never left out. */
 export function agentRestartsDisposition(options: AgentRestartsOptions): RouterDispositionTable["agent.restarts.request"] {
-  return { kind: "handler", async handle({ requestId, nodeId, dismiss }, context) {
+  return { kind: "handler", handle({ requestId, nodeId, dismiss }, context) {
     // The list carries folders and session IDs, and a dismissal changes what restarts.
     const mayUse = () => isLiveOperator(context) || isLiveAutomation(context);
     if (!mayUse()) {
@@ -65,13 +66,11 @@ export function agentRestartsDisposition(options: AgentRestartsOptions): RouterD
       context.send({ type: "error", requestId, code: "not-found", message: `Unknown machine ${nodeId}` });
       return;
     }
-    const machines = await Promise.all((nodeId === undefined ? [...members] : [nodeId])
-      .map((member) => askMachine(options, member, dismiss)));
-    // A sign-in or lane credential can end while the machines answer.
-    if (!mayUse()) {
-      context.send(operatorRequired(requestId));
-      return;
-    }
-    context.send({ type: "agent.restarts.result", requestId, machines });
+    // Not awaited: the page asks every 10 seconds, and a slow machine must not hold this connection's input.
+    void Promise.all((nodeId === undefined ? [...members] : [nodeId]).map((member) => askMachine(options, member, dismiss)))
+      .then((machines) => {
+        // A sign-in or lane credential can end while the machines answer.
+        context.send(mayUse() ? { type: "agent.restarts.result", requestId, machines } : operatorRequired(requestId));
+      }).catch(options.diagnostics);
   } };
 }

@@ -1011,13 +1011,13 @@ void test("a Gemini restore of an unrecorded conversation launches on a member w
 });
 
 function recordStart(attempts: StartAttempts | undefined, conversation: string | undefined, gateway = true, paneId = "w1:p1",
-  terminalId = `term-${paneId}`): void {
+  terminalId = `term-${paneId}`, folder?: string): void {
   assert.ok(attempts);
   const id = `start-${paneId}-${String(gateway)}`;
   attempts.consumeCreate(id, 0);
   attempts.bind(id, 0, { workspaceId: "work", paneId, terminalId });
   assert.equal(attempts.consumeStart(id, 0, paneId, terminalId, {
-    result: { sessionId: conversation ?? null }, daemonIdentity: "daemon-a", launch: gateway ? { childEnv: { set: {}, unset: [] } } : {},
+    result: { sessionId: conversation ?? null }, daemonIdentity: "daemon-a", launch: gateway ? { childEnv: { set: {}, unset: [] }, folder } : {},
   } as unknown as Parameters<StartAttempts["consumeStart"]>[4]), true);
 }
 
@@ -1063,6 +1063,36 @@ void test("a Gemini resume is refused over a terminal whose gateway conversation
   const harness = await world(context, { startAttempts: true });
   recordStart(harness.attempts, undefined);
   assert.deepEqual(await refusedResume(harness), refused("Gateway conversation was not recorded."));
+});
+
+void test("an unsaved gateway start refuses an unknown resume from its folder in any pane", async context => {
+  const harness = await world(context, { startAttempts: true });
+  // The other case and separators of the folder the resume names.
+  const folder = harness.directory.toUpperCase().replaceAll("\\", "/") + "/";
+  recordStart(harness.attempts, undefined, true, "w9:p9", "term-w9:p9", folder);
+  assert.deepEqual(await refusedResume(harness, { workingDirectory: harness.directory }), refused("Gateway conversation was not recorded."));
+});
+
+void test("a resume that names no folder is matched by the pane's own", async context => {
+  const harness = await world(context, { startAttempts: true });
+  harness.daemon.cwd = harness.directory;
+  recordStart(harness.attempts, undefined, true, "w9:p9", "term-w9:p9", harness.directory);
+  assert.deepEqual(await refusedResume(harness, { workingDirectory: undefined }), refused("Gateway conversation was not recorded."));
+});
+
+void test("an unsaved gateway start from another folder leaves an unknown resume on the own login", async context => {
+  const harness = await world(context, { startAttempts: true });
+  recordStart(harness.attempts, undefined, true, "w9:p9", "term-w9:p9", join(harness.directory, "elsewhere"));
+  harness.receive(resumePayload("gemini", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+});
+
+void test("a resume asking for the gateway does not move an own-login conversation", async context => {
+  const harness = await world(context, { startAttempts: true, gatewayMember: "configured", geminiGateway: true });
+  recordStart(harness.attempts, SESSION, false);
+  assert.deepEqual(await refusedResume(harness, { expectedRoute: { label: "Gemini gateway", revision: "fixture" } }),
+    refused("Conversation runs on its own sign-in."));
 });
 
 void test("a Gemini resume with no start store runs on the own login", async context => {

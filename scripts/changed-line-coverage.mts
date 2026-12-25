@@ -6,6 +6,7 @@ import { join, posix } from "node:path";
 import ts from "typescript";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { packageJob, readPackages } from "./ci-package-selection.mts";
+import { REST_TEST_SHARDS } from "./ci-test-selection.mts";
 import { rewriteLcov } from "./coverage-reports.mts";
 import { isMainModule } from "./main-module.mts";
 
@@ -231,14 +232,23 @@ export function readCoverage(directory: string, job: string, packagePath: string
   const reports = statSync(directory, { throwIfNoEntry: false })?.isDirectory()
     ? globSync(`coverage-build-test-${job}-*/${packagePath}/**/*.lcov`, { cwd: directory }) : [];
   if (reports.length === 0) failures.push(`${packagePath}: missing checked LCOV artifact`);
-  if (new Set(reports.map((path) => path.split(/[\\/]/u)[0])).size > 1) return void failures.push(`${packagePath}: ambiguous checked LCOV artifacts`);
+  // One artifact per job or shard: two that differ only in attempt would count one run's lines twice.
+  const artifacts = new Set(reports.map((path) => path.split(/[\\/]/u)[0]!));
+  if (new Set([...artifacts].map((name) => name.replace(/-\d+$/u, ""))).size < artifacts.size) return void failures.push(`${packagePath}: ambiguous checked LCOV artifacts`);
+  const shards = Array.from({ length: REST_TEST_SHARDS }, (_, index) => globSync(`coverage-build-test-${job}-shard${index + 1}-*`, { cwd: directory }).length);
+  if (reports.length > 0 && shards.some((count) => count > 0) && shards.includes(0)) failures.push(`${packagePath}: a test shard has no checked LCOV artifact`);
+  let measured = 0;
   for (const path of reports) {
     try {
       const source = readFileSync(join(directory, path), "utf8");
-      if (rewriteLcov(source, packagePath, true).text !== source) throw new Error("Noncanonical LCOV source path");
+      const { text, records, lines } = rewriteLcov(source, packagePath, true);
+      if (text !== source) throw new Error("Noncanonical LCOV source path");
+      if (/-shard\d+-/u.test(path) && records === 0 && lines === 0) continue;
+      measured++;
       addLcov(coverage, source, packagePath, (file) => readFileSync(file, "utf8"));
-    } catch (error) { failures.push(`${path}: ${error instanceof Error ? error.message : String(error)}`); }
+    } catch (error) { failures.push(`${path}: ${error instanceof Error ? error.message : String(error)}`); measured++; }
   }
+  if (reports.length > 0 && measured === 0) failures.push(`${packagePath}: no shard's LCOV report holds any line`);
 }
 
 function main(): void {

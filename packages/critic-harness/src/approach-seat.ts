@@ -2,12 +2,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createAgentCliResolver, resolveAgentCliInLoginShell } from "@cairn/host-service/agent-cli-lookup";
-import type { SeatOutcome } from "@cairn/contract/review-panel";
+import { gatewayAnswerTokenLimit, type SeatOutcome } from "@cairn/contract/review-panel";
 import { assembleStreamedResponse } from "./core/stream-response.ts";
 import { type ApproachView } from "./approach-view.ts";
 import type { ChatMessage } from "./core/provider-types.ts";
 import { servedModelIdentity } from "./core/usage.ts";
 import { museFloorNotice, resolveQualifiedMuse, reviewAgentPath, reviewLauncherFingerprint } from "./review-launcher.ts";
+import { cliCheckLimitMs } from "./review-time-limits.ts";
 import { captureSeatOutput } from "./seat-cli-output.ts";
 import { prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, SeatVersionUnavailable } from "./seat-cli-profile.ts";
 import { runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
@@ -32,7 +33,7 @@ export const approachSeats: readonly ApproachSeat[] = [
   { id: "claude-fable", kind: "claude", model: "claude-opus-5-6", effort: "xhigh", billing: "Claude subscription" },
   { id: "gemini-neon", kind: "direct", model: "gemini-4-neon", effort: "xhigh", billing: "Google API", tokens: 65_536 },
   { id: "muse-wonder", kind: "muse", model: "muse-wonder-full-1.0", effort: "high", billing: "Muse Code plan" },
-  { id: "qwen3.8", kind: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", billing: "yo gateway", tokens: 32_000 },
+  { id: "qwen3.8", kind: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", billing: "yo gateway", tokens: gatewayAnswerTokenLimit },
 ];
 
 export type ApproachRound = "R1" | "R2" | "R3";
@@ -208,7 +209,7 @@ async function cliSeat(input: ApproachSeatInput, binary: "codex" | "claude" | "m
   if (binary === "muse" && process.platform === "win32") return { exitCode: 3, reason: "Muse approach seats are unavailable on Windows" };
   if (binary === "muse" && view) return { exitCode: 3, reason: "Muse repository reads are unqualified" };
   if (!launcher) return { exitCode: 3, reason: binary === "muse" ? `Muse launcher is unavailable: ${museFloorNotice}` : "CLI executable check failed (unknown version)" };
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + 3 * cliCheckLimitMs;
   let refusal: SeatVersionUnavailable | undefined;
   for (const candidate of [launcher, ...(launcher.alternates ?? [])]) {
     signal.throwIfAborted();

@@ -48,6 +48,8 @@ export type TrackedWorkAccess = Readonly<{
   linearUpdatesPaused?: () => readonly string[];
   /** False when the connection is gone, or its team list is read and lacks this team key. */
   readsTeam?: (connectionId: string, teamKey: string) => boolean;
+  /** The ready tickets whose pull requests are read. Absent where nothing refreshes. */
+  readyTickets?: () => ReadonlySet<string>;
   /** Absent on a host that never watches lanes. */
   readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence) => ReadyWaitsAnswer }> | undefined;
   mayStart?: MayStart;

@@ -275,7 +275,6 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
       printHostCleanup(removed.hostCleanup, print);
     }
     await removeHerdrSockets(plan.herdrSockets ?? [], check, print);
-    await returnHerdrRestore(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print });
     await clearTunnelStrays({ platform: context.platform, config: plan.tunnelConfig, tunnelConfigPath: plan.paths.tunnelConfigPath, programs: [], launchers: recordedTunnelLaunchers(plan.record),
       targets: [...plan.services.map((service) => service.target), ...Object.values(plan.record.services).map((saved) => saved.target)],
       ...(context.tunnelStrays === undefined ? {} : { sweep: context.tunnelStrays }), print });
@@ -288,6 +287,8 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     // Stop before any file goes, so the rerun that finishes the balancers can still read config and keys.
     if (plan.problems.length > beforeGateway) stopOnProblems(plan, print);
     for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
+    // After the config is gone: until then it still carries the switch, and the two stay a pair.
+    await returnHerdrRestore(plan.paths, { platform: context.platform, writeOperations: nodeConfigWriteOperations, print });
     stopOnProblems(plan, print);
     if (plan.recordValid && !keepOwnershipThroughReplay(plan.record.member) && await entryAt(plan.paths.recordPath) !== undefined) {
       await check(plan.paths.recordPath);

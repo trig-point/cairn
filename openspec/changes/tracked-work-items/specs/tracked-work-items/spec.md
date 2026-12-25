@@ -294,7 +294,7 @@ For Linear progress, use the current workflow category and workflow transition h
 
 ### Requirement: Cairn derives staleness, owner, and next step
 
-Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and select the first open member by issue priority with a deterministic tie-break. That selection SHALL skip a member that has not started while its task in the last accepted keel waits for an outside event, and SHALL give no next step when it skips every open member. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. It SHALL also mark a member that has not started blocked while its task in a current keel read has an earlier task that is confirmed open, and show each such task. An earlier task in an unknown state, or a keel read that failed or is stale, SHALL mark nothing. The number of blocked members SHALL count each member once, and the page, the CLI and the list of blocked members SHALL use the same members. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
+Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and name the next step. For a project without a plan it SHALL select the first open member by issue priority with a deterministic tie-break. For a project with a plan the candidates SHALL be the ready tickets with nobody on them, or, where lanes were never set up, the ready tasks' tickets; a task without a ticket SHALL never be next. Candidates SHALL go in this order: the tasks the plan's `next` list names, in its order; then the longest chain of unfinished tasks behind, counted in tasks; then the larger class; then plan order. The step SHALL say why, as data. It SHALL name no ticket and read "not read" when the plan or the project's tickets have no current read, the ready answer is in doubt, or a ticket it cannot judge would come before the first candidate. With no candidate and everything read, it SHALL say what the first open task that nobody works on waits for. The project status text in Linear SHALL leave the next step out for a project with a plan. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. It SHALL also mark a member that has not started blocked while its task in a current keel read has an earlier task that is confirmed open, and show each such task. An earlier task in an unknown state, or a keel read that failed or is stale, SHALL mark nothing. The number of blocked members SHALL count each member once, and the page, the CLI and the list of blocked members SHALL use the same members. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
 
 #### Scenario: Fetching unchanged work leaves it stale
 
@@ -316,7 +316,7 @@ Cairn SHALL compute staleness from the source change time of the last observed p
 #### Scenario: Priorities and assignments change
 
 - **WHEN** the highest-priority open member closes and the current owner assignment disappears
-- **THEN** the next open member by priority becomes the next step and the item shows Unowned
+- **THEN** for a project without a plan the next open member by priority becomes the next step and the item shows Unowned
 - **AND** an item with no open members has no next step
 
 ### Requirement: A keel task can wait for an outside event
@@ -350,7 +350,7 @@ The page SHALL show the event on waiting and in-flight tasks and never on done o
 
 ### Requirement: A keel block can name the tasks that go first
 
-The keel block MAY carry `next` beside `tasks`, a list of task numbers that go first. Cairn SHALL read a missing field, null and an empty list as an empty list. It SHALL reject the whole keel for a list that names a task twice (`repeated-next`) or a task the plan does not have (`unknown-next`), naming the task, and as `invalid-block` for any other value; a ticked task MAY be in the list. The list SHALL NOT change the plan, its waves or its ready tasks, and the board SHALL NOT store or use it. The keel log check SHALL ask for an `order` line when the order of the open tasks in the list changed, comparing both lists without ticked and removed tasks and reading old task numbers under their new ones.
+The keel block MAY carry `next` beside `tasks`, a list of task numbers that go first. Cairn SHALL read a missing field, null and an empty list as an empty list. It SHALL reject the whole keel for a list that names a task twice (`repeated-next`) or a task the plan does not have (`unknown-next`), naming the task, and as `invalid-block` for any other value; a ticked task MAY be in the list. The list SHALL NOT change the plan, its waves or its ready tasks, and the board SHALL store it with the plan and use it only to order the next step. The keel log check SHALL ask for an `order` line when the order of the open tasks in the list changed, comparing both lists without ticked and removed tasks and reading old task numbers under their new ones.
 
 #### Scenario: The list changes
 
@@ -452,6 +452,15 @@ The name SHALL stay until the operator or the named director clears it or the pr
 - **WHEN** no agent has the stored name and a connected machine's roster is stale
 - **THEN** the state is unknown and a notice waits
 
+### Requirement: An unconfirmed lane start keeps its ticket
+
+The host SHALL save a lane start's ticket before it sends the start to a machine. For a ticket, it SHALL list the starts that are still being sent and those that are not confirmed, and count the open starts whose ticket was not recorded. Only proof about the same start ends it.
+
+#### Scenario: The host restarts before a start is confirmed
+
+- **WHEN** a lane start for a ticket gets no answer and the host restarts
+- **THEN** the ticket still has an open start, with its machine, its time and the reason once there is one, until that start is confirmed or proved ended
+
 ### Requirement: Linear receives the project mirror
 
 Ticket status SHALL remain authoritative in Linear. Cairn SHALL own the derived tracked-item state and mirror it one way to the Linear project through its status and a project update. Incoming mirror fields SHALL NOT drive evaluation. The Linear driver MUST confirm both writes before reporting synchronization and reconcile partial or uncertain results on retry.
@@ -518,6 +527,32 @@ Item input updates SHALL compare the caller's item version with the stored versi
 
 - **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
 - **THEN** the update is rejected and the stored item is unchanged
+
+### Requirement: The host keeps each open pull request's last review round
+
+While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged and its time, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
+
+#### Scenario: The newest round has no stored result
+
+- **WHEN** a pull request's newest round was stored without a result
+- **THEN** the answer gives that round's number and commit with "result not recorded", never an earlier round's result
+
+#### Scenario: An earlier round is corrected late
+
+- **WHEN** a corrected record of round 1 is stored after round 2
+- **THEN** round 2 stays the last round
+
+#### Scenario: The review store cannot be read
+
+- **WHEN** a read fails after a good one
+- **THEN** the last good answer stays with its age, and the failure is recorded
+- **AND** a pull request that the last good read did not ask for reads "not read yet"
+
+#### Scenario: A new commit arrives after the round
+
+- **WHEN** the confirmed head commit is not the commit the last round judged
+- **THEN** the round reads as judged on another commit, with no extra read of the review store
+- **AND** without a confirmed head commit it reads that the current commit is unknown
 
 ### Requirement: Agent delivery uses the store-first channel
 
