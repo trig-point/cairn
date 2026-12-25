@@ -16,7 +16,6 @@ import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
 import { checkMemberPathAncestors, type MemberPaths } from "./member-install-materials.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
 import type { HerdrResumeIssue, MemberHerdrRead } from "./install-shared-types.ts";
-import { restartSwitchWritten } from "./herdr-restart-switch.ts";
 import { shellCommandLine } from "./setup-tool-platform.ts";
 
 type RestoreContext = Pick<ResolvedMemberContext, "clock" | "environment" | "herdrRead" | "phases" | "platform" | "print" | "progress" | "signal" | "writeOperations">;
@@ -361,7 +360,8 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       const left = expected;
       expected = [];
       if (left.length === 0) return [];
-      if (await restartSwitchWritten(plan.paths.configPath) === true) return left.map(agent => issue(agent, `${reason}; run the same install again`, "rerun"));
+      const saved = await readOptionalBytes(plan.paths.configPath).catch((error: unknown) => String(error));
+      if (saved?.includes('"restartResume"') === true) return left.map(agent => issue(agent, `${reason}; run the same install again`, "rerun"));
       // Rolled back to a config without the switch: nothing restarts these.
       for (const agent of left) await printResume(agent);
       return left.map(agent => issue(agent, `${reason}; resume it by hand`));
