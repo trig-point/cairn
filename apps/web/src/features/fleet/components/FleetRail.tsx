@@ -59,6 +59,7 @@ import type {
   FleetRailProps,
   MachineFeed,
 } from "../types.js";
+import { FLEET_RAIL_TOUCH_EXEMPT_REASON, TOUCH_EXEMPT_ATTRIBUTE } from "../../../shared/touchTargets.ts";
 import type { RailRowMenuItem } from "./RailRowMenu.tsx";
 import "./FleetRail.css";
 
@@ -478,8 +479,8 @@ function renderGroupRow(
         {groupRowBehavior.disabled && hover.details !== undefined
           ? <span className="fleet-rail__hidden-text">{hover.details}</span>
           : null}
+        {showSummary ? renderGroupSummary(rollup, showQuietAge) : null}
       </span>
-      {showSummary ? renderGroupSummary(rollup, showQuietAge) : null}
       {renderStuckSentence(group.orchestrator)}
     </button>
   );
@@ -567,6 +568,7 @@ function renderGroup(
             aria-controls={groupDomId}
             aria-expanded={isExpanded}
             aria-label={`${isExpanded ? "collapse" : "expand"} ${orchestrator.name}`}
+            {...{ [TOUCH_EXEMPT_ATTRIBUTE]: FLEET_RAIL_TOUCH_EXEMPT_REASON }}
             className="fleet-rail__group-toggle"
             type="button"
             onClick={() => onGroupToggle?.(expansionId, !isExpanded)}

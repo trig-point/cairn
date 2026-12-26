@@ -1,3 +1,7 @@
+:root {
+  --fleet-rail-control-size: 28px;
+}
+
 .rail-row-menu {
   z-index: 50;
   min-width: 9rem;
@@ -85,15 +89,15 @@
 }
 
 .rail-row-menu__anchor > .fleet-rail__row {
-  padding-inline-end: 44px;
+  padding-inline-end: var(--fleet-rail-control-size);
 }
 
 .rail-row-menu__button {
   position: absolute;
   top: 0;
   right: 0;
-  width: 44px;
-  height: 44px;
+  width: var(--fleet-rail-control-size);
+  height: var(--fleet-rail-control-size);
   border: 0;
   padding: 0;
   color: var(--color-ink-2);

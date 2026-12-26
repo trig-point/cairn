@@ -120,6 +120,10 @@
   justify-content: space-between;
 }
 
+.fleet-rail__group-header:has(> .fleet-rail__group-toggle) {
+  --fleet-rail-leading-slot: 0px;
+}
+
 .fleet-rail__foot-line {
   margin: 0;
 }
@@ -194,7 +198,13 @@
 
 .fleet-rail__group-row,
 .fleet-rail__lane-row {
-  padding: var(--spacing-1) var(--spacing-2);
+  padding: calc(var(--spacing-1) / 2) var(--spacing-2);
+  padding-inline-start: calc(var(--spacing-2) + var(--fleet-rail-leading-slot, var(--fleet-rail-control-size) + var(--spacing-2)));
+}
+
+/* A standalone member has no group border beside its name. */
+.fleet-rail__unit:not(:has(> .fleet-rail__group)) {
+  --fleet-rail-leading-slot: calc(var(--fleet-rail-control-size) + var(--spacing-2) + 1px);
 }
 
 /* Square corners keep the hairline straight to the row's edges. */
@@ -218,7 +228,7 @@
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
-  gap: var(--spacing-1) var(--spacing-2);
+  column-gap: var(--spacing-2);
 }
 
 .fleet-rail__stuck-row {
@@ -238,11 +248,8 @@
 .fleet-rail__row-primary,
 .fleet-rail__row-meta {
   min-width: 0;
+  flex-basis: 100%;
   flex-wrap: wrap;
-}
-
-.fleet-rail__row-meta {
-  justify-content: flex-end;
 }
 
 /* Wrapping keeps long status text inside the row; right-aligned nowrap text overflows. */
@@ -270,7 +277,6 @@
 
 /* The name gives the mark its room: a second line would make the row higher. */
 .fleet-rail__row-primary:has(.one-shot-mark) {
-  flex: 1 1 0;
   flex-wrap: nowrap;
 }
 
@@ -311,7 +317,6 @@
 }
 
 .fleet-rail__summary {
-  flex-basis: 100%;
   flex-wrap: wrap;
   color: var(--color-ink-3);
   font-size: var(--step--1);
@@ -330,6 +335,9 @@
 }
 
 .fleet-rail__group-toggle {
+  inline-size: var(--fleet-rail-control-size);
+  block-size: var(--fleet-rail-control-size);
+  order: -1;
   flex: none;
   align-self: flex-start;
   border: 0;
@@ -402,7 +410,7 @@
   width: 100%;
   justify-content: space-between;
   align-items: baseline;
-  gap: var(--spacing-2);
+  column-gap: var(--spacing-2);
   flex-wrap: wrap;
 }
 
@@ -445,12 +453,7 @@
 }
 
 .fleet-rail--narrow .fleet-rail__row-primary {
-  flex: 1 1 0;
   flex-wrap: nowrap;
-}
-
-.fleet-rail--narrow .fleet-rail__row-meta {
-  flex: none;
 }
 
 .fleet-rail--narrow .fleet-rail__row-name {
@@ -483,8 +486,20 @@
   font-size: var(--step--1);
 }
 
-.fleet-rail__named-group-row .fleet-rail__row-primary {
-  min-width: 0;
+.fleet-rail__row-primary:has(> .fleet-rail__group-disclosure) {
+  position: relative;
+}
+
+.fleet-rail__row-primary > .fleet-rail__group-disclosure {
+  position: absolute;
+  inset-inline-end: calc(100% + var(--spacing-2));
+  inline-size: var(--fleet-rail-control-size);
+  align-self: center;
+  text-align: center;
+}
+
+.fleet-rail__group-header:has(> .fleet-rail__group-toggle) .fleet-rail__row-primary > .fleet-rail__group-disclosure {
+  display: none;
 }
 
 .fleet-rail__needs-you-badge {
@@ -573,11 +588,6 @@
   .fleet-rail__row :is(input, textarea) {
     -webkit-user-select: text;
     user-select: text;
-  }
-
-  /* The chevron leads, as on a named group, so every Row menu button ends the row. */
-  .fleet-rail__group-header > .fleet-rail__group-toggle {
-    order: -1;
   }
 }
 

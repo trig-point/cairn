@@ -16,6 +16,7 @@ import type { FleetRailProps } from "../src/features/fleet/types.ts";
 import type { AgentRow, MachineFeed } from "../src/shared/fleet/model.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import { measureTouchTargets } from "./support/touch-targets.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 const ceiling = { timeout: WEB_TEST_HANG_CEILING_MS };
@@ -250,6 +251,70 @@ async function openRail(context: BrowserContextOptions = {}): Promise<Page> {
   await unitRow(page, "scratch").waitFor();
   return page;
 }
+
+void test("rail names align by depth and status sits below the name", ceiling, async () => {
+  const check = async (width: number, height: number, hasTouch: boolean) => {
+    const page = await openRail({ viewport: { width, height }, hasTouch });
+    try {
+      await page.evaluate((rows) => window.railWire.show(rows), [
+        ...orderedRows,
+        agent("term_extra", "standalone", { role: "director" }),
+        agent("term_parent", "top-orch", { role: "orchestrator" }),
+        agent("term_child", "top-lane", { parentRef: { kind: "name", node: "mac", name: "top-orch" } }),
+      ]);
+      const box = async (selector: string) => {
+        const result = await page.locator(selector).boundingBox();
+        assert.ok(result, selector);
+        return result;
+      };
+      const name = (agentName: string) => box(`[data-agent-name="${agentName}"] .fleet-rail__row-name`);
+      const top = (await name("top-orch")).x;
+      assert.equal((await name("standalone")).x, top);
+      assert.equal((await box("[data-rail-group-header] .fleet-rail__row-name")).x, top);
+      assert.equal((await name("web-orch")).x, (await name("scratch")).x);
+      assert.ok((await name("web-orch")).x > top);
+      const laneStart = (await name("web-lane-one")).x;
+      assert.equal((await name("web-lane-two")).x, laneStart);
+      assert.ok(laneStart > (await name("web-orch")).x);
+        for (const agentName of ["standalone", "top-orch", "web-orch", "scratch"]) {
+        const label = await name(agentName);
+        const status = await box(`[data-agent-name="${agentName}"] .fleet-rail__row-meta`);
+        assert.ok(status.y >= label.y + label.height, agentName);
+      }
+    } finally {
+      await page.context().close();
+    }
+  };
+  await check(884, 1104, true);
+  await check(1440, 900, false);
+});
+
+void test("rail chevron and menu are compact and take their own taps", ceiling, async () => {
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true });
+  try {
+    const toggle = page.locator(".fleet-rail__group-toggle[aria-label$='web-orch']");
+    const row = page.locator('[data-agent-name="web-orch"]');
+    const menuButton = row.locator("..").getByRole("button", { name: "Row menu" });
+    for (const control of [toggle, menuButton]) {
+      const box = await control.boundingBox();
+      assert.deepEqual([box?.width, box?.height], [28, 28]);
+    }
+    const expanded = await toggle.getAttribute("aria-expanded");
+    await toggle.tap();
+    await toggle.and(page.locator(`[aria-expanded="${expanded !== "true"}"]`)).waitFor();
+    await menuButton.tap();
+    await page.getByRole("menu").waitFor();
+    const reading = await measureTouchTargets(page);
+    assert.deepEqual(reading.undersized, []);
+    assert.deepEqual(reading.badExemptions, []);
+    await page.keyboard.press("Escape");
+    await page.getByRole("menu").waitFor({ state: "detached" });
+    await row.tap();
+    assert.deepEqual(await page.evaluate(() => window.railWire.opened), ["session-term_b"]);
+  } finally {
+    await page.context().close();
+  }
+});
 
 const unitRow = (page: Page, name: string) => page.locator("[data-rail-unit] button.fleet-rail__row", { hasText: name }).first();
 /** The menu gives the focus back in a timer that runs after the menu has left the page. */

@@ -4,6 +4,10 @@ A row in the fleet rail shows an agent's name, one word for what it's doing, and
 how long it's been that way. [Agent states](agent-states.md) has every word and where it comes
 from.
 
+In the fleet rail, the status sits below the agent name. The chevron column lines up names at the
+same depth, including rows without a chevron. On touch screens, tap the three dots to open a
+row's menu.
+
 ## What's on a row
 
 - **The status word**: `working`, `idle`, `question`, `blocked`, `starting`, or one of the words

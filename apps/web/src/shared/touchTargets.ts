@@ -27,4 +27,6 @@ export const TOUCH_CONTROL_SELECTOR = TOUCH_CONTROL_SELECTORS.join(", ");
 export const TOUCH_EXEMPT_ATTRIBUTE = "data-touch-exempt";
 
 /** Compact agent commands are covered by the header's scrolling browser test; diagram nodes scale with the canvas zoom. */
-export const TOUCH_EXEMPT_REASONS = ["inline-link", "composer-resize-handle", "agent-header", "diagram-node"] as const;
+export const FLEET_RAIL_TOUCH_EXEMPT_REASON = "fleet-rail-control";
+
+export const TOUCH_EXEMPT_REASONS = ["inline-link", "composer-resize-handle", "agent-header", "diagram-node", FLEET_RAIL_TOUCH_EXEMPT_REASON] as const;
