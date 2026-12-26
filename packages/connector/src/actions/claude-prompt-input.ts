@@ -55,6 +55,16 @@ export function promptBaseline(screen: string): PromptBaseline {
   return { composerEmpty, imageNumbers: new Set(imageNumbersIn(withoutWhitespace(screen))) };
 }
 
+export function hasImageDraft(screen: string, baseline: PromptBaseline, count: number): boolean {
+  const lines = screenLines(screen);
+  const composer = composerOf(lines);
+  if (composer === undefined || menuOpen(lines, composer)) return false;
+  const text = withoutWhitespace(composer.contentLines.join(""));
+  const markers = imageNumbersIn(text);
+  return text.replace(IMAGE_TOKEN, "") === "" && markers.length === count
+    && new Set(markers.filter(number => !baseline.imageNumbers.has(number))).size === count;
+}
+
 /** ready: a Claude Code composer is on screen and no menu is. menu: a menu marker is. unconfirmed: neither. */
 export type ComposerReading = "ready" | "menu" | "unconfirmed";
 
@@ -262,20 +272,21 @@ function menuOpen(lines: readonly string[], composer: Composer): boolean {
  * the first blank or result line, so assistant output is never part of it.
  */
 function newestTurnIsThisSend(transcript: readonly string[], prompt: ClaudeImagePrompt, baseline: PromptBaseline): boolean {
-  const turnLines = newestTurnLines(transcript);
+  const turnLines = newestTurnLines(transcript, true);
   if (turnLines === undefined) return false;
   const match = sameSend(turnLines, prompt);
   return match !== undefined
-    && (match.namesPath || match.imageNumbers.some((imageNumber) => !baseline.imageNumbers.has(imageNumber)));
+    && new Set(match.imageNumbers.filter(number => !baseline.imageNumbers.has(number))).size === prompt.imagePaths.length;
 }
 
-function newestTurnLines(transcript: readonly string[]): string[] | undefined {
+function newestTurnLines(transcript: readonly string[], allowParagraphs = false): string[] | undefined {
   const turnIndex = transcript.findLastIndex((line) => USER_TURN_LINE.test(line));
   if (turnIndex === -1) {
     return undefined;
   }
   const turnLines = [(transcript[turnIndex] ?? "").replace(USER_TURN_LINE, "")];
   for (const line of transcript.slice(turnIndex + 1)) {
+    if (allowParagraphs && line.trim().length === 0) continue;
     if (line.trim().length === 0 || RESULT_MARKER.test(line) || !line.startsWith(CONTINUATION_INDENT)) {
       break;
     }
@@ -291,7 +302,7 @@ function newestTurnLines(transcript: readonly string[]): string[] | undefined {
 function sameSend(
   contentLines: readonly string[],
   prompt: ClaudeImagePrompt,
-): Readonly<{ imageNumbers: readonly number[]; namesPath: boolean }> | undefined {
+): Readonly<{ imageNumbers: readonly number[] }> | undefined {
   const content = withoutWhitespace(contentLines.join(""));
   const imageNumbers = imageNumbersIn(content);
   const [text, ...attachmentTails] = content.replace(IMAGE_TOKEN, "").split(ATTACHMENT_LINE);
@@ -302,7 +313,7 @@ function sameSend(
   if (!tailsMatch || imageNumbers.length > prompt.imagePaths.length) {
     return undefined;
   }
-  return { imageNumbers, namesPath: attachmentTails.some((tail) => tail.length > 0) };
+  return { imageNumbers };
 }
 
 function imageNumbersIn(compactText: string): number[] {

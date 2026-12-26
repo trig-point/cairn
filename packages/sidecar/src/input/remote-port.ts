@@ -555,6 +555,9 @@ function attachmentFailure(failure: unknown): unknown {
   if (failure.message.includes("attachment-write-failed")) {
     return new PromptAttachmentRefusal(ATTACHMENT_WRITE_FAILED_TEXT, "internal");
   }
+  if (failure.message.includes("attachment-paste-failed")) {
+    return new PromptAttachmentRefusal("Image message was not sent.", "internal");
+  }
   if (failure.message.includes("invalid-payload") || failure.message.includes("unsupported-action")) {
     return new PromptAttachmentRefusal(ATTACHMENT_REFUSED_TEXT, "validation-failed");
   }

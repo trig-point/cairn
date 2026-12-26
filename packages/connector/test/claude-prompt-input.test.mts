@@ -118,6 +118,13 @@ void test("the prompt echoed as a new user turn above an empty composer is submi
   assert.equal(readPromptScreen(screen("image-prompt-submitted"), OPERATOR_PROMPT, EMPTY_BASELINE), "submitted");
 });
 
+void test("Claude echoing two literal paths does not prove it received two images", () => {
+  const prompt = { text: "Isolated ordinary chat image comparison", imagePaths: ["/state/prompt-images/a.png", "/state/prompt-images/b.png"] };
+  assert.equal(readPromptScreen(screen("two-image-paths-macos"), prompt, EMPTY_BASELINE), "unclear");
+  const submitted = composerScreen([], ["❯ [Image #5][Image #6]Isolated ordinary chat image comparison", "", "  Attached image:", "  Attached image:"]);
+  assert.equal(readPromptScreen(submitted, prompt, EMPTY_BASELINE), "submitted");
+});
+
 void test("a Bash permission prompt is never a composer, whatever sits above its rule", () => {
   const permission = screen("bash-permission-prompt");
   assert.equal(readPromptScreen(permission, PROBE_PROMPT, promptBaseline(permission)), "unclear");

@@ -59,6 +59,7 @@ import {
 } from "@cairn/herdr-client";
 import {
   attachmentPromptText,
+  ATTACHMENT_LINE_PREFIX,
   checkAgentLaunchArgs,
   checkEncodedPromptAttachments,
   herdrAgentKindFor,
@@ -179,6 +180,7 @@ import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
 import {
   classifyPaneAgent,
+  hasImageDraft,
   promptBaseline,
   readComposer,
   readIdleEmptyComposer,
@@ -1436,6 +1438,12 @@ export class ActionExecutor {
   }
 
   private async run(entry: PendingAction): Promise<void> {
+    const { request } = entry;
+    const paneId = request.action === "agent.prompt" && request.payload.attachments !== undefined ? request.payload.paneId : undefined;
+    if (paneId !== undefined) {
+      if (this.imagePromptPanes.has(paneId)) return this.settleRefused(entry, "busy");
+      this.imagePromptPanes.set(paneId, entry);
+    }
     try {
       const result = await this.execute(entry);
       if (entry.settled) {
@@ -1457,8 +1465,12 @@ export class ActionExecutor {
         return;
       }
       this.settleFailure(entry, error);
+    } finally {
+      if (paneId !== undefined) this.imagePromptPanes.delete(paneId);
     }
   }
+
+  private readonly imagePromptPanes = new Map<string, PendingAction>();
 
   private async execute(entry: PendingAction): Promise<ActionResult> {
     switch (entry.request.action) {
@@ -2767,15 +2779,16 @@ export class ActionExecutor {
     const images = payload.attachments === undefined
       ? undefined
       : await this.writePromptImages(entry, payload);
-    const baseline = images === undefined ? undefined : await this.promptBaselineOf(entry, payload.paneId);
     const textBaseline = images === undefined && payload.verifySubmission === true
       ? await this.textPromptBaseline(entry, payload.paneId)
       : undefined;
     let prompted: Readonly<Record<string, unknown>>;
     let transcriptMark: number | undefined;
     let firstBriefTarget: ClaudeOccupant | undefined;
+    let baseline: PromptBaseline | undefined;
     try {
-      if (payload.expectedAgent !== undefined) await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent);
+      const agent = payload.expectedAgent !== undefined || images !== undefined
+        ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent) : undefined;
       // The identity read can yield while a menu opens.
       if (payload.requireIdleEmpty !== undefined) {
         transcriptMark = await this.refuseUnlessIdleAndEmpty(entry, payload.paneId, payload.requireIdleEmpty.claudeSessionId);
@@ -2784,10 +2797,19 @@ export class ActionExecutor {
         firstBriefTarget = await this.refuseUnlessComposerReady(entry, payload.paneId, first);
       }
       const checkGemini = this.unroutedGemini?.tracks(payload.paneId) === true;
+      if (images !== undefined && classifyPaneAgent(agent) === "claude") {
+        baseline = await this.promptBaselineOf(entry, payload.paneId);
+        if (baseline?.composerEmpty !== true) throw new ActionRefusalError("prompt-composer-unconfirmed", "Claude input line is occupied");
+        if (!await this.pasteClaudeImages(entry, payload.paneId, images.result.attachmentPaths ?? [], baseline)) {
+          return { ...images.result, submission: "held" };
+        }
+      }
+      const text = baseline === undefined ? images?.text ?? payload.text
+        : [payload.text, (images?.result.attachmentPaths ?? []).map(() => ATTACHMENT_LINE_PREFIX).join("\n")].filter(Boolean).join("\n\n");
       prompted = await this.requestDaemon(
         entry,
         "agent.prompt",
-        { target: payload.paneId, text: images?.text ?? payload.text },
+        { target: payload.paneId, text },
         "agent_prompted",
         undefined,
         checkGemini ? { beforeWrite: () => this.requireRoutedGemini(entry, payload.paneId) } : undefined,
@@ -2814,6 +2836,36 @@ export class ActionExecutor {
         imagePaths: images.result.attachmentPaths ?? [],
       });
     return { ...images.result, submission, ...mark };
+  }
+
+  private async pasteClaudeImages(entry: PendingAction, paneId: string, paths: readonly string[], baseline: PromptBaseline): Promise<boolean> {
+    try {
+      // Claude turns a standalone pasted path into an image. A path pasted with words stays text.
+      for (const path of paths) {
+        await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: `\u001b[200~${path}\u001b[201~` }, "ok");
+      }
+      for (const delay of PROMPT_SUBMIT_CHECK_DELAYS_MS) {
+        if (hasImageDraft(await this.visibleScreen(entry, paneId, { readOnly: true }), baseline, paths.length)) return true;
+        if (entry.deadline.remainingMs() <= delay + PROMPT_SUBMIT_REPLY_RESERVE_MS) break;
+        await this.pause(delay, entry.abort.signal);
+      }
+      throw new Error("Claude did not show every pasted image");
+    } catch (error) {
+      this.onDiagnostic("Claude image paste stopped", failureCause(error));
+      if (entry.sent && !await this.clearClaudeImageDraft(entry, paneId)) return false;
+      entry.sent = false;
+      throw new ActionRefusalError("attachment-paste-failed", "Image message was not submitted");
+    }
+  }
+
+  private async clearClaudeImageDraft(entry: PendingAction, paneId: string): Promise<boolean> {
+    try {
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+u"] }, "ok");
+      return (await this.promptBaselineOf(entry, paneId))?.composerEmpty === true;
+    } catch (error) {
+      this.onDiagnostic("Claude image draft could not be cleared", failureCause(error));
+      return false;
+    }
   }
 
   /**
@@ -2862,12 +2914,13 @@ export class ActionExecutor {
     }
   }
 
-  private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: NonNullable<PromptInputActionPayload["expectedAgent"]>): Promise<void> {
+  private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: PromptInputActionPayload["expectedAgent"]) {
     const occupant = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }));
-    if (occupant?.pane_id !== paneId || occupant.terminal_id !== expectedAgent.terminalId
-      || asOptionalRecord(occupant.agent_session)?.value !== expectedAgent.sessionId) {
+    if (expectedAgent !== undefined && (occupant?.pane_id !== paneId || occupant.terminal_id !== expectedAgent.terminalId
+      || asOptionalRecord(occupant.agent_session)?.value !== expectedAgent.sessionId)) {
       throw new ActionRefusalError("not-found", "Posting agent no longer occupies this pane");
     }
+    return occupant;
   }
 
   private async textPromptResult(
@@ -6833,6 +6886,11 @@ export class ActionExecutor {
         admit: () => {
           const verdict = this.admit(entry);
           if (verdict.kind !== "ok") return verdict;
+          const pane = params.pane_id ?? params.target;
+          if (hooks?.readOnly !== true && typeof pane === "string") {
+            const imagePrompt = this.imagePromptPanes.get(pane);
+            if (imagePrompt !== undefined && imagePrompt !== entry) return { kind: "busy" };
+          }
           try {
             if (!MANAGED_LAUNCH_READS.has(method)
               && this.conflictsWithManagedLaunch(entry, params)) {

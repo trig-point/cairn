@@ -17,6 +17,7 @@ const NODE_ID = "node-a";
 const PANE_ID = "w1K:p1";
 const SESSION_ID = "5b529266-68ee-4cf1-9146-1ef00c34441a";
 const IMAGE_PATH = "/state/prompt-images/a.png";
+const SECOND_IMAGE_PATH = "/state/prompt-images/b.png";
 const BUDGET_MILLISECONDS = 30_000;
 const PNG_BASE64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]).toString("base64");
 const PROMPT_TEXT = "All right, new bug that has been happening a little bit, just starting this evening. "
@@ -89,6 +90,11 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
       return Promise.resolve({ type: "agent_info", agent: this.agent(session ?? SESSION_ID) });
     }
     if (method === "pane.read") {
+      const pastes = this.calls.filter(call => call.method === "pane.send_text").length;
+      if (pastes > 0 && !this.calls.some(call => call.method === "agent.prompt" || call.method === "pane.send_keys")) {
+        const markers = Array.from({ length: pastes }, (_, index) => `[Image #${index + 40}]`).join("");
+        return Promise.resolve({ type: "pane_read", read: { text: [RULE, `❯\u00a0${markers}`, RULE].join("\n"), truncated: false } });
+      }
       const step = this.screens.length > 1 ? this.screens.shift() : this.screens[0];
       if (step === undefined || step instanceof Error) {
         return Promise.reject(step ?? new Error("no scripted screen"));
@@ -136,9 +142,11 @@ class PendingAgentGetDaemon extends ScriptedDaemon {
       this.screen = HELD_SCREEN;
     }
     if (method === "pane.read") {
-      return reply.then(() => ({ type: "pane_read", read: { text: screenAtRequest, truncated: false } }));
+      if (!this.calls.some(call => call.method === "pane.send_text") || this.calls.some(call => call.method === "agent.prompt")) {
+        return reply.then(() => ({ type: "pane_read", read: { text: screenAtRequest, truncated: false } }));
+      }
     }
-    if (method === "agent.get") {
+    if (method === "agent.get" && this.calls.some(call => call.method === "agent.prompt")) {
       return reply.then((answer) => new Promise((resolve) => {
         this.unanswered.push(() => resolve(answer));
       }));
@@ -191,11 +199,11 @@ const attachmentStore: PromptAttachmentPort = {
   forgetPane: () => Promise.resolve(),
 };
 
-type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frames: string[] }>;
+type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frames: string[]; executor: ActionExecutor; link: ActionControlLink }>;
 
 function promptWorld(
   daemon: ScriptedDaemon,
-  options: Readonly<{ budgetMs?: number; withImage?: boolean }> = {},
+  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[] }> = {},
 ): PromptWorld {
   const clock = new SteppedClock();
   const frames: string[] = [];
@@ -208,11 +216,11 @@ function promptWorld(
     isCurrentLink: (candidate) => candidate === link,
     clock: clock.clock,
     timer: clock.timer,
-    promptAttachments: attachmentStore,
+    promptAttachments: options.imagePaths === undefined ? attachmentStore : { ...attachmentStore, write: async () => options.imagePaths! },
   });
   const payload = options.withImage === false
     ? { paneId: PANE_ID, text: PROMPT_TEXT }
-    : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: [{ data: PNG_BASE64 }] };
+    : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: (options.imagePaths ?? [IMAGE_PATH]).map(() => ({ data: PNG_BASE64 })) };
   executor.receive({
     type: "connector.action.request",
     requestId: "prompt-1",
@@ -223,7 +231,7 @@ function promptWorld(
     action: "agent.prompt",
     payload,
   }, link);
-  return { daemon, clock, frames };
+  return { daemon, clock, frames, executor, link };
 }
 
 /** Steps through every pause the action takes until it replies or has nothing left to wait on. */
@@ -252,7 +260,62 @@ const hang = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 void test("an image prompt Claude Code took is confirmed with no extra Enter", hang, async () => {
   const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, SUBMITTED_SCREEN]));
   assert.equal(submissionOf(await runUntilReply(world)), "confirmed");
-  assert.deepEqual(world.daemon.methods(), ["pane.read", "agent.prompt", "pane.read"]);
+  assert.deepEqual(world.daemon.methods(), ["agent.get", "pane.read", "pane.send_text", "pane.read", "agent.prompt", "pane.read"]);
+});
+
+void test("Claude receives each path as its own paste before one message is submitted", hang, async () => {
+  const paths = [IMAGE_PATH, SECOND_IMAGE_PATH];
+  const daemon = new ScriptedDaemon("claude", [BEFORE_SCREEN, SUBMITTED_SCREEN]);
+  const world = promptWorld(daemon, { imagePaths: paths });
+  await runUntilReply(world);
+  const writes = daemon.calls.filter(call => call.method === "pane.send_text" || call.method === "agent.prompt");
+  assert.deepEqual(writes.map(call => call.method), ["pane.send_text", "pane.send_text", "agent.prompt"]);
+  assert.deepEqual(writes.slice(0, 2).map(call => call.params.text), paths.map(path => `\u001b[200~${path}\u001b[201~`));
+  assert.equal(writes[2]?.params.text, `${PROMPT_TEXT}\n\nAttached image:\nAttached image:`);
+});
+
+class FailedPaste extends ScriptedDaemon {
+  public override async request(...args: Parameters<ScriptedDaemon["request"]>) {
+    const reply = await super.request(...args);
+    if (args[1] === "pane.send_text" && String(args[2].text).includes(SECOND_IMAGE_PATH)) throw new Error("Second paste failed");
+    return reply;
+  }
+}
+
+void test("a failed second image paste clears the first without submitting the message", hang, async () => {
+  const world = promptWorld(new FailedPaste("claude", [BEFORE_SCREEN]), { imagePaths: [IMAGE_PATH, SECOND_IMAGE_PATH] });
+  const result = await runUntilReply(world);
+  assert.equal(result?.outcome, "refused");
+  assert.equal(world.daemon.methods().includes("agent.prompt"), false);
+  assert.deepEqual(world.daemon.calls.find(call => call.method === "pane.send_keys")?.params.keys, ["ctrl+u"]);
+});
+
+void test("an image draft that could not be cleared remains held without submission", hang, async () => {
+  const world = promptWorld(new FailedPaste("claude", [BEFORE_SCREEN, HELD_SCREEN]), { imagePaths: [IMAGE_PATH, SECOND_IMAGE_PATH] });
+  assert.equal(submissionOf(await runUntilReply(world)), "held");
+  assert.equal(world.daemon.methods().includes("agent.prompt"), false);
+});
+
+void test("another input cannot press Enter between the two image pastes", hang, async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  class HeldPaste extends ScriptedDaemon {
+    public override async request(...args: Parameters<ScriptedDaemon["request"]>) {
+      const reply = await super.request(...args);
+      if (args[1] === "pane.send_text" && String(args[2].text).includes(IMAGE_PATH)) { entered.resolve(); await release.promise; }
+      return reply;
+    }
+  }
+  const daemon = new HeldPaste("claude", [BEFORE_SCREEN, SUBMITTED_SCREEN]);
+  const world = promptWorld(daemon, { imagePaths: [IMAGE_PATH, SECOND_IMAGE_PATH] });
+  await entered.promise;
+  try {
+    world.executor.receive({ type: "connector.action.request", requestId: "overlapping-enter", nodeId: NODE_ID,
+      budgetMs: BUDGET_MILLISECONDS, fence: 3, daemonGeneration: 7, action: "pane.keys", payload: { paneId: PANE_ID, keys: ["enter"] } }, world.link);
+    await settle();
+    assert.equal(enterPresses(daemon), 0);
+    assert(world.frames.some(frame => JSON.parse(frame).outcome === "refused"));
+  } finally { release.resolve(); await runUntilReply(world); }
 });
 
 void test("a lost submit gets one Enter after the occupant is checked, and the prompt is typed once", hang, async () => {
@@ -260,7 +323,7 @@ void test("a lost submit gets one Enter after the occupant is checked, and the p
   assert.equal(submissionOf(await runUntilReply(world)), "confirmed");
   assert.deepEqual(
     world.daemon.methods(),
-    ["pane.read", "agent.prompt", "pane.read", "agent.get", "pane.read", "pane.send_keys", "pane.read"],
+    ["agent.get", "pane.read", "pane.send_text", "pane.read", "agent.prompt", "pane.read", "agent.get", "pane.read", "pane.send_keys", "pane.read"],
   );
   assert.equal(enterPresses(world.daemon), 1);
 });
@@ -298,7 +361,8 @@ void test("a draft the operator had in the composer before the paste blocks ever
   const world = promptWorld(new ScriptedDaemon("claude", [DRAFT_SCREEN, HELD_SCREEN]));
   const reply = await runUntilReply(world);
   assert.equal(enterPresses(world.daemon), 0);
-  assert.equal(submissionOf(reply), "unconfirmed");
+  assert.equal(reply?.outcome, "refused");
+  assert.deepEqual(world.daemon.methods(), ["agent.get", "pane.read"]);
 });
 
 void test("a pane now hosting another Claude session gets no Enter, even with matching content", hang, async () => {
@@ -310,10 +374,10 @@ void test("a pane now hosting another Claude session gets no Enter, even with ma
 });
 
 void test("the occupant is checked again before every Enter, not once", hang, async () => {
-  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, HELD_SCREEN], [SESSION_ID, "another-session"]));
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, HELD_SCREEN], [SESSION_ID, SESSION_ID, "another-session"]));
   assert.equal(submissionOf(await runUntilReply(world)), "unconfirmed");
   assert.equal(enterPresses(world.daemon), 1);
-  assert.equal(world.daemon.calls.filter((call) => call.method === "agent.get").length, 2);
+  assert.equal(world.daemon.calls.filter((call) => call.method === "agent.get").length, 3);
 });
 
 for (const [change, screenDuringAgentGet] of [
