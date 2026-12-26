@@ -40,7 +40,7 @@ import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
-import { runAgentSwitch, settleAgentSwitches, type MissingCancel } from "../agent-switch-action.ts";
+import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
@@ -246,6 +246,8 @@ import {
   type ProcessCapture,
 } from "../process-capture.ts";
 
+const SWITCH_END_MAX_SCREEN_AGE_MS = 5_000;
+
 const MANAGED_LAUNCH_READS = new Set(["agent.get", "agent.list", "pane.get", "pane.list", "pane.process_info", "pane.read"]);
 
 const ADMISSION_REFUSAL_CODES = new Set<string>(UPLINK_REFUSAL_CODES);
@@ -419,12 +421,12 @@ export type ActionExecutorOptions = Readonly<{
    * Pre-accepts Claude Code's workspace trust for the spawn's directory on this machine. Absent
    * leaves every agent.start unseeded and its reply without the outcome field.
    */
-  switchClaudeSessions?: (() => Promise<ReadonlyMap<number, string> | undefined>) | undefined;
-  switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
-  switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
   seedTrust?: (
     request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; readTrusted?: true; checkOnly?: true }>,
   ) => Promise<TrustSeedOutcome>;
+  switchClaudeSessions?: (() => Promise<ReadonlyMap<number, string> | undefined>) | undefined;
+  switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
+  switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
   /**
    * The machine's process table, for the kill report's pane.processes and process.status. Absent,
    * neither action is offered, because a report built on a table nobody read would claim coverage.
@@ -1012,7 +1014,7 @@ export class ActionExecutor {
   private readonly switchClaudeSessions: ActionExecutorOptions["switchClaudeSessions"];
   private readonly switchRoute: ActionExecutorOptions["switchRoute"];
   private readonly switchGatewayReady: ActionExecutorOptions["switchGatewayReady"];
-  private readonly switchEndWrites = new Map<string, "sending" | "sent">();
+  private readonly switchEndWrites: SwitchEndWrites = new Map();
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
   private readonly windowsPrivacy: StarterRecordPrivacy | undefined;
@@ -3970,8 +3972,6 @@ export class ActionExecutor {
     });
     const agents = await this.switchCheck("gone", () => this.listStartAgents(entry));
     const source = agents.find((row) => row.terminal_id === home.terminalId && row.pane_id === home.paneId);
-    if (source?.paid_record === "unreadable") throw switchRefusal("paidUnreadable");
-    if (source?.paid_record === "unmatched") throw switchRefusal("paidChanged");
     const others = agents.filter((row) => row !== source);
     if (others.some((row) => row.name === name)) throw switchRefusal("nameTaken");
     if (others.some((row) => row.agent_session?.agent === "claude" && row.agent_session.value === sessionId)) throw switchRefusal("twoPanes");
@@ -4026,7 +4026,7 @@ export class ActionExecutor {
     }
   }
 
-  private async sendSwitchEnd(entry: PendingAction, saved: SavedSwitch, dispatch: () => void): Promise<boolean> {
+  private async sendSwitchEnd(entry: PendingAction, saved: SavedSwitch, dispatch: (deadlineAtMs?: number) => void): Promise<boolean | "endLate"> {
     const { home, process: target, sessionId } = saved;
     const { paneId, terminalId } = home;
     const windows = this.platform === "win32";
@@ -4044,7 +4044,7 @@ export class ActionExecutor {
     const info = await this.switchCheck("process", readInfo);
     const account = this.switchPaidAccount(saved);
     const seenKey = await this.switchCheck("paidUnreadable", () => Promise.resolve(claudePaidKey(info)));
-    if (seenKey === undefined) throw switchRefusal("paidUnreadable");
+    if (seenKey === undefined) throw switchRefusal("launchUnreadable");
     if (seenKey !== account) throw switchRefusal("paidChanged");
     const birth = await this.switchCheck("process", async () => await this.startProcessReader?.readBirth(target.pid,
       { timeoutMs: entry.deadline.remainingMs(), signal: entry.abort.signal }));
@@ -4054,42 +4054,48 @@ export class ActionExecutor {
     if (agentProcessId(finalInfo) !== target.pid || (tree !== undefined && asOptionalRecord(finalInfo)?.shell_pid !== tree.shellPid)) {
       throw switchRefusal("processChanged");
     }
-    await this.requireSwitchIdleAndEmpty(entry, saved);
+    const lastLookAtMs = await this.requireSwitchIdleAndEmpty(entry, saved);
     if (this.admit(entry).kind !== "ok") throw switchRefusal("waiting");
-    dispatch();
+    const deadlineAtMs = Math.min(lastLookAtMs + SWITCH_END_MAX_SCREEN_AGE_MS,
+      this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
+    dispatch(tree === undefined ? undefined : deadlineAtMs);
     entry.sent = true;
-    if (tree === undefined) {
-      try {
-        process.kill(target.pid, "SIGTERM");
-        return true;
-      } catch (error: unknown) {
-        this.onDiagnostic("Could not signal Claude", safeErrorName(error));
-        entry.sent = false;
-        return false;
-      }
-    }
-    const deadlineAtMs = Math.min(this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
+    if (tree === undefined) return this.signalSwitchClaude(entry, target.pid);
     const outcome = await this.endCapturedProcesses(tree.targets, { deadlineAtMs, connectorPid: process.pid });
-    if (outcome.rootRefused === true && outcome.ended.length === 0) {
+    if (outcome.ended.length === 0) {
       entry.sent = false;
-      return false;
+      return outcome.late === true ? "endLate" : false;
     }
-    if (outcome.ended.length !== tree.targets.length) throw switchRefusal("endUnconfirmed");
+    if (!outcome.ended.includes(target.pid)) throw switchRefusal("endUnconfirmed");
+    const unconfirmed = tree.targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
+    if (unconfirmed.length > 0) this.onDiagnostic(`Claude end left descendants unconfirmed: ${unconfirmed.join(", ")}`);
     return true;
   }
 
-  private async requireSwitchIdleAndEmpty(entry: PendingAction, { home, sessionId }: SavedSwitch): Promise<void> {
+  private signalSwitchClaude(entry: PendingAction, pid: number): boolean {
+    try {
+      process.kill(pid, "SIGTERM");
+      return true;
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not signal Claude", safeErrorName(error));
+      entry.sent = false;
+      return false;
+    }
+  }
+
+  private async requireSwitchIdleAndEmpty(entry: PendingAction, { home, sessionId }: SavedSwitch): Promise<number> {
     const { paneId, terminalId } = home;
+    const current = await this.switchCheck("changed", () => this.paneAgent(entry, paneId, { readOnly: true }));
+    if (!sameClaudeOccupant(current, { sessionId, terminalId, paneId })) throw switchRefusal("changed");
+    const status = asOptionalRecord(current)?.agent_status;
+    if (status !== "idle" && status !== "done") throw switchRefusal("busy");
     const screen = await this.switchCheck("input", async () => {
       const reply = await this.requestDaemon(entry, "pane.read",
         { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
       return readIdleEmptyComposer(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
     });
     if (screen !== "ready") throw switchRefusal(screen === "busy" ? "busy" : screen === "draft" || screen === "queued" ? "draft" : "input");
-    const current = await this.switchCheck("changed", () => this.paneAgent(entry, paneId, { readOnly: true }));
-    if (!sameClaudeOccupant(current, { sessionId, terminalId, paneId })) throw switchRefusal("changed");
-    const status = asOptionalRecord(current)?.agent_status;
-    if (status !== "idle" && status !== "done") throw switchRefusal("busy");
+    return this.wallClock().getTime();
   }
 
   private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd): Promise<WindowsProcessEnding> {

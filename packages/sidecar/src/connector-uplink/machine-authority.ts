@@ -299,6 +299,7 @@ const ACTION_AUTHORITY = {
   // A dismiss drops one of the connector's own marks and never reaches the daemon or a pane.
   "agent.restarts": { mutation: false, scope: "read", evidence: "none" },
   // The saved switch is the machine's own record, so an open lane's lease must not refuse it.
+  // End also checks the live operator grant.
   "agent.switch": { mutation: true, scope: "spawn", evidence: "none" },
   // Reads a session's transcript for a permission switch; nothing reaches the daemon or a pane.
   "agent.settings.read": { mutation: false, scope: "read", evidence: "none" },

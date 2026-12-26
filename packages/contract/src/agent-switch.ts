@@ -68,6 +68,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   signIn: "Sign-in unavailable",
   paidChanged: "Paid key changed",
   paidUnreadable: "Paid key unreadable",
+  launchUnreadable: "Could not recognize Claude in this pane",
   github: "GitHub worktree unavailable",
   trust: "Claude workspace trust unconfirmed",
   busy: "Agent is busy",
@@ -77,4 +78,6 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   tree: "Process tree unreadable",
   endUnrecorded: "Could not record the end",
   endUnconfirmed: "Could not confirm Claude ended",
+  endLate: "End took too long",
+  endFailed: "Could not end Claude",
 } as const);

@@ -18,42 +18,46 @@ const START_TOLERANCE_MS = 0.002;
  * Windows PowerShell's ConvertFrom-Json emits an array as one object, so it is assigned before the loop.
  */
 function endScript(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd): string {
-  return `$ended = @(); $failures = @(); $rootRefused = $false
+  return `$ended = @(); $failures = @(); $late = $false
 $deadline = ${options === undefined ? "$null" : String(Math.floor(options.deadlineAtMs))}
 $isRoot = $null -ne $deadline
 $connector = $null
 if ($isRoot) {
+  if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $deadline) {
+    Emit @{ status = 'done'; ended = @(); failures = @(); late = $true }
+    return
+  }
   try {
     $connector = [Diagnostics.Process]::GetProcessById(${String(options?.connectorPid ?? 0)})
     $null = $connector.Handle
   } catch {
-    Emit @{ status = 'done'; ended = @(); failures = @(); rootRefused = $true }
+    Emit @{ status = 'done'; ended = @(); failures = @(); late = $false }
     return
   }
 }
 $targets = ConvertFrom-Json ${quote(JSON.stringify(targets))}
 foreach ($target in $targets) {
-  $process = $null; $attempted = $false
+  $process = $null
   try {
     $process = [Diagnostics.Process]::GetProcessById([int]$target.pid)
     $null = $process.Handle
     $startedAtMs = ($process.StartTime.ToUniversalTime().Ticks - 621355968000000000) / 10000.0
     if ([Math]::Abs($startedAtMs - [double]$target.startedAtMs) -lt ${String(START_TOLERANCE_MS)} -and
-        ($null -eq $deadline -or (-not $connector.HasExited -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $deadline))) {
-      $attempted = $true
+        ($null -eq $deadline -or -not $connector.HasExited)) {
+      if ($null -ne $deadline -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $deadline) {
+        $late = $isRoot
+        break
+      }
       $process.Kill()
       $ended += [int]$target.pid
     }
   } catch { $failures += ([string]$target.pid + ': ' + $_.Exception.Message) }
   finally { if ($null -ne $process) { $process.Dispose() } }
-  if ($isRoot -and $ended.Count -eq 0) {
-    $rootRefused = -not $attempted
-    break
-  }
+  if ($isRoot -and $ended.Count -eq 0) { break }
   $isRoot = $false
 }
 if ($null -ne $connector) { $connector.Dispose() }
-Emit @{ status = 'done'; ended = @($ended); failures = @($failures); rootRefused = $rootRefused }
+Emit @{ status = 'done'; ended = @($ended); failures = @($failures); late = $late }
 `;
 }
 
@@ -245,7 +249,7 @@ export async function readWindowsProcessStartedAtMs(pid: number, timeoutMs: numb
   return row?.kind === "identity" ? row.startedAtMs : undefined;
 }
 
-export type WindowsProcessEnding = Readonly<{ ended: readonly number[]; failures: readonly string[]; rootRefused?: true }>;
+export type WindowsProcessEnding = Readonly<{ ended: readonly number[]; failures: readonly string[]; late?: true }>;
 export type WindowsSwitchEnd = Readonly<{ deadlineAtMs: number; connectorPid: number }>;
 
 /**
@@ -257,10 +261,14 @@ export async function endWindowsProcesses(targets: readonly WindowsProcessIdenti
   if ("failure" in outcome) {
     throw new Error(`${outcome.failure.step}: ${outcome.failure.message}`);
   }
-  const { ended, failures, rootRefused } = outcome.answer;
+  const { status, ended, failures, late } = outcome.answer;
+  if (options !== undefined && (status !== "done" || !Array.isArray(ended) || !Array.isArray(failures)
+    || ended.some((pid: unknown) => typeof pid !== "number") || failures.some((failure: unknown) => typeof failure !== "string"))) {
+    throw new Error("Invalid Windows end reply");
+  }
   return {
     ended: Array.isArray(ended) ? ended.filter((pid): pid is number => typeof pid === "number") : [],
-    ...(rootRefused === true ? { rootRefused: true } : {}),
+    ...(late === true ? { late: true } : {}),
     failures: Array.isArray(failures) ? failures.filter((failure): failure is string => typeof failure === "string") : [],
   };
 }
