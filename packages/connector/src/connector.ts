@@ -2351,7 +2351,6 @@ export class FleetConnector {
           }
           const decorated = this.decorateFeedEvent(event, this.listedPanes);
           // After the decoration, which queues this list's own record writes ahead of the sweep's read.
-          if (event.event === "agent.list") void this.actionExecutor?.settleSwitches();
           if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {
             this.restartSweep?.listed({ generation: this.daemonGeneration, panes: this.listedPanes, agents: event.agents });
           }

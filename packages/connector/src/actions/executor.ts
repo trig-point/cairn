@@ -1225,7 +1225,11 @@ export class ActionExecutor {
       reviewRoundWrite: control && this.supportedActions.has("review-round.write") && (this.reviewRoundWrite?.available?.() ?? true),
       supportsManagedStarts: this.supportedActions.has("agent.start.attempt"),
       sourceHold: bulkMoveHold === undefined ? {} : { bulkMoveHold },
-      observeManagedStarts: (generation: number | undefined, agents: readonly RawAgentSnapshot[]) => this.observeManagedStarts(generation, agents),
+      // The connector calls this with each complete list, so switches are settled here too.
+      observeManagedStarts: (generation: number | undefined, agents: readonly RawAgentSnapshot[]) => {
+        void this.settleSwitches();
+        this.observeManagedStarts(generation, agents);
+      },
     };
   }
 
@@ -3712,8 +3716,8 @@ export class ActionExecutor {
     return list.agents;
   }
 
-  /** Run with each complete list, so a switch whose agent never stopped is given up. */
-  public async settleSwitches(): Promise<void> {
+  /** A switch whose agent never stopped is given up. */
+  private async settleSwitches(): Promise<void> {
     const { identities, startProcessReader } = this;
     if (identities === undefined || startProcessReader === undefined || this.settlingSwitches) return;
     this.settlingSwitches = true;
