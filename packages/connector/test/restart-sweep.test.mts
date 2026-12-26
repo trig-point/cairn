@@ -1594,7 +1594,7 @@ void test("a machine that restarts nothing after Herdr still starts a saved swit
 void test("the reading right before the first key decides, whatever the list showed", async (context) => {
   for (const [fresh, detail] of [
     [() => shellPane({ terminalId: "other" }), "Terminal changed"],
-    [() => shellPane({ agent: "codex" }), "Pane taken"],
+    [() => shellPane({ agent: "codex", session: tupleOf(1) }), "Pane taken"],
     [() => shellPane({ session: tupleOf(9) }), "Pane taken"],
     [() => { throw new Error("no answer"); }, "Pane unread"],
     [() => shellPane(), undefined],
@@ -1676,7 +1676,6 @@ void test("another conversation or agent in the home terminal stops the switch, 
   for (const [panes, agents, reason] of [
     [[shellPane({ session: tupleOf(9) })], [], "conversation-changed"],
     [[shellPane()], [agent(1, "new-1", "w1:p1", sessionOf(9))], "conversation-changed"],
-    [[shellPane({ agent: "codex" })], [], "other-process"],
   ] as const) {
     const made = await switchRig(context);
     await made.list(panes, agents);
@@ -1913,4 +1912,33 @@ void test("a switch to bypass is done although the file holds only the old proce
 
 void test("a switch to default is done although the file holds only the old process's bypass mode", async (context) => {
   await doneDespiteTheOldMode(context, "bypass", "default");
+});
+
+void test("an agent listed without a session is waited for one start's time, then stops the switch", async (context) => {
+  const made = await switchRig(context);
+  const listed = [shellPane({ agent: "claude" })];
+  await made.list(listed);
+  made.state.now += LOCAL_RESUME_BUDGET_MS - 1;
+  await made.list(listed);
+  assert.deepEqual(await made.standing(), ["waiting", undefined, undefined]);
+  made.state.now += 1;
+  await made.list(listed);
+  assert.deepEqual(await made.standing(), ["stopped", "other-process", undefined]);
+});
+
+void test("nothing is typed while an agent without a session is listed, and the switch starts once it is gone", async (context) => {
+  const made = await switchRig(context);
+  // As Herdr lists it for a moment after the shell is back at its prompt: an entry with no kind and no session.
+  await made.list([shellPane()], [{ terminal_id: "new-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "unknown" }]);
+  assert.deepEqual([made.state.started.length, await made.standing()], [0, ["waiting", undefined, undefined]]);
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("an agent named without a session right before a line counts as a busy shell", async (context) => {
+  let asked: string | undefined;
+  const made = await switchRig(context, goneSwitch(), { resume: async (target) => { asked = await target.readyLine!(); } });
+  made.state.fresh = () => shellPane({ agent: "claude" });
+  await made.list([shellPane()]);
+  assert.equal(asked, "busy");
 });

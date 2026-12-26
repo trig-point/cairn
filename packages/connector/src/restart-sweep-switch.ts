@@ -104,10 +104,11 @@ export class SwitchStarts {
     if (live) return await this.found(record, saved, home?.pane, lists, progress);
     if (saved.state === "stopped") return;
     const other = home === undefined ? undefined : otherInPane(home.pane, lists.agents, saved.sessionId);
-    // A Claude that has just started is listed for a moment without its session.
-    if (other !== undefined && !(saved.state === "starting" && other === "other-process")) return await this.stop(saved, other);
+    if (other === "conversation-changed") return await this.stop(saved, other);
     // A start may still be on its way, so nothing is typed again.
     if (saved.state === "starting") return;
+    // The ended agent stays listed without its session until the shell is in front.
+    if (other !== undefined) return await this.outlast(saved, progress, other);
     if (home === undefined) return await this.stop(saved, "no-home-pane");
     const { pane, restored } = home;
     const checked = await this.sweep.refusal(record, records, pane, lists, saved);
@@ -136,13 +137,18 @@ export class SwitchStarts {
       return false;
     }
     if (prompt === "busy") {
-      // A startup file may still run; it has one start's time.
-      progress.busySince ??= this.sweep.now();
-      if (this.sweep.now() - progress.busySince >= LOCAL_RESUME_BUDGET_MS) await this.stop(saved, "start-refused", BUSY);
+      // A startup file may still run.
+      await this.outlast(saved, progress, "start-refused", BUSY);
       return false;
     }
     delete progress.busySince;
     return true;
+  }
+
+  /** What may pass by itself has one start's time, all of it counted together. */
+  private async outlast(saved: SavedSwitch, progress: Progress, reason: NonNullable<SavedSwitch["reason"]>, detail?: string): Promise<void> {
+    progress.busySince ??= this.sweep.now();
+    if (this.sweep.now() - progress.busySince >= LOCAL_RESUME_BUDGET_MS) await this.stop(saved, reason, detail);
   }
 
   /** A process is on the conversation: the switch is done, or it ends here. */
@@ -234,7 +240,9 @@ export class SwitchStarts {
     try {
       const now = await this.sweep.switches.readPane(paneId);
       if (now?.terminalId !== terminalId) return "Terminal changed";
-      if (now.agent !== undefined || (now.session !== undefined && now.session.value !== saved.sessionId)) return "Pane taken";
+      if (now.session !== undefined && now.session.value !== saved.sessionId) return "Pane taken";
+      // Without a session it may be the ended agent, still named.
+      if (now.agent !== undefined) return now.session === undefined ? BUSY : "Pane taken";
       if (await this.sweep.runningElsewhere(record) !== false) return "Conversation open elsewhere";
       // Last, because the question before it is slow and Ctrl+C would reach a program begun meanwhile.
       if (await this.sweep.shellState(paneId) !== "empty") return BUSY;
