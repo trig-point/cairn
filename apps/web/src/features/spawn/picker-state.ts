@@ -97,28 +97,10 @@ export function visibleRecentFolders(draft: string, paths: readonly string[]): r
   return draft.length === 0 ? paths : [];
 }
 
-export type RecentFolderChoice = Readonly<{
-  machine: string; value: string; draftVersion: object | undefined; requestId: string | null; path: string;
-}>;
-
-export function currentRecentFolderChoice(
-  choice: RecentFolderChoice | null, machine: string, value: string, draftVersion: object | undefined, requestId: string | null,
-): RecentFolderChoice | null {
-  return choice !== null && requestId !== null && choice.requestId === requestId
-    && choice.machine === machine && choice.value === value && choice.draftVersion === draftVersion ? choice : null;
-}
-
-export function resolvedRecentFolder(choice: RecentFolderChoice, response: DirectoryResolvedMessage): string | null {
-  return choice.machine === response.nodeId && choice.requestId === response.requestId
-    && "relativePath" in response ? choice.path : null;
-}
-
-export function checkingRecentFolder(choice: RecentFolderChoice | null, status: string | undefined): boolean {
-  return choice !== null && status === "pending";
-}
-
-export function spawnFolderValue(value: string, offered: readonly string[] = []): string {
-  return offered.includes(value) ? value : value.trim();
+export function chooseRecentFolder(path: string, setFolder: (path: string) => void, validate: (path: string) => void): void {
+  const folder = path.trim();
+  setFolder(folder);
+  validate(folder);
 }
 
 export function recentLanesLoading(pending: boolean, fetching: boolean): boolean {
