@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
+import { SwitchNote } from "../components/SwitchNote.tsx";
 import { PaidKeyMark } from "../../../shared/ui/PaidKeyMark.tsx";
 import { launchPartsForRow, launchTitleForRow } from "../../../shared/fleet/launchText.ts";
 import { inputUnknownShortReason } from "../../../shared/fleet/inputUnknownCopy.ts";
@@ -158,13 +159,13 @@ function AgentRowView({
     "data-lane-status": status,
     ...(head === undefined ? { "data-overview-lane": row.name } : { "data-overview-head": row.name }),
   };
-  if (!opensAgent(row)) {
-    return <div className={className} {...data}>{cells}</div>;
-  }
   return (
-    <button className={className} type="button" {...data} onClick={() => context.open(row)}>
-      {cells}
-    </button>
+    <>
+      {opensAgent(row)
+        ? <button className={className} type="button" {...data} onClick={() => context.open(row)}>{cells}</button>
+        : <div className={className} {...data}>{cells}</div>}
+      <SwitchNote row={row} />
+    </>
   );
 }
 

@@ -7,6 +7,7 @@ import { selectionForRow, type AgentSelection } from "../../../shared/fleet/sele
 import { GroupBox, GroupLanes } from "../components/GroupBox.tsx";
 import { LastOutputLine } from "../components/LastOutputLine.tsx";
 import { RailGroupNameField } from "../components/RailGroupNameField.tsx";
+import { SwitchNote } from "../components/SwitchNote.tsx";
 import { preSessionTarget } from "../preSessionTarget.ts";
 import { groupHeaderName, stuckStartingText } from "../rowReadings.ts";
 import { RAIL_GROUPS_STATUS_TEXT, railGroupsDocument, railGroupsStatus } from "../state/railGroupsStore.ts";
@@ -188,7 +189,7 @@ function AgentCard({
 }): React.JSX.Element {
   const { row } = card;
   const needs = card.needsYou !== null;
-  return (
+  const button = (
     <button
       className={needsClass("fleet-dashboard__card", card)}
       data-dashboard-card=""
@@ -206,6 +207,8 @@ function AgentCard({
       <LaunchLine card={card} context={context} />
     </button>
   );
+  // A card with a switch takes its own line, so the line and its buttons stay with it.
+  return row.agentSwitch === undefined ? button : <div className="fleet-dashboard__switched">{button}<SwitchNote row={row} /></div>;
 }
 
 function HeadRow({
@@ -230,9 +233,10 @@ function HeadRow({
   const needs = head.needsYou !== null;
   const className = needsClass("fleet-dashboard__head", head);
   if (!opensAgent(row)) {
-    return <div className={className} data-agent-name={row.name}>{content}</div>;
+    return <><div className={className} data-agent-name={row.name}>{content}</div><SwitchNote row={row} /></>;
   }
   return (
+    <>
     <button
       className={className}
       data-dashboard-head=""
@@ -244,6 +248,8 @@ function HeadRow({
     >
       {content}
     </button>
+    <SwitchNote row={row} />
+    </>
   );
 }
 

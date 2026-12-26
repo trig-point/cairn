@@ -372,3 +372,9 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
 .fleet-dashboard__line:has(.one-shot-mark) .fleet-dashboard__name {
   min-width: 0;
 }
+
+.fleet-dashboard__switched {
+  display: grid;
+  min-width: 0;
+  grid-column: 1 / -1;
+}

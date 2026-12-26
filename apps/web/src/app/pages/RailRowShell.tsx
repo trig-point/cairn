@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 
-import { RailRowMenu, restartCosts, SavedSwitch, switchLine, type RailRowMenuItem } from "../../features/fleet/index.ts";
+import { RailRowMenu, restartCosts, SwitchNote, type RailRowMenuItem } from "../../features/fleet/index.ts";
 import { RESTART_MENU_LABELS, restartSubjectOf, useAgentRestart, type AgentRestartControl } from "../../features/restart/index.ts";
 import { machineOffersRename } from "../../features/rename/index.ts";
 import { AgentNameHeading } from "../../features/rename/index.tsx";
@@ -48,16 +48,6 @@ function restartItem(
     disabled: blockedBy !== undefined,
     ...(blockedBy === undefined ? {} : { title: blockedBy }),
   };
-}
-
-function SwitchNote({ row }: Readonly<{ row: AgentRow }>): React.JSX.Element | null {
-  const saved = row.agentSwitch;
-  if (saved === undefined || switchLine(saved) === undefined) return null;
-  return (
-    <div className="fleet-rail__switch" role="group" aria-label={`Permission switch of ${row.name}`}>
-      <SavedSwitch key={saved.id} nodeId={row.machine} saved={saved} />
-    </div>
-  );
 }
 
 function RestartConfirm({ mode, costs, onConfirm, onCancel }: Readonly<{

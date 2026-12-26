@@ -38,6 +38,7 @@ export function AgentsNotBack({ machines, agents }: {
         agents.filter((agent) => agent.machine === feed.machine)
           .map((agent) => [agent.occurrenceId ?? agent.id, agent.agentSwitch?.id, agent.agentSwitch?.state].join(" ")).sort()])}
       request={request}
+      onRows={new Set(agents.flatMap((agent) => agent.machine === feed.machine && agent.agentSwitch !== undefined ? [agent.agentSwitch.id] : []))}
     />
   ))}</>;
 }
@@ -96,15 +97,18 @@ function useNotBack(nodeId: string, live: boolean, revision: string, request: Ag
     dismiss: dismissal.mutate };
 }
 
-function MachineNotBack({ nodeId, name, live, revision, request }: {
+function MachineNotBack({ nodeId, name, live, revision, request, onRows }: {
   nodeId: string;
   name: string;
   live: boolean;
   revision: string;
   request: AgentRestartsClient | undefined;
+  /** The switches an agent's own row already shows. */
+  onRows: ReadonlySet<string>;
 }): React.JSX.Element | null {
   const { list, unanswered, detail, failed, busy, dismiss } = useNotBack(nodeId, live, revision, request);
-  const entries = entriesOf(list);
+  // The list carries every open switch; an agent that is running has not failed to come back.
+  const entries = entriesOf(list).filter((entry) => entry.switch === undefined || !onRows.has(entry.switch.id));
   const waiting = list?.state === "waiting";
   const shown = waiting || entries.length > 0;
   // A machine that is offline with nothing listed is already named by the page's machine notices.

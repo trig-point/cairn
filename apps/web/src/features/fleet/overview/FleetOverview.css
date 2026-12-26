@@ -404,3 +404,7 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
   color: var(--color-ink-2);
   font-family: var(--font-sans);
 }
+
+.fleet-overview__card > .fleet-rail__switch {
+  grid-column: 1 / -1;
+}

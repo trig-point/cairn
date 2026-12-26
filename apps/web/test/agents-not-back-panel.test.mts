@@ -303,3 +303,44 @@ void test("the list is read again when an agent's saved switch changes", async (
   assert.equal(await asked(page), "member:read;".repeat(3));
   await page.close();
 });
+
+void test("a phone's agent list shows a running agent's open switch and cancels it by its ID", async () => {
+  const page = await blankPage();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/session-replacement-browser-harness.js`) as unknown as Harness;
+    const fixtures = await import(`${origin}/src/shared/fleet/fixtureSource.ts`) as unknown as {
+      createFixtureSnapshot: (scenario: string) => { agents: Record<string, unknown>[] } };
+    const snapshot = fixtures.createFixtureSnapshot("allLive");
+    const agents = snapshot.agents.map((agent, index) => index === 0
+      ? { ...agent, agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "waiting" } } : agent);
+    const container = document.createElement("div");
+    document.body.append(container);
+    harness.act(() => harness.createRoot(container).render(harness.createPageStory("/", "allLive", {
+      snapshot: { ...snapshot, agents },
+      agentRestarts: (nodeId: string, _dismiss?: string, act?: { switchId: string; switchStep: string }) => {
+        if (act !== undefined) document.body.dataset.acted = `${act.switchStep}=${act.switchId}`;
+        return Promise.resolve({ nodeId, state: "listed", since: "2026-01-02T03:04:00.000Z", entries: [] });
+      },
+    } as never)));
+  }, sharedWebTestServerUrl());
+  const note = page.getByRole("group", { name: /^Permission switch of / });
+  await note.getByText("Switching to bypass").waitFor();
+  await note.getByRole("button", { name: "Cancel" }).click();
+  await page.waitForFunction(() => document.body.dataset.acted !== undefined);
+  assert.equal(await page.locator("body").getAttribute("data-acted"), "cancel=switch-1");
+  await page.close();
+});
+
+void test("a switch that a running agent's row shows is not listed as not back", async () => {
+  const page = await blankPage();
+  await mountBlock(page, { member: [listed(switched("running", "waiting", "w1:p1"), switched("away", "stopped", "w1:p2"))] });
+  const rows = page.getByRole("listitem");
+  await rows.nth(1).waitFor();
+  await page.evaluate(() => {
+    document.dispatchEvent(new CustomEvent("agents", { detail: [{ id: "t1", machine: "member", agentSwitch: { id: "id-running", state: "waiting" } }] }));
+  });
+  await rows.nth(1).waitFor({ state: "detached" });
+  assert.match(await rows.first().textContent() ?? "", /^away/u);
+  await page.close();
+});
