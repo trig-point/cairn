@@ -63,8 +63,9 @@ export function runTempEnvironment(directory: string): Record<string, string> {
 }
 
 // Vitest starts its workers after global setup, so their first imports already see the run temp.
-export default function setup(project: { config: { env?: Record<string, string> } }): () => void {
+export default function setup(project: { config: { env?: Record<string, string> } }): void {
   const directory = createRunDirectory();
   project.config.env = { ...project.config.env, ...runTempEnvironment(directory) };
-  return () => removeRunDirectory(directory);
+  // Vitest tears down global setup before closing its workers.
+  process.once("exit", () => removeRunDirectory(directory));
 }
