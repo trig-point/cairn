@@ -125,10 +125,11 @@ function replyLine(action: AskOperation["action"], reply: Extract<AskResult, { k
     return reply.link;
   }
   if (reply.kind === "detail") {
-    const { status, answer, run, delivery, deliveryPane, deliveryAgent, deliveryReason, machine, createdAt, updatedAt } = reply.ask;
+    const { status, answer, command: posted, run, delivery, deliveryPane, deliveryAgent, deliveryReason, machine, createdAt, updatedAt } = reply.ask;
     return JSON.stringify(deliveryOnly
       ? { status, delivery: delivery ?? null, target: { machine, pane: deliveryPane ?? null, agent: deliveryAgent ?? null }, createdAt, updatedAt, deliveryReason }
-      : { status, answer, ...(run === undefined ? {} : { run: { state: run.state, exitCode: run.exitCode } }) });
+      : { status, answer, ...(posted === undefined ? {} : { command: { machine: posted.nodeId, folder: posted.folder, command: posted.text } }),
+        ...(run === undefined ? {} : { run: { state: run.state, exitCode: run.exitCode } }) });
   }
   const { crew, title, question, body, readAt } = reply.answer;
   return JSON.stringify({ crew, title, question, body, readAt });
@@ -285,6 +286,8 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
     retryId = undefined;
     checkStoredCommand(request.data.operation, reply);
     console.log(replyLine(request.data.operation.action, reply, deliveryOnly));
+    const posted = request.data.operation.action === "post" ? request.data.operation.command : undefined;
+    if (posted !== undefined && reply.kind === "detail" && reply.folderUnchecked === true) console.error(`cairn ask: folder not checked on ${posted.nodeId}`);
     exitCode = 0;
     await recordReceipt(request.data.operation.action, reply);
     return exitCode;

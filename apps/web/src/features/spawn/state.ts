@@ -270,6 +270,8 @@ export interface SpawnDraft {
   readonly numberTakenName?: boolean;
   /** The past conversation chosen to resume. Never stored; it belongs to one machine, type and folder. */
   readonly resumeSessionId?: string;
+  /** The paid Claude key, by its name in Settings. Never stored; absent means the subscriptions. */
+  readonly paidKey?: string;
 }
 
 export const emptySpawnDraft: SpawnDraft = {
@@ -363,7 +365,8 @@ export type SpawnDraftField =
   | "parent"
   | "model"
   | "effort"
-  | "resume";
+  | "resume"
+  | "paidKey";
 
 export function updateSpawnDraft(
   currentDraft: SpawnDraft,
@@ -401,8 +404,10 @@ export function updateSpawnDraft(
     case "resume":
       return fieldValue === null || fieldValue === ""
         ? draftWithoutResume(currentDraft)
-        : { ...currentDraft, resumeSessionId: fieldValue,
+        : { ...draftWithoutPaidKey(currentDraft), resumeSessionId: fieldValue,
           ...(resumesAtSessionSettings(currentDraft.kind) ? { model: "", effort: "" } : {}) };
+    case "paidKey":
+      return fieldValue === null ? draftWithoutPaidKey(currentDraft) : { ...currentDraft, paidKey: fieldValue };
     case "parent": {
       const chosenParent = fieldValue === null ? null : parseSpawnParentOptionValue(fieldValue);
       return {
@@ -460,7 +465,22 @@ export function writeSpawnDraft(
   draft: SpawnDraft,
   storage: SpawnDraftStorage | undefined = browserSessionStorage(),
 ): void {
-  storage?.setItem(webConfig.spawnDraftStorageKey, JSON.stringify(draftWithoutBypass(draft)));
+  storage?.setItem(webConfig.spawnDraftStorageKey, JSON.stringify(draftWithoutPaidKey(draftWithoutBypass(draft))));
+}
+
+function draftWithoutPaidKey(draft: SpawnDraft): SpawnDraft {
+  const { paidKey, ...rest } = draft;
+  void paidKey;
+  return rest;
+}
+
+/**
+ * A resume names the key saved in its row, so the host checks that key and asks for no subscription.
+ * With no row the person's choice stands, and the host refuses one that is not the conversation's.
+ */
+export function withSavedPaidKey(draft: SpawnDraft, saved: Readonly<{ paidKey?: string | undefined }> | undefined): SpawnDraft {
+  if (draft.resumeSessionId === undefined || saved === undefined) return draft;
+  return saved.paidKey === undefined ? draftWithoutPaidKey(draft) : { ...draft, paidKey: saved.paidKey };
 }
 
 function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
@@ -478,6 +498,7 @@ function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
     parentNodeId: draft.parentNodeId,
     model: draft.model,
     effort: draft.effort,
+    ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
 }
 
@@ -501,6 +522,7 @@ export function agentSpawnMessage(
     ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
+    ...(draft.kind !== "claude" || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
   if (draft.kind === "gemini" && draft.machine !== "") {
     return { type: "agent.spawn", nodeId: draft.machine, ...shared };
@@ -687,6 +709,7 @@ export class SpawnStateStore {
     const expectedNode = record.machine || undefined;
     if (status === "confirm" && result === undefined && nodeId === undefined && message.message === undefined
       && offer !== undefined && offer.startId === record.startId && offer.kind === record.kind
+      && offer.paidKey === (record.kind === "claude" ? record.paidKey : undefined)
       && (expectedNode === undefined || offer.nodeId === expectedNode)) return { ...record, status, offer };
     const replayNode = record.confirmation?.nodeId ?? expectedNode ?? record.targetNodeId;
     const automaticReplay = replayNode === undefined && record.startId !== undefined;

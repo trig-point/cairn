@@ -595,6 +595,7 @@ function refuseSubscriptionRequest(tagged: boolean, link: OwnedSocket | null): v
 
 export class FleetConnector {
   private readonly checkedTerminals = new Map<string, string>();
+  private readonly panesWithImageDrafts = new Set<string>();
   private readonly options: FleetConnectorOptions;
   private readonly socketFactory: UplinkSocketFactory | undefined;
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
@@ -798,6 +799,7 @@ export class FleetConnector {
           githubLaneReady: options.githubLaneReady,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           checkedTerminals: this.checkedTerminals,
+          panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,
           agentProfileStateRoot: options.agentProfileStateRoot,
           ...starts,
@@ -2380,7 +2382,10 @@ export class FleetConnector {
     let checkedGeneration: number | undefined;
     this.feedUnsubscribe = this.options.feedSource.subscribe(
       (event: RawFeedEvent) => {
-        if (event.event === "pane.closed" || event.event === "pane.exited") this.checkedTerminals.delete(event.data.pane_id);
+        if (event.event === "pane.closed" || event.event === "pane.exited") {
+          this.checkedTerminals.delete(event.data.pane_id);
+          this.panesWithImageDrafts.delete(event.data.pane_id);
+        }
         if (this.controlLink === link) {
           if (event.event === "agent.list") {
             this.latestAgentList = event;
