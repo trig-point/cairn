@@ -850,6 +850,7 @@ async function installMemberBalancers(context: ResolvedMemberContext, plan: Memb
     rerunCommand: memberGatewayRerunCommand(plan.nodeId),
     platform: context.platform,
     receipt: receiptSite(context.environment, context.platform, "model-gateway"),
+    writeOperations: context.writeOperations,
     record: plan.record,
     balancers: Object.keys(plan.config.connector!.modelGateway!).filter((kind): kind is ModelBalancerId => (MODEL_BALANCER_IDS as readonly string[]).includes(kind)),
     persist: () => writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations),

@@ -17,7 +17,7 @@ import {
   type KeelNotReadReason,
   type PageMember,
   type NotReportingMachine,
-  type BoardNumbers,
+  type BoardNumbers, type DirectorWait,
   type OpenToMerge,
   type ProjectDetail,
   type RailEntry,
@@ -41,11 +41,12 @@ import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
 import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
-import { planNextStep, readyTicketRows, readyWaitsCount, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
+import type { ReadyOrder } from "./tracked-work-board-record.ts";
+import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWaitsCount, type OrderInput, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { closedSinceReader, planHolds, projectStatus, type ClosedSince, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
 import { buildTokensOf } from "./tracked-work-build-tokens.ts";
-import { medianOf, pullKey, reviewTokensOf, type MergedPull, type MergedWindow } from "./tracked-work-review-tokens.ts";
+import { medianOf, pullKey, reviewedAtMergeOf, reviewTokensOf, type MergedPull, type MergedWindow } from "./tracked-work-review-tokens.ts";
 
 /** The V1 tiers in display order. Registration accepts only these; a stored item on any other tier is listed after them. */
 export const TRACKED_WORK_TIERS: readonly Readonly<{ tier: string; label: string }>[] = [
@@ -111,6 +112,8 @@ export type PageInput = Readonly<{
   reviewTokens?: Observation<"review-tokens">;
   /** The stored answers about the sessions that built them. */
   buildTokens?: Observation<"build-tokens">;
+  /** How long questions to the director waited, from the host's delivery records. */
+  directorWait?: DirectorWait;
   /** True for the first minutes after a host start, while a machine that is not connected may still come back. */
   hostStarting?: boolean;
 }>;
@@ -322,7 +325,9 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const mergeSetUp = input.mergeReader === true && derived.some(({ evidence }) => evidence.merges.some(({ rows }) => rows.some((row) => row.confirmed !== null)));
   const keelSetUp = derived.some(({ item, evidence }) => keelSnapshot(item, evidence) !== null);
   const fleetSections: readonly TrackedWorkSection[] = input.fleetReporting === true ? ["lanes", "assignments"] : [];
-  const numbers = boardNumbersOf(input);
+  const stored = boardNumbersOf(input);
+  // Needs no GitHub read, so it stands without the other numbers.
+  const numbers = input.directorWait === undefined ? stored : { ...stored, directorWait: input.directorWait };
   const waiting = SECTIONS_NOT_SET_UP.filter((section) => !fleetSections.includes(section) && (section !== "merge" || !mergeSetUp) && (section !== "keel" || !keelSetUp)
     && (section !== "asks" || input.asks === undefined) && (section !== "reviewRounds" || !reviewsRead(input.reviews)));
   return {
@@ -343,7 +348,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   };
 }
 
-type MergedRead = Readonly<{ readAt: string; mergedAt: string | null; openedAt: string | null }>;
+type MergedRead = Readonly<{ readAt: string; mergedAt: string | null; openedAt: string | null; headOid: string | null }>;
 type LinkedPull = { repository: string; number: number; merged: MergedRead[]; settled: boolean; noAccess: boolean };
 type PullRead = Observation<"merge"> | Observation<"pr-status"> | undefined;
 /** A ticket's pull requests without those closed without a merge; `unread` ones have no stored state. `doubt` says that it may have another one. */
@@ -386,7 +391,8 @@ class PullReads {
     pull.noAccess ||= noAccess;
     if (confirmed === null) return;
     if (snapshot?.state !== "merged") pull.settled ||= !open || !this.isOld(confirmed.readAt, limitMs);
-    else pull.merged.push({ readAt: confirmed.readAt, openedAt: snapshot.openedAt ?? null, mergedAt: ("mergedAt" in snapshot ? snapshot.mergedAt : confirmed.sourceChangedAt) ?? null });
+    // A status read's head can be older than the merged one, so only a merge read's counts.
+    else pull.merged.push({ readAt: confirmed.readAt, headOid: "deliveredRevision" in snapshot ? snapshot.headOid ?? null : null, openedAt: snapshot.openedAt ?? null, mergedAt: ("mergedAt" in snapshot ? snapshot.mergedAt : confirmed.sourceChangedAt) ?? null });
   }
 
   /** Notes which pull requests a ticket has. `doubt` is for a link read that is missing or old, so it cannot rule out another one. */
@@ -506,7 +512,8 @@ function mergedOf(reads: PullReads, now: number): MergedWindow {
     if (found === "noAccess" || found === "notRead") left[found] += 1;
     else if (found !== null) {
       const mergedAt = onlyTime(pull.merged.map((read) => read.mergedAt));
-      merged.push({ repository: pull.repository, number: pull.number, mergedAt: mergedAt === null ? null : new Date(mergedAt).toISOString(), ticket: ticketOf(key) });
+      const heads = new Set(pull.merged.flatMap((read) => read.headOid ?? []));
+      merged.push({ ...heads.size === 1 ? { headOid: [...heads][0]! } : {}, repository: pull.repository, number: pull.number, mergedAt: mergedAt === null ? null : new Date(mergedAt).toISOString(), ticket: ticketOf(key) });
     }
   }
   return { start: reads.windowStart, merged, ...left, incomplete: reads.incomplete };
@@ -519,7 +526,8 @@ function boardNumbersOf(input: PageInput): BoardNumbers | undefined {
   const window = mergedOf(reads, input.evaluatedAt);
   const reviewTokens = reviewTokensOf(input.reviewTokens ?? { outcome: "unread" }, window, input.evaluatedAt);
   const buildTokens = buildTokensOf(input.buildTokens, window, input.evaluatedAt);
-  return { openToMerge: openToMergeOf(reads, input.evaluatedAt), ...(reviewTokens === undefined ? {} : { reviewTokens }), ...(buildTokens === undefined ? {} : { buildTokens }) };
+  return { openToMerge: openToMergeOf(reads, input.evaluatedAt), ...(reviewTokens === undefined ? {} : { reviewTokens }), ...(buildTokens === undefined ? {} : { buildTokens }),
+    reviewedAtMerge: reviewedAtMergeOf(input.reviewTokens ?? { outcome: "unread" }, window) };
 }
 
 /** How long merged pull requests took from opening to merge. */
@@ -724,39 +732,63 @@ function keelNotMerged(item: TrackedItem, evidence: ItemEvidence): ProjectDetail
 const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean => fleetReporting === true && !notReporting.some(({ reason }) => ROSTER_NOT_CURRENT.has(reason));
 
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, closedSince: ClosedSince): Selected {
-  const { connectionId } = derived.item.projectRef;
+  const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
+    reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId));
+  const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
+  return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
+    keelCheck: keelCheck(derived, input, { closedSince, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
+}
+
+/** What a plan's ready tickets and their order are read from. */
+type PlanInput = Pick<PageInput, "items" | "evaluatedAt" | "outsideTickets" | "readsTeam"> & Readonly<{ policyFor: (connectionId: string) => Pick<ConnectionPolicy, "staleAfterMs"> }>;
+
+function outsideAnswersOf(input: PlanInput, connectionId: string): OutsideAnswers {
   const { staleAfterMs } = input.policyFor(connectionId);
   const entries: OutsideEntries = input.outsideTickets?.(connectionId) ?? new Map();
   const teamRead = (key: string) => input.readsTeam?.(connectionId, key.slice(0, key.lastIndexOf("-"))) ?? true;
-  const answers: OutsideAnswers = {
+  return {
     categories: outsideCategories(entries, input.evaluatedAt, staleAfterMs),
     unread: (key) => unreadTicket(entries.get(key), teamRead(key), input.evaluatedAt, staleAfterMs),
     urlOf: (key) => entries.get(key)?.answer?.ticket?.url,
   };
-  const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
-    reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), tickets, input, answers);
-  const heldMembers = [...selection.present ?? [], ...[...selection.resolvedTickets.values()].map(({ member }) => member)];
-  const answer = input.readyWaits?.get(derived.item.itemId);
-  const unheld = (selection.keel?.tasks ?? []).flatMap(({ ticket }) => {
-    const found = ticket?.where === "external" ? outsideMemberOf(entries, connectionId, ticket.identifier.toUpperCase()) : undefined;
-    return found === undefined ? [] : [found];
+}
+
+function orderInputOf({ item, evidence }: KeelItem, input: PlanInput, { keel, present, resolvedTickets }: Selection, answer: ReadyWaitsAnswer | undefined): Readonly<{ ready: Selected["ready"]; order: OrderInput }> {
+  const { connectionId } = item.projectRef;
+  const entries: OutsideEntries = input.outsideTickets?.(connectionId) ?? new Map();
+  const outsideMember = (key: string) => outsideMemberOf(entries, connectionId, key);
+  const unheld = (keel?.tasks ?? []).flatMap(({ ticket }) => (ticket?.where === "external" ? outsideMember(ticket.identifier.toUpperCase()) : undefined) ?? []);
+  const ready = readyTicketRows(answer, keel, [...present ?? [], ...[...resolvedTickets.values()].map(({ member }) => member), ...unheld]);
+  const observation = keelObservation(item, evidence);
+  const reads = observation === undefined ? undefined : currentKeelReads({ keel: observation, membership: evidence.membership[0] ?? { outcome: "unread" },
+    now: input.evaluatedAt, staleAfterMs: input.policyFor(connectionId).staleAfterMs });
+  const own = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
+  return { ready, order: {
+    current: reads?.kind === "current", keel, next: keelSnapshot(item, evidence)?.next ?? [], answer, readyTickets: ready.readyTickets,
+    memberOf: (key) => own.get(key.toUpperCase()) ?? resolvedTickets.get(key.toUpperCase())?.member ?? outsideMember(key.toUpperCase()),
+  } };
+}
+
+/** Every ready ticket of one project's plan, in the order whose first one the page names as the next step. */
+export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet">, answer: ReadyWaitsAnswer): ReadyOrder {
+  if (!hasPlan(item, evidence)) return answer.judged === "no-plan" ? "no-plan" : "not-judged";
+  const tickets = buildKeelTicketResolver(railOrder(input.items), input.evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs)(item);
+  const selection = selectProject(item, evidence, undefined, null, () => ({}), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId));
+  const order = planReadyOrder(orderInputOf({ item, evidence }, input, selection, lanesNeverSetUp(input.fleet) ? undefined : answer).order);
+  const keys = new Map((selection.keel?.tasks ?? []).map(({ task, ticket }) => [task, ticket?.identifier]));
+  const ready = (order ?? []).flatMap(({ task, step }) => {
+    const ticket = step?.identifier ?? keys.get(task);
+    return ticket === undefined ? [] : [{ task, ticket, issue: step?.issueRef ?? null }];
   });
-  const ready = readyTicketRows(answer, selection.keel, [...heldMembers, ...unheld]);
-  return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, answer, ready.readyTickets),
-    keelCheck: keelCheck(derived, input, { closedSince, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
+  return ready.length === order?.length ? ready : "not-judged";
 }
 
 /** A project without a plan keeps the priority order of `deriveAttention`. */
-function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, selection: Selection, answer: ReadyWaitsAnswer | undefined,
-  readyTickets: ProjectDetail["readyTickets"]): Selected["next"] {
+function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, selection: Selection, order: OrderInput): Selected["next"] {
   if (!hasPlan(item, evidence)) {
     const next = attention.work?.nextStep ?? null;
     return { nextStep: next === null ? null : { issueRef: next.issueRef, identifier: next.identifier } };
   }
-  const keel = keelObservation(item, evidence);
-  const reads = keel === undefined ? undefined : currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" },
-    now: input.evaluatedAt, staleAfterMs: input.policyFor(item.projectRef.connectionId).staleAfterMs });
-  const own = new Map((selection.present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
   const { connectionId } = item.projectRef;
   const outside: OutsideEntries = input.outsideTickets?.(connectionId) ?? new Map();
   const outsideMember = (key: string) => outsideMemberOf(outside, connectionId, key);
@@ -768,11 +800,7 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
     const found = ticket?.where === "external" ? outsideMember(ticket.identifier.toUpperCase()) : undefined;
     if (found !== undefined && (stamped.has(ticket!.identifier.toUpperCase()) || stamped.has(found.identifier.toUpperCase()))) held.add(found.identifier.toUpperCase());
   }
-  return planNextStep({
-    current: reads?.kind === "current", keel: selection.keel, next: keelSnapshot(item, evidence)?.next ?? [], answer, readyTickets,
-    memberOf: (key) => own.get(key.toUpperCase()) ?? selection.resolvedTickets.get(key.toUpperCase())?.member ?? outsideMember(key.toUpperCase()),
-    held,
-  });
+  return planNextStep({ ...order, held });
 }
 
 /** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
@@ -1202,12 +1230,13 @@ export function deliveryReader(evidence: ItemEvidence): (member: PresentMember) 
   return (member) => memberDelivery(member, links, merges, () => ({}));
 }
 
-/** The page's merge field and optional title: the title rides beside the agreed merge fields, never inside them, and the opening time stays in the store. */
+/** The page's merge field and optional title: the title rides beside the agreed merge fields, never inside them, and the opening time and the head stay in the store. */
 function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<PullRequestRow, "merge" | "title"> {
   if (confirmed === null) return { merge: null };
   if (confirmed.outcome === "absent") return { merge: { state: "missing" } };
   const { title, ...merge } = confirmed.snapshot;
   delete merge.openedAt;
+  if ("headOid" in merge) delete merge.headOid;
   return title === undefined ? { merge } : { merge, title };
 }
 

@@ -17,7 +17,7 @@ export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   "no-login": null,
   "wrong-machine": "usage is read from another machine",
   "port-mismatch": "usage port differs from codex-lb",
-  "login-file-unusable": "login file unusable",
+  "login-file-unusable": "no usable codex-lb login",
   "authentication-failed": "login refused",
   "read-failed": "read failed",
   "too-large": "too many accounts",

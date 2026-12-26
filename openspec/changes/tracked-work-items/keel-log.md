@@ -48,3 +48,15 @@
 - 2026-12-25 | 9.8 | dependency | split | It reads the setting of 9.25 and the facts that 9.26 repairs.
 - 2026-12-25 | 9.27 | added | split | Split from 9.8: the storage of the record is a pull request of its own.
 - 2026-12-25 | 9.8 | dependency | split | It writes to the storage of 9.27.
+- 2026-12-25 | 9.28 | added | split | Split from 9.9: the host's answer, the command and the director tool are a pull request of their own.
+- 2026-12-25 | 9.29 | added | split | Split from 9.9: the director's waiting time comes from other stored facts than the board's record.
+- 2026-12-25 | 9.30 | added | split | Split from 9.9: the comparison needs its own approach check.
+- 2026-12-25 | 9.9 | dependency | split | The page shows what 9.28, 9.29 and 9.30 give.
+- 2026-12-25 | 9.31 | added | split | Split from 9.29: the sender's half is in another repository.
+- 2026-12-25 | 9.32 | added | split | Split from 9.8: the pass and the rules for clearing a stop together pass 800 lines.
+- 2026-12-25 | 9.8 | dependency | split | Its pass calls the rules of 9.32.
+- 2026-12-25 | 9.33 | added | split | Split from 9.30: it needs nothing from the board's record, so it can be built first.
+- 2026-12-25 | 9.34 | added | split | Split from 9.30: what is not kept at the time cannot be compared later.
+- 2026-12-25 | 9.30 | dependency | split | It reads the evidence of 9.34.
+- 2026-12-25 | 9.9 | dependency | split | It also shows the number of 9.33.
+- 2026-12-25 | 9.31 | dependency | other | The Cairn release it waited for is installed.

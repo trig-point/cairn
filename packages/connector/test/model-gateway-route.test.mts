@@ -1197,6 +1197,15 @@ void test("a Gemini start waits for the port only within its budget", async () =
   ready.resolve();
   await opening;
   assert.deepEqual(waited, ["no budget", "budget spent", "port opened"]);
+  // The paid model question waits the same way before it asks.
+  const later = Promise.withResolvers<void>();
+  const waiting = Object.assign(Object.create(ModelGateway.prototype) as object, gateway, { geminiReady: later.promise,
+    route: { readPaidModel: () => Promise.resolve(waited.push("asked")) } }) as unknown as ModelGateway;
+  const asking = waiting.readPaidModel("work", "gpt-5.5", 500, new AbortController().signal);
+  waited.push("before the port opened");
+  later.resolve();
+  await asking;
+  assert.deepEqual(waited.slice(-2), ["before the port opened", "asked"]);
 });
 
 function windowsSettingsFiles(paths: Scratch, privacy: WindowsPrivacy): ClaudeSettingsFiles {
@@ -1876,7 +1885,7 @@ void test("a paid lane's port names its key only while its marker is there, also
   assert.equal(existsSync(join(`${paths.routeDirectory}.ran`, basename(resumed.flags[1] ?? ""))), false);
 });
 
-void test("the feed marks a Claude as paid from its pane's open port and its recorded session, and no other", async (context) => {
+void test("the feed marks a Claude as paid from its pane's settings and its recorded session, and no other", async (context) => {
   const paths = scratch(context);
   const open = paidRoute(context, paths, 18456);
   let route = open();
@@ -1897,13 +1906,13 @@ void test("the feed marks a Claude as paid from its pane's open port and its rec
     }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
     return carried;
   };
-  assert.deepEqual(marks(), [undefined, undefined, undefined], "a closed port bills nothing");
+  assert.deepEqual(marks(), ["work", undefined, undefined], "before its marker: the record alone says which key");
   mkdirSync(dirname(marker), { recursive: true });
   writeFileSync(marker, "");
   assert.deepEqual(marks(), ["work", undefined, undefined]);
 
   paid.settle?.();
-  for (const [held, expected] of [[true, undefined], [false, "work"]] as const) {
+  for (const held of [true, false]) {
     route.stop();
     const holder = createServer().listen(portOf(paid.flags), "127.0.0.1");
     await once(holder, "listening");
@@ -1911,9 +1920,26 @@ void test("the feed marks a Claude as paid from its pane's open port and its rec
     route = open();
     route.recover();
     await route.prepare();
-    assert.deepEqual(marks(), [expected, undefined, undefined], held ? "a port that cannot reopen bills nothing" : "reopened");
+    assert.deepEqual(marks(), ["work", undefined, undefined], held ? "a port that cannot reopen keeps its key" : "reopened");
     if (held) await new Promise((done) => holder.close(done));
   }
+});
+
+void test("a paid lane whose marker is gone and whose record cannot be read is listed as unreadable", async (context) => {
+  const paths = scratch(context);
+  const route = paidRoute(context, paths, 18457)();
+  const paid = await route.launchArgs("work", "claude", "w1:p1");
+  assert.ok(paid.accepted);
+  const session = "11111111-1111-4111-8111-111111111111";
+  mkdirSync(paidConversationsPath(paths.root), { recursive: true });
+  writeFileSync(join(paidConversationsPath(paths.root), session), "not a key name!");
+  const listed: RawFeedEvent = { event: "agent.list", agents: [{ ...agentIn("w1:p1"),
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: session } }] };
+  let carried: unknown[] = [];
+  route.tapFeed({ nodeId: "node-a", subscribe: (listener) => { listener(listed); return () => undefined; } }).subscribe((event) => {
+    if (event.event === "agent.list") carried = event.agents.map((agent) => [agent.paid_key, agent.paid_record]);
+  }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
+  assert.deepEqual(carried, [[undefined, "unreadable"]]);
 });
 
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {

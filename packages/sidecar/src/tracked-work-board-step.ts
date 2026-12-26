@@ -1,4 +1,5 @@
 import type { AgentStateMessage } from "@cairn/contract";
+import type { BOARD_ACTION_WORDS, BOARD_STEP_WORDS, BOARD_STOP_WORDS } from "@cairn/contract/tracked-work-page";
 import type { ApproachCheck, ReviewRound, StoredSnapshot, TicketClass, WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { LaneDoubt, PullRequestDoubt } from "./tracked-work-ready-waits.ts";
 import { isOpen } from "./tracked-work-state.ts";
@@ -13,7 +14,7 @@ export const BOARD_STEPS = {
   "clear-to-merge": ["required-checks", "base-and-mergeability", "finding-outcomes", "unpushed-work"],
   "clean-up": ["unpushed-work"],
   "nothing-to-do": [],
-} as const;
+} as const satisfies Readonly<Record<keyof typeof BOARD_STEP_WORDS, readonly string[]>>;
 
 /** Every stop with its group and the one action that clears it. `unread` marks "could not check". */
 export const BOARD_STOPS = {
@@ -65,13 +66,16 @@ export const BOARD_STOPS = {
   "open-after-finish": { group: "decision", action: "merge-or-close", unread: false },
   "finished-without-merge": { group: "decision", action: "look-at-ticket", unread: false },
   "not-covered": { group: "decision", action: "judge-ticket", unread: false },
-} as const;
+} as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
+
+/** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
+export const BOARD_RULES_VERSION = 1;
 
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
 type NotJudged = (typeof BOARD_STEPS)[StepKind][number] | "unconfirmed-start-or-message" | "question-without-ticket" | "may-need-no-pull-request" | "merges-main-only" | "silent-machines";
 /** These come back in normal work, so a second one is no sign that the first was not cleared. */
-const RETURNING_STOPS: ReadonlySet<StopType> = new Set(["lane-asks", "lane-blocked", "operator-question", "round-needs-operator", "step-needs-operator"]);
+export const RETURNING_STOPS: ReadonlySet<string> = new Set(["lane-asks", "lane-blocked", "operator-question", "round-needs-operator", "step-needs-operator"]);
 type Lane = Readonly<{ node: string; name: string }>;
 /** `start` marks a lane start that is on its way. */
 type Target = Readonly<{ ticket: string; start?: "sending"; pullRequest?: string; commit?: string; round?: number; lane?: Lane; run?: string; checks?: "failed" }>;
@@ -308,6 +312,141 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
   }
 }
 
-const groupAndAction = (type: StopType) => ({ group: BOARD_STOPS[type].group, action: BOARD_STOPS[type].action });
+export const groupAndAction = (type: StopType) => ({ group: BOARD_STOPS[type].group, action: BOARD_STOPS[type].action });
 const laneRef = ({ node, name }: Lane): Lane => ({ node, name });
 const works = ({ state, onRun }: BoardInput["lanes"]["seen"][number]): boolean => state === "running" || state === "starting" || (state === "waiting" && onRun);
+
+/** What a cause names, as `stop` wrote it. */
+type Named = Readonly<{ pullRequest?: string; pullRequests?: readonly string[]; questions?: readonly string[]; round?: number }>;
+type Question = (input: BoardInput, named: Named, settings: Omit<BoardSettings, "clearedCauses">) => boolean;
+
+const tasksOf = ({ plan }: BoardInput): readonly PlanTask[] | undefined => "value" in plan ? plan.value ?? [] : undefined;
+const labelsOf = ({ ticket }: BoardInput): readonly TicketClass[] | null => "value" in ticket ? ticket.value.classLabels : null;
+const isStarted = ({ ticket }: BoardInput): boolean => "doubt" in ticket || ticket.value.category === "started";
+const isNotBegun = ({ ticket }: BoardInput): boolean => "value" in ticket && isOpen(ticket.value.category) && ticket.value.category !== "started";
+/** What was read of a finished ticket's pull requests. */
+const deliveryOf = ({ ticket, delivery }: BoardInput) => "value" in ticket && !isOpen(ticket.value.category) && "value" in delivery ? delivery.value : undefined;
+const areLanesRead = ({ lanes }: BoardInput): boolean => lanes.doubt === null && lanes.lastSeenOn.length === 0;
+const hasNoLane = (input: BoardInput): boolean => areLanesRead(input) && input.lanes.seen.length === 0;
+
+/** The open pull requests, undefined when they were not read. The host hands over a finished ticket's only as its delivery. */
+function openOnes(input: BoardInput): readonly string[] | undefined {
+  const { ticket, pullRequests: { open, doubt, readAt } } = input;
+  if ("value" in ticket && !isOpen(ticket.value.category)) return deliveryOf(input)?.open;
+  return "doubt" in ticket || doubt !== null || readAt === null ? undefined : open.map(({ id }) => id);
+}
+
+const hasPullRequest: Question = (input) => (openOnes(input)?.length ?? 0) > 0 || (deliveryOf(input)?.merged ?? null) !== null;
+const atMostOneOpen: Question = (input) => (openOnes(input)?.length ?? 2) <= 1;
+const noneOpen: Question = (input, { pullRequests = [] }) => openOnes(input)?.every((id) => !pullRequests.includes(id)) === true;
+
+/** The named pull request is not open any more, or its own read says so. */
+const ofPullRequest = (says: (pullRequest: PullRequest, round: ReviewRound | null, named: Named) => boolean): Question => (input, named) => {
+  const open = openOnes(input);
+  if (open === undefined) return false;
+  if (!open.includes(named.pullRequest!)) return true;
+  const found = input.pullRequests.doubt === null ? input.pullRequests.open.find(({ id }) => id === named.pullRequest) : undefined;
+  return found !== undefined && says(found, "value" in found.review ? found.review.value : null, named);
+};
+const checksAre = (...wanted: readonly PullRequest["checks"][]): Question => ofPullRequest(({ checks }) => wanted.includes(checks));
+const reviewIsRead = ofPullRequest(({ review }) => "value" in review);
+const newerRound = ofPullRequest((_, round, named) => round !== null && round.number > named.round!);
+
+/** Every lane is seen in a known state that is none of `states`; which lane the stop was about is not in its cause. */
+const lanesAreNot = (...states: readonly AgentStateMessage["state"][]): Question => (input) =>
+  areLanesRead(input) && input.lanes.seen.length > 0 && input.lanes.seen.every(({ state }) => state !== "unknown" && !states.includes(state));
+
+/** One hold hides the others of its task, so none may be left. A started or finished ticket shows none although nobody read the earlier tickets. */
+const isNotHeld: Question = (input) => isNotBegun(input) && tasksOf(input)?.every(({ hold }) => hold === null) === true;
+/** A blocker can get a new key, so none may be left. Without labels the ticket is in no tracked project, and nobody read its blockers. */
+const isNotBlocked: Question = (input) => labelsOf(input) !== null && "value" in input.ticket && input.ticket.value.blockedBy.length === 0;
+
+/** The ticket was read with a class, and neither its labels nor its plan say judgment, so no approach check is asked for. */
+const needsNoApproach: Question = (input) => {
+  const [labels, tasks] = [labelsOf(input), tasksOf(input)];
+  if (labels === null || tasks === undefined) return false;
+  const classes = [...labels, ...tasks.flatMap(({ ticketClass }) => ticketClass ?? [])];
+  return classes.length > 0 && !classes.includes("judgment");
+};
+const areRequirementsRecorded: Question = ({ approach, requirements }) => "value" in approach && approach.value !== null
+  && (approach.value.result === "approved" || (requirements !== "not-recorded" && requirements.run === approach.value.runId));
+const either = (...questions: readonly Question[]): Question => (...given) => questions.some((question) => question(...given));
+
+/** For a stop whose own fact the input does not tell. */
+const staysUntilTicketEnds: Question = () => false;
+type Line = Readonly<{ isGone: Question; outlivesTicket?: true }>;
+
+/**
+ * The one question for each kind of stop: was the fact that it is about read, and does it say that the stop is over? Any
+ * doubt is a no, since a stop that stays costs little. A new kind does not compile without its line. A ticket that
+ * ended ends its stops too, except those with `outlivesTicket`, whose fact is not about the ticket's work.
+ */
+const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>> = {
+  "tickets-not-read": { isGone: ({ ticket }) => "value" in ticket },
+  "plan-not-read": { isGone: ({ plan }) => "value" in plan, outlivesTicket: true },
+  "earlier-task-not-read": { isGone: isNotHeld },
+  "questions-not-read": { isGone: ({ questions }) => "value" in questions, outlivesTicket: true },
+  "lanes-not-read": { isGone: areLanesRead, outlivesTicket: true },
+  "lane-state-unknown": { isGone: lanesAreNot() },
+  "lane-not-visible": { isGone: areLanesRead, outlivesTicket: true },
+  "pull-requests-not-read": { isGone: (input) => openOnes(input) !== undefined },
+  "checks-not-read": { isGone: checksAre("passed", "failed", "pending", "none") },
+  "review-not-read": { isGone: reviewIsRead },
+  "review-too-old": { isGone: reviewIsRead },
+  "review-result-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && round.result !== "not-recorded") },
+  "review-worst-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && round.worst !== "not-recorded") },
+  "review-touches-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && !round.touches.includes("not-recorded")) },
+  "class-not-read": { isGone: (input) => labelsOf(input) !== null },
+  "approach-not-read": { isGone: either(({ approach }) => "value" in approach, needsNoApproach) },
+  "requirements-not-recorded": { isGone: either(areRequirementsRecorded, needsNoApproach) },
+  "merge-not-read": { isGone: (input) => deliveryOf(input) !== undefined },
+  "start-not-confirmed": { isGone: ({ unconfirmed }) => unconfirmed === "none" || unconfirmed === "sending", outlivesTicket: true },
+  "waits-for-task": { isGone: isNotHeld },
+  "waits-for-event": { isGone: isNotHeld },
+  "waits-for-blocker": { isGone: isNotBlocked },
+  "checks-pending": { isGone: checksAre("passed", "failed") },
+  "two-lanes": { isGone: (input) => areLanesRead(input) && input.lanes.seen.length <= 1, outlivesTicket: true },
+  "two-pull-requests": { isGone: atMostOneOpen },
+  "operator-question": { isGone: ({ questions }, { questions: asked = [] }) => "value" in questions && questions.value.every((id) => !asked.includes(id)), outlivesTicket: true },
+  "lane-asks": { isGone: lanesAreNot("question", "blocked") },
+  "lane-blocked": { isGone: lanesAreNot("question", "blocked") },
+  // A lane without a pull request gives this stop also on a ticket that is not started.
+  "lane-without-pull-request": { isGone: either(hasPullRequest, (input) => !isStarted(input) && hasNoLane(input)), outlivesTicket: true },
+  "started-without-work": { isGone: either(hasPullRequest, (input) => !isStarted(input)) },
+  // So does a closed pull request, so the ticket's state says nothing here.
+  "pull-request-closed": { isGone: hasPullRequest },
+  "findings-without-lane": { isGone: newerRound },
+  "failed-checks-without-lane": { isGone: checksAre("passed") },
+  "no-checks": { isGone: checksAre("passed", "failed", "pending") },
+  "hold-without-findings": { isGone: newerRound },
+  "head-not-reviewed": { isGone: ofPullRequest(({ head }, round) => round?.commit === head) },
+  "round-needs-operator": { isGone: either((_, { round }, { operatorFromRound }) => round! < operatorFromRound, ofPullRequest((_, round, named) => round !== null && round.number >= named.round!)) },
+  "step-needs-operator": { isGone: staysUntilTicketEnds },
+  "draft": { isGone: ofPullRequest(({ draft }) => !draft) },
+  "not-in-plan": { isGone: (input) => (tasksOf(input)?.length ?? 0) > 0 },
+  "no-pull-request-task": { isGone: (input) => (tasksOf(input)?.length ?? 0) > 0 && tasksOf(input)!.every(({ noPr }) => !noPr) },
+  "no-class": { isGone: (input) => (labelsOf(input)?.length ?? 0) > 0 || tasksOf(input)?.some(({ ticketClass }) => ticketClass !== null) === true },
+  "class-label-differs": { isGone: either((input) => labelsOf(input)?.includes("judgment") === true, needsNoApproach) },
+  "approach-not-approved": { isGone: either(({ approach }) => "value" in approach && approach.value !== null && approach.value.result !== "not-approved", needsNoApproach) },
+  "open-after-finish": { isGone: noneOpen },
+  "finished-without-merge": { isGone: (input) => (deliveryOf(input)?.merged ?? null) !== null, outlivesTicket: true },
+  "not-covered": { isGone: staysUntilTicketEnds },
+};
+/** A later version may no longer have the type of a stored cause, and then it has no line. */
+const lineOf = (type: string): Line | undefined => Object.hasOwn(STOP_IS_GONE, type) ? (STOP_IS_GONE as Readonly<Record<string, Line>>)[type] : undefined;
+
+/** Whether the fact that an earlier stop is about was read and says that the stop is over, or its ticket ended with nothing left on it. */
+export function isStopGone(cause: string, input: BoardInput, settings: Omit<BoardSettings, "clearedCauses">): boolean {
+  const [, type, named] = JSON.parse(cause) as [string, string, Named];
+  const line = lineOf(type);
+  if (line === undefined) return false;
+  const hasEnded = deliveryOf(input)?.open.length === 0 && hasNoLane(input);
+  return line.isGone(input, named, settings) || (hasEnded && line.outlivesTicket !== true);
+}
+
+/** The same for a ticket that was read as finished with nothing left on it, for which no facts are loaded. */
+export function endsWithTicket(cause: string): boolean {
+  const [, type] = JSON.parse(cause) as [string, string];
+  const line = lineOf(type);
+  return line !== undefined && line.outlivesTicket !== true;
+}

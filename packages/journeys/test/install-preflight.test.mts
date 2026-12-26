@@ -12,7 +12,7 @@ import { CONNECTOR_SUPERVISOR_EXECUTABLES } from "@cairn/contract/config";
 import { runWindowsServiceTool, withPowerShellScript } from "@cairn/host-service";
 import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
 import { runInstallRunnerWatchdog, watchInstallRunners } from "../support/install-runner-watchdog.mts";
-import { driverInputChecks, harnessChecks, machinesChoice, preflight, roles, routeMachines } from "../support/install-preflight.mts";
+import { driverInputChecks, harnessChecks, machinesChoice, preflight, roles } from "../support/install-preflight.mts";
 import { parseWindowsReplicaInputs } from "../support/install-windows.mts";
 import { parseWindowsMemberInputs } from "../support/install-windows-member.mts";
 import { parseStageReceipt, readInstallBundle, reduceInstall, writeReceiptFile, type InstallMachine } from "../support/install-stage-receipts.mts";
@@ -208,15 +208,6 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
     assert.equal(await readFile(summary, "utf8"), `Windows host: not tested (desktop-session, ${errorCode})\n`, desktop);
     assert.equal(await readFile(output, "utf8"), edition === "3" ? "windows-edition=1-1:3\nnot_tested=true\n" : "not_tested=true\n", edition);
   }
-  const productState = join(directory, ".local", "state", "cairn");
-  const oldMarker = join(productState, "corpus-bootstrap.json");
-  await mkdir(productState, { recursive: true });
-  await writeFile(oldMarker, "previous fixture");
-  const occupied = run("inventory", { CAIRN_WINDOWS_CLOUD_ATTEMPT: "true" });
-  assert.equal(occupied.status, 1);
-  assert.match(occupied.stderr, /previous Windows product state remains/u);
-  assert.equal(await readFile(oldMarker, "utf8"), "previous fixture");
-  await rm(productState, { recursive: true });
   const securityReceipt = { ...machine, stage: "machine-ready", outcome: "blocked", check: "security-state" };
   for (const invalid of [{ errorCode: "WINDOWS_DESKTOP_QUERY_FAILED" }, { errorCode: "fixture-query-error" },
     { errorCode: "DEFENDER_STATE_UNREADABLE", platform: "macos" }, { errorCode: "DEFENDER_STATE_UNREADABLE", check: "desktop-session" }]) {
@@ -511,61 +502,10 @@ void test("fast host preflight checks declared saved files, checkpoints and memo
   assert.ok(inputFailures.some(failure => failure.includes("Mac inputs: Replica spawnDirectory must be absolute")));
 });
 
-void test("the machines choice refuses a cloud run it cannot route and names the legs it skips", () => {
-  const labels = JSON.stringify(["self-hosted", "Windows", "cairn-cloud-windows-host"]);
-  const blocked = (lines: string[]) => lines.filter(line => line.startsWith("harness blocked: "));
-  for (const [environment, expected] of [
-    [{ MACHINES: "Cloud", REPLICA_TARGET: "windows" }, ["harness blocked: machines must be home or cloud, not Cloud"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "macos", PLATFORM: "macos" }, []],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "all", PLATFORM: "macos" }, []],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "windows" }, ["harness blocked: CAIRN_CLOUD_WINDOWS_HOST_LABELS must be a JSON list of runner labels that includes self-hosted"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "windows", CLOUD_LABELS: "self-hosted" }, ["harness blocked: CAIRN_CLOUD_WINDOWS_HOST_LABELS must be a JSON list of runner labels that includes self-hosted"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "windows", CLOUD_LABELS: JSON.stringify(["self-hosted", "Windows", "cairn-windows-install-guest"]) }, ["harness blocked: CAIRN_CLOUD_WINDOWS_HOST_LABELS names a home runner label: cairn-windows-install-guest"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "windows", CLOUD_LABELS: JSON.stringify(["self-hosted", "Windows", "Cairn-Windows-Install-Guest"]) }, ["harness blocked: CAIRN_CLOUD_WINDOWS_HOST_LABELS names a home runner label: Cairn-Windows-Install-Guest"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "windows", CLOUD_LABELS: JSON.stringify(["self-hosted", "Linux", "cairn-cloud-windows-host"]) }, ["harness blocked: CAIRN_CLOUD_WINDOWS_HOST_LABELS must include the Windows label"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "windows", CLOUD_LABELS: JSON.stringify(["self-hosted", "Windows"]) }, ["harness blocked: CAIRN_CLOUD_WINDOWS_HOST_LABELS needs a cloud-only label so it cannot match a home runner"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "windows", CLOUD_LABELS: JSON.stringify(["self-hosted", "windows", "X64", "cairn"]) }, ["harness blocked: CAIRN_CLOUD_WINDOWS_HOST_LABELS needs a cloud-only label so it cannot match a home runner"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "windows", CLOUD_LABELS: labels }, []],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "all", PLATFORM: "windows", CLOUD_LABELS: labels }, ["harness blocked: CAIRN_CLOUD_WINDOWS_MEMBER_LABELS must be a JSON list of runner labels that includes self-hosted"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "all", PLATFORM: "windows", CLOUD_LABELS: labels, MEMBER_LABELS: JSON.stringify(["self-hosted", "Windows", "cairn-windows-member-guest"]) }, ["harness blocked: CAIRN_CLOUD_WINDOWS_MEMBER_LABELS names a home runner label: cairn-windows-member-guest"]],
-    [{ MACHINES: "cloud", REPLICA_TARGET: "all", PLATFORM: "windows", INSTALL_MODE: "previous-release", CLOUD_LABELS: labels }, []],
-    [{ MACHINES: "home", REPLICA_TARGET: "all" }, []],
-  ] as const) assert.deepEqual(blocked(machinesChoice(environment)), expected, JSON.stringify(environment));
-  const memberLabels = JSON.stringify(["self-hosted", "Windows", "cairn-cloud-windows-member"]);
-  const cloud = machinesChoice({ MACHINES: "cloud", REPLICA_TARGET: "all", PLATFORM: "windows", INSTALL_MODE: "current", CLOUD_LABELS: labels, MEMBER_LABELS: memberLabels });
-  assert.deepEqual(blocked(cloud), []);
-  for (const leg of ["joins the cloud Windows host", "The Windows member that joins the Mac host runs on self-hosted, Windows, cairn-cloud-windows-member", "Skipped on cloud: Hyper-V driver input check"]) assert.ok(cloud.join("\n").includes(leg), leg);
-  assert.deepEqual(machinesChoice({ MACHINES: "cloud", REPLICA_TARGET: "macos", PLATFORM: "macos" }), ["Machines: cloud", "Mac legs selected for this run use the M1"]);
+void test("the machines choice accepts home and refuses any other value", () => {
   assert.deepEqual(machinesChoice({ MACHINES: "home", REPLICA_TARGET: "all" }), ["Machines: home"]);
-});
-
-void test("slot preflight runs Windows at home or on its own cloud runner, and rejects any other route", async context => {
-  const directory = await mkdtemp(join(tmpdir(), "scheduled-route-"));
-  const output = join(directory, "output"), summary = join(directory, "summary");
-  const labels = (...roles: string[]) => JSON.stringify(["self-hosted", "Windows", ...roles]);
-  const host = "cairn-cloud-windows-host", member = "cairn-cloud-windows-member";
-  context.after(() => rm(directory, { recursive: true, force: true }));
-  context.mock.property(process, "env", { ...process.env, REPLICA_TARGET: "all", INSTALL_MODE: "current",
-    CLOUD_LABELS: labels(host), GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
-  const cases = [
-    ["cloud", labels(host), undefined],
-    ["home", "", undefined],
-    ["", labels(host), true],
-    ...[labels(member), ""].map(selector => ["cloud", selector, true] as const),
-  ] as const;
-  for (const [MACHINES, CLOUD_LABELS, reason] of cases) {
-    Object.assign(process.env, { GITHUB_EVENT_NAME: "workflow_dispatch", INSTALL_SLOT: "2026-11-26", MACHINES, CLOUD_LABELS, MEMBER_LABELS: "" });
-    await Promise.all([writeFile(output, ""), writeFile(summary, "")]);
-    const code = await routeMachines();
-    assert.deepEqual([code, await readFile(output, "utf8")], [0, `host=${!reason}\n`], MACHINES);
-    if (reason) assert.match(await readFile(summary, "utf8"), /WINDOWS_ROUTE_UNAVAILABLE/u);
-  }
-});
-
-void test("scheduled preflight accepts home even with cloud labels configured", () => {
-  const scheduled = { GITHUB_EVENT_NAME: "schedule", CLOUD_LABELS: '["self-hosted","Windows","cairn-cloud-windows-host"]' };
-  assert.deepEqual(machinesChoice({ ...scheduled, MACHINES: "home" }), ["Machines: home"]);
-  assert.match(machinesChoice({ ...scheduled, MACHINES: "cloud" })[0]!, /^harness blocked:/u);
+  assert.deepEqual(machinesChoice({ MACHINES: "Home" }), ["harness blocked: machines must be home, not Home"]);
+  assert.deepEqual(machinesChoice({}), ["harness blocked: machines must be home, not empty"]);
 });
 
 const queuedWindowsJob = {

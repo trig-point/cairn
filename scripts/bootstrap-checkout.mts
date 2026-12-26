@@ -2,7 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { RELEASE_DOWNLOADS, archiveName, checksumLine, publicKeys } from "./archive-names.mts";
+import { RELEASE_DOWNLOADS, archiveName, buildPlaces, checksumLine, publicKeys } from "./archive-names.mts";
 import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, pruneAfterUpgrade, readOldLauncher, refuseReleaseReplacement, releaseProcessQuery, type OldLauncher } from "../packages/cli/src/release-link.ts";
@@ -258,12 +258,22 @@ export async function fetchDownload(url: string, signal: AbortSignal, read: Down
 }
 
 async function downloadPublic(runtime: CheckoutRuntime, base: string, head: string, stage: string): Promise<void> {
-  const keys = publicKeys(head);
-  for (const key of [keys.checksum, keys.archive]) {
+  const fetchKey = async (key: string): Promise<{ url: string; response: Response; failed: (error: unknown) => Error }> => {
     const url = `${base}/${key}`;
     const signal = AbortSignal.any([AbortSignal.timeout(600_000), ...runtime.signal === undefined ? [] : [runtime.signal]]);
     const failed = (error: unknown): Error => new Error(`Cannot download ${url}: ${networkReason(error)}`, { cause: error });
-    const response = await fetchDownload(url, signal, runtime.fetch).catch((error: unknown) => { throw failed(error); });
+    return { url, failed, response: await fetchDownload(url, signal, runtime.fetch).catch((error: unknown) => { throw failed(error); }) };
+  };
+  const [place, ...older] = buildPlaces(base, head);
+  let keys = publicKeys(head, place), checksum = await fetchKey(keys.checksum);
+  for (const next of older) {
+    if (checksum.response.status !== 404) break;
+    await checksum.response.body?.cancel();
+    keys = publicKeys(head, next);
+    checksum = await fetchKey(keys.checksum);
+  }
+  for (const key of [keys.checksum, keys.archive]) {
+    const { url, response, failed } = key === keys.checksum ? checksum : await fetchKey(key);
     if (!response.ok || response.body === null) {
       // An unread error body holds its socket open, which keeps the bootstrap alive after it reports the error.
       await response.body?.cancel();

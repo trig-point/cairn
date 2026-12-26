@@ -21,6 +21,7 @@ export type AgentReadings = Readonly<{
   unroutedGemini: Stamp | undefined;
   identities: Stamp | undefined;
   laneTickets: Stamp | undefined;
+  paidPanes: Stamp | undefined;
   dispatchRoster: Stamp | undefined;
   parentLinks: Stamp | undefined;
   launchReadback: Stamp | undefined;
@@ -33,7 +34,7 @@ export type AgentReadings = Readonly<{
 /** Identities come before the roster merge, which resolves a parent by its bound Cairn agent ID (CAI-2035). */
 export function stampAgentReadings(event: RawFeedEvent, readings: AgentReadings): RawFeedEvent {
   const order = [
-    readings.unroutedGemini, readings.identities, readings.laneTickets, readings.dispatchRoster, readings.parentLinks,
+    readings.unroutedGemini, readings.identities, readings.laneTickets, readings.paidPanes, readings.dispatchRoster, readings.parentLinks,
     readings.launchReadback, readings.claudeSessionStatus, readings.livePermissionMode, readings.slashCommands, readings.activeRuns,
   ];
   return order.reduce((stamped, reading) => reading?.apply(stamped) ?? stamped, event);

@@ -5,6 +5,11 @@ import { trackedWorkOrchestratorSetSchema } from "../src/generated/validators.ts
 import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
 import {
   boardNumberLines,
+  boardListLines,
+  decodeBoardListTolerant,
+  BOARD_ACTION_WORDS,
+  BOARD_STEP_WORDS,
+  BOARD_STOP_WORDS,
   reviewTokenRowText,
   KEEL_NOT_READ_WORDS,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
@@ -723,4 +728,46 @@ void test("the build tokens read in one line with what is left out and not count
   const rows: [Partial<typeof build>, string][] = [[{}, "at least 1.5k new, at least 20 cached, at least 3 out (1 of 2 sessions in full, on a machine that is off or needs an update)"],
     [{ inFull: 2, notInFull: [] }, "1.5k new, 20 cached, 3 out (2 of 2 sessions in full)"], [{ gap: "no-session", notInFull: [] }, "no session known"]];
   for (const [change, words] of rows) assert.equal(reviewTokenRowText({ ...row, build: { ...build, ...change } }), `owner/repo#7  no review round. Build: ${words}`);
+});
+
+void test("the board's step, stop and action words hold exactly these pairs, each at most 12 words", () => {
+  const expected = [
+    [["approach-check", "Run the approach check"], ["copy-requirements", "Copy the check's requirements into the ticket"], ["start-build", "Start the build"], ["start-review-round", "Start a review round"], ["send-findings-back", "Send the findings back to the lane"], ["clear-to-merge", "Clear to merge"], ["clean-up", "Clean up after the merge"], ["nothing-to-do", "Nothing to do"]],
+    [["tickets-not-read", "Ticket not read"], ["plan-not-read", "Plan not read"], ["earlier-task-not-read", "Earlier task not read"], ["questions-not-read", "Questions not read"], ["lanes-not-read", "Lanes not read"], ["lane-state-unknown", "Lane state unknown"], ["lane-not-visible", "Lane's machine not connected"], ["pull-requests-not-read", "Pull requests not read"], ["checks-not-read", "Checks not read"], ["review-not-read", "Review not read"], ["review-too-old", "Review read out of date"], ["review-result-not-recorded", "Review result not recorded"], ["review-worst-not-recorded", "Worst finding not recorded"], ["review-touches-not-recorded", "What the findings touch is not recorded"], ["class-not-read", "Ticket class not read"], ["approach-not-read", "Approach check not read"], ["requirements-not-recorded", "Check requirements not looked for"], ["merge-not-read", "Merge not read"], ["start-not-confirmed", "Lane start not confirmed"], ["same-stop-again", "Same stop came back after clearing"], ["waits-for-task", "Waits for an earlier task"], ["waits-for-event", "Waits for an event"], ["waits-for-blocker", "Waits for a blocking ticket"], ["checks-pending", "Checks still running"], ["two-lanes", "Two lanes on one ticket"], ["two-pull-requests", "Two open pull requests"], ["operator-question", "Question for the operator"], ["lane-asks", "Lane asks a question"], ["lane-blocked", "Lane is blocked"], ["lane-without-pull-request", "Lane has no pull request"], ["started-without-work", "Started, but nobody is working"], ["pull-request-closed", "Pull request closed without merge"], ["findings-without-lane", "Findings open and no lane"], ["failed-checks-without-lane", "Checks failed and no lane"], ["no-checks", "No checks ran"], ["hold-without-findings", "Review holds without findings"], ["head-not-reviewed", "New commits not reviewed"], ["round-needs-operator", "Next review round needs the operator"], ["step-needs-operator", "Next step needs the operator"], ["draft", "Pull request is a draft"], ["not-in-plan", "Not in the plan"], ["no-pull-request-task", "Task needs no pull request"], ["no-class", "No ticket class"], ["class-label-differs", "Class label differs from the plan"], ["approach-not-approved", "Approach not approved"], ["open-after-finish", "Pull request open on a finished ticket"], ["finished-without-merge", "Finished without a merge"], ["not-covered", "No rule covers this ticket"]],
+    [["read-linear", "Get Linear read again"], ["read-plan", "Get the plan read again"], ["read-earlier-ticket", "Get the earlier ticket read"], ["read-questions", "Get the questions read again"], ["read-lanes", "Get the lanes read again"], ["look-at-lane", "Look at the lane"], ["connect-machine", "Connect the machine"], ["read-pull-requests", "Get the pull requests read again"], ["read-checks", "Get the checks read again"], ["read-reviews", "Get the reviews read again"], ["record-round", "Record the review round in full"], ["look-for-requirements", "Look for the check's requirements"], ["read-merge", "Get the merge read again"], ["confirm-or-end-start", "Confirm the start or end it"], ["find-cause", "Find why the stop came back"], ["finish-earlier-task", "Finish the earlier task"], ["take-event-out-of-plan", "Take the event out of the plan"], ["finish-blocker", "Finish the blocking ticket"], ["wait-for-checks", "Wait for the checks"], ["close-one-lane", "Close one lane"], ["close-one-pull-request", "Close one pull request"], ["answer-question", "Answer the question"], ["answer-lane", "Answer the lane"], ["unblock-lane", "Unblock the lane"], ["look-at-ticket", "Look at the ticket"], ["start-fix-lane", "Start a lane to fix it"], ["start-checks", "Start the checks"], ["decide-on-hold", "Decide on the hold"], ["decide-on-new-commits", "Decide whether to review the new commits"], ["ask-operator", "Ask the operator"], ["mark-ready-or-close", "Mark it ready or close it"], ["add-to-plan", "Add it to the plan"], ["do-task-by-hand", "Do the task by hand"], ["set-class", "Set the ticket class"], ["correct-label", "Correct the class label"], ["run-new-check", "Run a new approach check"], ["merge-or-close", "Merge or close the pull request"], ["judge-ticket", "Judge the ticket yourself"]],
+  ];
+  assert.deepEqual([BOARD_STEP_WORDS, BOARD_STOP_WORDS, BOARD_ACTION_WORDS].map((words) => Object.entries(words)), expected);
+  assert.deepEqual(expected.flat().filter(([, words]) => words!.split(" ").length > 12), []);
+});
+
+void test("the board list is read with a type this version does not know, which keeps its own name in the lines", () => {
+  const entry = { ticket: "CAI-1", kind: "stop", name: "a-later-type", action: "a-later-action", since: "2026-12-25T18:06:00.000Z", later: true };
+  const read = decodeBoardListTolerant(JSON.stringify({ readAt: "2026-12-25T19:00:00.000Z", unreadable: ["limit"], skipped: ["item-9"], damaged: ["entry 4"], damagedLeftOut: 2,
+    projects: [{ itemId: "item-1", name: "Board", named: true, recordedMs: 7 * 86_400_000 - 3_600_000, recordedPercent: 1, leftOut: 3, entries: [entry, { ...entry, ticket: null, kind: "step", name: "toString", action: null }] },
+      { itemId: "item-2", name: "Other", named: false, overLimit: false }, { itemId: "item-3", name: "Third", named: false, overLimit: true }],
+    stops: [{ group: "waits", types: [] }, { group: "decision", types: [{ type: "draft", count: 2 }, { type: "a-later-type", count: 1 }] }] }));
+  if (!read.ok) return assert.fail(read.detail);
+  assert.deepEqual(boardListLines(read.value, (timestamp) => timestamp), [
+    "Board setting fields that fell back: limit",
+    "Named but no longer on the board: item-9",
+    "Board (item-1)",
+    "  Recorded 6.9 d of the last 7 days (1%)",
+    "  CAI-1  Stop: a-later-type, since 2026-12-25T18:06:00.000Z. To clear: a-later-action",
+    "  Whole project  Step: toString, since 2026-12-25T18:06:00.000Z",
+    "  3 more left out",
+    "Other (item-2)",
+    "  The board setting does not name this project",
+    "Third (item-3)",
+    "  Over the limit",
+    "Stops in the last 7 days:",
+    "  Waits: none",
+    "  Needs a decision",
+    "    2  Pull request is a draft",
+    "    1  a-later-type",
+    "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.",
+    "Entries that cannot be read: entry 4 and 2 more",
+  ]);
+  assert.deepEqual(boardListLines({ ...read.value, unreadable: [], skipped: [], projects: [], damaged: [] }, String), ["The board setting names no project"]);
+  const unread = { ...read.value, unreadable: ["projects"], skipped: [], damaged: [], projects: [{ itemId: "item-1", name: "Board", named: false as const, overLimit: false }] };
+  assert.deepEqual(boardListLines(unread, String), ["Board setting fields that fell back: projects"]);
 });

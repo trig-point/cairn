@@ -90,16 +90,42 @@ export type ItemPatch = zod.output<typeof itemPatchSchema>;
  * Who added a project or last set its orchestrator. The director's name is the one saved when they were named; a name
  * the page could not show is stored as none.
  */
+const directorActorSchema = zod.object({
+  kind: zod.literal("director"),
+  ref: zod.object({ kind: zod.enum(["cairn", "session"]), node: zod.string().min(1), value: zod.string().min(1) }).strict(),
+  name: label(200).nullable().catch(null),
+}).strict();
 export const trackedActorSchema = zod.discriminatedUnion("kind", [
   zod.object({ kind: zod.literal("operator") }).strict(),
   zod.object({ kind: zod.literal("initiative") }).strict(),
-  zod.object({
-    kind: zod.literal("director"),
-    ref: zod.object({ kind: zod.enum(["cairn", "session"]), node: zod.string().min(1), value: zod.string().min(1) }).strict(),
-    name: label(200).nullable().catch(null),
-  }).strict(),
+  directorActorSchema,
 ]);
 export type TrackedActor = zod.output<typeof trackedActorSchema>;
+
+/** The first value and the bounds of the board setting's numbers. The limit's upper bound only catches a typing error: it leaves room for every project on the board, so turning the setting up needs no deploy. */
+export const BOARD_SETTING_LIMIT = { first: 1, min: 1, max: 50 } as const;
+/** The review round from which every further round goes to the operator. The upper bound keeps a typing error from removing the operator's say. */
+export const BOARD_SETTING_OPERATOR_FROM_ROUND = { first: 4, min: 1, max: 10 } as const;
+export const BOARD_SETTING_FIELDS = ["projects", "limit", "operatorFromRound", "setAt", "setBy"] as const;
+export const BOARD_SETTING_REFUSED = `Use a limit of ${BOARD_SETTING_LIMIT.min} to ${BOARD_SETTING_LIMIT.max}, a round of ${BOARD_SETTING_OPERATOR_FROM_ROUND.min} to ${BOARD_SETTING_OPERATOR_FROM_ROUND.max}, and each project once.`;
+
+const boundedNumber = ({ min, max }: Readonly<{ min: number; max: number }>) => zod.number().int().min(min).max(max);
+/** A change as the host's own command sends it. Bad values pass, so they get their named refusal after the sender check; an unknown field does not. */
+export const boardSettingChangeRequestSchema = zod.object({
+  projects: zod.array(zod.string().min(1)),
+  limit: zod.number().int(),
+  operatorFromRound: zod.number().int(),
+}).partial().strict();
+export type BoardSettingChangeRequest = zod.output<typeof boardSettingChangeRequestSchema>;
+/** What one change may set. A field left out keeps its value. */
+export const boardSettingChangeSchema = zod.object({
+  projects: zod.array(zod.string().min(1).max(200)).refine((projects) => new Set(projects).size === projects.length, "each project once"),
+  limit: boundedNumber(BOARD_SETTING_LIMIT),
+  operatorFromRound: boundedNumber(BOARD_SETTING_OPERATOR_FROM_ROUND),
+}).partial().strict().refine((change) => Object.values(change).some((value) => value !== undefined), "nothing to change");
+/** The host's own connection proves the user account on the host and not a person, so its author is never the operator. */
+export const boardSettingAuthorSchema = zod.discriminatedUnion("kind", [directorActorSchema, zod.object({ kind: zod.literal("host-command") }).strict()]);
+export type BoardSettingAuthor = zod.output<typeof boardSettingAuthorSchema>;
 
 /** The tracked initiative an item came from, by the host's own ID. Its projects are added and removed as Linear's list changes. */
 export type TrackedInitiative = Readonly<{ initiativeId: string; name: string }>;
@@ -251,8 +277,9 @@ export const isFinalMergeSnapshot = (snapshot: Readonly<{ state: "open" | "close
 /** Closed without a merge, in the words of a merge read or of a status read. */
 export const isClosedUnmerged = (state: string | null): boolean => state === "closed" || state === "closed-unmerged" || state === "superseded-unmerged";
 
-/** Stored beside the agreement and never part of it: the PR title, and when GitHub says the PR was opened. */
-const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional() };
+const commitId = zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u);
+/** Stored beside the agreement and never part of it: the PR title, when GitHub says the PR was opened, and the PR's own last commit, which is null when GitHub gave none. */
+const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional(), headOid: commitId.nullable().optional() };
 const storedMergeSchema = zod.discriminatedUnion("state", [unmergedSnapshot.extend(besideMerge), mergedSnapshot.extend(besideMerge)]);
 
 /** Provisional until the host deploy record exists; ancestry is answered by the deploy reader and stored as `contained`. */
@@ -298,7 +325,7 @@ export const prStatusFields = zod.object({
 }).strict();
 const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
-  headOid: zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+  headOid: commitId,
   firstFailureAt: timestamp.optional(),
   openedAt: timestamp.optional(),
   mergedAt: timestamp.optional(),
@@ -364,8 +391,11 @@ export const reviewTokenCountsSchema = zod.object({
   output: nonNegative.nullable(),
 }).strict();
 export type ReviewTokenCounts = zod.output<typeof reviewTokenCountsSchema>;
+/** One pull request's rounds that no later record replaced: when each was recorded, the commit it judged, and whether its result was recorded. */
+const recordedRoundsSchema = zod.array(zod.object({ recordedAt: timestamp, commit: zod.string(), judged: zod.boolean() }).strict());
 const reviewTokensSnapshotSchema = zod.object({
-  pullRequests: zod.array(reviewTokenCountsSchema),
+  /** `recorded` is absent on answers stored before it was read. */
+  pullRequests: zod.array(reviewTokenCountsSchema.extend({ recorded: recordedRoundsSchema.optional() })),
   /** Rounds since the asked time that name no pull request, for each repository of the asked ones. */
   unnamedRounds: zod.array(zod.object({ repository: zod.string().min(1), rounds: nonNegative }).strict()),
   /** Set by the host when a part of the read failed; the pull requests of that part keep their last good answer. */

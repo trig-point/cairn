@@ -97,6 +97,10 @@ void test("a Codex list that cannot be read says why and keeps the Usage rows", 
     codex: { status: "fresh", observedAt, accounts: [{ ...account("Work", "active"), provider: "codex" }] },
   } }, { status: "unavailable", reason: "authentication-failed" }));
   assert.match(rows[1] ?? "", /Live list unavailable: login refused<.*>Work</su);
+  const missing = providerRows(settingsMarkup({ kind: "ready", providers: {
+    claude: { status: "unconfigured" }, codex: { status: "unavailable", reason: "read-failed", lastObservedAt: null },
+  } }, { status: "unavailable", reason: "login-file-unusable" }));
+  assert.match(missing[1] ?? "", /Live list unavailable: no usable codex-lb login</u);
 });
 
 void test("a Claude list that cannot be read says why and keeps the Usage rows, and a host without one says nothing", () => {

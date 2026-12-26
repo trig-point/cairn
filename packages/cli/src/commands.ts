@@ -92,7 +92,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
       progress, adapter: context.adapter, stateDirectory: paths.cairnState,
       codexGatewayImage: configuredCodexGatewayImage(context.environment), everyKind: true,
       ...(context.signal === undefined ? {} : { signal: context.signal }),
-      rerunCommand: "cairn model-gateway login", platform: context.platform, record, receipt: receiptSite(context.environment, context.platform, "model-gateway"),
+      rerunCommand: "cairn model-gateway login", platform: context.platform, record, receipt: receiptSite(context.environment, context.platform, "model-gateway"), writeOperations,
       persist: () => writeInstallRecord(paths.recordPath, record, writeOperations),
       print: (line) => { if (line !== retryLine) context.print(line); },
       ...(context.confirmTeamClaudeLogin === undefined ? {} : { confirmTeamClaudeLogin: context.confirmTeamClaudeLogin }),

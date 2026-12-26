@@ -832,6 +832,14 @@
       "arguments": "launch",
       "reason": "runSetupPlaneCli: a parameter reaches checkSetupPlane"
     },
+    "packages/cli/src/setup-plane-client.ts#loadHostPlaneEndpoint": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "loadHostPlaneEndpoint: a parameter reaches readProtectedText"
+    },
     "packages/cli/src/setup-prerequisite-runtime.ts#checkSetupPrerequisites": {
       "value": [
         ""
@@ -1078,6 +1086,22 @@
       "result": [],
       "arguments": "launch",
       "reason": "setupCloudflareTunnel: a parameter reaches cloudflareTunnel"
+    },
+    "packages/cli/src/tracked-work-command.ts#runTrackedWorkCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runTrackedWorkCommand: a parameter reaches runTrackedWorkItems"
+    },
+    "packages/cli/src/tracked-work-items.ts#runTrackedWorkItems": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runTrackedWorkItems: a parameter reaches boardSetting"
     },
     "packages/cli/src/tunnel-strays.ts#applyThenClearTunnelStrays": {
       "value": [
@@ -2792,8 +2816,8 @@
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 38,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 39,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -2864,8 +2888,8 @@
       "reason": "loadSpawnRelayKey in loadRelayIdentity; loadSpawnRelayKey in runLocalResume; runLocalResume in runLaneStartCommand"
     },
     "packages/cli/src/machine-rename.ts": {
-      "count": 3,
-      "reason": "readProtectedText in renameFleetMachine (2); renameFleetMachine in runMachineRenameCommand"
+      "count": 2,
+      "reason": "loadHostPlaneEndpoint in renameFleetMachine; renameFleetMachine in runMachineRenameCommand"
     },
     "packages/cli/src/mcp-command.ts": {
       "count": 2,
@@ -2896,8 +2920,8 @@
       "reason": "readProtectedText in installedMember"
     },
     "packages/cli/src/model-gateway-install.ts": {
-      "count": 18,
-      "reason": "attemptTeamClaudeLogin in prepareForAccountLogin; configureTeamClaudeAccounts in provisionTeamClaude; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in configureTeamClaudeAccounts; configureTeamClaudeCompanyWithRetry in provisionTeamClaude; createCaDirectory in keepTeamClaudeCa; createCaDirectory in provisionTeamClaude; installModelGatewayResources in installModelGateway; keepTeamClaudeCa in provisionTeamClaude; pastedTeamClaudeCode in runTeamClaudeLogin; prepareForAccountLogin in configureTeamClaudeAccounts; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogin; securePrivateDirectory in createCaDirectory"
+      "count": 21,
+      "reason": "attemptTeamClaudeLogin in prepareForAccountLogin; configureTeamClaudeAccounts in provisionTeamClaude; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in configureTeamClaudeAccounts; configureTeamClaudeCompanyWithRetry in provisionTeamClaude; createCaDirectory in keepTeamClaudeCa; createCaDirectory in makeFolderPrivate; createCaDirectory in provisionTeamClaude; guideCodexLogin in provisionModelGatewayInstall; installModelGatewayResources in installModelGateway; keepTeamClaudeCa in provisionTeamClaude; pastedTeamClaudeCode in runTeamClaudeLogin; prepareForAccountLogin in configureTeamClaudeAccounts; provisionCodexLogins in guideCodexLogin; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogin; securePrivateDirectory in createCaDirectory"
     },
     "packages/cli/src/model-gateway-update.ts": {
       "count": 35,
@@ -3011,6 +3035,10 @@
       "count": 5,
       "reason": "checkSetupPlane in runSetupPlaneCli; loadSetupHostEndpoint in checkSetupPlane; readProtectedText in loadSetupHostEndpoint (2); runSetupPlaneCli in module scope"
     },
+    "packages/cli/src/setup-plane-client.ts": {
+      "count": 2,
+      "reason": "readProtectedText in loadHostPlaneEndpoint (2)"
+    },
     "packages/cli/src/setup-prerequisite-runtime.ts": {
       "count": 12,
       "reason": "checkPrerequisites in checkSetupPrerequisites; createSetupCliResolver in checkPrerequisites; createSetupCommandRunner in checkSetupPrerequisites (2); createSetupCommandRunner in run; preflightLegacyCorpus in checkSetupPrerequisites; run in checkPrerequisites; run in runAgent; runResolvedAgentCli in runAgent; runToolPowerShell in checkPrerequisites (3)"
@@ -3074,6 +3102,14 @@
     "packages/cli/src/setup/cloudflare-tunnel.ts": {
       "count": 28,
       "reason": "check in check; check in cloudflareTunnel; check in create; check in result; cloudflareTunnel in action (2); cloudflareTunnel in check (2); cloudflareTunnel in result; cloudflareTunnel in session; create in action; create in cloudflareTunnel; observe in check; observe in create (2); read in observe (2); result in cloudflareTunnel; tunnelFiles in cloudflareTunnel; tunnelFiles in read; tunnelFiles in write; write in beforeDispatch; write in create (6)"
+    },
+    "packages/cli/src/tracked-work-command.ts": {
+      "count": 1,
+      "reason": "runTrackedWorkItems in runTrackedWorkCommand"
+    },
+    "packages/cli/src/tracked-work-items.ts": {
+      "count": 2,
+      "reason": "boardSetting in runTrackedWorkItems; loadHostPlaneEndpoint in boardSetting"
     },
     "packages/cli/src/tunnel-strays.ts": {
       "count": 2,
