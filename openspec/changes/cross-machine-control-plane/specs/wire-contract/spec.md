@@ -78,7 +78,7 @@ control characters.
 
 | Direction | Frame type | Required fields | Payload or result |
 | --- | --- | --- | --- |
-| Connector to sidecar | `connector.hello` | `protocolVersion`, `forkCommit`, `daemonProtocolVersion` | Optional `capabilities`, a list from the closed action set |
+| Connector to sidecar | `connector.hello` | `protocolVersion`, `forkCommit`, `daemonProtocolVersion` | Optional `capabilities`, a list from the closed action set; optional `build`, the release the connector runs; optional `os`, `darwin`, `linux` or `win32` |
 | Sidecar to connector | `connector.hello.ack` | `protocolVersion`, `nodeId`, `fence` | The non-executing stub value is `0`; a new leg is initialised with the machine's current fence, which may be nonzero after an authority transition |
 | Sidecar to connector | `connector.action.request` | `requestId`, `nodeId`, `budgetMs`, `fence`, `daemonGeneration`, `action`, `payload` | `workspace.create` uses `workingDirectory` and `label`; `agent.start` uses `paneId`, `name`, `kind`, and `args`; `pane.occupancy`, `pane.readiness`, and `pane.close` use `paneId`; `pane.input` uses `paneId` and `text`; `pane.keys` uses `paneId` and `keys`; `directory.list` uses `relativePath`; `cancel` uses `targetRequestId`; `pane.read` uses `paneId`, an explicit `source` of `visible` or `recent`, and a positive `lines` count capped at 200 and returns `text`. The remote answer port uses it to read pane text. |
 | Connector to sidecar | `connector.action.reply` | `requestId`, `action`, `outcome` | `ok` carries the action result; `refused` and `unsupported` carry a redacted `reason.code`, and the one path a refusal may carry is `reason.lastFolder` on a refused `agent.start` with `session-not-found`; `unknown` carries neither |
@@ -176,7 +176,9 @@ neither.
 
 `terminal.run.read` takes `paneId`, `expectedTerminalId` and `nonce`, changes nothing and passes the
 machine fence like the other reads. It reads up to 1000 rows of Herdr's unwrapped text, fewer when
-the reply is too large, and answers `{ ended: false }` or `{ ended: true, exitCode, output }`. A done
+the reply is too large, and answers `{ ended: false }`, `{ ended: false, startSeen: true }` or
+`{ ended: true, exitCode, output }`. `startSeen` says that this read shows the start marker. Without it
+the command may still have started, because the marker can scroll out of the read. A done
 marker counts only as a whole line; `exitCode` is a signed 32-bit integer; `output` is what stands
 between the markers, at most the last 4 KB, cut on a character. Neither command nor output is logged.
 A connector offers both actions with `terminalRun: true` in its hello.
@@ -206,7 +208,8 @@ showed, absent when it showed none. The same `runId`, a click that does not name
 a click while a run has not ended all answer that run and start nothing. The sidecar opens a new terminal under an ID it makes,
 records `sending` with the nonce, then sends `terminal.run` once. The states are `opening`,
 `sending`, `running`, and the final `exited`, `ended` and `not-started`. Only a line proven unsent
-ends `not-started`; `unknown` is watched. After a restart `opening` is `not-started`, and nothing is
+ends `not-started`; `unknown` is watched, and the first read with `startSeen` makes that run
+`running`. A later read without it changes nothing. After a restart `opening` is `not-started`, and nothing is
 typed again. Until the line is out, every write to that terminal but the run's own and a close is
 refused. The sidecar reads one result at a time, every second, every 5 seconds after the first minute.
 A machine that is away does not end a run; a terminal that is gone does. No time limit ends one: a run
@@ -226,6 +229,24 @@ A run's output, at most 4 KB, is kept in a database file of its own (`<state>.op
 0600) that no backup copies. Only a live operator reads it, with `operator.ask.output` (`askId`); no
 ask detail and no lane reply carries it. It is removed when the ask is answered or withdrawn, and
 output that arrives after that is not stored. A start removes what a crash left behind.
+
+A live operator updates a machine with `machine.update.run` (`nodeId`, `runId`, optional `endedRunId`).
+The page sends no command: the host makes it, for the build it runs itself. The host refuses the click
+unless the machine is admitted, has an update and can run a command in a terminal now. The run is that
+of an ask, by the same rules, with its own tables: one transaction makes it, two clicks start one, and
+another starts only for a click that names the run it saw end. The terminal opens in the machine's root
+folder, and the line names that folder resolved. Only the latest run of a machine is kept.
+
+A run carries `wantedBuild`, saved at the click, and `reportedBuild`, the build in the newest hello
+after it, from a refused connector too. The two and the exit code may come in any order. The update is
+done with exit code 0 and both builds equal, and no later build changes that. It is also done when the
+run ended without an exit code, as after its terminal was closed, and the machine reports the wanted
+build. Exit code 0 without a report waits, with no time limit. Everything else that ended has failed,
+and an exit code other than 0 stays a failure when the machine reports the wanted build. `machine.update.subscribe` gets `machine.update.list`, the latest run of each machine,
+at once and at every change. `machine.update.output` reads the latest run's output from the file that
+no backup copies; it goes when the update is done, at the next click, or with the machine. A start also
+removes the runs and output of a machine that is no longer admitted, unless the fleet state cannot be read. No lane,
+automation or setup host may send or receive any of these.
 
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and

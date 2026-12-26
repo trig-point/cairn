@@ -202,6 +202,12 @@ async function start(runtime: DirectRuntime, command: DirectStart, options: Dire
   await directWait(options, "Confirming Herdr registration", () => confirm(runtime, pane, {
     cairnAgentId, herdrSession: runtime.identities.herdrSession, agentKind: command.kind, tuple: expected,
     ...(command.bypass ? { permissionMode: "bypass", launchTerminalId: pane.terminal } : {}) }, report, options));
+  printDirectRoute(command.kind, options);
+}
+
+// A direct start never asks the plane, so it cannot take the gateway.
+function printDirectRoute(kind: DirectStart["kind"], options: DirectOptions): void {
+  if (kind === "gemini") options.print("route: own sign-in (direct start)");
 }
 
 async function register(runtime: DirectRuntime, target: Target & { paneId: string }, options: DirectOptions): Promise<void> {

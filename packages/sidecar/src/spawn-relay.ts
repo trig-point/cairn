@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
+import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -53,6 +53,12 @@ const UNVERIFIED_PARENT = "DONE report parent unverified";
 
 function parentLine(name: string, machine: string): string {
   return `DONE report parent ${JSON.stringify({ name, machine })}`;
+}
+
+/** Undefined for a name that cannot be part of a file name. */
+function laneFilesLine(name: string): string | undefined {
+  if (!isValidAgentName(name)) return undefined;
+  return `Put helper files in %LOCALAPPDATA%\\Temp\\agent-${name} (WSL: /var/tmp/agent-${name}) and label Docker objects cairn-lane=${name}. Remove all of it before your final report.`;
 }
 
 function kickoffBytes(firstPrompt: string): NonNullable<SpawnRequester["kickoffBytes"]> {
@@ -295,6 +301,7 @@ export class SpawnRelay {
       stopGateWatch();
       await refuseGate();
       reachedWaiting = true;
+      const briefed = { ...frame, firstPrompt: this.withLaneLine(request, spawned, waiting.cwd ?? request.workingDirectory, sender) ?? frame.firstPrompt };
       if (signal.aborted) throw new Error("source-revoked");
       sessionId = waiting.sessionId ?? occurrenceLeaseKey(frame.nodeId, spawned.occurrenceId).sessionId;
       const claim = this.#options.leases.claim({ nodeId: frame.nodeId, sessionId }, ownerId, frame.requestId);
@@ -302,7 +309,7 @@ export class SpawnRelay {
       epoch = claim.epoch;
       if (claim.expiresInMilliseconds === undefined) throw new Error("lease-missing-lifetime");
       stopRenewing = this.renewLease(() => ({ nodeId: frame.nodeId, sessionId: sessionId!, epoch: epoch! }), ownerId, claim.expiresInMilliseconds, leaseLost);
-      const answer = await this.deliverFirstPrompt(frame, spawned, sender, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => {
+      const answer = await this.deliverFirstPrompt(briefed, spawned, sender, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => {
         sent = true;
         if (sender !== undefined) this.bindToFirstSession(source, frame, spawned);
       });
@@ -330,12 +337,24 @@ export class SpawnRelay {
     let reason = typeof startedBy === "string" ? startedBy : "the brief is a slash command";
     if (typeof startedBy !== "string" && !isSlashPrompt(firstPrompt)) {
       const sender = startedBy(spawned);
-      const typed = `${prependPromptSenderLine(firstPrompt, sender, "0".repeat(this.#options.senders?.deliveryIdLength ?? 0))}\r`;
-      if (Buffer.byteLength(typed) <= MAX_SESSION_KEYS_BYTES) return sender;
+      if (this.fitsWhenTyped(firstPrompt, sender)) return sender;
       reason = "the brief has no room for the line";
     }
     this.logNoSender(source, nodeId, reason);
     return undefined;
+  }
+
+  private fitsWhenTyped(prompt: string, sender: PromptSender | undefined): boolean {
+    const typed = sender === undefined ? prompt : prependPromptSenderLine(prompt, sender, "0".repeat(this.#options.senders?.deliveryIdLength ?? 0));
+    return Buffer.byteLength(`${typed}\r`) <= MAX_SESSION_KEYS_BYTES;
+  }
+
+  /** A drive letter means a Windows lane, the only kind told where its files go, and only when the line has room. */
+  private withLaneLine(request: PromptRelayFrame, spawned: AgentSpawnedMessage, folder: string, sender: PromptSender | undefined): string | undefined {
+    const laneLine = /^[A-Za-z]:[\\/]/u.test(folder) ? laneFilesLine(request.name) : undefined;
+    if (laneLine === undefined) return undefined;
+    const prompt = [request.firstPrompt, laneLine, kickoffLine(request, spawned)].join("\n");
+    return this.fitsWhenTyped(prompt, sender) ? prompt : undefined;
   }
 
   private logNoSender(source: string, target: string, reason: string): void {

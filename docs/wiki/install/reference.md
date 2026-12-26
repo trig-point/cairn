@@ -48,7 +48,7 @@ If sign-in does not finish, you see `Try again? [Y/n]`. Press Enter to retry, or
 
 The installer bundle from the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest) already knows where to download from. It downloads the runtime archive and its checksum without the GitHub CLI or a sign-in. The bundle's filename names the build it installs.
 
-To use another public download base, pass `--downloads`. Use the HTTPS base before `build-<commit>/`, not an archive URL:
+To use another public download base, pass `--downloads`. Use the HTTPS base address, not an archive URL:
 
 ```bash
 sh install.sh --downloads <https-base-url>
@@ -58,7 +58,7 @@ sh install.sh --downloads <https-base-url>
 powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads <https-base-url>
 ```
 
-The archive is `build-<commit>/cairn-<commit>.tar.gz` under that base, and its checksum has the same name with `.sha256` added. The bootstrap compares the archive's SHA-256 with that file before unpacking. A mismatch stops it with both the expected and actual values. A missing or malformed checksum also stops it.
+On GitHub Releases the archive is `builds/cairn-<commit>.tar.gz` under that base. On any other base it is `build-<commit>/cairn-<commit>.tar.gz`. Its checksum has the same name with `.sha256` added. The bootstrap compares the archive's SHA-256 with that file before unpacking. A mismatch stops it with both the expected and actual values. A missing or malformed checksum also stops it.
 
 On a Mac without Cairn installed, run `sh install.sh --cli-only` to install the
 CLI without running setup. Put `--cli-only` first. It accepts only the download
@@ -87,7 +87,7 @@ Local source edits and the source checkout's current commit do not restrict `--r
 
 On Windows, use a newer release if the installer says the selected release cannot defer host launcher updates. To join as a member on an older release, pass `--join` without `--answers` and answer the prompts. Setup uses `--join` to keep the role set to member.
 
-Without `--ref`, a downloaded bundle uses its own commit. A source checkout uses its HEAD, but has no public download default: pass `--downloads` or it stops with `Source checkout: pass --downloads <url> or --ref <sha>.` Passing `--ref` alone, even from a downloaded bundle, selects the private GitHub release and requires GitHub access and the GitHub CLI. Give both flags to stay on the public route. See [Upgrade](day-two.md#upgrade).
+Without `--ref`, a downloaded bundle uses its own commit. A source checkout uses its HEAD, but has no public download default: pass `--downloads` or it stops with `Source checkout: pass --downloads <url> or --ref <sha>.` With `--ref` alone, a bundle downloads that build from its own base, and a source checkout downloads it from the public GitHub Releases. Neither needs the GitHub CLI or a sign-in. See [Upgrade](day-two.md#upgrade).
 
 ## Install flags
 
@@ -121,7 +121,7 @@ and the gateway member repeats `--model-gateway`.
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
 | `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys and endpoints. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys, Google account, paid OpenAI keys and endpoints. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -272,8 +272,8 @@ have, as described above. Then add a Google API key on the gateway machine with
 To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
 without `gemini`. A gateway member then runs its own install again, after the host install.
 
-Removing `gemini` deletes its container, its volume, your Google keys, your endpoints with their
-keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
+Removing `gemini` deletes its container, its volume, your Google keys, your Google account, your paid
+OpenAI keys, your endpoints with their keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
 something to remove by hand, remove that first, then run the same install again.
 
 ## Review judge on a member
@@ -344,29 +344,12 @@ seats reach models through `yo`. It runs only on a macOS member whose config set
 
 Before the install, create `.config/cairn/review/adapter.json` in your home folder, owned by you with mode 600.
 No command creates it. `listenPort` must equal `connector.yoAdapter.adapterPort`, and
-`tokenSha256` is the SHA-256 of the review token, in lowercase hex. Keep every other value as shown:
+`tokenSha256` is the SHA-256 of the review token, in lowercase hex:
 
 ```json
 {
   "listenPort": 4152,
-  "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "yoOrigin": "http://127.0.0.1:4141",
-  "requestHeaderBytes": 16384,
-  "requestHeaderFields": 32,
-  "requestHeaderMilliseconds": 5000,
-  "requestBodyMilliseconds": 30000,
-  "requestBodyBytes": 4194304,
-  "maxUnauthenticated": 16,
-  "maxActive": 8,
-  "responseHeaderBytes": 16384,
-  "responseHeaderFields": 128,
-  "responseBytes": 16777216,
-  "eventBytes": 1048576,
-  "responseHeaderMilliseconds": 1200000,
-  "responseIdleMilliseconds": 1200000,
-  "absoluteMilliseconds": 1200000,
-  "secretMilliseconds": 5000,
-  "stopMilliseconds": 5000
+  "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000"
 }
 ```
 
@@ -603,6 +586,15 @@ A release that shows how long pull requests took to merge stores when each one w
 of them, with no store migration. An older release then fails every project's page and summary with `Could not read
 tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
 
+A release that counts merges at a commit nobody reviewed also stores each merged pull request's last commit and its
+recorded reviews, on its next reads, with no store migration. An older release then fails every project's page and
+summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken
+before the upgrade.
+
+A release that keeps why each of the board's next steps ended moves the store to version 16. An older release refuses a
+version 16 store, so tracked work reads stay off until you restore the backup above. What the board recorded after that
+backup is then gone.
+
 ## Uninstall details
 
 [Uninstall](day-two.md#uninstall) previews what it will remove before making changes.
@@ -639,7 +631,7 @@ The output names each item it leaves and tells you how to remove it:
   any `herdr.pre-sign` copy whose ownership Cairn can't establish stay.
 - Supplied tunnel credentials and custom folders stay after Cairn removes its own files.
 - Windows folders whose access was restricted by install stay; uninstall can't restore their prior rules.
-- On older GitHub-backed corpus installs, a member?s snapshot key stays if it belongs to another machine.
+- On older GitHub-backed corpus installs, a member's snapshot key stays if it belongs to another machine.
 - Cloudflare DNS records, Access application, Zero Trust organization and One-time PIN login
   stay. The tunnel stays unless uninstall says it deleted it.
 

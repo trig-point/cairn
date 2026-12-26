@@ -13,7 +13,7 @@ Sources read before writing this: the Nov 11 install rethink crucible, the Nov 1
 
 **Non-Goals:**
 - Gateway and adoption proofs in the required path.
-- Windows 11 client coverage in the first step. The first Windows image is Windows Server with Desktop Experience, labelled as Server.
+- Windows 11 client coverage in the first step. Every Windows result names the edition it ran on.
 - Development versus nightly release channels (the Release channels project). Held by the operator until this change lands.
 - Moving the research and review services into Cairn (`move-pr-review-service`).
 
@@ -21,7 +21,7 @@ Sources read before writing this: the Nov 11 install rethink crucible, the Nov 1
 
 1. **The required path is install, finished setup, health, uninstall and the three uninstall checks, plus member join, approve and remove as its own nightly result.** Operator, Nov 25. Everything else moves to the Installed product workflow. Alternative rejected: keeping the browser stage required, because it failed for three nights on a harness identity problem while install itself worked.
 2. **A result needs receipts.** Each platform's result is computed from receipts written by stages that ran, naming the stage, its outcome, the run, attempt, machine image, machine instance and build. A failed receipt means "failed"; otherwise a missing, unreadable or mismatched receipt means "not tested". This replaces job-level success, which was green on Nov 24 and 25 with the install skipped.
-3. **Windows is a new AWS VM every night from a clean image.** Operator, Nov 25. Compute is about $5 to $12 a month at one nightly plus manual runs, because the instance exists only while it runs. Alternative considered: restoring the root volume of one long-lived instance, as the AWS member does today; rejected for the host because a new instance is the plainer claim of "fresh". The AWS Windows member keeps its root-volume restore (CAI-4311); moving it to a new instance per run is not part of this change.
+3. **The Windows check runs on the home guest, which is put back to its clean checkpoint before each run.** The operator retired the rented cloud route for good on Dec 25, 2026.
 4. **The Windows result does not count until the desktop is proven.** The run must show a signed-in, non-elevated user session with the runner in it. A restored disk alone proves nothing about that.
 5. **The watcher runs outside GitHub Actions.** GitHub's schedule started the 2:00 AM ET runs up to twelve hours late and cannot report a run that never starts. The watcher runs on a fleet machine that is always on and owns each night's slot. The workflow's own schedule goes away when the watcher turns on. The watcher takes the newest commit of main that has a published build; when main's head has none by 2:30 AM ET, it takes the newest older one within a fixed limit. A permanent claim allows one dispatch attempt for the slot. After claiming it, the watcher looks for the run. It sends through `packages/notify` (ntfy) and keeps its own queue because that package drops a message once its retries run out.
 6. **Alerts are failures and recoveries only.** Operator, Nov 25: a phone notification he sees in the morning. No message means it passed.
@@ -37,15 +37,14 @@ The private repository `trig-point/cairn-install-ops` holds the install workflow
 
 ## Risks / Trade-offs
 
-- [Server is not Windows 11] → label every Windows result "Server"; price a Windows 11 image as a follow-up before claiming client coverage.
-- [A new instance per night may not give a signed-in desktop without interaction] → task 4.1 is a spike that proves it before anything is built on it.
+- [A Windows Server result says nothing about Windows 11] → label every Windows result with its edition, and claim client coverage only from a Windows 11 result.
 - [Moving stages out can drop coverage silently] → task 2.1 moves each stage with its result intact and lists what moved; reinstall and previous-release uninstall keep running on release candidates.
 - [The fix lane could loop on a harness fault] → one lane per incident, and it stops and alerts after one failed rerun.
 - [The watcher is one more thing that can fail quietly] → a missed heartbeat from the watcher is itself an alert, sent by a second, simpler check.
 
 ## Migration Plan
 
-Fix today's false green first (tasks 1.1 to 1.4). Cut the required path (2.1) while the current chain keeps running. Bring the alert up on the Mac result. Windows reports "not tested" until the AWS VM passes one cold run (4.3). Retire Cloudzy last (4.7).
+Fix today's false green first (tasks 1.1 to 1.4). Cut the required path (2.1) while the current chain keeps running. Bring the alert up on the Mac result. Windows runs on the home guest.
 
 ## Open Questions
 

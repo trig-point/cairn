@@ -189,6 +189,11 @@ export interface AgentRow {
   /** Launch-time fallback for restart controls; livePermissionMode supplies the rail label and restart direction. */
   permissionMode?: "bypass";
   livePermissionMode?: AgentStateMessage["livePermissionMode"];
+  /** A Gemini lane on the gateway, which offers no permission switch. */
+  geminiRoute?: AgentStateMessage["geminiRoute"];
+  /** The name of the paid key the agent bills; absent for a subscription. */
+  paidKey?: string;
+  paidRecord?: "unreadable";
   /** Present only on working: the turn ended and Claude Code reports a background shell (CAI-2472). */
   background?: true;
 }

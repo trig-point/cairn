@@ -605,3 +605,9 @@ void test("separators at the end of a process folder are dropped, and a root kee
     assert.deepEqual(seen, [expected], reported);
   }
 });
+
+void test("a paid Codex launch reads back without the key's prefix", () => {
+  for (const argv of [["-m", "paid-work/gpt-5.5"], ["-c", "model='paid-work/gpt-5.5'"]]) {
+    assert.deepEqual(parseLaunchArgv("codex", ["codex", ...argv]), { model: "gpt-5.5" });
+  }
+});

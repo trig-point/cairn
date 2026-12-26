@@ -1,4 +1,4 @@
-import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
+import { agentKindAcceptsEffort, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
 import type { SessionSettings } from "./agent-identities.ts";
 import { codexRolloutPath } from "./live-permission-mode.ts";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
@@ -114,9 +114,16 @@ async function claudeSettings(claudeHome: string,
 }
 
 async function codexSettings(server: CodexAppServerClient, codexHome: string,
-  { sessionId, sinceMs, signal }: SessionSettingsTarget): Promise<SessionSettings> {
-  const path = await codexRolloutPath(server, codexHome, sessionId, signal);
+  target: SessionSettingsTarget): Promise<SessionSettings> {
+  const path = await codexRolloutPath(server, codexHome, target.sessionId, target.signal);
   if (path === undefined) return {};
+  const { model, ...found } = await codexRolloutSettings(path, codexHome, target);
+  return model === undefined ? found : { ...found, model: unpaidModel(model) };
+}
+
+/** What the session's file last says it ran on; a paid model keeps its prefix here. */
+export async function codexRolloutSettings(path: string, codexHome: string,
+  { sessionId, sinceMs, signal }: Pick<SessionSettingsTarget, "sessionId" | "sinceMs" | "signal">): Promise<SessionSettings> {
   const makeError = (code: ConstructorParameters<typeof JsonlFileReaderError>[0], message: string) => new JsonlFileReaderError(code, message);
   let found: SessionSettings = {};
   await scanBackwards(async cursor => await readJsonlBackwards({ label: "Codex", homePath: codexHome, sessionId,

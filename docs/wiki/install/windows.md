@@ -26,6 +26,7 @@ If checking or unpacking fails, see [Download and unpack problems](troubleshooti
 & {
   $ErrorActionPreference = 'Stop'
   $bundle = (Get-ChildItem -Filter 'cairn-bootstrap-*.tar.gz' | Sort-Object LastWriteTime | Select-Object -Last 1).Name
+  if (-not $bundle) { throw 'No installer bundle here. Open PowerShell in the folder that holds both files.' }
   $sum = "$bundle.sha256", "$bundle.sha256.txt" | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
   if (-not $sum) { throw "Missing checksum file $bundle.sha256" }
   $expected = (Get-Content -LiteralPath $sum -Raw).Split(' ')[0]
@@ -38,6 +39,10 @@ If checking or unpacking fails, see [Download and unpack problems](troubleshooti
 
 [downloads]: https://github.com/trig-point/cairn/releases/latest
 
+## Sign in to your agents
+
+On every machine, install each agent you will choose in setup and sign in to it with `claude auth login` or `codex login`. Setup does not check this, and the [final check](final-check.md) fails if an agent is not signed in.
+
 ## Host
 
 Double-click `install.cmd` in the unpacked folder. Or, in the PowerShell window open in that folder, run:
@@ -46,7 +51,7 @@ Double-click `install.cmd` in the unpacked folder. Or, in the PowerShell window 
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed, then rerun it. It asks `Use these answers? [Y/n]` to reuse the saved choices. The winget commands in that list are suggestions.
+The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed and follow any PATH step its installer prints. Then open a new PowerShell window in the bundle folder, check that each tool runs there (`claude --version`), and rerun the script. If `claude` is not found, add `%USERPROFILE%\.local\bin` to your user PATH first; its installer does not. It asks `Use these answers? [Y/n]` to reuse the saved choices. The winget commands in that list are suggestions.
 
 After downloading and verifying the archive, it prints the Cairn commit it installed and starts setup. Setup opens a file in Notepad for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
 
@@ -89,7 +94,7 @@ For a host without browser access, press Ctrl+C on the member if setup is alread
 
 The install sets `HERDR_SOCKET_PATH` in your user environment variables, so a Herdr command such as `herdr agent list` reaches Cairn's Herdr from a new PowerShell window, a new SSH session or a scheduled task. It is set only for the user who ran the install. It also sets `HERDR_CONFIG_PATH` to the file Cairn's Herdr reads, `%USERPROFILE%\.config\herdr\config.toml`, so a `herdr config` command edits that file; everything below applies to both variables.
 
-Windows that were already open keep their old environment. New windows get the variable once Windows Explorer restarts: restart it from Task Manager. Signing out also works, but it stops the Herdr running on your desktop.
+Windows that were already open keep their old environment. A new window usually has the variable. If it doesn't, restart Windows Explorer from Task Manager. Signing out also works, but it stops the Herdr running on your desktop.
 
 If `HERDR_SOCKET_PATH` already held a value Cairn did not set, the install leaves it and prints `HERDR_SOCKET_PATH kept: Cairn did not set it`. Uninstall removes the variable only if it still holds the value Cairn set. If you go back to an older Cairn release, the variable stays; it does no harm, and you can remove it in Environment Variables.
 

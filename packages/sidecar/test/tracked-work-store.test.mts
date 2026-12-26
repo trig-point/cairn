@@ -6,6 +6,8 @@ import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlit
 import test, { type TestContext } from "node:test";
 import { DEPLOY_RECORD_CONNECTION_ID, type EvidenceRole, type ExternalRef, type Observation, type RefreshResult, type RefreshScope, type ScopeFor, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
+import { BOARD_RECORD_KEEP_MS, type BoardEnd, type BoardFinding, type BoardPass, type BoardSubject } from "../src/tracked-work-board-record.ts";
+import type { BoardAnswer } from "../src/tracked-work-board-step.ts";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { MIGRATIONS, MIRROR_COLUMNS, TrackedWorkStore, type RefreshTicket, type StoredObservation, type TrackedWorkDatabase, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
@@ -1038,5 +1040,560 @@ void test("a store of the version before says nothing about who made its changes
   store.close();
   store = openStore(path);
   assert.deepEqual(recorded(), [[undefined, undefined, { ...setBy, name: null }], [undefined, undefined, undefined]], "a name the page could not show is stored as none");
+  store.close();
+});
+
+const byCommand = { kind: "host-command" } as const;
+const byDirector = { kind: "director", ref: { kind: "session", node: "member-a", value: "director" }, name: "example-director" } as const;
+const FIRST = { sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null };
+const boardSetting = (store: TrackedWorkStore) => store.boardSetting((error) => assert.fail(String(error)));
+const settingRows = (path: string) => {
+  const raw = new DatabaseSync(path);
+  try { return raw.prepare("SELECT * FROM board_settings ORDER BY sequence").all().map((row) => ({ ...row })); } finally { raw.close(); }
+};
+/** A store with three tracked projects, their IDs in the order they were added. The case closes it. */
+function storeWithProjects(context: TestContext, options: TrackedWorkStoreOptions = {}) {
+  const path = scratch(context);
+  const store = openStore(path, options);
+  const [first, second, third] = ["project-1", "project-2", "project-3"].map((name) => itemId(store.register(registration(name))));
+  return { path, store, first: first!, second: second!, third: third! };
+}
+
+void test("an empty store gives the first board setting, and each change adds one row that keeps what it leaves out and gives the setting before it", (context) => {
+  let minute = 0;
+  const { path, store, first, second } = storeWithProjects(context, { now: () => new Date(at(minute)) });
+  assert.deepEqual(boardSetting(store), { ...FIRST, projects: [], skipped: [], previous: null });
+  minute = 1;
+  const one = { ...FIRST, sequence: 1, listed: [first, second], setAt: at(1), setBy: { kind: "director", name: "example-director" } };
+  assert.deepEqual(store.changeBoardSetting({ projects: [first, second] }, byDirector), { kind: "saved", setting: { ...one, projects: [first], skipped: [], previous: FIRST } });
+  minute = 2;
+  assert.equal(store.changeBoardSetting({ limit: 2 }, byCommand).kind, "saved");
+  const two = { ...one, sequence: 2, limit: 2, setAt: at(2), setBy: byCommand };
+  assert.deepEqual(boardSetting(store), { ...two, projects: [first, second], skipped: [], previous: one });
+  assert.equal(store.changeBoardSetting({ limit: 2 }, byDirector).kind, "saved");
+  assert.deepEqual(boardSetting(store).previous, one, "a change sent twice still leads back");
+  minute = 3;
+  assert.equal(store.changeBoardSetting({ operatorFromRound: 3 }, byCommand).kind, "saved");
+  assert.partialDeepStrictEqual(boardSetting(store), { listed: [first, second], limit: 2, operatorFromRound: 3 });
+  const row = { projects: JSON.stringify([first, second]), project_limit: 2, operator_from_round: 4, set_by: JSON.stringify(byCommand) };
+  assert.deepEqual(settingRows(path), [
+    { ...row, sequence: 1, project_limit: 1, set_at: at(1), set_by: JSON.stringify(byDirector) }, { ...row, sequence: 2, set_at: at(2) }, { ...row, sequence: 3, operator_from_round: 3, set_at: at(3) },
+  ]);
+  store.close();
+});
+
+void test("a bad board setting change, an untracked project and a caller whose proof ended write no row", (context) => {
+  const { path, store, first, second } = storeWithProjects(context);
+  for (const bad of [{}, { limit: undefined }, { limit: 0 }, { limit: 51 }, { limit: 1.5 }, { limit: "2" }, { operatorFromRound: 0 }, { operatorFromRound: 11 }, { projects: [first, first] }, { projects: [""] }, { projects: first }, { projects: null }, { limit: 2, tier: "now" }, null]) {
+    assert.equal(store.changeBoardSetting(bad, byCommand).kind, "invalid", JSON.stringify(bad));
+  }
+  assert.deepEqual(store.changeBoardSetting({ projects: [first, "gone"] }, byCommand), { kind: "not-found" });
+  assert.deepEqual(store.changeBoardSetting({ projects: [first] }, byCommand, () => false), { kind: "denied" });
+  assert.deepEqual(settingRows(path), []);
+  for (const projects of [[first, second], [second]]) assert.equal(store.changeBoardSetting({ projects }, byCommand).kind, "saved");
+  assert.equal(store.remove(first).kind, "removed");
+  assert.equal(store.changeBoardSetting({ projects: [first, second] }, byCommand).kind, "saved", "the setting before can be put back after a project left the board");
+  assert.equal(store.changeBoardSetting({ limit: 50 }, byCommand).kind, "saved", "room for every project on the board");
+  store.close();
+});
+
+void test("the board setting's limit cuts the list as written, so a project that left the board is named and none moves up", (context) => {
+  const { store, first, second, third } = storeWithProjects(context);
+  assert.equal(store.changeBoardSetting({ projects: [first, second, third], limit: 2 }, byCommand).kind, "saved");
+  assert.equal(store.remove(first).kind, "removed");
+  assert.partialDeepStrictEqual(boardSetting(store), { projects: [second], skipped: [first], listed: [first, second, third] });
+  store.close();
+});
+
+void test("damaged board setting fields are named: projects give none, and a number gives the newest older one that can be read", (context) => {
+  const { path, store, first } = storeWithProjects(context);
+  for (const change of [{ projects: [first], limit: 3, operatorFromRound: 2 }, { limit: 2, operatorFromRound: 3 }, { limit: 5, operatorFromRound: 5 }]) assert.equal(store.changeBoardSetting(change, byCommand).kind, "saved");
+  const good = boardSetting(store);
+  const damage = (sql: string) => {
+    const raw = new DatabaseSync(path);
+    try { raw.exec(sql); } finally { raw.close(); }
+  };
+  const cases = [
+    ["projects = '[7]'", { projects: [], listed: [], unreadable: ["projects"] }],
+    ["projects = '[\"cut'", { projects: [], listed: [], unreadable: ["projects"] }],
+    ["project_limit = 0", { limit: 2, unreadable: ["limit"] }],
+    ["operator_from_round = 99", { operatorFromRound: 3, unreadable: ["operatorFromRound"] }],
+    ["set_at = 'noon'", { setAt: null, unreadable: ["setAt"] }],
+    ["set_by = '{'", { setBy: null, unreadable: ["setBy"] }],
+    ["projects = '', project_limit = -1, operator_from_round = 0, set_at = '', set_by = '{}'",
+      { projects: [], listed: [], limit: 2, operatorFromRound: 3, setAt: null, setBy: null, unreadable: ["projects", "limit", "operatorFromRound", "setAt", "setBy"] }],
+  ] as const;
+  const [restored] = settingRows(path).slice(-1) as Record<string, string | number>[];
+  for (const [set, expected] of cases) {
+    damage(`UPDATE board_settings SET ${set} WHERE sequence = 3`);
+    assert.deepEqual(boardSetting(store), { ...good, ...expected }, set);
+    damage(`UPDATE board_settings SET ${Object.entries(restored!).map(([column, value]) => `${column} = '${value}'`).join(", ")} WHERE sequence = 3`);
+  }
+  damage("UPDATE board_settings SET project_limit = 0 WHERE sequence > 1");
+  assert.equal(boardSetting(store).limit, 3);
+  damage("UPDATE board_settings SET project_limit = 0");
+  assert.equal(boardSetting(store).limit, 1, "no older number can be read");
+  assert.equal(store.changeBoardSetting({ limit: 1 }, byCommand).kind, "saved");
+  assert.partialDeepStrictEqual(boardSetting(store), { sequence: 4, projects: [first], limit: 1, unreadable: [] });
+  damage("ALTER TABLE board_settings RENAME TO gone");
+  const failures: unknown[] = [];
+  assert.deepEqual(store.boardSetting((error) => failures.push(error)),
+    { ...FIRST, sequence: null, projects: [], skipped: [], previous: null, unreadable: ["projects", "limit", "operatorFromRound", "setAt", "setBy"] });
+  assert.equal(failures.length, 1);
+  store.close();
+});
+
+void test("a store of the version before keeps its items and takes a board setting, which survives a reopen", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length - 1);
+  let store = openStore(path);
+  assert.equal(boardSetting(store).sequence, 0);
+  assert.equal(store.changeBoardSetting({ projects: ["item-2"] }, byCommand).kind, "saved");
+  store.close();
+  store = openStore(path);
+  assert.deepEqual([store.listItems().length, boardSetting(store).projects], [2, ["item-2"]]);
+  store.close();
+});
+
+const minuteMs = (minute: number): number => Date.parse(at(0)) + minute * 60_000;
+const ticketSubject = (issueId: string): BoardSubject => ({ kind: "ticket", ref: ref(issueId) });
+const leaving = (issueId: string): BoardEnd => ({ subject: ticketSubject(issueId), reason: "ticket-left" });
+const NOTHING_KEPT = { order: "not-judged", commits: [] } as const;
+const buildStep = (key: string, run?: string): BoardAnswer => ({ kind: "step", step: "start-build", target: { ticket: key, ...(run === undefined ? {} : { run }) }, notJudged: ["free-places"], oldestReadMs: 60_000 });
+const stopOf = (key: string, type: "draft" | "same-stop-again" | "tickets-not-read" = "draft", head = "6a11155"): Extract<BoardAnswer, { kind: "stop" }> =>
+  ({ kind: "stop", type, group: "decision", action: "mark-ready-or-close", facts: { head }, cause: JSON.stringify([key, "draft"]), notJudged: [], oldestReadMs: null });
+const finding = (key: string, answer: BoardAnswer, minute: number, projects = ["project-1"]): BoardFinding =>
+  ({ subject: ticketSubject(`issue-${key}`), ticketKey: key, projects: projects.map((project) => ref(project)), answer, firstSeenMs: minuteMs(minute) });
+const boardPass = (minute: number, change: Partial<BoardPass> = {}): BoardPass =>
+  ({ atMs: minuteMs(minute), recorded: { project: ref("project-1"), continues: true, ...NOTHING_KEPT }, rulesVersion: 1, setting: 3, answers: [], ended: [], cleared: [], ...change });
+function savePass(store: TrackedWorkStore, minute: number, change: Partial<BoardPass> = {}): void {
+  assert.deepEqual(store.saveBoardPass(boardPass(minute, change)), { kind: "saved" });
+}
+/** The rows as stored, for what no read of the store gives yet: ended steps and the recorded times. */
+function boardRows(path: string, sql: string): unknown[][] {
+  const raw = new DatabaseSync(path);
+  try {
+    return raw.prepare(sql).all().map((row) => Object.values(row));
+  } finally {
+    raw.close();
+  }
+}
+const ENTRY_TIMES = "SELECT entry_id, first_seen_ms, ended_ms, cleared_ms, first_entry_id FROM board_entries ORDER BY entry_id";
+const RECORDED_TIMES = "SELECT external_id, from_ms, until_ms FROM board_recorded ORDER BY external_id, from_ms";
+
+void test("the board record gets one entry each time a ticket's answer changes, whole and as first given, also under another setting", (context) => {
+  const path = scratch(context);
+  let store = openStore(path);
+  const first = finding("CAI-1", buildStep("CAI-1"), 1);
+  savePass(store, 2, { answers: [first] });
+  const entry = { ...first, entryId: 1, rulesVersion: 1, setting: 3, endedMs: null, clearedMs: null, firstEntryId: null };
+  assert.deepEqual(store.boardRecord().open, [entry]);
+  savePass(store, 3, { answers: [{ ...first, answer: { ...first.answer, oldestReadMs: 5, notJudged: [] }, firstSeenMs: minuteMs(3) }], rulesVersion: 2, setting: 4 });
+  store.close();
+  store = openStore(path);
+  assert.deepEqual(store.boardRecord(), { open: [entry], uncleared: [], clearedCauses: new Set(), unreadable: [] }, "the same answer again");
+  const changed = finding("CAI-1", buildStep("CAI-1", "run-2"), 4);
+  savePass(store, 5, { answers: [changed], rulesVersion: 2, setting: 4 });
+  assert.deepEqual(store.boardRecord().open, [{ ...entry, ...changed, entryId: 2, rulesVersion: 2, setting: 4 }]);
+  assert.deepEqual(boardRows(path, ENTRY_TIMES), [[1, minuteMs(1), minuteMs(4), null, null], [2, minuteMs(4), null, null, null]], "the old target ends when the new one began");
+  savePass(store, 6, { answers: [finding("CAI-1", stopOf("CAI-1"), 6)] });
+  savePass(store, 7, { answers: [finding("CAI-1", stopOf("CAI-1", "draft", "another-head"), 7)] });
+  assert.deepEqual(store.boardRecord().open.map(({ entryId, answer }) => [entryId, answer]), [[3, stopOf("CAI-1")]], "other facts, the same stop");
+  const differing: readonly BoardAnswer[] = [
+    stopOf("CAI-1", "same-stop-again"), { ...stopOf("CAI-1", "same-stop-again"), cause: "another cause" }, buildStep("CAI-1", "run-2"),
+    { kind: "step", step: "copy-requirements", target: { ticket: "CAI-1", run: "run-2" }, notJudged: [], oldestReadMs: null },
+  ];
+  differing.forEach((answer, index) => {
+    savePass(store, 8 + index, { answers: [finding("CAI-1", answer, 8 + index)] });
+    assert.deepEqual(store.boardRecord().open.map((open) => [open.entryId, open.answer]), [[4 + index, answer]], "one part differs from the answer before");
+  });
+  store.close();
+});
+
+void test("a stop that ended without being cleared stays uncleared, and each return names its first entry", (context) => {
+  const path = scratch(context);
+  let store = openStore(path);
+  for (const minute of [1, 3, 5]) {
+    savePass(store, minute, { answers: [finding("CAI-1", stopOf("CAI-1"), minute)] });
+    savePass(store, minute + 1, { ended: [leaving("issue-CAI-1")] });
+    store.close();
+    store = openStore(path);
+  }
+  const { open, uncleared, clearedCauses } = store.boardRecord();
+  assert.deepEqual([open, uncleared.map(({ entryId, endedMs, clearedMs, firstEntryId }) => [entryId, endedMs, clearedMs, firstEntryId]), clearedCauses.size],
+    [[], [[1, minuteMs(2), null, null], [2, minuteMs(4), null, 1], [3, minuteMs(6), null, 1]], 0]);
+  store.close();
+});
+
+void test("a cleared stop gives its cause back, its return names no earlier entry, and another ticket's stop of the same type is not cleared", (context) => {
+  const store = openStore(scratch(context));
+  const [one, other] = [stopOf("CAI-1"), stopOf("CAI-2")];
+  savePass(store, 1, { answers: [finding("CAI-1", one, 1), finding("CAI-2", other, 1)] });
+  assert.equal(store.saveBoardPass(boardPass(2, { cleared: [one.cause] })).kind, "invalid", "a stop that is still the answer");
+  savePass(store, 3, { ended: [leaving("issue-CAI-1"), leaving("issue-CAI-2")] });
+  savePass(store, 4, { cleared: [one.cause] });
+  const cleared = store.boardRecord();
+  assert.deepEqual([[...cleared.clearedCauses], cleared.uncleared.map(({ ticketKey }) => ticketKey)], [[one.cause], ["CAI-2"]]);
+  savePass(store, 5, { answers: [finding("CAI-1", stopOf("CAI-1", "same-stop-again"), 5), finding("CAI-2", other, 5)] });
+  const back = store.boardRecord();
+  assert.deepEqual(back.open.map(({ ticketKey, firstEntryId }) => [ticketKey, firstEntryId]), [["CAI-1", null], ["CAI-2", 2]]);
+  assert.deepEqual([...back.clearedCauses], [one.cause], "the earlier entry stays cleared");
+  store.close();
+});
+
+void test("a doubt about a project is one entry, and a ticket in two projects is one entry that names both", (context) => {
+  const store = openStore(scratch(context));
+  const doubt: BoardFinding = { subject: { kind: "project", ref: ref("project-1") }, ticketKey: null, projects: [ref("project-1")], answer: stopOf("project-1", "tickets-not-read"), firstSeenMs: minuteMs(1) };
+  // A ticket with the project's own ID, so only the kind tells the two apart.
+  const ticket: BoardFinding = { ...finding("CAI-1", buildStep("CAI-1"), 1), subject: ticketSubject("project-1") };
+  savePass(store, 1, { answers: [doubt, ticket] });
+  savePass(store, 2, { recorded: { project: ref("project-2"), continues: false, ...NOTHING_KEPT }, answers: [{ ...ticket, projects: [ref("project-2"), ref("project-1")] }] });
+  assert.deepEqual(store.boardRecord().open.map(({ subject, ticketKey, projects }) => [subject.kind, ticketKey, projects.map(({ externalId }) => externalId)]),
+    [["project", null, ["project-1"]], ["ticket", "CAI-1", ["project-1", "project-2"]]]);
+  store.close();
+});
+
+void test("a board pass that fails halfway, meets a busy store or holds a bad value writes nothing", (context) => {
+  const path = scratch(context);
+  let failing = false;
+  const store = openStore(path, {
+    busyTimeoutMs: 0,
+    databaseFactory(file) {
+      const database = new DatabaseSync(file);
+      return {
+        exec: (sql: string) => database.exec(sql),
+        close: () => database.close(),
+        get isTransaction() { return database.isTransaction; },
+        prepare(sql: string) {
+          if (failing && sql.startsWith("DELETE FROM board_recorded")) throw new Error("crash after all is written");
+          return database.prepare(sql);
+        },
+      };
+    },
+  });
+  const stop = stopOf("CAI-1");
+  savePass(store, 1, { answers: [finding("CAI-1", stop, 1)] });
+  const rows = () => ["board_entries", "board_recorded", "board_orders", "board_commits"].map((table) => boardRows(path, `SELECT * FROM ${table}`));
+  const before = rows();
+  const recorded = { project: ref("project-1"), continues: false, order: [{ task: "1.1", ticket: "CAI-2", issue: ref("issue-CAI-2") }], commits: [{ pullRequest: "o/r#7", head: "6a11155", readMs: minuteMs(3) }] };
+  const change = boardPass(3, { recorded, answers: [finding("CAI-2", buildStep("CAI-2"), 3)], ended: [leaving("issue-CAI-1")], cleared: [stop.cause] });
+  failing = true;
+  assert.throws(() => store.saveBoardPass(change), /crash after all/u);
+  assert.deepEqual(rows(), before, "a crash");
+  failing = false;
+  const holder = new DatabaseSync(path);
+  holder.exec("BEGIN IMMEDIATE");
+  assert.deepEqual(store.saveBoardPass(change), { kind: "busy" });
+  holder.exec("ROLLBACK");
+  holder.close();
+  assert.deepEqual(rows(), before, "a busy store");
+  const good = finding("CAI-2", buildStep("CAI-2"), 3);
+  const bad: Readonly<Record<string, Partial<BoardPass>>> = {
+    "time": { atMs: Number.NaN }, "setting": { setting: -1 }, "rules version": { rulesVersion: 1.5 },
+    "ticket key": { answers: [good, { ...good, ticketKey: " " }] },
+    "projects": { answers: [good, { ...good, projects: [] }] },
+    "cause": { answers: [good, { ...good, answer: { ...stop, cause: "" } }] },
+    "ticket key of a project": { answers: [good, { ...good, subject: { kind: "project", ref: ref("project-1") } }] },
+    "subject": { answers: [good], ended: [leaving("")] },
+    "cleared cause": { answers: [good], cleared: [""] },
+    "end reason": { ended: [{ ...leaving("issue-CAI-1"), reason: "gone" as "ticket-left" }] },
+    "ticket of a task": { recorded: { ...recorded, order: [{ task: "1.1", ticket: "", issue: null }] } },
+    "read of a commit": { recorded: { ...recorded, commits: [{ pullRequest: "o/r#7", head: "6a11155", readMs: Number.NaN }] } },
+  };
+  for (const [what, value] of Object.entries(bad)) {
+    assert.deepEqual(store.saveBoardPass({ ...change, ...value }), { kind: "invalid", message: `${what} is not valid` });
+    assert.deepEqual(rows(), before, what);
+  }
+  assert.equal(store.saveBoardPass(change).kind, "saved", "the pass itself was good");
+  assert.deepEqual(rows().map(({ length }) => length), [2, 2, 2, 1]);
+  store.close();
+});
+
+void test("a damaged board entry is named, never counts as cleared, hides no other, and gives way to the next answer", (context) => {
+  const damages = {
+    "answer that is no JSON": "answer = '{'", "answer without its kind": "answer = '{}'", "step in place of a stop": `answer = '{"kind":"step","step":"clean-up","target":{},"notJudged":[],"oldestReadMs":null}'`,
+    "lost cause": "cause = NULL", "projects": "projects = '[]'", "ticket key": "ticket_key = NULL", "kind": "kind = 'lane'",
+    "cleared without an end": "ended_ms = NULL", "negative time": "first_seen_ms = -1",
+  };
+  const [stop, other] = [stopOf("CAI-1"), stopOf("CAI-2")];
+  for (const [what, damage] of Object.entries(damages)) {
+    const path = scratch(context);
+    const store = openStore(path);
+    savePass(store, 1, { answers: [finding("CAI-1", stop, 1), finding("CAI-2", other, 1), finding("CAI-3", buildStep("CAI-3"), 1)] });
+    savePass(store, 2, { ended: [leaving("issue-CAI-1"), leaving("issue-CAI-2")], cleared: [stop.cause, other.cause] });
+    const raw = new DatabaseSync(path);
+    raw.exec(`UPDATE board_entries SET ${damage} WHERE entry_id = 1`);
+    raw.close();
+    const { open, clearedCauses, unreadable } = store.boardRecord();
+    assert.deepEqual([open.map(({ ticketKey }) => ticketKey), [...clearedCauses]], [["CAI-3"], [other.cause]], what);
+    assert.deepEqual(unreadable.map(({ entryId, ref: { externalId }, ended }) => [entryId, externalId, ended]), [[1, "issue-CAI-1", what !== "cleared without an end"]], what);
+    if (what !== "lost cause" && what !== "kind") {
+      savePass(store, 3, { answers: [finding("CAI-1", stop, 3)] });
+      assert.deepEqual(store.boardRecord().open.map(({ ticketKey, firstEntryId }) => [ticketKey, firstEntryId]), [["CAI-3", null], ["CAI-1", 1]], what);
+    }
+    store.close();
+  }
+});
+
+void test("the board's recorded time goes on in one interval, a gap starts the next, and each project has its own", (context) => {
+  const path = scratch(context);
+  let store = openStore(path);
+  const recorded = (project: string, continues: boolean) => ({ recorded: { project: ref(project), continues, ...NOTHING_KEPT } });
+  savePass(store, 1, recorded("project-1", true));
+  savePass(store, 2, { ...recorded("project-1", true), setting: 4 });
+  savePass(store, 2, recorded("project-2", false));
+  store.close();
+  store = openStore(path);
+  savePass(store, 9, recorded("project-1", false));
+  savePass(store, 10, recorded("project-1", true));
+  savePass(store, 11, { recorded: null });
+  assert.deepEqual(boardRows(path, RECORDED_TIMES), [["project-1", minuteMs(1), minuteMs(2)], ["project-1", minuteMs(9), minuteMs(10)], ["project-2", minuteMs(2), minuteMs(2)]]);
+  store.close();
+});
+
+void test("ended board entries and old intervals go after 90 days, also in a pass over no project, and an entry that has not ended stays", (context) => {
+  const path = scratch(context);
+  const store = openStore(path);
+  savePass(store, 0, { answers: [finding("CAI-1", stopOf("CAI-1"), 0), finding("CAI-2", buildStep("CAI-2"), 0)] });
+  savePass(store, 1, { ended: [leaving("issue-CAI-1")] });
+  savePass(store, 2, { recorded: null, answers: [finding("CAI-1", stopOf("CAI-1"), 2)] });
+  savePass(store, 3, { recorded: null, ended: [leaving("issue-CAI-1")] });
+  const left = () => [boardRows(path, "SELECT ticket_key FROM board_entries ORDER BY entry_id").flat(), boardRows(path, RECORDED_TIMES).length];
+  assert.equal(BOARD_RECORD_KEEP_MS, 90 * 24 * 60 * 60_000);
+  assert.equal(store.saveBoardPass({ ...boardPass(1, { recorded: null }), atMs: minuteMs(1) + BOARD_RECORD_KEEP_MS }).kind, "saved");
+  assert.deepEqual(left(), [["CAI-1", "CAI-2", "CAI-1"], 1]);
+  assert.equal(store.saveBoardPass({ ...boardPass(1, { recorded: null }), atMs: minuteMs(1) + BOARD_RECORD_KEEP_MS + 1 }).kind, "saved");
+  assert.deepEqual(left(), [["CAI-2", "CAI-1"], 0]);
+  savePass(store, 4, { recorded: null, answers: [finding("CAI-1", stopOf("CAI-1"), 4)] });
+  assert.deepEqual(store.boardRecord().open.map(({ ticketKey, firstEntryId }) => [ticketKey, firstEntryId]), [["CAI-2", null], ["CAI-1", 1]], "the first entry is still named");
+  const { cause } = stopOf("CAI-3");
+  savePass(store, 5, { answers: [finding("CAI-3", stopOf("CAI-3"), 5)] });
+  savePass(store, 6, { ended: [leaving("issue-CAI-3")], cleared: [cause] });
+  const clearedAfter = (lateMs: number, change: Partial<BoardPass>) => {
+    assert.equal(store.saveBoardPass({ ...boardPass(6, { recorded: null, ...change }), atMs: minuteMs(6) + BOARD_RECORD_KEEP_MS + lateMs }).kind, "saved");
+    return [...store.boardRecord().clearedCauses];
+  };
+  assert.deepEqual(clearedAfter(1, { answers: [finding("CAI-3", stopOf("CAI-3", "same-stop-again"), 6)] }), [cause], "the pass that brings the stop back");
+  assert.deepEqual(clearedAfter(2, {}), [cause], "while the stop is open");
+  assert.deepEqual(clearedAfter(3, { ended: [leaving("issue-CAI-3")] }), [], "once it ended");
+  store.close();
+});
+
+void test("a store without the board record takes it, and a project taken off the board keeps its entries until a pass ends them", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length - 2);
+  let store = openStore(path);
+  const [item, kept] = store.listItems();
+  const stop = stopOf("CAI-1");
+  savePass(store, 1, { recorded: { project: item!.projectRef, continues: false, ...NOTHING_KEPT }, answers: [{ ...finding("CAI-1", stop, 1), projects: [item!.projectRef] }] });
+  assert.deepEqual(store.remove(item!.itemId), { kind: "removed", found: true, itemIds: [item!.itemId] });
+  store.close();
+  store = openStore(path);
+  assert.deepEqual([store.listItems(), store.boardRecord().open.map(({ projects }) => projects)], [[kept], [[item!.projectRef]]]);
+  savePass(store, 2, { recorded: null, ended: [leaving("issue-CAI-1")] });
+  const { open, uncleared, clearedCauses } = store.boardRecord();
+  assert.deepEqual([open, uncleared.map(({ ticketKey }) => ticketKey), clearedCauses.size], [[], ["CAI-1"], 0]);
+  store.close();
+});
+
+const DAY_MS = 24 * 60 * 60_000;
+const KEPT_PROJECT = ref("project-1");
+const readyOrder = (...keys: string[]) => keys.map((key) => ({ task: key, ticket: key, issue: ref(`issue-${key}`) }));
+const commitOf = (number: number, head: string, minute: number) => ({ pullRequest: `o/r#${number}`, head, readMs: minuteMs(minute) });
+
+void test("a damaged row of what happened after a step is named by the read, spoils no entry and stops no pass", (context) => {
+  const damages = {
+    board_orders: "UPDATE board_orders SET ready = '{' WHERE order_id = 1",
+    board_commits: "UPDATE board_commits SET head = ' ' WHERE head = 'aaa'",
+    board_entries: "UPDATE board_entries SET end_reason = 'lost' WHERE entry_id = 1",
+  };
+  for (const [table, damage] of Object.entries(damages)) {
+    const path = scratch(context);
+    const store = openStore(path);
+    savePass(store, 1, { answers: [finding("CAI-1", stopOf("CAI-1"), 1), finding("CAI-2", buildStep("CAI-2"), 1)], recorded: { project: KEPT_PROJECT, continues: false, order: readyOrder("CAI-2"), commits: [commitOf(7, "aaa", 1)] } });
+    savePass(store, 2, { ended: [leaving("issue-CAI-1")], recorded: null });
+    rawSql(path, damage);
+    savePass(store, 3, { recorded: { project: KEPT_PROJECT, continues: true, order: readyOrder("CAI-2", "CAI-3"), commits: [commitOf(7, "bbb", 3)] } });
+    const { entries, orders, commits, damaged } = store.boardEvidence();
+    assert.deepEqual(damaged.map(({ table: named, row }) => [named, row]), [[table, 1]]);
+    assert.deepEqual([entries.at(-1)!.entryId, orders.at(-1)!.order, commits.at(-1)], [2, readyOrder("CAI-2", "CAI-3"), commitOf(7, "bbb", 3)], table);
+    const { open, uncleared, unreadable } = store.boardRecord();
+    assert.deepEqual([open.length, uncleared.length, unreadable], [1, 1, []], table);
+    store.close();
+  }
+});
+
+void test("orders and commits go after 90 days, but not the order in force when they begin or a commit that is still shown", (context) => {
+  const store = openStore(scratch(context));
+  const pass = (atMs: number, order: ReturnType<typeof readyOrder>, ...commits: ReturnType<typeof commitOf>[]) =>
+    assert.deepEqual(store.saveBoardPass({ ...boardPass(0), atMs, recorded: { project: KEPT_PROJECT, continues: true, order, commits } }), { kind: "saved" });
+  const kept = () => { const { orders, commits } = store.boardEvidence(); return [orders.map(({ atMs }) => (atMs - minuteMs(0)) / 60_000), commits]; };
+  const [merged, shown] = [commitOf(7, "aaa", 0), commitOf(8, "bbb", 0)];
+  pass(minuteMs(0), readyOrder("CAI-1"), merged, shown);
+  pass(minuteMs(1), readyOrder("CAI-2"), shown);
+  const later = { ...shown, readMs: minuteMs(9) };
+  pass(minuteMs(0) + BOARD_RECORD_KEEP_MS, readyOrder("CAI-2"), later);
+  assert.deepEqual(kept(), [[0, 1], [merged, shown]], "the first order still held when the 90 days began");
+  pass(minuteMs(1) + BOARD_RECORD_KEEP_MS, readyOrder("CAI-2"), later);
+  assert.deepEqual(kept(), [[1], [merged, shown]], "a commit waits a day longer");
+  pass(minuteMs(1) + BOARD_RECORD_KEEP_MS + DAY_MS, readyOrder("CAI-2"), later);
+  assert.deepEqual(kept(), [[1], [shown]], "still in force and still shown, with the first read's time");
+  savePass(store, 0, { recorded: null, atMs: minuteMs(3) + 3 * BOARD_RECORD_KEEP_MS });
+  assert.deepEqual(kept(), [[], []], "nobody looked at the project any more");
+  store.close();
+});
+
+void test("a commit last shown 89 days ago keeps its first read when another project's pass comes before it is shown again", (context) => {
+  const store = openStore(scratch(context));
+  const show = (atMs: number, readMs: number) => assert.equal(store.saveBoardPass({ ...boardPass(0), atMs, recorded: { project: KEPT_PROJECT, continues: true, order: [], commits: [{ ...commitOf(7, "aaa", 0), readMs }] } }).kind, "saved");
+  show(minuteMs(0), minuteMs(0));
+  show(minuteMs(-1) + DAY_MS, minuteMs(1));
+  const backMs = minuteMs(1) + BOARD_RECORD_KEEP_MS;
+  savePass(store, 0, { atMs: backMs, recorded: { project: ref("project-2"), continues: false, ...NOTHING_KEPT } });
+  show(backMs, backMs);
+  assert.deepEqual(store.boardEvidence().commits, [commitOf(7, "aaa", 0)]);
+  store.close();
+});
+
+void test("a store of the version before keeps its board entries, which say that nobody kept why they ended", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length);
+  const answer = JSON.stringify({ kind: "step", step: "start-build", target: { ticket: "CAI-1" }, notJudged: [], oldestReadMs: null });
+  rawSql(path, `INSERT INTO board_entries (kind, connection_id, external_id, ticket_key, projects, answer, rules_version, setting, first_seen_ms, ended_ms)
+    SELECT 'ticket', 'linear-work', 'issue-CAI-' || value, 'CAI-' || value, '[{"connectionId":"linear-work","externalId":"project-1"}]', '${answer}', 1, 3, ${minuteMs(1)}, iif(value = 1, ${minuteMs(2)}, NULL) FROM json_each('[1,2]');
+    INSERT INTO board_recorded VALUES ('linear-work', 'project-1', ${minuteMs(1)}, ${minuteMs(2)})`);
+  const store = openStore(path);
+  assert.deepEqual([store.boardRecord().open.map(({ ticketKey }) => ticketKey), boardRows(path, RECORDED_TIMES).length], [["CAI-2"], 1]);
+  const old = { entryId: 1, countedMs: null, endReason: "unknown", endedAfterGap: null };
+  assert.deepEqual(store.boardEvidence(), { entries: [old, { ...old, entryId: 2, endReason: null }], orders: [], commits: [], damaged: [] });
+  savePass(store, 3, { ended: [leaving("issue-CAI-2")], recorded: { project: KEPT_PROJECT, continues: true, order: "no-plan", commits: [commitOf(7, "aaa", 3)] } });
+  const { entries, orders, commits } = store.boardEvidence();
+  assert.deepEqual([entries, orders, commits], [[old, { ...old, entryId: 2, endReason: "ticket-left", endedAfterGap: false }],
+    [{ project: KEPT_PROJECT, atMs: minuteMs(3), setting: 3, order: "no-plan" }], [commitOf(7, "aaa", 3)]]);
+  store.close();
+});
+
+const WEEK_MS = 7 * DAY_MS;
+/** A store whose clock is seven days and ten minutes after the first pass, so minute 10 is where the window starts. */
+function boardListStore(context: TestContext, named = 2) {
+  const opened = storeWithProjects(context, { now: () => new Date(minuteMs(10) + WEEK_MS) });
+  const ids = [opened.first, opened.second, opened.third].slice(0, named);
+  assert.equal(opened.store.changeBoardSetting({ projects: ids, limit: 3 }, byCommand).kind, "saved");
+  return opened;
+}
+function listed(store: TrackedWorkStore, itemId?: string, take?: number) {
+  const read = store.boardList(itemId, (error) => assert.fail(String(error)));
+  if (read.kind !== "read") return assert.fail(read.kind);
+  return read.draft.slice(take ?? read.draft.available);
+}
+const namedProjects = (list: ReturnType<typeof listed>) => list.projects.map((project) => (project.named ? project : assert.fail("not named")));
+const stopsOf = (list: ReturnType<typeof listed>) => list.stops.map(({ group, types }) => [group, types.map(({ type, count }) => [type, count])]);
+const stopAs = (key: string, type: string, group: string, cause = key): BoardAnswer =>
+  ({ kind: "stop", type, group, action: "look-at-ticket", facts: {}, cause, notJudged: [], oldestReadMs: null }) as unknown as BoardAnswer;
+const rawSql = (path: string, sql: string) => {
+  const raw = new DatabaseSync(path);
+  try { raw.exec(sql); } finally { raw.close(); }
+};
+
+void test("the board list gives every named project its open entries, stops first and oldest first, and a shared ticket in both", (context) => {
+  const { store, first, second } = boardListStore(context);
+  const wholeProject: BoardFinding = { subject: { kind: "project", ref: ref("project-2") }, ticketKey: null, projects: [ref("project-2")], answer: stopAs("p", "plan-not-read", "broken"), firstSeenMs: minuteMs(3) };
+  savePass(store, 11, { answers: [
+    finding("CAI-1", buildStep("CAI-1"), 1), finding("CAI-2", stopAs("CAI-2", "draft", "decision"), 5, ["project-1", "project-2"]),
+    finding("CAI-3", stopAs("CAI-3", "no-class", "decision"), 4), wholeProject,
+  ] });
+  const list = listed(store);
+  assert.deepEqual(namedProjects(list).map(({ itemId, name, entries }) => [itemId, name, entries.map((entry) => [entry.ticket, entry.kind, entry.name, entry.action, entry.since])]), [
+    [first, "Ship the board", [["CAI-3", "stop", "no-class", "look-at-ticket", at(4)], ["CAI-2", "stop", "draft", "look-at-ticket", at(5)], ["CAI-1", "step", "start-build", null, at(1)]]],
+    [second, "Ship the board", [[null, "stop", "plan-not-read", "look-at-ticket", at(3)], ["CAI-2", "stop", "draft", "look-at-ticket", at(5)]]],
+  ]);
+  assert.deepEqual(stopsOf(list), [["waits", []], ["decision", [["draft", 1], ["no-class", 1]]], ["broken", [["plan-not-read", 1]]]], "the shared ticket counts once");
+  store.close();
+});
+
+void test("the board list says that a project the setting does not name is not named, and lists no project when the setting names none", (context) => {
+  const { store, third } = boardListStore(context);
+  savePass(store, 11, { answers: [finding("CAI-1", stopAs("CAI-1", "draft", "decision"), 1, ["project-3"])] });
+  assert.deepEqual(listed(store, third), { ...listed(store, third), projects: [{ itemId: third, name: "Ship the board", named: false, overLimit: false }], stops: [{ group: "waits", types: [] }, { group: "decision", types: [] }, { group: "broken", types: [] }] });
+  assert.deepEqual(store.boardList("gone", (error) => assert.fail(String(error))), { kind: "not-found" });
+  assert.equal(store.changeBoardSetting({ projects: [] }, byCommand).kind, "saved");
+  assert.deepEqual([listed(store).projects, listed(store).damaged], [[], []]);
+  store.close();
+});
+
+void test("the board list counts the stops of seven days by type, the most frequent first, and a stop that came back uncleared once", (context) => {
+  const { store } = boardListStore(context);
+  const end = (key: string) => [leaving(`issue-${key}`)];
+  const stop = (key: string, type = "no-class", group = "decision") => finding(key, stopAs(key, type, group), 1);
+  savePass(store, 2, { answers: [stop("old"), stop("back"), stop("cleared"), stop("open", "draft"), stop("wait", "checks-pending", "waits")] });
+  savePass(store, 9, { ended: end("old") });
+  savePass(store, 20, { ended: [...end("back"), ...end("cleared")] });
+  savePass(store, 21, { cleared: ["cleared"] });
+  savePass(store, 30, { answers: [finding("back", stopAs("back", "no-class", "decision"), 30), finding("cleared", stopAs("cleared", "no-class", "decision"), 30), stop("step")] });
+  savePass(store, 31, { answers: [finding("step", buildStep("step"), 31)] });
+  assert.deepEqual(stopsOf(listed(store)), [["waits", [["checks-pending", 1]]], ["decision", [["no-class", 4], ["draft", 1]]], ["broken", []]],
+    "back once, cleared twice, step once, and the one that ended before the window not at all");
+  store.close();
+});
+
+void test("the board list gives each project its recorded time inside the seven days and as a share", (context) => {
+  const { store } = boardListStore(context);
+  const half = WEEK_MS / 2 / 60_000;
+  savePass(store, 0, { recorded: { project: ref("project-1"), continues: false, ...NOTHING_KEPT } });
+  savePass(store, 10 + half, {});
+  savePass(store, 110 + half, { recorded: { project: ref("project-1"), continues: false, ...NOTHING_KEPT } });
+  savePass(store, 111 + half, {});
+  savePass(store, 20, { recorded: { project: ref("project-2"), continues: false, ...NOTHING_KEPT } });
+  savePass(store, 21, { recorded: { project: ref("project-2"), continues: true, ...NOTHING_KEPT } });
+  assert.deepEqual(namedProjects(listed(store)).map(({ recordedMs, recordedPercent }) => [recordedMs, recordedPercent]), [[WEEK_MS / 2 + 60_000, 50], [60_000, 0]]);
+  store.close();
+});
+
+void test("the board list names a damaged entry by its ticket or number and still gives the others, with an unknown type under its own name", (context) => {
+  const { path, store, first } = boardListStore(context);
+  savePass(store, 11, { answers: [
+    finding("CAI-1", stopAs("CAI-1", "draft", "decision"), 1), finding("CAI-2", stopAs("CAI-2", "draft", "decision"), 2),
+    finding("CAI-3", stopAs("CAI-3", "a-type-of-before", "a-group-of-before"), 3), finding("CAI-4", buildStep("CAI-4"), 4, ["project-3"]), finding("CAI-5", buildStep("CAI-5"), 5),
+  ] });
+  rawSql(path, "UPDATE board_entries SET answer = 'cut' WHERE entry_id IN (1, 4); UPDATE board_entries SET projects = 'cut', ticket_key = NULL WHERE entry_id = 5; UPDATE board_entries SET projects = '[]' WHERE entry_id = 2");
+  const list = listed(store, first);
+  assert.deepEqual(list.damaged, ["CAI-1", "CAI-2", "entry 5"], "one of a project that was not asked for is left to its own answer");
+  assert.deepEqual(namedProjects(list)[0]!.entries.map(({ ticket, name }) => [ticket, name]), [["CAI-3", "a-type-of-before"]]);
+  assert.deepEqual(stopsOf(list).at(-1), ["a-group-of-before", [["a-type-of-before", 1]]]);
+  store.close();
+});
+
+void test("the board list cuts each project to the asked number of entries and says how many it left out", (context) => {
+  const { store } = boardListStore(context);
+  savePass(store, 11, { answers: [1, 2, 3].map((minute) => finding(`CAI-${minute}`, buildStep(`CAI-${minute}`), minute)) });
+  assert.deepEqual(namedProjects(listed(store, undefined, 1)).map(({ entries, leftOut }) => [entries.map(({ ticket }) => ticket), leftOut]), [[["CAI-1"], 2], [[], 0]]);
+  store.close();
+});
+
+void test("the board list names setting fields that fell back, and refuses a setting or a record that cannot be read", (context) => {
+  const { path, store, first } = boardListStore(context, 1);
+  rawSql(path, "UPDATE board_settings SET operator_from_round = 99");
+  assert.deepEqual([listed(store).unreadable, listed(store).projects.map(({ itemId }) => itemId)], [["operatorFromRound"], [first]]);
+  rawSql(path, "ALTER TABLE board_entries RENAME TO lost");
+  assert.throws(() => store.boardList(undefined, (error) => assert.fail(String(error))), /board_entries/u);
+  rawSql(path, "ALTER TABLE board_settings RENAME TO gone");
+  const failures: unknown[] = [];
+  assert.deepEqual(store.boardList(undefined, (error) => failures.push(error)), { kind: "setting-not-read" });
+  assert.equal(failures.length, 1);
+  store.close();
+});
+
+void test("the board list answers a listed project over the limit as over the limit, apart from one the setting does not list", (context) => {
+  const { store, first, second, third } = boardListStore(context);
+  assert.equal(store.changeBoardSetting({ limit: 1 }, byCommand).kind, "saved");
+  const marks = (itemId?: string) => listed(store, itemId).projects.map((project) => [project.itemId, project.named, project.named ? false : project.overLimit]);
+  assert.deepEqual([marks(), marks(second), marks(third)], [[[first, true, false], [second, false, true]], [[second, false, true]], [[third, false, false]]]);
+  store.close();
+});
+
+void test("the board list and the setting name a listed project that left the board as no longer tracked, also beyond the limit", (context) => {
+  const { store, first, second } = boardListStore(context);
+  assert.equal(store.changeBoardSetting({ limit: 1 }, byCommand).kind, "saved");
+  assert.equal(store.remove(second).kind, "removed");
+  const list = listed(store);
+  assert.deepEqual([list.projects.map(({ itemId }) => itemId), list.skipped], [[first], [second]]);
+  assert.partialDeepStrictEqual(boardSetting(store), { projects: [first], skipped: [second], listed: [first, second] });
   store.close();
 });

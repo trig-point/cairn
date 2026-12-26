@@ -36,6 +36,7 @@ import {
 } from "../src/bin.ts";
 import type { createCodexJudge } from "../src/subscription-judge.ts";
 import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
+import { readAgyAcpHelp } from "../src/gemini-acp-folder.ts";
 import {
   connectorRestartInvocation,
   recordConnectorProcess,
@@ -1367,6 +1368,32 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
+void test("buildConnector reads agy's conversations from the configured Gemini folder", {
+  skip: process.platform === "win32",
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-gemini-home-"));
+  const credentialPath = join(root, "machine.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "gemini-home", secret: "gemini-home-test-secret" }));
+  const { DatabaseSync } = await import("node:sqlite");
+  const database = new DatabaseSync(join(root, "conversation_summaries.db"));
+  database.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
+  database.exec("INSERT INTO conversation_summaries VALUES ('02c4728f-ed12-48d3-a594-12a7e4beaf48', 1)");
+  database.close();
+  const input = connectorConfigInput(0, credentialPath, 22, undefined, join(root, "state"));
+  const config = configSchema.parse({ ...input, daemon: { ...input.daemon, nodeId: "gemini-home" },
+    connector: { ...input.connector, transcript: { geminiHome: root } } });
+  const connector = await buildConnector(config, () => undefined,
+    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, { ...process.env, PATH: LAUNCHD_SYSTEM_PATH.join(":"), CAIRN_INSTALLED_AGENT_KINDS: "codex" });
+  context.after(async () => {
+    await connector.stop();
+    closeOperationStore(connector);
+    await rm(root, { recursive: true, force: true });
+  });
+  const { saved } = (connector as unknown as { geminiSessions: { options: { saved: () => ReadonlySet<string> | undefined } } }).geminiSessions.options;
+  assert.deepEqual([...saved() ?? []], ["02c4728f-ed12-48d3-a594-12a7e4beaf48"]);
+});
+
 async function startupProbeFixture(context: TestContext, port = 0, presenceError?: Error, admissionAsked?: string[]) {
   const root = await mkdtemp(join(tmpdir(), "cairn-startup-probes-"));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -1561,17 +1588,21 @@ void test("buildConnector starts and leaves Muse unreported when its CLI throws"
   }
 });
 
-for (const startupFailure of ["timeout", "permission"] as const) void test(`a non-canonical connector recovers CLI presence after ${startupFailure} in heartbeat and re-probes unreported Muse`, {
-  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
-}, async (context) => {
-  await nonCanonicalConnector(context, startupFailure);
-});
+// One connector carries the gateway too: another one passes this file's PowerShell start allowance.
+for (const [startupFailure, paidGateway, also] of [["timeout", false, ""], ["permission", true, ", and answers the paid model question over the uplink"]] as const) {
+  void test(`a non-canonical connector recovers CLI presence after ${startupFailure} in heartbeat and re-probes unreported Muse${also}`, {
+    timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+  }, async (context) => {
+    await nonCanonicalConnector(context, startupFailure, false, false, paidGateway);
+  });
+}
 
 void test("a Windows connector reports unavailable GitHub setup and keeps its uplink healthy", {
   skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
 }, async context => await nonCanonicalConnector(context, "permission", false, true));
 
-async function nonCanonicalConnector(context: TestContext, startupFailure: "timeout" | "permission", refuseDial = false, missingGitHub = false): Promise<void> {
+async function nonCanonicalConnector(context: TestContext, startupFailure: "timeout" | "permission", refuseDial = false, missingGitHub = false,
+  paidGateway = false): Promise<void> {
   const fixtureRoot = await mkdtemp(join(tmpdir(), "cairn-noncanonical-sync-"));
   const address = socketFixtureAddress(process.platform);
   const daemon = daemonServer([]);
@@ -1604,12 +1635,13 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
   const listening = listenWebSocketServer(server);
   const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   const reply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  const paidReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   let control: WebSocket | undefined;
   const heartbeat = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   server.on("connection", (socket) => socket.on("message", (data) => {
     const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
     control = socket;
-    if (frame.type === "connector.action.reply") reply.resolve(frame);
+    if (frame.type === "connector.action.reply") (frame.requestId === "paid-model" ? paidReply : reply).resolve(frame);
     if (frame.type === "connector.hello") {
       socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
         nodeId, fence: 0 }));
@@ -1620,12 +1652,17 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
   const port = await listening;
   if (refuseDial) await closeWebSocketServer(server);
   const input = connectorConfigInput(port, credentialPath, 22, undefined, stateRoot);
+  const modelGateway = { mode: "client" as const, relayUrl: "ws://127.0.0.1:18454", clientKeyPath: join(fixtureRoot, "key"), codex: { port: 18455 } };
   const config = configSchema.parse({
     ...input,
     corpus: { canonicalNodeId: "another-node" },
     daemon: { ...input.daemon, nodeId, stateFeedUrl: address.socketUrl },
+    ...(paidGateway ? { connector: { ...input.connector, modelGateway } } : {}),
   });
   assert.ok(config.connector);
+  const gateway = createModelGateway(config, "fixture-secret", nodeId);
+  const served = { answer: "served" as const, route: { label: "paid-work", revision: "a".repeat(64) } };
+  if (gateway !== undefined) context.mock.method(gateway, "readPaidModel", () => Promise.resolve(served));
   const claude = join(fixtureRoot, "claude");
   await writeFile(claude, "", { mode: 0o700 });
   const environment = { HOME: fixtureRoot, XDG_CONFIG_HOME: join(fixtureRoot, "config"),
@@ -1635,7 +1672,7 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
   const timer = new ManualTimer();
   const uplink = new UplinkTestGuard(context.signal);
   const connector = await buildConnector(config, () => undefined,
-    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }), undefined, undefined, environment, undefined, undefined, {
+    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }), undefined, undefined, environment, gateway, undefined, {
       ...(missingGitHub ? { windowsGitHubReady: () => true } : {}),
       onDiagnostic: (message, error) => { diagnostics.push(message); uplink.onDiagnostic(message, error); },
       keepaliveTimer: timer,
@@ -1675,6 +1712,11 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
     payload: { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] } }));
   assert.deepEqual((await uplink.waitFor(reply.promise)).reason, { code: missingGitHub ? "daemon-refused" : "muse-cli-missing" });
   assert.equal(commands.filter((command) => command === "muse").length, missingGitHub ? 1 : 2);
+  if (!paidGateway) return;
+  assert.ok((controlHello.capabilities as readonly string[]).includes("agent.paid-model.read"));
+  control!.send(serializeFrame({ type: "connector.action.request", requestId: "paid-model", nodeId, fence: 1, daemonGeneration: 1,
+    budgetMs: 5_000, action: "agent.paid-model.read", payload: { name: "work", model: "gpt-5.5" } }));
+  assert.deepEqual((await uplink.waitFor(paidReply.promise)).result, served);
 }
 
 /**
@@ -2423,14 +2465,14 @@ void test("a gateway Gemini ACP child gets the route's flags ahead of the subcom
   const seen = join(root, "argv");
   // Node stands in for agy: it runs the leading flags and records whatever follows them.
   const record = `require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(1)))`;
-  const client = await createGeminiAcpClient(root, () => {}, { CAIRN_AGY_PATH: process.execPath }, {
+  const client = await createGeminiAcpClient(root, () => {}, { CAIRN_AGY_PATH: process.execPath, HOME: root }, {
     accepted: true, flags: ["-e", record, "--"], managedRoute: { label: "Gemini gateway", revision: "fixture" },
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined),
-  });
+  }, { readHelp: () => Promise.resolve("--cli_dir_name") });
   await assert.rejects(client.call({ method: "initialize", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
     signal: context.signal }));
   await client.stopAndWaitForExit();
-  assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), ["acp"]);
+  assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), ["acp", "--cli_dir_name=cairn-acp"]);
 });
 
 void test("Gemini ACP preserves the route change refusal before creating a child", {
@@ -2467,4 +2509,53 @@ void test("a Windows supervisor check runs the System32 Windows PowerShell even 
     startConnector: () => { started = true; return Promise.resolve(); },
   });
   assert.deepEqual([outcome, started], ["foreground", true]);
+});
+
+void test("a gateway `agy acp` runs from a settings folder of Cairn's own, and the own sign-in does not", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-acp-folder-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { CAIRN_AGY_PATH: process.execPath, HOME: home, USERPROFILE: home };
+  const folder = join(home, ".gemini", "antigravity-cli", "cairn-acp");
+  const settings = join(folder, "settings.json");
+  const route = { accepted: true, flags: ["--no-server"], managedRoute: { label: "Gemini gateway", revision: "fixture" },
+    childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) } as const;
+  const started: (readonly string[])[] = [];
+  const open = async (gateway: typeof route | undefined, help = "  --cli_dir_name  Subdirectory") => {
+    const client = await createGeminiAcpClient(home, () => {}, environment, gateway, { platform: "linux",
+      readHelp: () => Promise.resolve(help), startChild: args => { started.push(args); throw new Error("no child"); } });
+    await assert.rejects(client.call({ method: "initialize", params: {}, signal: context.signal,
+      remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }));
+  };
+  await open(undefined);
+  assert.deepEqual(started.pop(), ["acp"]);
+  assert.equal(existsSync(join(home, ".gemini")), false);
+  await mkdir(join(folder, "log"), { recursive: true });
+  for (let day = 1; day <= 7; day++) await writeFile(join(folder, "log", `acp-server-2026010${day}_000000-1.log`), "");
+  await writeFile(settings, "{}");
+  await open(route);
+  assert.deepEqual(started.pop(), ["--no-server", "acp", "--cli_dir_name=cairn-acp"]);
+  assert.deepEqual(JSON.parse(await readFile(settings, "utf8")), { modelProvider: "gemini" });
+  assert.deepEqual((await readdir(join(folder, "log"))).sort().map(name => name.slice(11, 19)),
+    ["20260103", "20260104", "20260105", "20260106", "20260107"]);
+  await assert.rejects(open(route, "Usage of acp"), { message: "Update Cairn to use this agy version." });
+  // A folder where the file belongs cannot be written over.
+  await rm(settings);
+  await mkdir(join(settings, "held"), { recursive: true });
+  await assert.rejects(open(route), { message: "Cairn could not write agy's gateway settings." });
+  assert.deepEqual(started, []);
+});
+
+void test("agy's help counts only when the call ended cleanly", { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-help-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  // Node stands in for agy: the preloaded file prints the help and ends before `acp` is looked up.
+  const help = async (end: string) => {
+    const preload = join(root, "help.cjs");
+    await writeFile(preload, `require("node:fs").writeSync(2, "Usage of acp"); ${end}`);
+    return await readAgyAcpHelp(process.execPath, { ...process.env, NODE_OPTIONS: `--require "${preload.replaceAll("\\", "/")}"` });
+  };
+  assert.equal(await help("process.exit(0);"), "Usage of acp");
+  await assert.rejects(help("process.exit(3);"), { code: 3 });
 });

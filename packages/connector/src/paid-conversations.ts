@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isResumeSessionId, paidKeyName, RESUME_SESSION_ID_PATTERN } from "@cairn/contract";
+import { writeFileDurably } from "./durable-write.ts";
 
 export type LaunchAccount = string | null;
 
@@ -23,6 +24,13 @@ export function paidAccount(folder: string | undefined, sessionId: string): Laun
   }
   if (!paidKeyName.safeParse(name).success) throw new Error(`${path} holds no paid key name`);
   return name;
+}
+
+/** Codex has no hook: its session is put on the list before its pane starts. */
+export function recordPaidSession(folder: string, sessionId: string, name: string): void {
+  if (!isResumeSessionId(sessionId)) throw new Error("no session ID to record on a paid key");
+  const written = writeFileDurably(join(folder, sessionId), name, 0o600);
+  if (!written.written) throw new Error(written.error);
 }
 
 /**

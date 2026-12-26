@@ -47,6 +47,7 @@ import {
   CONNECTOR_PROTOCOL_VERSION,
   FLEET_REFUSAL_HEADER,
   FLEET_REFUSAL_REVOKED,
+  RELEASE_BUILD_NOT_REPORTED,
   decodeSocketText,
   machineSubprotocols,
   parseConnectorFrame,
@@ -54,17 +55,19 @@ import {
   serializeFrame,
   serializeHeartbeat,
   type ConnectorActionRequestFrame,
+  type MachineOs,
   type SidecarToConnectorFrame,
   type SpawnRelayRequest,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
-import { configSchema, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, READINESS_SAMPLE_INTERVAL_MS, resolveArchitectureStorePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, READINESS_SAMPLE_INTERVAL_MS, resolveArchitectureStorePath, resolveMachineReportsPath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { AgentProfileStore } from "@cairn/corpus-core/agent-profile";
 import { AGENT_PROFILE_DIRECTORY } from "@cairn/corpus-core/aidb-root";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { createProfileStoragePrivacy } from "@cairn/host-service";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar as startSidecar, type ComposedSidecar } from "../src/compose.ts";
+import { MachineReports } from "../src/machine-reports.ts";
 import { SessionTicketStore } from "../src/session-ticket-store.ts";
 import { Launches } from "../src/spawn/launches.ts";
 import { LaunchRecordStore } from "../src/feed/launch-records.ts";
@@ -423,6 +426,7 @@ async function openRawControlLeg(
     capabilities?: readonly UplinkActionName[];
     protocolVersion?: number;
     managedPlacement?: true;
+    os?: MachineOs;
     onFrame?: (frame: SidecarToConnectorFrame, socket: WebSocket) => void;
   }> = {},
 ): Promise<RawControlLeg> {
@@ -444,6 +448,7 @@ async function openRawControlLeg(
       forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
       daemonProtocolVersion: 20,
       ...(options.managedPlacement === true ? { managedPlacement: 1 as const } : {}),
+      ...(options.os === undefined ? {} : { os: options.os }),
       ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     }));
     socket.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
@@ -1542,6 +1547,56 @@ void test("the load timer stores which session a listed lane works in and on whi
   });
 });
 
+void test("a machine's system outlives a host restart and goes with the machine's removal", async () => {
+  await withLocalWorld(async world => {
+    const firstGeneration = 1;
+    const saved = () => new MachineReports({ path: resolveMachineReportsPath(world.statePath), admittedGeneration: () => firstGeneration, onDiagnostic: assert.fail })
+      .read(REMOTE_NODE_ID);
+    const first = await composeWith(world, [world.remoteRow]);
+    let remote: RawControlLeg | undefined;
+    try {
+      remote = await openRawControlLeg(first, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "system", { os: "win32" });
+    } finally {
+      remote?.socket.terminate();
+      await first.close();
+    }
+    const report = { os: "win32", build: RELEASE_BUILD_NOT_REPORTED };
+    assert.deepEqual(saved(), report);
+    const second = await composeWith(world, [world.remoteRow]);
+    await second.close();
+    assert.deepEqual(saved(), report);
+    const removed = await composeWith(world, []);
+    await removed.close();
+    assert.equal(saved(), undefined);
+  });
+});
+
+void test("CAI-7075: a start removes the update of a machine that left while the host was stopped, unless the fleet state is unreadable", async () => {
+  await withLocalWorld(async world => {
+    const restart = async (machines: readonly MachineRow[]) => { await (await composeWith(world, machines)).close(); };
+    const tables = [["update_runs", `${world.statePath}.operator-asks`], ["update_outputs", `${world.statePath}.operator-ask-output`]] as const;
+    const using = <Result,>(path: string, use: (db: DatabaseSync) => Result): Result => {
+      const db = new DatabaseSync(path);
+      try { return use(db); } finally { db.close(); }
+    };
+    const rows = () => tables.map(([table, path]) => using(path, db => db.prepare(`SELECT node_id FROM ${table}`).all().length));
+    await restart([world.remoteRow]);
+    const run = { runId: "run", terminalId: "terminal", nodeId: REMOTE_NODE_ID, state: "exited", exitCode: 1, close: "done", wantedBuild: "new" };
+    using(tables[0][1], db => db.prepare("INSERT INTO update_runs (node_id, run_id, terminal_id, record) VALUES (?, ?, ?, ?)")
+      .run(REMOTE_NODE_ID, run.runId, run.terminalId, JSON.stringify(run)));
+    using(tables[1][1], db => db.prepare("INSERT INTO update_outputs VALUES (?, ?, ?)").run(REMOTE_NODE_ID, run.runId, "output"));
+    await restart([world.remoteRow]);
+    assert.deepEqual(rows(), [1, 1], "an admitted machine keeps them");
+    const fleetState = await readFile(world.statePath);
+    await writeFile(world.statePath, "not a fleet state");
+    await restart([]);
+    assert.deepEqual(rows(), [1, 1], "nobody knows who is admitted");
+    await writeFile(world.statePath, fleetState);
+    await restart([]);
+    assert.deepEqual(rows(), [0, 0]);
+  });
+});
+
 void test("bulk move holds both launch boundaries across replay and restart", async () => {
   await withLocalWorld(async (world) => {
     const startReply = Promise.withResolvers<() => void>();
@@ -2328,6 +2383,8 @@ void nodeTest("published managed web spawn sends the approved identity and prese
       await mkdir(join(world.root, ".cairn", "setup-check"), { recursive: true });
       const setupName = "setup-check-abcdef0123456789abcd";
       const setupOptions = { setupCheck: true, workingDirectory: ".cairn/setup-check" };
+      assert.partialDeepStrictEqual(await spawn("setup-check-fedcba9876543210fedc", { ...setupOptions, kind: "claude", paidKey: "work" }, host),
+        { type: "error", code: "unauthorized" });
       const setup = await spawn(setupName, setupOptions, host);
       assert.equal(setup?.type, "agent.spawned");
       assert.partialDeepStrictEqual(await spawn(setupName, setupOptions, secondHost),

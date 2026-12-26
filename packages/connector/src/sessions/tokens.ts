@@ -178,7 +178,7 @@ async function countClaude(claudeHome: string, sessionId: string, spans: readonl
 }
 
 /** A UUIDv7 starts with its creation time, which names the day folder; never a search of the whole store. */
-async function codexSessionFile(codexHome: string, sessionId: string): Promise<string | undefined> {
+export async function codexSessionFile(codexHome: string, sessionId: string): Promise<string | undefined> {
   if (UUID_PATTERN.exec(sessionId)?.[1] !== "7") return undefined;
   const startedAt = new Date(Number.parseInt(sessionId.replace("-", "").slice(0, 12), 16));
   for (const offset of [0, -1, 1]) {

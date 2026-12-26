@@ -25,6 +25,12 @@ export function geminiChildEnvironment(baseUrl: string) {
 
 export type GeminiChildEnvironment = ReturnType<typeof geminiChildEnvironment>;
 
+/** Whether a process carries the key only a Cairn gateway start sets; undefined when it cannot be read. */
+export function readGeminiGatewayMark(pid: number): Promise<boolean | undefined> {
+  const { GEMINI_API_KEY } = geminiChildEnvironment("").set;
+  return environmentMatches(pid, { set: { GEMINI_API_KEY }, unset: [] });
+}
+
 export class GeminiGatewayAcpRefusal extends Error {
   public readonly refusal: StartRefusalCause;
 
@@ -56,7 +62,13 @@ export async function readProcessEnvironment(pid: number, timeout: number, signa
     : (await readDarwinEnvironment(pid, timeout, signal)).trim().split(/\s+/u);
 }
 
-export async function readGeminiChildEnvironment(pid: number, expected: GeminiChildEnvironment, bounds?: ProcessReadBounds): Promise<boolean | undefined> {
+export function readGeminiChildEnvironment(pid: number, expected: GeminiChildEnvironment, bounds?: ProcessReadBounds): Promise<boolean | undefined> {
+  return environmentMatches(pid, expected, bounds);
+}
+
+async function environmentMatches(
+  pid: number, expected: Readonly<{ set: Readonly<Record<string, string>>; unset: readonly string[] }>, bounds?: ProcessReadBounds,
+): Promise<boolean | undefined> {
   const timeout = Math.min(2_000, Math.floor(bounds?.timeoutMs ?? 2_000));
   if (timeout < 1 || bounds?.signal?.aborted) return undefined;
   try {

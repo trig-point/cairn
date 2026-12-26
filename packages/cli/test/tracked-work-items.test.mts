@@ -4,6 +4,7 @@ import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
@@ -34,16 +35,18 @@ async function member(context: TestContext, uplinkUrl: string, secret: string, p
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(path, JSON.stringify(value), { mode: 0o600 });
   }
-  return Object.assign(async (...args: string[]) => {
-    const out: string[] = [];
-    const err: string[] = [];
-    const code = await runTrackedWorkCommand(args, { environment, progress, print: line => out.push(line), warn: line => err.push(line) });
-    return { code, out, err };
-  }, { environment });
+  return Object.assign(runner(environment, progress), { environment });
 }
 
+const runner = (environment: NodeJS.ProcessEnv, progress?: InstallProgress) => async (...args: string[]) => {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runTrackedWorkCommand(args, { environment, progress, print: line => out.push(line), warn: line => err.push(line) });
+  return { code, out, err };
+};
+
 /** A real host with one tracked item; its Linear key file is missing, so no read leaves the machine. */
-async function hostWithItem(context: TestContext) {
+async function hostWithItem(context: TestContext, seed: (store: TrackedWorkStore, itemId: string) => void = () => undefined) {
   const root = await realpath(await privateTempDirectory(join(tmpdir(), "tracked-work-host-")));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const { credentialPath } = resolveHostInstallPaths(environment, REMOTE_NODE);
@@ -57,16 +60,22 @@ async function hostWithItem(context: TestContext) {
   assert.equal(opened.kind, "opened");
   if (opened.kind !== "opened") return assert.fail();
   const registered = opened.store.register({ projectRef: { connectionId: "linear-work", externalId: "0123456789ab" }, words: "Board", tier: "now", doneCheck: { kind: "merged-prs" } });
-  opened.store.close();
   assert.equal(registered.kind, "registered");
   if (registered.kind !== "registered") return assert.fail();
+  seed(opened.store, registered.itemId);
+  opened.store.close();
   const fleet = installed.sidecar.fleet!;
   const linear = { connections: { "linear-work": { tokenPath: join(root, "missing-linear.key"), reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 } } };
-  const sidecar = await composeSidecar(configSchema.parse({ ...installed, sidecar: { ...installed.sidecar, webBuildDirectory: undefined, port: 0,
-    authToken: randomBytes(32).toString("base64url"), linear, fleet: { ...fleet, statePath, uplink: { ...fleet.uplink!, port: 0 } } } }));
+  const input = { ...installed, sidecar: { ...installed.sidecar, webBuildDirectory: undefined, port: 0,
+    authToken: randomBytes(32).toString("base64url"), linear, fleet: { ...fleet, statePath, uplink: { ...fleet.uplink!, port: 0 } } } };
+  const sidecar = await composeSidecar(configSchema.parse(input));
+  const configPath = resolveConfigFilePath(environment);
+  await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
+  await writeFile(configPath, JSON.stringify({ ...input, sidecar: { ...input.sidecar, port: sidecar.address.port } }), { mode: 0o600 });
   context.after(async () => { await sidecar.close(); await rm(root, { recursive: true, force: true }); });
   const cairn = await member(context, `ws://127.0.0.1:${sidecar.connectorUplink!.address().port}`, secret);
-  return { cairn, itemId: registered.itemId };
+  const toPort = (port: number) => writeFile(configPath, JSON.stringify({ ...input, sidecar: { ...input.sidecar, port } }), { mode: 0o600 });
+  return { cairn, onHost: runner(environment), toPort, itemId: registered.itemId, storePath: trackedWorkStorePath(statePath) };
 }
 
 // Purpose: list reads over the /lane uplink that cairn ask post uses, so a member config with no host token can read.
@@ -239,6 +248,9 @@ void test("tracked-work show prints one line for each owner without access", SOC
   assert.deepEqual(shown.out.filter(line => line.startsWith("No access")), ["No access to acme on GitHub", "No access to example-org on GitHub"], shown.err.join("\n"));
 });
 
+/** `show` ends with its second read; a fake host that only has a summary makes that line say it was not read. */
+const itemLines = (out: readonly string[]) => out.filter(line => !line.startsWith("Next steps and stops:"));
+
 const TOKEN_ROW = { repository: "owner/repo", number: 7, mergedAt: "2026-12-25T18:06:00.000Z", rounds: 2, counted: 8, uncounted: 1, withoutPool: 0, newInput: 1500, cachedInput: 20, output: 3, gap: null };
 
 // Purpose: the pull requests behind the review tokens are one request of their own, with the number left out.
@@ -287,7 +299,7 @@ void test("tracked-work show prints how long pull requests took to merge and why
     trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: JSON.stringify({ ...JSON.parse(hostileSummary()) as object, numbers }) }] });
   context.after(plane.close);
   const cairn = await member(context, plane.endpoint.url, secret);
-  assert.deepEqual((await cairn("show", "tracker")).out.slice(-4), ["Opening to merge: 48 min median, 3 h slowest tenth (41 of 46)",
+  assert.deepEqual(itemLines((await cairn("show", "tracker")).out).slice(-4), ["Opening to merge: 48 min median, 3 h slowest tenth (41 of 46)",
     "  Last 7 days, pull requests linked to a ticket. Left out: 5 with no opening time. Oldest read Dec 25, 1:06 PM ET",
     "Review tokens: too few to tell (4 of 5)", "  Last 7 days, merged pull requests linked to a ticket. Left out: 1 with no review round. Counted 9 of 9 seat runs. Not counted: the judge, Claude's cache writes, seats without a meter. Read Dec 25, 1:06 PM ET"]);
   const parsed = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { numbers: object };
@@ -304,7 +316,7 @@ void test("tracked-work escapes control, format and line-separator characters in
   const listed = await cairn("list");
   assert.deepEqual(listed.out, [`tracker  ${HOSTILE_ESCAPED}  blocked: ${HOSTILE_ESCAPED}  ${HOSTILE_ESCAPED}`]);
   const shown = await cairn("show", "tracker");
-  assert.equal(shown.out.length, 9, shown.out.join("\n"));
+  assert.equal(itemLines(shown.out).length, 9, shown.out.join("\n"));
   assert.ok(shown.out.every(line => !UNPRINTABLE.test(line)), "a printed line holds a raw control or separator character");
   assert.ok(shown.out.join("\n").includes(`Members shown: 1\n  ${HOSTILE_ESCAPED}  ${HOSTILE_ESCAPED}`));
   for (const args of [["list", "--json"], ["show", "tracker", "--json"]]) {
@@ -442,11 +454,111 @@ void test("tracked-work show prints why the next step is next, or why none is", 
   const secret = randomBytes(32).toString("base64url");
   const replies = cases.map(([more]) => summaryOf(more));
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
-    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: replies.shift()! }] });
+    trackedWorkReplies: (message: ClientMessage) => message.type === "tracked-work.slice.get" ? [{ type: "error", requestId: message.requestId, code: "internal", message: "no list here" }]
+      : [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: replies.shift()! }] });
   context.after(plane.close);
   const show = await member(context, plane.endpoint.url, secret);
   for (const [, line] of cases) {
     const shown = await show("show", page.rail[0]!.itemId);
-    assert.deepEqual(shown.out.filter(out => /^(?:Next|Nothing)/u.test(out)), [line], shown.err.join("\n"));
+    assert.deepEqual(itemLines(shown.out).filter(out => /^(?:Next|Nothing)/u.test(out)), [line], shown.err.join("\n"));
   }
+});
+
+// Purpose: the command crosses the host's own connection to a real host, and a member machine has no such connection.
+void test("tracked-work board-setting reads and changes the setting on the host, and is refused elsewhere and for bad values", SOCKET, async context => {
+  const { cairn, onHost, itemId } = await hostWithItem(context);
+  const first = ["Projects: none", "Limit: 1", "Operator from round: 4", "Never changed"];
+  assert.deepEqual(await onHost("board-setting"), { code: 0, out: first, err: [] });
+  assert.deepEqual(await cairn("board-setting", "--limit", "2"), { code: 1, out: [], err: ["cairn tracked-work: Run this command on the host"] });
+  assert.deepEqual(await onHost("board-setting", "--limit", "51"), { code: 1, out: [], err: ["cairn tracked-work: Use a limit of 1 to 50, a round of 1 to 10, and each project once."] });
+  assert.deepEqual((await onHost("board-setting", "--projects", "gone")).err, ["cairn tracked-work: No tracked project has that item ID"]);
+  for (const args of [["--limit"], ["--limit", "two"], ["--limit", "1", "--limit", "2"], ["--projects", "a,,b"], ["--tier", "now"], ["extra"]]) assert.equal((await onHost("board-setting", ...args)).code, 64, args.join(" "));
+  assert.deepEqual((await onHost("board-setting")).out, first);
+  const changed = await onHost("board-setting", "--projects", itemId, "--operator-from-round", "3");
+  assert.equal(changed.code, 0, changed.err.join("\n"));
+  assert.deepEqual(changed.out.map(line => line.replace(/: .* ET, /u, ": time, ")), [`Projects: ${itemId}`, "Limit: 1", "Operator from round: 3", "Change 1: time, command on the host", "Before: --projects none --limit 1 --operator-from-round 4"]);
+  assert.deepEqual((await onHost("board-setting", "--projects", "none", "--limit", "1", "--operator-from-round", "4")).out.slice(0, 3), first.slice(0, 3));
+});
+
+// Purpose: what the command says and how it ends when the host's answer is damaged or never comes.
+void test("tracked-work board-setting offers no way back it could not read, fails on a setting it could not read, and says what a lost reply means", SOCKET, async context => {
+  const { onHost, toPort } = await hostWithItem(context);
+  const first = { sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [] as string[], setAt: null, setBy: null };
+  const setting = { ...first, sequence: 2, limit: 2, setBy: { kind: "host-command" }, projects: [], skipped: [], previous: { ...first, sequence: 1 } };
+  let answer: object | "closed" = setting;
+  const plane = await startFakePlane({ statuses: [], trackedWorkReplies: message => {
+    if (answer === "closed") { plane.closePeers(); return []; }
+    const reply = { type: "tracked-work.board-setting.result", requestId: message.requestId, setting: answer };
+    return [reply as ServerMessage];
+  } });
+  context.after(plane.close);
+  await toPort(Number(new URL(plane.endpoint.url).port));
+  const before = (out: readonly string[]) => out.filter(line => line.startsWith("Before:"));
+  assert.deepEqual(before((await onHost("board-setting")).out), ["Before: --projects none --limit 1 --operator-from-round 4"]);
+  answer = { ...setting, previous: { ...setting.previous, unreadable: ["projects"] } };
+  const damaged = await onHost("board-setting");
+  assert.deepEqual([damaged.code, before(damaged.out)], [0, []]);
+  answer = { ...setting, sequence: null, previous: null, unreadable: ["projects", "limit", "operatorFromRound", "setAt", "setBy"] };
+  assert.deepEqual(await onHost("board-setting"), { code: 1, out: [], err: ["cairn tracked-work: The host could not read the board setting"] });
+  answer = "closed";
+  assert.deepEqual(await onHost("board-setting"), { code: 1, out: [], err: ["cairn tracked-work: The host did not answer"] });
+  assert.deepEqual(await onHost("board-setting", "--limit", "2"), { code: 1, out: [], err: ["cairn tracked-work: Not known if saved; read the setting again"] });
+});
+
+// Purpose: show ends with the project's next steps and stops, read from the host's own record and cut to the reply's size limit.
+void test("tracked-work show prints the project's recorded stops, says how many did not fit, and says when the setting does not name it", SOCKET, async context => {
+  const projectRef = { connectionId: "linear-work", externalId: "0123456789ab" };
+  const atMs = Date.now() - 60_000;
+  const answer = { kind: "stop", type: "draft", group: "decision", action: "mark-ready-or-close", facts: {}, notJudged: [], oldestReadMs: null } as const;
+  const { cairn, onHost, itemId } = await hostWithItem(context, (store, id) => {
+    assert.equal(store.changeBoardSetting({ projects: [id] }, { kind: "host-command" }).kind, "saved");
+    assert.equal(store.saveBoardPass({ atMs, recorded: null, rulesVersion: 1, setting: 1, ended: [], cleared: [], answers: Array.from({ length: 1500 }, (_, index) => ({
+      subject: { kind: "ticket" as const, ref: { connectionId: "linear-work", externalId: `issue-${index}` } }, ticketKey: `CAI-${index}`, projects: [projectRef],
+      answer: { ...answer, cause: `cause-${index}` }, firstSeenMs: atMs - 1500 + index,
+    })) }).kind, "saved");
+  });
+  const { out, err } = await cairn("show", itemId);
+  const rows = out.filter(line => line.includes("Stop: Pull request is a draft, since "));
+  assert.equal(rows[0]?.startsWith("  CAI-0  "), true, err.join("\n"));
+  const leftOut = out.find(line => line.endsWith(" more left out"));
+  assert.equal(Number(leftOut?.trim().split(" ")[0]), 1500 - rows.length);
+  assert.ok(out.includes("    1500  Pull request is a draft"));
+  const json = JSON.parse((await cairn("show", itemId, "--json")).out[0]!) as { board: { note: string; projects: { named: boolean }[] } };
+  assert.equal(json.board.note, "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.");
+  assert.deepEqual(json.board.projects.map(({ named }) => named), [true]);
+  assert.equal((await onHost("board-setting", "--projects", "none")).code, 0);
+  assert.equal((await cairn("show", itemId)).out.at(-1), "  The board setting does not name this project");
+});
+
+// Purpose: a host that cannot answer the second read leaves the rest of show standing, and says so in one line.
+void test("tracked-work show keeps the item and says in one line that the next steps and stops were not read", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => message.type === "tracked-work.slice.get"
+      ? [{ type: "error", requestId: message.requestId, code: "internal", message: "Board setting could not be read" }]
+      : [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary() }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  const shown = await cairn("show", "tracker");
+  assert.equal(shown.code, 0);
+  assert.equal(shown.out.at(-1), "Next steps and stops: not read (Board setting could not be read)");
+  assert.ok(shown.out[0]?.startsWith("tracker  ") && shown.out.some(line => line.startsWith("Orchestrator: ")), shown.out.join("\n"));
+  assert.equal((JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { boardNotRead: string }).boardNotRead, "Board setting could not be read");
+});
+
+// Purpose: a listed project the limit cuts reads as over the limit on the command, and an unread setting reaches it as an error.
+void test("tracked-work show says that a listed project is over the limit, and that a setting the host cannot read was not read", SOCKET, async context => {
+  let second = "";
+  const { cairn, storePath } = await hostWithItem(context, (store, first) => {
+    const registered = store.register({ projectRef: { connectionId: "linear-work", externalId: "ba9876543210" }, words: "Cut", tier: "now", doneCheck: { kind: "merged-prs" } });
+    if (registered.kind !== "registered") return assert.fail(registered.kind);
+    second = registered.itemId;
+    assert.equal(store.changeBoardSetting({ projects: [first, second], limit: 1 }, { kind: "host-command" }).kind, "saved");
+  });
+  assert.equal((await cairn("show", second)).out.at(-1), "  Over the limit");
+  const json = JSON.parse((await cairn("show", second, "--json")).out[0]!) as { board: { projects: { overLimit: boolean }[] } };
+  assert.deepEqual(json.board.projects.map(({ overLimit }) => overLimit), [true]);
+  const database = new DatabaseSync(storePath);
+  try { database.exec("ALTER TABLE board_settings RENAME TO gone"); } finally { database.close(); }
+  assert.equal((await cairn("show", second)).out.at(-1), "Next steps and stops: not read (Board setting could not be read)");
 });
