@@ -769,3 +769,19 @@ void test("a wheel turn below the terminal's last row moves the view", async () 
   await page.waitForFunction((shown) => (document.querySelector(".xterm-rows") as HTMLElement).innerText !== shown, before);
   await page.close();
 });
+
+void test("an agent page opened during another page's hold takes its own size when the hold lapses", async () => {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", leaseOwner: "another-page" });
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  const { requestId, paneId } = await nthSent(page, "pane.attach", 1);
+  await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+    epochReason: "resubscribe", geometry: { width: 40, height: 10 }, data: Buffer.from("ready").toString("base64") });
+  await page.getByText("ready").first().waitFor();
+  assert.deepEqual(await sentOf(page, "pane.resize"), [], "the holder decides the size");
+  await page.evaluate(() => window.terminalPage.lease(
+    { type: "lease.released", nodeId: "orbit", sessionId: "session-invoice-retry", epoch: 1, reason: "disconnected" }));
+  const resize = await nthSent(page, "pane.resize", 1);
+  const { width, height } = resize.geometry as { width: number; height: number };
+  assert.ok(width > 40 && height > 10, `the page's own fit, not the holder's ${String(width)}x${String(height)}`);
+  await page.close();
+});
