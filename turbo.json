@@ -13,7 +13,7 @@
     "scripts/story-test-selection.mts"
   ],
   "cacheDir": ".turbo/cache",
-  "globalPassThroughEnv": ["CAIRN_HEAVY_HELD", "GITHUB_ACTIONS", "XDG_STATE_HOME"],
+  "globalPassThroughEnv": ["CAIRN_HEAVY_HELD", "CAIRN_HEAVY_NOTICED", "GITHUB_ACTIONS", "XDG_STATE_HOME"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

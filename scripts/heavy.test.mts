@@ -109,3 +109,41 @@ void test("every build, typecheck and test in the workspace and the heavy root s
   assert.deepEqual([...problems("", read(""), rootNames), ...found], []);
   assert.deepEqual(rootNames.filter((name) => read("")[name] === undefined), []);
 });
+
+void test("a script that Turbo starts inside a held place takes no second one", posixOnly, (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "heavy turbo "));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { globalPassThroughEnv } = JSON.parse(readFileSync(join(root, "turbo.json"), "utf8")) as { globalPassThroughEnv: string[] };
+  const manager = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { packageManager: string }).packageManager;
+  mkdirSync(join(directory, "bin"));
+  mkdirSync(join(directory, "a"));
+  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "fixture", packageManager: manager }));
+  writeFileSync(join(directory, "pnpm-workspace.yaml"), 'packages:\n  - "a"\n');
+  writeFileSync(join(directory, "turbo.json"), JSON.stringify({ globalPassThroughEnv, tasks: { typecheck: { cache: false } } }));
+  writeFileSync(join(directory, "a", "package.json"), JSON.stringify({
+    name: "a", scripts: { typecheck: `node ${JSON.stringify(heavy)} typecheck`, "typecheck:direct": "echo inner-ran" },
+  }));
+  // At a limit of one, a run without the marker would wait for the place its own parent holds.
+  writeFileSync(join(directory, "bin", "task-ledger"), `#!/usr/bin/env node
+const argv = process.argv.slice(2);
+if (process.env.CAIRN_HEAVY_HELD !== "outer") { console.error("would wait for its own place"); process.exit(75); }
+const [command, ...args] = argv.slice(argv.indexOf("--") + 1);
+process.exit(require("node:child_process").spawnSync(command, args, { stdio: "inherit" }).status ?? 1);
+`);
+  chmodSync(join(directory, "bin", "task-ledger"), 0o755);
+  const result = spawnSync(join(root, "node_modules", ".bin", "turbo"), ["run", "typecheck", "--ui=stream"], {
+    cwd: directory,
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_ACTIONS: "false", CAIRN_HEAVY_HELD: "outer", PATH: [join(directory, "bin"), process.env.PATH].join(delimiter) },
+    timeout: readTestTimeout(undefined, "hangCeilingMs"),
+    windowsHide: true,
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /inner-ran/u);
+});
+
+void test("a script started by one that already said task-ledger is missing does not say it again", posixOnly, (context) => {
+  const result = run(context, { environment: { CAIRN_HEAVY_NOTICED: "1" } });
+  assert.deepEqual(result.lines, [inner], result.stderr);
+  assert.equal(result.stderr, "");
+});

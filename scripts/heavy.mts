@@ -3,8 +3,6 @@
 // Runs the package's `<name>:direct` script, in the machine's line for heavy work when `task-ledger` is installed.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 
 import { resolveCommandLaunch } from "../packages/movement/src/command-launch.mts";
 import { installedTaskLedger } from "../packages/movement/src/ledger-workload.mts";
@@ -20,9 +18,12 @@ const manager = process.env.npm_execpath?.trim() || "pnpm";
 const inner = [...(/\.[cm]?js$/iu.test(manager) ? [process.execPath, manager] : [manager]), "run", `${name}:direct`, ...argumentsList];
 
 function taskLedger(): string | undefined {
-  const found = installedTaskLedger(process.env, process.cwd())
-    ?? installedTaskLedger({ PATH: join(homedir(), ".local", "bin"), PATHEXT: process.env.PATHEXT }, process.cwd());
-  if (found === undefined) process.stderr.write("heavy: task-ledger not installed; running without a place\n");
+  const found = installedTaskLedger(process.env, process.cwd());
+  // Said once for each command: the scripts it starts inherit the mark.
+  if (found === undefined && process.env.CAIRN_HEAVY_NOTICED !== "1") {
+    process.stderr.write("heavy: task-ledger not installed; running without a place\n");
+    process.env.CAIRN_HEAVY_NOTICED = "1";
+  }
   return found;
 }
 

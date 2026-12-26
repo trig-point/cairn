@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { accessSync, constants as fsConstants, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
-import { constants, tmpdir } from "node:os";
-import { dirname, join, posix, win32 } from "node:path";
+import { constants, homedir, tmpdir } from "node:os";
+import { delimiter, dirname, join, posix, win32 } from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { resolveCommandLaunch } from "./command-launch.mts";
@@ -48,7 +48,11 @@ export function resolveTaskLedger(
   return taskLedgerCandidates(environment, platform, cwd).find((candidate) => executables.has(candidate));
 }
 
-export function installedTaskLedger(environment: NodeJS.ProcessEnv, cwd: string): string | undefined {
+export function installedTaskLedger(inherited: NodeJS.ProcessEnv, cwd: string): string | undefined {
+  // A shell without ~/.local/bin on PATH must still wait in line.
+  const pathName = Object.keys(inherited).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+  const fallback = join(inherited.HOME || homedir(), ".local", "bin");
+  const environment = { ...inherited, [pathName]: [inherited[pathName], fallback].filter(Boolean).join(delimiter) };
   const executables = new Set(taskLedgerCandidates(environment, process.platform, cwd).filter((candidate) => {
     try { accessSync(candidate, fsConstants.X_OK); return statSync(candidate).isFile(); }
     catch (error) {
@@ -57,6 +61,27 @@ export function installedTaskLedger(environment: NodeJS.ProcessEnv, cwd: string)
     }
   }));
   return resolveTaskLedger(environment, process.platform, cwd, executables);
+}
+
+const CALLER_CHECK_MILLISECONDS = 1_000;
+
+/** Calls `gone` once the process that ran the hook has ended, so a dead push does not stay in line. */
+function watchCaller(pid: number, gone: () => void): () => void {
+  const look = (): string | undefined => {
+    const result = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", windowsHide: true });
+    // A failed `ps` is no proof that the caller ended.
+    if (result.error !== undefined || result.status === null) return undefined;
+    const [state = "", ...started] = result.stdout.trim().split(/\s+/u);
+    return state === "" || state.startsWith("Z") ? "" : started.join(" ");
+  };
+  const began = look();
+  const timer = setInterval(() => {
+    const now = look();
+    if (now === undefined || began === undefined || now === began && now !== "") return;
+    clearInterval(timer);
+    gone();
+  }, CALLER_CHECK_MILLISECONDS);
+  return () => clearInterval(timer);
 }
 
 function reportResult(result: GateSupervisorResult, kind: "gate" | "mutation", label: string): number {
@@ -93,6 +118,7 @@ export async function runLedgerWorkload(
 ): Promise<WorkloadResult> {
   const ledger = installedTaskLedger(environment, cwd);
   if (ledger === undefined) process.stderr.write(`${label}: task-ledger not installed; running without a slot\n`);
+  const childEnvironment = ledger === undefined ? { ...environment, CAIRN_HEAVY_NOTICED: "1" } : environment;
   // `run` may wait in line, so a starter inside the place marks when the ceiling begins to count.
   const startMark = ledger === undefined || kind !== "gate" || process.platform === "win32" ? undefined
     : join(mkdtempSync(join(tmpdir(), "cairn-push-")), "started");
@@ -106,7 +132,7 @@ export async function runLedgerWorkload(
   const request = JSON.stringify({ workload, kind, cwd, startMark });
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), request], {
     cwd,
-    env: environment,
+    env: childEnvironment,
     detached: true,
     stdio: ["pipe", observeStdout === undefined ? "inherit" : "pipe", "inherit", "pipe"],
     windowsHide: true,
@@ -131,6 +157,8 @@ export async function runLedgerWorkload(
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", terminate);
   process.once("SIGHUP", hangup);
+  const caller = Number(environment.CAIRN_PUSH_CALLER);
+  const unwatch = kind === "gate" && process.platform !== "win32" && caller > 1 ? watchCaller(caller, interrupt) : () => undefined;
   try {
     await new Promise<void>((resolveExit, rejectError) => {
       child.once("error", rejectError);
@@ -144,6 +172,7 @@ export async function runLedgerWorkload(
       : Object.entries(constants.signals).find((entry) => result.workload.status === 128 + entry[1])?.[0] as NodeJS.Signals | undefined;
     return { exitCode, signal: result.workload.signal ?? ledgerSignal ?? null, usedLedger: ledger !== undefined };
   } finally {
+    unwatch();
     removeMark();
     child.stdin?.end();
     process.removeListener("SIGINT", interrupt);

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import type { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -177,4 +178,109 @@ require("node:child_process").spawnSync(command, args, { stdio: "inherit" });
   assert.equal(existsSync(mark), true);
   push.kill("SIGKILL");
   await until(() => !existsSync(dirname(mark)));
+});
+
+/** Waits for something another process does; the test runner's time limit is the only clock. */
+async function eventually(context: TestContext, condition: () => boolean): Promise<void> {
+  while (!condition()) {
+    context.signal.throwIfAborted();
+    await new Promise(setImmediate);
+  }
+}
+
+const alive = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; return false; }
+};
+
+/** A stand-in `task-ledger` that stays in line for ever, saying who it is and what it was given. */
+function waitingLedger(directory: string): string {
+  const seen = join(directory, "seen.json");
+  writeFileSync(join(directory, "task-ledger"), `#!/usr/bin/env node
+require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2) }));
+setInterval(() => {}, 1000);
+`);
+  chmodSync(join(directory, "task-ledger"), 0o755);
+  return seen;
+}
+
+void test("when the git that runs the hook is killed, the hook leaves the line", posixOnly, async (context) => {
+  const directory = folder(context);
+  const seen = waitingLedger(directory);
+  writeFileSync(join(directory, "pnpm"), `#!/usr/bin/env node
+console.log(JSON.stringify({ packages: ["fixture"], tasks: [{ package: "fixture" }] }));
+`);
+  chmodSync(join(directory, "pnpm"), 0o755);
+  const hook = fileURLToPath(new URL("../../../.githooks/pre-push", import.meta.url));
+  // Stands in for git, the hook's parent; no input means no refs, so the gate runs.
+  const git = spawn(process.execPath, ["-e",
+    "require('node:child_process').spawn(process.argv[1], { stdio: ['ignore', 'ignore', 'ignore'] }); setInterval(() => {}, 1000)", hook], {
+    cwd: new URL("../../../", import.meta.url),
+    env: { ...process.env, PATH: [directory, dirname(process.execPath), process.env.PATH].join(delimiter), TURBO_CACHE_DIR: directory },
+    stdio: "ignore", windowsHide: true,
+  });
+  context.after(() => git.kill("SIGKILL"));
+  await eventually(context, () => existsSync(seen) && readFileSync(seen, "utf8").endsWith("}"));
+  const { pid, argv } = JSON.parse(readFileSync(seen, "utf8")) as { pid: number; argv: string[] };
+  context.after(() => { if (alive(pid)) process.kill(pid, "SIGKILL"); });
+  git.kill("SIGKILL");
+  await eventually(context, () => !alive(pid));
+  assert.equal(existsSync(dirname(argv[argv.indexOf("--started") + 1]!)), false);
+});
+
+void test("the push check finds task-ledger in ~/.local/bin when PATH does not have it", posixOnly, (context) => {
+  const home = folder(context);
+  const bin = join(home, ".local", "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "task-ledger"), "#!/bin/sh\nexit 23\n");
+  chmodSync(join(bin, "task-ledger"), 0o755);
+  const driver = `
+    import { runLedgerWorkload } from ${JSON.stringify(new URL("../src/ledger-workload.mts", import.meta.url).href)};
+    process.exitCode = (await runLedgerWorkload("gate", "pre-push", process.execPath, ["-e", ""], process.cwd())).exitCode;
+  `;
+  const result = node(["--input-type=module", "-e", driver], { PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), HOME: home });
+  assert.equal(result.status, 23, result.stderr);
+});
+
+void test("the supervisor's ceiling waits for the start mark", posixOnly, async (context) => {
+  const directory = folder(context);
+  const mark = join(directory, "started");
+  // Steps the supervisor's clock on request and reports which process groups it signalled.
+  const clock = join(directory, "clock.mjs");
+  writeFileSync(clock, `
+    import { mock } from "node:test";
+    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const signals = [];
+    const kill = process.kill.bind(process);
+    process.kill = (pid, signal) => { if (pid < 0 && signal !== 0) signals.push(signal); return kill(pid, signal); };
+    process.on("message", (milliseconds) => {
+      mock.timers.tick(milliseconds);
+      setImmediate(() => process.send(signals));
+    });
+  `);
+  const request = JSON.stringify({ workload: [process.execPath, "-e", "setInterval(() => {}, 1000)"], kind: "gate", cwd: directory, startMark: mark });
+  const supervisor = spawn(process.execPath, ["--import", clock, workloadFile, request], {
+    stdio: ["pipe", "ignore", "ignore", "pipe", "ipc"], windowsHide: true,
+  });
+  context.after(() => supervisor.kill("SIGKILL"));
+  let result = "";
+  (supervisor.stdio[3] as Readable).setEncoding("utf8").on("data", (chunk: string) => { result += chunk; });
+  const closed = new Promise((done) => supervisor.once("close", done));
+  // The supervisor can end between two steps, so a step also ends with it.
+  const step = (milliseconds: number) => Promise.race([closed, new Promise<unknown>((done) => {
+    supervisor.once("message", done);
+    supervisor.send(milliseconds, () => undefined);
+  })]);
+  const day = 24 * 60 * 60 * 1_000;
+  assert.deepEqual(await step(day), []);
+  writeFileSync(mark, "");
+  // One step to see the mark, then past the ceiling and the grace after it.
+  await step(1_000);
+  while (result === "" && supervisor.exitCode === null) {
+    context.signal.throwIfAborted();
+    await step(day);
+  }
+  supervisor.kill("SIGKILL");
+  await closed;
+  assert.equal((JSON.parse(result) as { terminal: string }).terminal, "timedOut");
 });
