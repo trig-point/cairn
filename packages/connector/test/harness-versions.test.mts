@@ -1,11 +1,10 @@
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
-import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
 import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
@@ -13,11 +12,9 @@ import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
 import { classifyHarness, parseConnectorFrame } from "@cairn/contract/fleet";
 
 import { FleetConnector } from "../src/index.ts";
-import { GIT_DEADLINE_MS, GIT_KILL_GRACE_MS, createRunGit, systemRunGit } from "../src/harness-git.ts";
+import { GIT_DEADLINE_MS, GIT_KILL_GRACE_MS, createRunGit } from "../src/harness-git.ts";
 import { parseClaudeRoute, parseCodexRoute } from "../src/harness-routing.ts";
 import {
-  HARNESS_FILE_REFRESH_MS,
-  HARNESS_VERSION_REFRESH_MS,
   HarnessProbe,
   PANE_READING_MAX_AGE_MS,
   harnessHomes,
