@@ -3,8 +3,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { Worker } from "node:worker_threads";
 import { alertsPath, parseMachine, watchdogProblems, type Machine } from "./deploy-watchdog-machine.mts";
-import { main, runCycle, type AddressReading, type Deps, type HostReading } from "./deploy-watchdog.mts";
+import { runCycle, type AddressReading, type Deps, type HostReading } from "./deploy-watchdog.mts";
 
 const previous = "a".repeat(40);
 const release = "b".repeat(40);
@@ -351,12 +352,19 @@ void test("the watchdog entry point runs the configured agent command", async (c
   machine.agentCommand = [process.execPath, "-e",
     'require("node:fs").writeFileSync(process.argv[1], require("node:fs").readFileSync(0))', agentLog];
   await writeFile(machinePath, JSON.stringify(machine));
-  const log = context.mock.method(console, "log", () => {});
-  assert.equal(await main(["--config", machinePath]), 1);
+  const worker = new Worker(new URL("./deploy-watchdog.mts", import.meta.url), {
+    argv: ["--config", machinePath], stdout: true, stderr: true,
+  });
+  worker.stderr.resume();
+  const log: string[] = [];
+  worker.stdout.setEncoding("utf8").on("data", (chunk: string) => { log.push(chunk); });
+  const status = await new Promise<number>((resolve, reject) => {
+    worker.once("exit", resolve).once("error", reject);
+  });
+  assert.equal(status, 1);
   const alert = await readFile(agentLog, "utf8");
   assert.match(alert, /^The deploy watchdog cannot check/u);
-  assert.equal(log.mock.callCount(), 1);
-  const output = JSON.parse(String(log.mock.calls[0]?.arguments[0])) as { unsentAlerts: unknown };
+  const output = JSON.parse(log.join("")) as { unsentAlerts: unknown };
   assert.deepEqual(output.unsentAlerts, { phone: [alert] });
 });
 

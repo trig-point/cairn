@@ -320,8 +320,8 @@ function sendAlert(command: string[], text: string): Promise<void> {
   });
 }
 
-export async function main(args: string[]): Promise<number> {
-  const { values } = parseArgs({ args, options: { config: { type: "string" } } });
+async function main(): Promise<number> {
+  const { values } = parseArgs({ options: { config: { type: "string" } } });
   if (values.config === undefined) throw new Error("usage: deploy-watchdog.mts --config <machine file>");
   const machine = readMachine(values.config);
   const { agentCommand } = machine;
@@ -337,6 +337,6 @@ export async function main(args: string[]): Promise<number> {
 }
 
 if (isMainModule(process.argv[1], import.meta.url)) {
-  try { process.exitCode = await main(process.argv.slice(2)); }
+  try { process.exitCode = await main(); }
   catch (error) { console.error(message(error)); process.exitCode = 2; }
 }
