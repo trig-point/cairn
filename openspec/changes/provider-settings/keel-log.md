@@ -74,3 +74,4 @@
 - 2026-12-25 | 4.52 | removed | operator | The step that saved the mode falls away with the mode.
 - 2026-12-25 | 4.52 | added | operator | Gemini uses the gateway as Claude and Codex do, with no saved choice.
 - 2026-12-25 | 7.45 | removed | operator | Taken into 4.52.
+- 2026-12-25 | 7.56 | added | bug | On Dec 25 the limit held the whole fleet to 21 Codex connections, and the account preference had no effect.

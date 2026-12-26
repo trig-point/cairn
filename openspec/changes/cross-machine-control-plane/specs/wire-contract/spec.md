@@ -105,11 +105,13 @@ gets one `unauthorized` error and no more lists.
 The status MAY carry `updateCommand`: the text that brings the machine named by `nodeId` to the host's
 own Cairn build, written for that machine's shell. The host alone builds it, and only for the
 operator's connections; a lane's status never has it. It is present only when the machine is behind the
-host or its last update failed, the machine is not the host, its reported system is `darwin` or
+host, or has the host's build in its report while its last update failed and no hello has named that build,
+the machine is not the host, its reported system is `darwin` or
 `win32`, and the host's release names its own build and download address. The rule is the same for a live, a
 refused and an offline machine. A refused machine is behind when its connector's protocol version is
 lower than the host's. A machine whose order is unknown is never behind: an offline machine that has not
-connected since the host started gets no command. Absence means there is nothing to run, and no reason is sent.
+connected since the host started gets no command, after a failed update either. A newer machine never gets one.
+When a run changes whether the last update failed, the host sends the status again. Absence means there is nothing to run, and no reason is sent.
 
 Sensitive keys `message`, `path`, `stack`, `absolutePath`, `workingDirectory`, and `cwd` are a
 deliberate exception to the known-frame unknown-field rule: a refusal reply is rejected when any of

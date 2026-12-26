@@ -52,7 +52,7 @@ function departure(sessionId: string | null, occurrenceId: string, extra: Partia
 function fleet(agents: readonly AgentRow[], departures: readonly DepartedAgent[]): FleetSnapshot {
   return {
     agents: [...agents],
-    feeds: [{ machine: NODE, feed: "live", since: null }],
+    feeds: [{ machine: NODE, feed: "live", since: null, rosterComplete: true }],
     departures: [...departures],
     transport: { state: "live", since: null, reason: null },
   };
@@ -125,6 +125,50 @@ void test("a page that never saw the departure follows the one successor naming 
   const twin = row("s-twin", "o-twin", { id: "term-twin", paneId: "w3:p1", replaces: { occurrenceId: "o-old", sessionId: "s-old" } });
   assert.equal(targetSummary(fleet([SUCCESSOR, twin], []), { sessionId: "s-old" }), "not-found");
   assert.equal(targetSummary(fleet([SUCCESSOR], []), { sessionId: "s-old", unreadable: true }), "not-found");
+});
+
+const RETURNED = row("s-old", "o-returned");
+
+void test("a missing launch follows its returning session on the same machine", () => {
+  assert.equal(targetSummary(fleet([
+    RETURNED, row("s-old", "o-remote", { machine: "remote" }),
+  ], [])), "followed o-returned");
+  assert.equal(targetSummary(fleet([row("s-old", "o-remote", { machine: "remote" })], [])), "not-found");
+});
+
+void test("a missing launch does not choose between two returning rows on the same machine", () => {
+  assert.equal(targetSummary(fleet([
+    RETURNED, row("s-old", "o-twin", { id: "term-twin" }),
+  ], [])), "not-found");
+});
+
+void test("a missing launch waits for the machine to finish listing returning rows", () => {
+  assert.equal(targetSummary({
+    ...fleet([RETURNED], []),
+    feeds: [{ machine: NODE, feed: "live", since: null, rosterComplete: false }],
+  }), "not-found");
+});
+
+void test("a different launch replayed first cannot take the original launch's address", () => {
+  const source = new LiveFleetSource({ onProtocolError: (error) => assert.fail(error) });
+  source.setTransportState("live");
+  source.receive({ ...stateFrame("s-old", "o-twin"), agentId: "term-twin" });
+  assert.equal(targetSummary(source.snapshot()), "not-found");
+  source.receive(stateFrame("s-old", "o-old"));
+  source.receive({ ...FEED_AVAILABLE, rosterComplete: true });
+  assert.equal(targetSummary(source.snapshot()), "exact o-old");
+});
+
+void test("a listed launch with a different session blocks reconnect fallback", () => {
+  assert.equal(targetSummary(fleet([row("s-other", "o-old"), RETURNED], [])), "not-found");
+});
+
+void test("a known departure takes precedence over a returning session", () => {
+  assert.equal(targetSummary(fleet([RETURNED], [departure("s-old", "o-old")])), "departed o-old");
+});
+
+void test("an unreadable route does not follow a returning session", () => {
+  assert.equal(targetSummary(fleet([RETURNED], []), { ...OLD_ROUTE, unreadable: true }), "not-found");
 });
 
 function stateFrame(sessionId: string, occurrenceId: string, replaces?: AgentStateMessage["replaces"]): AgentStateMessage {

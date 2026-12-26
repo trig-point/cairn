@@ -75,7 +75,7 @@ import {
   DispatchRosterReader,
   LaneTicketReader,
   claudeSessionStatusReaderFor,
-  claudeTranscriptReaderFromConfig,
+  claudePermissionModeReaderFromConfig,
   createPaneReaders,
   paidPaneReader,
   stampAgentReadings,
@@ -411,7 +411,7 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     nodeId,
     spawnRoot: connector.paths.spawnRoot,
     agentRoutes: connector.agentRoutes,
-    claudeReader: claudeTranscriptReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    claudeReader: claudePermissionModeReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
     claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
     codexServer: undefined,
@@ -1050,8 +1050,7 @@ async function composeStartedSidecar(
     reportFor: (nodeId) => machineReports.read(nodeId),
     cairnDriftFor: harnessStatus.cairnDriftFor,
     feed: () => composedConsumer.current,
-    // CAI-7075 answers this from the updates it runs; until then no result of one reaches the host.
-    lastUpdateFailed: () => false,
+    lastUpdateFailed: (nodeId) => machineUpdates.current?.lastUpdateFailed(nodeId) === true,
   });
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
   const gatewayKeys = composeGatewayKeys({
@@ -1788,8 +1787,7 @@ async function composeStartedSidecar(
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
-    // Every click is refused until the host builds the command (CAI-7073).
-    updateFor: () => undefined,
+    updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
   paneProtection.useRunHolds({

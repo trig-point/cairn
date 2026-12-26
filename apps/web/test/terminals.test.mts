@@ -588,8 +588,17 @@ async function assertKeyBarAboveKeyboard(path: string, screenName: string, cover
   if (agent) await page.getByRole("tab", { name: "Terminal" }).click();
   else await page.evaluate((row) => window.terminalPage.list(row), ROW);
   // The page takes its own size, maybe twice, and each can attach again; a key is taken once that is over.
-  await page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
-    && document.querySelector('[data-terminal-state="attached"]') !== null);
+  // The pane box can still hold the height it had before the bottom strip stood, so the rows must fit the corrected box.
+  await page.waitForFunction(() => {
+    const region = document.querySelector("[data-soft-keyboard]");
+    const host = region?.querySelector(".xterm")?.parentElement;
+    const grid = host?.querySelector(".xterm-screen")?.getBoundingClientRect().height;
+    const rows = document.querySelectorAll(".xterm-rows > div").length;
+    if (!region || !host || !grid || region.firstElementChild?.firstElementChild?.clientHeight !== region.clientHeight) return false;
+    const spare = host.clientHeight - grid;
+    return spare > -1 && spare < grid / rows && window.terminalAskedRows === rows
+      && document.querySelector('[data-terminal-state="attached"]') !== null;
+  });
   await page.locator(".xterm-helper-textarea").focus();
   // An agent takes no blank paste; the first return below would be counted after it.
   if (agent) {

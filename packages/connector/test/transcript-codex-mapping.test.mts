@@ -15,6 +15,7 @@ import {
   CodexTranscriptReader,
   type ListingBound,
 } from "../src/transcript/codex/mapping.ts";
+import { transcriptMask } from "../src/transcript/mask.ts";
 import {
   fitTranscriptPage,
   TranscriptReadRefusal,
@@ -102,6 +103,7 @@ type Listing = (threadId: string, bound: ListingBound) => Promise<boolean>;
 function readerOver(thread: FakeThread, threadListed: Listing = () => Promise.resolve(true)) {
   const diagnostics: string[] = [];
   const reader = new CodexTranscriptReader({
+    openMask: transcriptMask([]),
     server: { call: thread.call, codexVersion: "0.159.0" },
     threadListed,
     onDiagnostic: (message) => diagnostics.push(message),
@@ -158,6 +160,7 @@ function executorBudget(inlineClipBytes: number, replyFrameBytes: number) {
 
 function limitedReader(thread: FakeThread, inlineClipBytes: number, replyFrameBytes: number): CodexTranscriptReader {
   return new CodexTranscriptReader({
+    openMask: transcriptMask([]),
     server: { call: thread.call },
     threadListed: () => Promise.resolve(true),
     onDiagnostic: () => undefined,
@@ -211,6 +214,32 @@ void test("each mapped item kind renders as its row kind", async () => {
   ]);
   const divider = items(page).find((item) => item.kind === "divider");
   assert.equal(divider?.kind === "divider" ? divider.reason : undefined, "compaction");
+});
+
+void test("a follow opens one mask and masks each text once, however often it asks for an entry", async () => {
+  const texts = Array.from({ length: 6 }, (_, index) => `message ${String(index)}`);
+  const thread = new FakeThread(texts.slice(0, 2).map((text) => messageEntry("agentMessage", text, text)));
+  let masks: string[][] = [];
+  const reader = new CodexTranscriptReader({
+    server: { call: thread.call },
+    threadListed: () => Promise.resolve(true),
+    onDiagnostic: () => undefined,
+    openMask: () => {
+      const seen: string[] = [];
+      masks.push(seen);
+      const mask = transcriptMask([])();
+      return (text) => {
+        seen.push(text);
+        return mask(text);
+      };
+    },
+    now: () => 0,
+  });
+  const { cursor } = await reader.read(request());
+  thread.entries.push(...texts.slice(2).map((text) => messageEntry("agentMessage", text, text)));
+  masks = [];
+  assert.equal((await reader.read(request({ direction: "after", cursor }))).entries.length, 5);
+  assert.deepEqual(masks.map((seen) => [...seen].sort()), [texts.slice(1)]);
 });
 
 void test("reasoning items produce nothing", async () => {
@@ -291,6 +320,7 @@ void test("\"not supported yet\" with no listed thread is an empty conversation"
   }));
   const asked: string[] = [];
   const reader = new CodexTranscriptReader({
+    openMask: transcriptMask([]),
     server: world.server,
     threadListed: (threadId) => {
       asked.push(threadId);
