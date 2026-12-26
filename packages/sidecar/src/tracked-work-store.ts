@@ -250,6 +250,15 @@ const UPSERT_OBSERVATION = `INSERT INTO observations (${OBSERVATION_COLUMNS.join
 const SELECT_ITEMS = `SELECT tracked_items.*, tracked_initiatives.name AS initiative_name FROM tracked_items
   LEFT JOIN tracked_initiatives ON tracked_initiatives.initiative_id = tracked_items.initiative_id`;
 const SELECT_OBSERVATION = "SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ? AND scope_key = ?";
+const SELECT_SUBJECT_OBSERVATIONS = "SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ? ORDER BY sequence DESC";
+const SELECT_ROLE_OBSERVATIONS = "SELECT * FROM observations WHERE role = ? ORDER BY sequence DESC, scope_key";
+
+type ObservationEntry = Readonly<{ key: string; row: Row }>;
+type ParsedObservation = Readonly<{ row: Row; value: StoredObservation<EvidenceRole> }>;
+type ObservationRows = Readonly<{
+  subjects: Map<string, Map<string, ObservationEntry>>;
+  parsed: Map<string, ParsedObservation>;
+}>;
 
 export class TrackedWorkStore {
   readonly #database: TrackedWorkDatabase;
@@ -257,6 +266,9 @@ export class TrackedWorkStore {
   readonly #newItemId: () => string;
   readonly #issued = new WeakSet<object>();
   readonly #lost = new Map<string, LostAttempt>();
+  readonly #observationStatements = new Map<string, ReturnType<TrackedWorkDatabase["prepare"]>>();
+  readonly #cachedObservations = new Map<EvidenceRole, Map<string, ParsedObservation>>();
+  #observationRead: Map<EvidenceRole, ObservationRows> | undefined;
   #membershipGeneration = 0;
   #outsideGeneration = 0;
 
@@ -745,7 +757,7 @@ export class TrackedWorkStore {
     }
     const committed = writeTransaction(this.#database, (): CommitResult => {
       if (ticket.itemId !== undefined && this.item(ticket.itemId) === undefined) return { kind: "removed" };
-      const prior = this.#database.prepare(SELECT_OBSERVATION)
+      const prior = this.#observationStatement(SELECT_OBSERVATION)
         .get(ticket.role, ticket.subject.connectionId, ticket.subject.externalId, ticket.scopeKey);
       if (prior !== undefined && positiveInteger(prior.sequence) >= ticket.sequence) return { kind: "superseded" };
       const previous = prior === undefined ? undefined : readObservation(prior, ticket.role);
@@ -798,8 +810,55 @@ export class TrackedWorkStore {
       });
   }
 
+  /** Shares each role's rows for one synchronous read. */
+  public withObservationRows<Value>(read: () => Value): Value {
+    const previous = this.#observationRead;
+    this.#observationRead = new Map();
+    try {
+      return read();
+    } finally {
+      this.#observationRead = previous;
+    }
+  }
+
+  #observationStatement(sql: string): ReturnType<TrackedWorkDatabase["prepare"]> {
+    const prepared = this.#observationStatements.get(sql);
+    if (prepared !== undefined) return prepared;
+    const statement = this.#database.prepare(sql);
+    this.#observationStatements.set(sql, statement);
+    return statement;
+  }
+
+  #observationRows(role: EvidenceRole, read: Map<EvidenceRole, ObservationRows>): ObservationRows {
+    const loaded = read.get(role);
+    if (loaded !== undefined) return loaded;
+    const previous = this.#cachedObservations.get(role);
+    const subjects: ObservationRows["subjects"] = new Map();
+    const parsed: ObservationRows["parsed"] = new Map();
+    for (const row of this.#observationStatement(SELECT_ROLE_OBSERVATIONS).all(role)) {
+      const subject = refKey({ connectionId: text(row.connection_id), externalId: text(row.external_id) });
+      const scope = text(row.scope_key);
+      const key = JSON.stringify([subject, scope]);
+      const prior = previous?.get(key);
+      if (prior !== undefined && OBSERVATION_COLUMNS.every((column) => prior.row[column] === row[column])) parsed.set(key, prior);
+      const entries = subjects.get(subject) ?? new Map<string, ObservationEntry>();
+      entries.set(scope, { key, row });
+      subjects.set(subject, entries);
+    }
+    this.#cachedObservations.set(role, parsed);
+    const rows = { subjects, parsed };
+    read.set(role, rows);
+    return rows;
+  }
+
   public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {
-    const row = this.#database.prepare(SELECT_OBSERVATION).get(scope.role, subject.connectionId, subject.externalId, scopeKey(scope));
+    const key = scopeKey(scope);
+    if (this.#observationRead !== undefined) {
+      const { subjects, parsed } = this.#observationRows(scope.role, this.#observationRead);
+      const entry = subjects.get(refKey(subject))?.get(key);
+      return entry === undefined ? { outcome: "unread" } : parseObservationEntry(entry, scope.role, parsed) as StoredObservation<Scope["role"]>;
+    }
+    const row = this.#observationStatement(SELECT_OBSERVATION).get(scope.role, subject.connectionId, subject.externalId, key);
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
   }
 
@@ -812,8 +871,12 @@ export class TrackedWorkStore {
 
   /** Every scope row of one subject, newest sequence first, so an earlier scope stays readable as last known evidence. */
   public listObservations<Role extends EvidenceRole>(role: Role, subject: ExternalRef): readonly StoredObservation<Role>[] {
-    return this.#database.prepare(`SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?
-      ORDER BY sequence DESC`).all(role, subject.connectionId, subject.externalId).map((row) => readObservation(row, role));
+    if (this.#observationRead !== undefined) {
+      const { subjects, parsed } = this.#observationRows(role, this.#observationRead);
+      const entries = subjects.get(refKey(subject));
+      return entries === undefined ? [] : Array.from(entries.values(), (entry) => parseObservationEntry(entry, role, parsed));
+    }
+    return this.#observationStatement(SELECT_SUBJECT_OBSERVATIONS).all(role, subject.connectionId, subject.externalId).map((row) => readObservation(row, role));
   }
 
   /**
@@ -1095,6 +1158,15 @@ function readInitiative(row: Row): StoredInitiative {
     name: nullableText(row.name),
     tier: text(row.tier),
   };
+}
+
+function parseObservationEntry<Role extends EvidenceRole>({ key, row }: ObservationEntry, role: Role, parsed: ObservationRows["parsed"]): StoredObservation<Role> {
+  const previous = parsed.get(key);
+  if (previous !== undefined) return previous.value as StoredObservation<Role>;
+  // Parse on lookup so a damaged row fails only readers of its subject.
+  const value = deepFreeze(readObservation(row, role));
+  parsed.set(key, { row, value });
+  return value;
 }
 
 function readObservation<Role extends EvidenceRole>(row: Row, role: Role): StoredObservation<Role> {

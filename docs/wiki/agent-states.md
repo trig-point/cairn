@@ -141,6 +141,11 @@ from spawns still pending and the stand-ins for their parents, and the app names
 says since when. A pending row on that machine shows `as of <time>` where its age would
 be, and `stale` in the narrow rail.
 
+An open agent page says `<machine> is not connected` and keeps the last terminal picture and
+your draft. Typing and agent actions are disabled. A page opened during the outage shows the
+notice by itself. After the machine finishes listing its agents, the page resumes automatically
+if the agent is there. Otherwise it shows `Agent not found` or the recorded departure.
+
 The transport is the browser's own socket to the sidecar: `connecting`, `live`, `down` or
 `unauthenticated`. Anything but `live` shows a notice reading `transport <state> since <time>`,
 with the reason when there is one. While the transport is down, nothing on the screen is current,

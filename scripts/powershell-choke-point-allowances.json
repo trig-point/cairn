@@ -518,6 +518,14 @@
       "arguments": "launch",
       "reason": "recordedHerdr: a parameter reaches readProgram"
     },
+    "packages/cli/src/review-panel/approach.ts#runReservedApproach": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runReservedApproach: a parameter reaches openSeatLogins"
+    },
     "packages/cli/src/review-panel/command.ts#runCalibrationPanel": {
       "value": [
         ""
@@ -692,13 +700,31 @@
       "arguments": "launch",
       "reason": "createSetupHandoffs: a parameter reaches readPastedValue"
     },
+    "packages/cli/src/setup-handoffs.ts#desktopPasteFiles": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "readWindow"
+      ],
+      "arguments": "data",
+      "reason": "desktopPasteFiles: hands out a PowerShell value"
+    },
     "packages/cli/src/setup-handoffs.ts#readPastedValue": {
       "value": [
         ""
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "readPastedValue: a parameter reaches securePrivateDirectory"
+      "reason": "readPastedValue: a parameter reaches readEditorPaste"
+    },
+    "packages/cli/src/setup-handoffs.ts#readWindowsPasteWindow": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readWindowsPasteWindow: a parameter reaches startWindowsScriptProcess"
     },
     "packages/cli/src/setup-host-corpus.ts#setupHostCorpusSteps": {
       "value": [
@@ -1530,7 +1556,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "powershellPrivacy: a parameter reaches readWindowsFileDescriptor"
+      "reason": "powershellPrivacy: a parameter reaches readFilePrivacy"
     },
     "packages/connector/src/process-table.ts#processTablePowerShell": {
       "value": [
@@ -2632,6 +2658,9 @@
     "packages/connector/src/actions/terminal-run.ts#terminalRunShellOf": {
       "reason": "terminalRunShellOf starts PowerShell inside and hands callers data only"
     },
+    "packages/connector/src/gemini-acp-folder.ts#prepareGeminiAcpFolder": {
+      "reason": "prepareGeminiAcpFolder starts PowerShell inside and hands callers data only"
+    },
     "packages/connector/src/model-gateway/balancer-keys.ts#BalancerKeyAdmin": {
       "reason": "BalancerKeyAdmin starts PowerShell inside and hands callers data only"
     },
@@ -2943,8 +2972,8 @@
       "reason": "readProtectedText in installedMember"
     },
     "packages/cli/src/model-gateway-install.ts": {
-      "count": 20,
-      "reason": "attemptTeamClaudeLogins in stopAndSignIn; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in signInToTeamClaude (2); createCaDirectory in makeFolderPrivate; createCaDirectory in provisionTeamClaude; guideCodexLogin in provisionModelGatewayInstall; installModelGatewayResources in installModelGateway; pastedTeamClaudeCode in runTeamClaudeLogin; provisionCodexLogins in guideCodexLogin; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogins; securePrivateDirectory in createCaDirectory; signInPersonally in signInToTeamClaude; signInToTeamClaude in provisionTeamClaude; stopAndSignIn in signInPersonally"
+      "count": 24,
+      "reason": "attemptTeamClaudeLogins in stopAndSignIn; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in signInToTeamClaude (2); createCaDirectory in makeFolderPrivate; createCaDirectory in provisionTeamClaude; desktopPasteFiles in pastedTeamClaudeCode; desktopPasteFiles in readCompanyKey (2); desktopPasteFiles in runTeamClaudeLogin; guideCodexLogin in provisionModelGatewayInstall; installModelGatewayResources in installModelGateway; pastedTeamClaudeCode in runTeamClaudeLogin; provisionCodexLogins in guideCodexLogin; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogins; securePrivateDirectory in createCaDirectory; signInPersonally in signInToTeamClaude; signInToTeamClaude in provisionTeamClaude; stopAndSignIn in signInPersonally"
     },
     "packages/cli/src/model-gateway-update.ts": {
       "count": 35,
@@ -2962,13 +2991,17 @@
       "count": 3,
       "reason": "createSetupToolRuntime in readProgram (2); readProgram in recordedHerdr"
     },
+    "packages/cli/src/review-panel/approach.ts": {
+      "count": 1,
+      "reason": "openSeatLogins in runReservedApproach"
+    },
     "packages/cli/src/review-panel/calibration-worker.ts": {
       "count": 1,
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 6,
-      "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedPanel in run"
+      "count": 7,
+      "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
       "count": 2,
@@ -2984,15 +3017,15 @@
     },
     "packages/cli/src/revoke-cleanup.ts": {
       "count": 3,
-      "reason": "readEvidence in waitForRevokeCleanup (2); readProtectedText in readEvidence"
+      "reason": "readEvidence in poll; readProtectedText in poll; readProtectedText in readEvidence"
     },
     "packages/cli/src/revoke-command.ts": {
       "count": 4,
       "reason": "installedMember in revokeSelf; revokeMachine in runRevokeCommand; revokeSelf in runRevokeCommand; takePrivateRunLock in revokeSelf"
     },
     "packages/cli/src/revoke.ts": {
-      "count": 62,
-      "reason": "a PowerShell string in restart (2); applyRegistryReload in reload; createWindowsConfigWriteOperations in revokeMachine; createWindowsTaskServiceManager in readHost; finishRevoke in revokeMachine; inspectOwnedSidecar in inspect; observed in finishRevoke (6); observed in observeRowless (2); observed in revokeMachine (5); observeRevocation in observed; observeRowless in revokeMachine; qualifyCredential in revokeMachine; readAdmissionSnapshot in snapshotFor; readCleanup in observeRowless; readCleanup in refreshCleanup; readConfig in finishRevoke (2); readConfig in observeRevocation; readConfig in readCleanup; readConfig in readHost; readConfig in refreshCleanup (2); readConfig in revokeMachine; readConfig in snapshotFor; readCredential in finishRevoke; readCredential in qualifyCredential; readHost in revokeMachine; readProtectedText in readText; readText in readConfig; readText in readHost; readText in readText; readText in requiredText; readText in retainedHash; refreshCleanup in finishRevoke; reload in finishRevoke; reload in refreshCleanup; requiredText in readCredential; requiredText in readHost; restart in finishRevoke; retainedHash in selectHash; runAdmissionCommand in restart (3); selectHash in revokeMachine; snapshotFor in finishRevoke; snapshotFor in observeRevocation; snapshotFor in readCleanup; snapshotFor in restart; snapshotFor in revokeMachine; waitForRevokeCleanup in readCleanup; withPowerShellScript in restart"
+      "count": 56,
+      "reason": "a PowerShell string in restart (2); applyRegistryReload in reload; createWindowsConfigWriteOperations in revokeMachine; createWindowsTaskServiceManager in readHost; finishRevoke in revokeMachine; inspectOwnedSidecar in inspect; observed in finishRevoke (6); observed in observeRowless; observed in revokeMachine (5); observeRevocation in observed; observeRowless in revokeMachine; qualifyCredential in revokeMachine; readAdmissionSnapshot in snapshotFor; readCleanup in finishRevoke; readCleanup in observeRowless; readConfig in finishRevoke (2); readConfig in observeRevocation; readConfig in readHost; readConfig in revokeMachine; readConfig in snapshotFor; readCredential in finishRevoke; readCredential in qualifyCredential; readHost in revokeMachine; readProtectedText in readText; readText in readConfig; readText in readHost; readText in readText; readText in requiredText; readText in retainedHash; reload in finishRevoke; requiredText in readCredential; requiredText in readHost; restart in finishRevoke; retainedHash in selectHash; runAdmissionCommand in restart (3); selectHash in revokeMachine; snapshotFor in finishRevoke; snapshotFor in observeRevocation; snapshotFor in readCleanup; snapshotFor in restart; snapshotFor in revokeMachine; waitForRevokeCleanup in readCleanup; withPowerShellScript in restart"
     },
     "packages/cli/src/setup-adopt.ts": {
       "count": 3,
@@ -3011,8 +3044,8 @@
       "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runPowerShell; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver (2); createSetupCommandRunner in uncancelledRunner; runPowerShell in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runPowerShell"
     },
     "packages/cli/src/setup-command.ts": {
-      "count": 55,
-      "reason": "adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedSetupAnswers in readSavedAnswers; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
+      "count": 57,
+      "reason": "adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; desktopPasteFiles in runSetupInvocation (2); executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedSetupAnswers in readSavedAnswers; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
     },
     "packages/cli/src/setup-final-check.ts": {
       "count": 14,
@@ -3027,8 +3060,8 @@
       "reason": "memberGatewayKeyAccepted in checkSetupGateway; readProtectedText in checkSetupGateway (2)"
     },
     "packages/cli/src/setup-handoffs.ts": {
-      "count": 2,
-      "reason": "readPastedValue in secret; securePrivateDirectory in readPastedValue"
+      "count": 5,
+      "reason": "readEditorPaste in readPastedValue; readPastedValue in secret; readWindowsPasteWindow in desktopPasteFiles; securePrivateDirectory in readEditorPaste; startWindowsScriptProcess in readWindowsPasteWindow"
     },
     "packages/cli/src/setup-host-corpus.ts": {
       "count": 8,
@@ -3083,8 +3116,8 @@
       "reason": "checkSetupReadiness in check (2); createSetupReadinessRuntime in action; createSetupReadinessRuntime in check; createSetupReadinessRuntime in checkSetupReadiness; createSetupReadinessRuntime in createSetupReadinessSteps"
     },
     "packages/cli/src/setup-runner.ts": {
-      "count": 5,
-      "reason": "createSetupHandoffs in runStep; runStep in timedStep; runSteps in runSetupSteps; takePrivateRunLock in runSteps; timedStep in runSteps"
+      "count": 7,
+      "reason": "createSetupHandoffs in runStep; desktopPasteFiles in runStep (2); runStep in timedStep; runSteps in runSetupSteps; takePrivateRunLock in runSteps; timedStep in runSteps"
     },
     "packages/cli/src/setup-tool-install.ts": {
       "count": 10,
@@ -3215,8 +3248,8 @@
       "reason": "codexAppServerFromConfig in createCodexAppServer"
     },
     "packages/connector/src/bin.ts": {
-      "count": 54,
-      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readPosixProcessStartedAtMs in buildConnector; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in buildConnector; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; withSharedPowerShell in module scope"
+      "count": 57,
+      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; createWindowsAgentCliResolver in windowsAgyResolver (2); FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readPosixProcessStartedAtMs in buildConnector; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in buildConnector; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; windowsAgyResolver in buildConnector; withSharedPowerShell in module scope"
     },
     "packages/connector/src/claude-session-status.ts": {
       "count": 3,
@@ -3227,8 +3260,8 @@
       "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
     },
     "packages/connector/src/connector.ts": {
-      "count": 22,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readTable; readWindowsCommandLines in commandLines; readWindowsProcessTable in readPaneShellTable"
+      "count": 25,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readTable; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3237,6 +3270,10 @@
     "packages/connector/src/corpus/publication-job.ts": {
       "count": 5,
       "reason": "inspectNativeFile in #readPrivateFileOnce; inspectNativeFile in #requireNativeIdentity; inspectNativeFile in #requirePrivateDirectory; inspectNativeFile in #verifyFilePath; inspectNativeFile in constructor"
+    },
+    "packages/connector/src/gemini-acp-folder.ts": {
+      "count": 1,
+      "reason": "powershellPrivacy in prepareGeminiAcpFolder"
     },
     "packages/connector/src/github-lane-command.ts": {
       "count": 2,
@@ -3287,8 +3324,8 @@
       "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts": {
-      "count": 3,
-      "reason": "createWindowsConfigWriteOperations in writePrivateFile; readWindowsFileDescriptor in fileIsPrivate; runScript in makePrivateDirectory"
+      "count": 5,
+      "reason": "createWindowsConfigWriteOperations in writePrivateFile; readFilePrivacy in fileIsPrivate; readFilePrivacy in filePrivacy; readWindowsFileDescriptor in readFilePrivacy; runScript in makePrivateDirectory"
     },
     "packages/connector/src/process-table.ts": {
       "count": 22,

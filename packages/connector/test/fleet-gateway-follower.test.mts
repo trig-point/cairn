@@ -385,15 +385,14 @@ void test("one answer for a new Gemini start is what starts and what is reported
   const served = { ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] } as const;
   const unserved = { ...gatewayFleet("gateway-a"), balancers: ["claude"] } as const;
   const unread = { ...gatewayFleet("gateway-a"), balancersUnavailable: true } as const;
-  const check = (member: Route | undefined, fleet: Fleet | undefined | "unanswered", expected: string,
-    platform: NodeJS.Platform = "linux") => {
+  const check = (member: Route | undefined, fleet: Fleet | undefined | "unanswered", expected: string) => {
     const follower = follow(directory, member, { now: () => CA_A_EXPIRED - 2_000 });
     if (fleet !== "unanswered") follower.acknowledged(fleet);
-    const start = follower.newGeminiStart(platform);
+    const start = follower.newGeminiStart();
     assert.equal(start.route === "refused" ? start.reason : start.route, expected);
     const reported = start.route === "own-sign-in" ? { route: "none" } as const
       : start.route === "gateway" ? gateway : { route: "unusable", reason: start.reason } as const;
-    assert.deepEqual(follower.launchRoutes(table, () => gateway, platform), { ...table, gemini: reported });
+    assert.deepEqual(follower.launchRoutes(table, () => gateway), { ...table, gemini: reported });
     // The wire takes a code; a sentence there drops the whole entry.
     const frame = parseConnectorFrame(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: "8504e5cf", daemonProtocolVersion: 20, geminiKind: true, launchRoutes: { gemini: reported } }));
@@ -409,7 +408,6 @@ void test("one answer for a new Gemini start is what starts and what is reported
   check(route, "unanswered", "choice-unknown");
   check(route, unread, "kinds-unreadable");
   check(undefined, served, "route-missing");
-  check(route, served, "gemini-marked-platform-unsupported", "win32");
   await writeRecord(recordPath, { mode: "pending", gatewayNodeId: "gateway-a" });
   check(route, served, "record-pending");
   await writeFile(recordPath, "malformed");
@@ -417,7 +415,7 @@ void test("one answer for a new Gemini start is what starts and what is reported
   await writeRecord(recordPath, { mode: "own-logins" });
   check(undefined, "unanswered", "own-sign-in");
   check(undefined, undefined, "own-sign-in");
-  check(undefined, { mode: "own-logins" }, "own-sign-in", "win32");
+  check(undefined, { mode: "own-logins" }, "own-sign-in");
 }));
 
 void test("a Gemini list read without Gemini leaves a machine with no Gemini route on its own sign-in", () => scratch(async directory => {
@@ -440,7 +438,7 @@ void test("a Gemini list read without Gemini leaves a machine with no Gemini rou
     const follower = follow(directory, member);
     follower.acknowledged(fleet);
     const row = JSON.stringify([record, member === undefined, fleet]);
-    assert.equal(follower.newGeminiStart("linux").route, expected, row);
+    assert.equal(follower.newGeminiStart().route, expected, row);
     // What the page says starts has to be let through.
     if (expected === "own-sign-in") assert.deepEqual(await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000), accepted, row);
   }

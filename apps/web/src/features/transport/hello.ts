@@ -18,6 +18,7 @@ import {
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
   SIDECAR_HEALTHZ_PATH,
+  TRANSPORT_DROP_CAPABILITY,
 } from "@cairn/contract/protocol";
 
 let nextRequestNumber = 1;
@@ -58,37 +59,58 @@ export type SidecarReachability = "reachable" | "unreachable" | "sign-in-expired
 
 type ReachabilityFetch = (input: string, init: RequestInit) => Promise<Response>;
 
+export type SidecarHealthStatus = number | "no-answer";
+
 /** The browser hides upgrade status. Only a same-origin Access probe can identify expiry. */
 export async function probeSidecarReachability(
   socketUrl: string,
   pageOrigin: string | undefined = globalThis.location?.origin,
   fetchResource: ReachabilityFetch = (input, init) => globalThis.fetch(input, init),
   accessSession = false,
-): Promise<SidecarReachability> {
+  sessionSignal?: AbortSignal,
+): Promise<{ reading: SidecarReachability; status: SidecarHealthStatus }> {
+  let status: SidecarHealthStatus = "no-answer";
+  const controller = new AbortController();
+  const signal = sessionSignal === undefined ? controller.signal : AbortSignal.any([controller.signal, sessionSignal]);
+  if (signal.aborted) return { reading: "unreachable", status };
+  const deadline = setTimeout(() => controller.abort(), SIDECAR_REACHABILITY_TIMEOUT_MS);
+  let onAbort: (() => void) | undefined;
+  const expired = new Promise<SidecarReachability>((resolve) => {
+    onAbort = () => resolve("unreachable");
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const read = async (): Promise<SidecarReachability> => {
+    try {
+      const healthUrl = new URL(SIDECAR_HEALTHZ_PATH, new URL(socketUrl, pageOrigin));
+      healthUrl.protocol = healthUrl.protocol === "wss:" || healthUrl.protocol === "https:" ? "https:" : "http:";
+      const sameOrigin = healthUrl.origin === pageOrigin;
+      const response = await fetchResource(healthUrl.toString(), {
+        cache: "no-store",
+        signal,
+        ...(sameOrigin
+          ? {
+            credentials: "same-origin",
+            redirect: "manual",
+            ...(accessSession ? { headers: { "X-Requested-With": "XMLHttpRequest" } } : {}),
+          }
+          : { mode: "no-cors" }),
+      });
+      if (signal.aborted) return "unreachable";
+      status = response.status;
+      if (sameOrigin && accessSession && (response.type === "opaqueredirect" || response.status === 401)) {
+        return "sign-in-expired";
+      }
+      if (!sameOrigin || response.type === "opaqueredirect") return "reachable";
+      return response.ok || await isMissingOperatorEmailHealth(response) ? "reachable" : "unreachable";
+    } catch {
+      return "unreachable";
+    }
+  };
   try {
-    const healthUrl = new URL(SIDECAR_HEALTHZ_PATH, new URL(socketUrl, pageOrigin));
-    healthUrl.protocol = healthUrl.protocol === "wss:" || healthUrl.protocol === "https:" ? "https:" : "http:";
-    const sameOrigin = healthUrl.origin === pageOrigin;
-    const response = await fetchResource(healthUrl.toString(), {
-      cache: "no-store",
-      signal: AbortSignal.timeout(SIDECAR_REACHABILITY_TIMEOUT_MS),
-      ...(sameOrigin
-        ? {
-          credentials: "same-origin",
-          redirect: "manual",
-          ...(accessSession ? { headers: { "X-Requested-With": "XMLHttpRequest" } } : {}),
-        }
-        : { mode: "no-cors" }),
-    });
-    if (sameOrigin && accessSession && (response.type === "opaqueredirect" || response.status === 401)) {
-      return "sign-in-expired";
-    }
-    if (!sameOrigin || response.type === "opaqueredirect") {
-      return "reachable";
-    }
-    return response.ok || await isMissingOperatorEmailHealth(response) ? "reachable" : "unreachable";
-  } catch {
-    return "unreachable";
+    return { reading: await Promise.race([read(), expired]), status };
+  } finally {
+    clearTimeout(deadline);
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -185,6 +207,7 @@ export interface ClientHelloFailure {
 export interface ClientHelloExchangeOptions {
   /** The bearer secret this tab was issued before; the sidecar keeps the identity behind it. */
   resumeToken?: string | undefined;
+  reportTransportDrops?: boolean;
   send: (payload: string) => boolean;
   markAuthenticated: () => boolean;
   onAuthenticated: (
@@ -379,7 +402,7 @@ export function createClientHelloExchange(
           min: PROTOCOL_VERSION_MIN,
           max: PROTOCOL_VERSION_MAX,
         },
-        capabilities: [PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_ANSWER_ROLE_CAPABILITY, GEMINI_KIND_CAPABILITY, LEASE_RENEW_CAPABILITY],
+        capabilities: [PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_ANSWER_ROLE_CAPABILITY, GEMINI_KIND_CAPABILITY, LEASE_RENEW_CAPABILITY, ...(options.reportTransportDrops ? [TRANSPORT_DROP_CAPABILITY] : [])],
         ...(options.resumeToken === undefined ? {} : { resumeToken: options.resumeToken }),
       };
       try {

@@ -2,9 +2,9 @@ import { directorForLegacyPeer, groupFleetAgents } from "@cairn/contract";
 
 import assert from "node:assert/strict";
 import { createElement, type ComponentType } from "react";
-import test, { after, before } from "node:test";
+import test, { after, before, type TestContext } from "node:test";
 
-import type { FleetRailGroupsRequestMessage, ServerMessage } from "@cairn/contract";
+import type { FleetRailGroupsRequestMessage, FleetRailGroupsSnapshotMessage, ServerMessage } from "@cairn/contract";
 import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright";
 
 import { renderToStaticMarkup } from "react-dom/server";
@@ -16,6 +16,7 @@ import type { FleetRailProps } from "../src/features/fleet/types.ts";
 import type { AgentRow, MachineFeed } from "../src/shared/fleet/model.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import { measureTouchTargets } from "./support/touch-targets.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 const ceiling = { timeout: WEB_TEST_HANG_CEILING_MS };
@@ -215,13 +216,13 @@ const orderedRows = [
 const storedGroup = { id: "g", name: "example", memberIds: [first, away, second, last], expanded: true };
 
 /** The rail with one named group, on a host the test answers by hand. */
-async function openRail(context: BrowserContextOptions = {}): Promise<Page> {
+async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGroupsSnapshotMessage["groups"] = [storedGroup], rows: readonly AgentRow[] = orderedRows): Promise<Page> {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, ...context })).newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const origin = sharedWebTestServerUrl();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`);
-  await page.evaluate(async ({ origin, rows, machineFeeds, group }) => {
+  await page.evaluate(async ({ origin, rows, machineFeeds, groups }) => {
     const harness = await import(`${origin}/rail-groups-browser-harness.js`) as RailHarness;
     const { RailRowMenu } = await import(`${origin}/src/features/fleet/components/RailRowMenu.tsx`) as
       typeof import("../src/features/fleet/components/RailRowMenu.tsx");
@@ -244,12 +245,139 @@ async function openRail(context: BrowserContextOptions = {}): Promise<Page> {
       })));
     window.railWire = { sent, opened, show, reply: (frame) => { store.receive(frame); } };
     store.connect();
-    store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups: [group] });
+    store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups });
     show(rows);
-  }, { origin, rows: orderedRows, machineFeeds: feeds, group: storedGroup });
-  await unitRow(page, "scratch").waitFor();
+  }, { origin, rows, machineFeeds: feeds, groups });
+  await page.locator('[data-agent-name="scratch"]').waitFor();
   return page;
 }
+
+void test("rail names align by depth and status sits below the name", ceiling, async () => {
+  const check = async (width: number, height: number, hasTouch: boolean) => {
+    const page = await openRail({ viewport: { width, height }, hasTouch }, undefined, [
+      ...orderedRows,
+      agent("term_extra", "standalone", { role: "director" }),
+      agent("term_unparented", "unparented"),
+      agent("term_parent", "top-orch", { role: "orchestrator" }),
+      agent("term_child", "top-lane", { parentRef: { kind: "name", node: "mac", name: "top-orch" } }),
+    ]);
+    try {
+      const box = async (selector: string) => {
+        const result = await page.locator(selector).boundingBox();
+        assert.ok(result, selector);
+        return result;
+      };
+      const name = (agentName: string) => box(`[data-agent-name="${agentName}"] .fleet-rail__row-name`);
+      const top = (await name("top-orch")).x;
+      assert.equal((await name("standalone")).x, top);
+      assert.equal((await box("[data-rail-group-header] .fleet-rail__row-name")).x, top);
+      assert.equal((await name("web-orch")).x, (await name("scratch")).x);
+      assert.ok((await name("web-orch")).x > top);
+      const laneStart = (await name("web-lane-one")).x;
+      assert.equal((await name("web-lane-two")).x, laneStart);
+      assert.ok(laneStart > (await name("web-orch")).x);
+      assert.equal((await name("unparented")).x, top);
+      for (const agentName of ["standalone", "top-orch", "web-orch", "scratch"]) {
+        const label = await name(agentName);
+        const status = await box(`[data-agent-name="${agentName}"] .fleet-rail__row-meta`);
+        assert.ok(status.y >= label.y + label.height, agentName);
+      }
+    } finally {
+      await page.context().close();
+    }
+  };
+  await check(884, 1104, true);
+  await check(1440, 900, false);
+});
+
+void test("rail chevron and menu are compact and take their own taps", ceiling, async () => {
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true });
+  try {
+    const toggle = page.locator(".fleet-rail__group-toggle[aria-label$='web-orch']");
+    const row = page.locator('[data-agent-name="web-orch"]');
+    const menuButton = row.locator("..").getByRole("button", { name: "Row menu" });
+    for (const control of [toggle, menuButton]) {
+      const box = await control.boundingBox();
+      assert.deepEqual([box?.width, box?.height], [28, 28]);
+    }
+    const expanded = await toggle.getAttribute("aria-expanded");
+    await toggle.tap();
+    await toggle.and(page.locator(`[aria-expanded="${expanded !== "true"}"]`)).waitFor();
+    await menuButton.tap();
+    await page.getByRole("menu").waitFor();
+    const reading = await measureTouchTargets(page);
+    assert.deepEqual(reading.undersized, []);
+    assert.deepEqual(reading.badExemptions, []);
+    assert.deepEqual(await page.locator("[data-touch-exempt]:not(.fleet-rail__group-toggle, .rail-row-menu__button)").count(), 0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("menu").waitFor({ state: "detached" });
+    await row.tap();
+    assert.deepEqual(await page.evaluate(() => window.railWire.opened), ["session-term_b"]);
+  } finally {
+    await page.context().close();
+  }
+});
+
+void test("a crowded collapsed rail row fits in two lines at the touch floor", ceiling, async () => {
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true });
+  try {
+    const longName = "A long orchestrator name that exceeds the available rail width";
+    const parentRef = { kind: "name", node: "mac", name: longName } as const;
+    const lanes = (["working", "question", "blocked"] as const).map((assignment) => agent(assignment, assignment, { assignment, parentRef }));
+    await page.evaluate((rows) => window.railWire.show(rows), [
+      ...orderedRows, agent("crowded", longName, { role: "orchestrator", quietSeconds: 720 }), ...lanes,
+    ]);
+    const row = page.locator('[data-agent-id="crowded"]');
+    assert.equal((await row.boundingBox())?.height, 44);
+    const clipped = (selector: string) => row.locator(selector).evaluate((element) =>
+      element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis");
+    assert.equal(await clipped(".fleet-rail__row-name"), true);
+    assert.equal(await clipped(".fleet-rail__summary"), true);
+    assert.equal(await clipped(".fleet-rail__row-status"), false);
+    assert.match(await row.locator(".fleet-rail__summary").getAttribute("title") ?? "", /3 lanes/u);
+  } finally {
+    await page.context().close();
+  }
+});
+
+void test("a starting orchestrator reserves room beside its menu", ceiling, async () => {
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true });
+  try {
+    const name = "Starting orchestrator with a long name that must end before its menu";
+    await page.evaluate((rows) => window.railWire.show(rows), [...orderedRows,
+      agent("starting-orch", name, { role: "orchestrator", sessionId: null, liveness: "starting" }),
+    ]);
+    const anchor = page.locator(".rail-row-menu__anchor").filter({ hasText: name });
+    const label = await anchor.locator(".fleet-rail__row-name").boundingBox();
+    const menu = await anchor.getByRole("button", { name: "Row menu" }).boundingBox();
+    assert.ok(label && menu);
+    assert.ok(label.x + label.width <= menu.x);
+  } finally {
+    await page.context().close();
+  }
+});
+
+void test("long rail notes spare the status and clipped group names have a title", ceiling, async () => {
+  const groupName = "A named group with a label too long for the available rail";
+  const otherName = "A shared conversation peer with a name too long for the status line";
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true }, [{ ...storedGroup, name: groupName }], [
+    ...orderedRows, agent("shared", otherName, { sessionId: "session-term_e" }),
+  ]);
+  try {
+    const row = page.locator('[data-agent-name="scratch"]');
+    const status = row.locator(".fleet-rail__row-status");
+    const note = row.locator("[data-shared-conversation]");
+    assert.ok(await status.evaluate((element) => element.clientWidth > 0 && element.clientWidth >= element.scrollWidth));
+    assert.ok(await note.evaluate((element) => element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis"));
+    const tooltip = await row.locator(".fleet-rail__row-meta").getAttribute("title");
+    assert.ok(tooltip?.includes("idle") && tooltip.includes(otherName));
+    const group = page.locator("[data-rail-group-header] .fleet-rail__row-name");
+    assert.ok(await group.evaluate((element) => element.scrollWidth > element.clientWidth));
+    assert.equal(await group.getAttribute("title"), groupName);
+  } finally {
+    await page.context().close();
+  }
+});
 
 const unitRow = (page: Page, name: string) => page.locator("[data-rail-unit] button.fleet-rail__row", { hasText: name }).first();
 /** The menu gives the focus back in a timer that runs after the menu has left the page. */
@@ -438,4 +566,146 @@ void test("focus stays on a row moved from its menu, so the next move needs no t
   await move("Move up", () => unitRow(page, "api-orch").click({ button: "right" }));
   await rowFocused(page, "api-orch");
   await page.context().close();
+});
+
+const destination = { id: "destination", name: "Destination", memberIds: [], expanded: false };
+
+async function holdOverGroup(page: Page, name: string, target = '[data-rail-group-header="destination"]'): Promise<void> {
+  const row = page.locator(`[data-agent-name="${name}"]`);
+  const header = page.locator(target);
+  const from = (await row.boundingBox())!;
+  const to = (await header.boundingBox())!;
+  await page.mouse.move(from.x + 20, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 20, to.y + to.height / 2, { steps: 4 });
+  await page.mouse.move(to.x + 30, to.y + to.height / 2);
+  await page.mouse.move(to.x + 40, to.y + to.height / 2);
+}
+
+async function checkGroupMove(testContext: TestContext, name: string, memberId: string, ungrouped: boolean): Promise<void> {
+  const source = { ...storedGroup, memberIds: ungrouped ? [first, away, last] : [first, away, second] };
+  const target = { ...destination, expanded: !ungrouped, memberIds: ungrouped ? [] : [last] };
+  const page = await openRail({}, [source, target]);
+  testContext.after(() => page.context().close());
+  await holdOverGroup(page, name, ungrouped ? undefined : `[data-rail-unit="${last}"]`);
+  assert.equal(await page.locator('[data-rail-drop="group"]:has([data-rail-group-header="destination"])').count(), 1);
+  await page.mouse.up();
+  const saved = await page.evaluate(() => {
+    const { operation } = window.railWire.sent.at(-1)!;
+    return operation.action === "replace" ? operation.groups : null;
+  });
+  assert.deepEqual(saved?.map((group) => group.memberIds), [
+    source.memberIds.filter((id) => id !== memberId), [...target.memberIds, memberId],
+  ]);
+}
+
+void test("drag moves an ungrouped orchestrator onto a folded group", ceiling, (testContext) =>
+  checkGroupMove(testContext, "web-orch", second, true));
+
+void test("drag moves a grouped orchestrator onto another group", ceiling, (testContext) =>
+  checkGroupMove(testContext, "api-orch", first, false));
+
+async function checkCancelledMove(testContext: TestContext, cancellation: "outside" | "Escape" | "group disappears"): Promise<void> {
+  const page = await openRail({}, [storedGroup, destination]);
+  testContext.after(() => page.context().close());
+  const marker = page.locator('[data-rail-drop="group"]');
+  const header = page.locator('[data-rail-group-header="destination"]');
+  const snapshot = (groups: FleetRailGroupsSnapshotMessage["groups"]) => page.evaluate((groups) =>
+    window.railWire.reply({ type: "fleet.rail-groups.snapshot", groups }), groups);
+  await holdOverGroup(page, "scratch");
+  assert.equal(await marker.count(), 1);
+  if (cancellation === "outside") {
+    const rail = (await page.getByRole("complementary", { name: "Fleet" }).boundingBox())!;
+    await page.mouse.move(rail.x + 10, rail.y + rail.height - 4);
+  } else if (cancellation === "Escape") {
+    await page.keyboard.press("Escape");
+  } else {
+    await snapshot([storedGroup]);
+    await header.waitFor({ state: "detached" });
+    await snapshot([storedGroup, destination]);
+    await header.waitFor();
+    const box = (await header.boundingBox())!;
+    await page.mouse.move(box.x + 35, box.y + 6, { steps: 2 });
+  }
+  assert.equal(await marker.count(), 0);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), []);
+}
+
+void test("a group move is cancelled when dropped outside", ceiling, (testContext) =>
+  checkCancelledMove(testContext, "outside"));
+
+void test("a group move is cancelled when Escape is pressed", ceiling, (testContext) =>
+  checkCancelledMove(testContext, "Escape"));
+
+void test("a group move is cancelled when group disappears", ceiling, (testContext) =>
+  checkCancelledMove(testContext, "group disappears"));
+
+void test("a row with an ambiguous Cairn ID starts no drag", ceiling, async (testContext) => {
+  const page = await openRail({}, [storedGroup, destination], [
+    ...orderedRows,
+    agent("term_duplicate", "other-scratch", { cairnAgentId: last }),
+  ]);
+  testContext.after(() => page.context().close());
+  await page.locator('[data-agent-name="scratch"]').click({ button: "right" });
+  assert.equal(await page.getByRole("menuitem", { name: "Move to group" }).isDisabled(), true);
+  await page.keyboard.press("Escape");
+  await holdOverGroup(page, "scratch");
+  assert.equal(await page.locator('[draggable="true"]').count(), 0);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), []);
+});
+
+void test("a stand-in orchestrator can reorder without moving across groups", ceiling, async (testContext) => {
+  const page = await openRail({}, [storedGroup, destination], orderedRows.map((row) =>
+    row.name === "web-orch" ? { ...row, isParentStub: true, identityRef: { kind: "id", node: "mac", id: second } as const } : row));
+  testContext.after(() => page.context().close());
+  await holdOverGroup(page, "web-orch");
+  assert.equal(await page.locator('[data-rail-drop="group"]').count(), 0);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), []);
+  const source = (await unitRow(page, "web-orch").boundingBox())!;
+  const target = (await unitRow(page, "api-orch").boundingBox())!;
+  await page.mouse.move(source.x + 20, source.y + 6);
+  await page.mouse.down();
+  await page.mouse.move(target.x + 20, target.y + 6, { steps: 4 });
+  await page.mouse.move(target.x + 20, target.y + 4);
+  assert.equal(await page.locator(`[data-rail-unit="${first}"][data-rail-drop="before"]`).count(), 1);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), [[second, first, away, last]]);
+});
+
+void test("an ungrouped row loses its drag handle when its ID becomes ambiguous", ceiling, async (testContext) => {
+  const page = await openRail({}, [destination]);
+  testContext.after(() => page.context().close());
+  const row = page.locator('[data-agent-name="scratch"]');
+  await row.hover();
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.equal(await row.getAttribute("draggable"), "true");
+  await page.evaluate((rows) => window.railWire.show(rows), [
+    ...orderedRows,
+    agent("term_duplicate", "other-scratch", { cairnAgentId: last }),
+  ]);
+  await page.locator('[data-agent-name="other-scratch"]').waitFor();
+  assert.equal(await row.evaluate((element: HTMLElement) => element.draggable), false);
+});
+
+void test("a cross-group drag cancels when the orchestrator becomes a stand-in", ceiling, async (testContext) => {
+  const parentRef = { kind: "id", node: "mac", id: second } as const;
+  const rows = orderedRows.map((row) => row.parentRef === undefined ? row : { ...row, parentRef, parentLabel: "web-orch" });
+  const page = await openRail({}, [storedGroup, destination], rows);
+  testContext.after(() => page.context().close());
+  await holdOverGroup(page, "web-orch");
+  const marker = page.locator('[data-rail-drop="group"]');
+  assert.equal(await marker.count(), 1);
+  await page.evaluate((next) => window.railWire.show(next), rows.filter((row) => row.name !== "web-orch"));
+  await page.locator(`[data-rail-unit="${second}"] [data-agent-name="web-orch (mac)"]`).first().waitFor();
+  await page.locator('[data-rail-group-header="destination"]').evaluate((header, memberId) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("application/x-cairn-rail-member", memberId);
+    header.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+  }, second);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), []);
 });

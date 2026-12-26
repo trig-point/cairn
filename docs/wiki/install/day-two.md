@@ -159,7 +159,7 @@ If you set up without a model gateway, add one from the host:
 cairn setup --add-gateway
 ```
 
-Setup asks which agents use the gateway, which machine runs it and the relay hostname. Your
+Setup asks which model gateways you want, which machine runs them and the relay hostname. Your
 other answers stay as they are. It also needs a new [Cloudflare token](cloudflare.md#the-token),
 as the first setup did, to add the relay's DNS record. Confirm the summary and let setup finish:
 
@@ -171,8 +171,9 @@ as the first setup did, to add the relay's DNS record. Confirm the summary and l
 
 The host's tunnel restarts to add the relay, so the web app and members drop for a moment. New
 agents on the host can't start until the gateway has an account for their kind. After that, run
-`cairn setup` on each other member. Until a member does, its agents keep using that machine's
-own logins. A member's setup summary still shows `Gateway machine: none`; the host decides its
+`cairn setup` on each other member. Until a member does, it refuses new Claude
+and Codex agents. It refuses new Gemini agents too if the gateway serves Gemini; otherwise they use
+its own sign-in. A member's setup summary still shows `Gateway machine: none`; the host decides its
 route. Add the accounts before you run members: a member run earlier can stop,
 or can switch to a gateway that isn't ready yet.
 
