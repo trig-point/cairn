@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type RequestListener } from "node:http";
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WEB_CONTENT_SECURITY_POLICY } from "@cairn/contract/web-content-policy";
 import test, { before } from "node:test";
@@ -21,7 +21,7 @@ import type {
 } from "../src/features/corpus/inbox-state.ts";
 import type * as LinkedDocumentModule from "../src/features/corpus/linked-document.ts";
 import { listeningPort, WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
-import { corpusScriptedFeedStatus } from "./corpus-scripted-server.mts";
+import { attachWebSocketProbe, corpusScriptedFeedStatus } from "./corpus-scripted-server.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { closeStaticServer, serveStaticRequest } from "./support/static-server.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
@@ -586,7 +586,7 @@ void test("a link that could not be looked for asks again when the machine comes
 async function startPolicyTestServer(handler: RequestListener) {
   const server = createServer(handler).listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { origin: `http://127.0.0.1:${listeningPort(server)}`, close: () => closeStaticServer(server) };
+  return { server, origin: `http://127.0.0.1:${listeningPort(server)}`, close: () => closeStaticServer(server) };
 }
 
 declare global {
@@ -618,6 +618,8 @@ async function readPolicyViolations(page: Page): Promise<string[]> {
 }
 
 void test("the policy blocks an external image and script", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
   const requests: string[] = [];
   const external = await startPolicyTestServer((request, response) => {
     requests.push(request.url ?? "");
@@ -625,23 +627,21 @@ void test("the policy blocks an external image and script", { timeout: WEB_TEST_
       response.writeHead(200, { "content-type": "text/javascript" });
       response.end('document.documentElement.dataset.scriptMarker = "ran";');
     } else {
-      response.writeHead(200, { "content-type": "image/svg+xml" });
-      response.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+      response.writeHead(200, { "content-type": "image/png" });
+      response.end(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
     }
   });
   context.after(external.close);
   const document = await startPolicyTestServer((request, response) => {
     response.setHeader("content-type", "text/html; charset=utf-8");
     if (request.url === "/enforce") response.setHeader("content-security-policy", WEB_CONTENT_SECURITY_POLICY);
-    response.end(`<!doctype html><img src="${external.origin}/pixel.svg"><script src="${external.origin}/marker.js"></script>`);
+    response.end(`<!doctype html><img src="${external.origin}/pixel.png"><script src="${external.origin}/marker.js"></script>`);
   });
   context.after(document.close);
-  const browser = await chromium.launch();
-  context.after(() => browser.close());
   const page = await browser.newPage();
   await recordPolicyViolations(page);
   await page.goto(document.origin + "/control");
-  assert.deepEqual([...requests].sort(), ["/marker.js", "/pixel.svg"]);
+  assert.deepEqual([...requests].sort(), ["/marker.js", "/pixel.png"]);
   assert.equal(await page.locator("html").getAttribute("data-script-marker"), "ran");
   assert.equal(await page.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth), 1);
 
@@ -651,7 +651,7 @@ void test("the policy blocks an external image and script", { timeout: WEB_TEST_
   assert.equal(await page.locator("html").getAttribute("data-script-marker"), null);
   assert.equal(await page.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth), 0);
   assert.deepEqual((await readPolicyViolations(page)).sort(), [
-    `img-src ${external.origin}/pixel.svg`,
+    `img-src ${external.origin}/pixel.png`,
     `script-src-elem ${external.origin}/marker.js`,
   ]);
 });
@@ -664,6 +664,8 @@ void test("the app theme, chart, terminal and code work under the policy", { tim
       error instanceof Error ? error : new Error(String(error)),
     ));
   });
+  const socketPath = "/policy-socket";
+  attachWebSocketProbe(built.server, socketPath);
   context.after(built.close);
   const browser = await chromium.launch();
   context.after(() => browser.close());
@@ -709,7 +711,16 @@ void test("the app theme, chart, terminal and code work under the policy", { tim
   }, "/assets/" + mermaidAsset);
   const [, nodes] = await Promise.all([elkResponse, chartRendered]);
   assert.equal(nodes, 2);
-  assert.deepEqual(await readPolicyViolations(systemPage), []);
+  const socketOpened = await systemPage.evaluate((path) => new Promise<boolean>((resolve) => {
+    const url = new URL(path, location.href);
+    url.protocol = "ws:";
+    const socket = new WebSocket(url);
+    socket.addEventListener("open", () => resolve(true), { once: true });
+    socket.addEventListener("error", () => resolve(false), { once: true });
+  }), socketPath);
+  const violations = await readPolicyViolations(systemPage);
+  assert.ok(socketOpened, `Same-origin WebSocket did not open. CSP events: ${violations.join(", ")}`);
+  assert.deepEqual(violations, []);
 
   const origin = sharedWebTestServerUrl();
   await page.route(origin + "/csp-compatibility", (route) => route.fulfill({
@@ -717,7 +728,18 @@ void test("the app theme, chart, terminal and code work under the policy", { tim
     headers: { "content-security-policy": WEB_CONTENT_SECURITY_POLICY },
     body: "<!doctype html><title>Compatibility fixture</title>",
   }));
+  await page.route(origin + "/@vite/client", async (route) => {
+    const response = await route.fetch();
+    const source = await response.text();
+    // Keep Vite's stylesheet support without its dev-only hot reload socket.
+    const connect = "transport.connect(createHMRHandler(handleMessage));";
+    const body = source.replace(connect, "");
+    assert.notEqual(body, source);
+    await route.fulfill({ response, body });
+  });
   await page.goto(origin + "/csp-compatibility");
+  const browserValidation = fileURLToPath(import.meta.resolve("@cairn/contract/browser-validation"));
+  await page.evaluate(async (path) => { await import(path); }, posix.join("/@fs/", browserValidation.replaceAll("\\", "/")));
   await page.evaluate(async (base) => {
     const reader = await import(base + "/corpus-reader-browser-harness.js") as ReaderHarness;
     reader.mountCorpusReader(document.body.appendChild(document.createElement("div")), "docs/sample.md",
@@ -766,4 +788,5 @@ void test("the app theme, chart, terminal and code work under the policy", { tim
   const columns = await pane.getAttribute("data-measured-columns");
   await pane.evaluate((element: HTMLElement) => { element.style.width = "900px"; });
   await pane.locator(`xpath=self::*[@data-measured-columns != '${columns}']`).waitFor();
+  assert.deepEqual(await readPolicyViolations(page), []);
 });
