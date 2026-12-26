@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
-import { resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
+import { MEMBER_TUNNEL_NAME_PLACEHOLDER, resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { markSnapshotKey } from "../src/snapshot-key-marker.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
@@ -52,9 +52,59 @@ void test("uninstall names a configured Cloudflare tunnel with no ID", async () 
   const config = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { tunnel: { name: string; id?: string } };
   delete config.tunnel.id;
   await writeFile(fixture.paths.configPath, JSON.stringify(config));
-  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
   const line = `Delete this yourself: Cloudflare tunnel ${config.tunnel.name}, in Zero Trust > Networks > Tunnels.`;
-  assert.equal(fixture.output.filter(notice => notice === line).length, 1, fixture.output.join("\n"));
+  const manager = fixture.launchctl.manager;
+  const beforeRemove: number[] = [];
+  assert.equal(await uninstall(fixture, { manager: { ...manager, remove: (...args) => {
+    beforeRemove.push(fixture.output.filter(notice => notice === line).length);
+    return manager.remove(...args);
+  } } }), 0, fixture.output.join("\n"));
+  assert.ok(beforeRemove.length > 0 && beforeRemove.every(count => count === 1), fixture.output.join("\n"));
+  const completedAt = fixture.output.indexOf("Cairn uninstall completed.");
+  assert.equal(fixture.output.filter(notice => notice === line).length, 2, fixture.output.join("\n"));
+  assert.ok(completedAt >= 0 && fixture.output.lastIndexOf(line) > completedAt, fixture.output.join("\n"));
+}));
+
+void test("a recordless uninstall with nothing to remove prints each Cloudflare instruction once", async () => sandbox(async (fixture) => {
+  const folder = join(fixture.paths.cairnState, "setup-cloudflare", "lost-node");
+  const name = "cairn-lost-node";
+  const id = randomUUID();
+  await put(join(folder, "intent.json"), JSON.stringify({
+    version: 1, accountId: "a".repeat(32), name, secret: Buffer.alloc(32).toString("base64"), attempted: true, tunnelId: id,
+  }));
+  await put(join(folder, ".git"), "gitdir: kept checkout\n");
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  await assert.rejects(lstat(fixture.paths.recordPath), { code: "ENOENT" });
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  assert.ok(fixture.output.includes("Nothing to remove."), fixture.output.join("\n"));
+  assert.deepEqual(fixture.output.filter(line => line.startsWith("Delete this yourself: Cloudflare ")), [
+    `Delete this yourself: Cloudflare tunnel ${name} (${id}), in Zero Trust > Networks > Tunnels.`,
+    "Delete this yourself: Cloudflare DNS records pointing to the tunnel, in the zone's DNS > Records.",
+    "Delete this yourself: Cloudflare Access application named Cairn (<browser hostname>), in Zero Trust > Access > Applications.",
+  ]);
+}));
+
+void test("uninstall prefers the configured tunnel ID when the same tunnel intent is unreadable", async () => sandbox(async (fixture) => {
+  const name = `cairn-${request.nodeId}`;
+  const id = randomUUID();
+  const config = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { tunnel: Record<string, string> };
+  Object.assign(config.tunnel, { name, id });
+  await writeFile(fixture.paths.configPath, JSON.stringify(config));
+  await put(join(fixture.paths.cairnState, "setup-cloudflare", request.nodeId, "intent.json"), "{ not json");
+  assert.equal(await runUninstallCommand([], uninstallContext(fixture)), 1, fixture.output.join("\n"));
+  assert.deepEqual(fixture.output.filter(line => line.startsWith(`Delete this yourself: Cloudflare tunnel ${name}`)), [
+    `Delete this yourself: Cloudflare tunnel ${name} (${id}), in Zero Trust > Networks > Tunnels.`,
+  ]);
+}));
+
+void test("uninstall omits the member tunnel placeholder", async () => sandbox(async (fixture) => {
+  const config = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { tunnel: { name: string } };
+  config.tunnel = { name: MEMBER_TUNNEL_NAME_PLACEHOLDER };
+  await writeFile(fixture.paths.configPath, JSON.stringify(config));
+  assert.equal(await runUninstallCommand([], uninstallContext(fixture)), 1, fixture.output.join("\n"));
+  assert.ok(fixture.output.some(line => line.includes("Uninstall requires --yes")), fixture.output.join("\n"));
+  assert.ok(!fixture.output.some(line => line.startsWith("Delete this yourself: Cloudflare tunnel ")), fixture.output.join("\n"));
 }));
 
 void test("CAI-3156: uninstall names the Cloudflare tunnel after completion when its intent is unreadable", async () => sandbox(async (fixture) => {

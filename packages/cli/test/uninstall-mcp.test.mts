@@ -10,7 +10,7 @@ import { readMcp, runAgentMcp } from "../src/uninstall-mcp.ts";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { withUninstallCommandContext } from "../src/uninstall-command.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-import { type Fixture, sandbox, uninstallContext, uninstall, put, windowsServices, fakeDocker } from "./support/uninstall-fixture.mts";
+import { domain, type Fixture, sandbox, uninstallContext, uninstall, put, windowsServices, fakeDocker } from "./support/uninstall-fixture.mts";
 
 const MCP_REMOVE = { claude: "claude mcp remove --scope user cairn-corpus", codex: "codex mcp remove cairn-corpus" } as const;
 
@@ -139,10 +139,18 @@ void test("CAI-3724 win32: a cache file a running MCP server holds open stops th
   await put(database, "vectors\n");
   const herdrConfig = join(fixture.paths.herdr, "config.toml");
   assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore = false/u);
+  const cloudflare = `Delete this yourself: Cloudflare DNS record browser.${domain}, in the zone's DNS > Records.`;
+  const beforeStop: number[] = [];
+  const manager = { ...windows.context.manager, stop: (...args: Parameters<typeof windows.context.manager.stop>) => {
+    beforeStop.push(fixture.output.filter(line => line === cloudflare).length);
+    return windows.context.manager.stop(...args);
+  } };
   let held = true;
   const context: UninstallContext = { ...windows.context, environment: { ...fixture.context.environment, LOCALAPPDATA: join(fixture.root, "local") },
-    heldOpen: (path) => { assert.equal(windows.running.size, 0, "Cairn's reader must exit before checking held files"); return Promise.resolve(held && path === database); } };
+    manager, heldOpen: (path) => { assert.equal(windows.running.size, 0, "Cairn's reader must exit before checking held files"); return Promise.resolve(held && path === database); } };
   assert.equal(await runUninstallCommand(["--yes"], context), 1, fixture.output.join("\n"));
+  assert.deepEqual(beforeStop, [1, 1, 1], fixture.output.join("\n"));
+  assert.equal(fixture.output.filter(line => line === cloudflare).length, 1);
   assert.deepEqual(fixture.output.filter(line => !line.startsWith("Command log: ")).slice(-3), [`In use by another program: ${database}`, "Cairn was not removed. Close Claude, Codex and the ChatGPT app, then rerun.", "Cairn is stopped."]);
   for (const path of [database, fixture.paths.configPath, fixture.paths.recordPath]) assert.ok(await lstat(path), path);
   assert.equal(windows.tasks.size, 3);

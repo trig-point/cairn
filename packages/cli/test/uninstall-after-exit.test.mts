@@ -217,12 +217,18 @@ void sharedTest("CAI-3187 win32: uninstall run through the launcher removes the 
 
 void sharedTest("CAI-3187 win32: when the after-exit removal cannot start, both folders are named with their command and the run is incomplete", async () => sandbox(async (fixture) => {
   const run = await fromBootstrapNode(fixture, () => Promise.reject(new Error("cmd.exe missing")));
+  const line = `Delete this yourself: Cloudflare DNS record browser.${domain}, in the zone's DNS > Records.`;
+  const beforeRemove: number[] = [];
+  run.windows.control.beforeRemove = () => { beforeRemove.push(fixture.output.filter(notice => notice === line).length); };
   assert.equal(await runUninstallCommand(["--yes"], run.context), 1, fixture.output.join("\n"));
   const output = fixture.output.join("\n");
   for (const path of [run.tools, run.bin]) assert.ok(fixture.output.some((line) => line.startsWith(`Kept ${path}: `) && line.includes("Remove-Item -LiteralPath")), output);
   await assert.rejects(readFile(fixture.paths.configPath), { code: "ENOENT" });
-  const line = `Delete this yourself: Cloudflare DNS record browser.${domain}, in the zone's DNS > Records.`;
-  assert.equal(fixture.output.filter(notice => notice === line).length, 1, output);
+  assert.ok(beforeRemove.length > 0, output);
+  assert.ok(beforeRemove.every(count => count === 1), output);
+  const failureAt = fixture.output.findIndex(notice => notice.includes("cmd.exe missing"));
+  assert.equal(fixture.output.filter(notice => notice === line).length, 2, output);
+  assert.ok(failureAt >= 0 && fixture.output.lastIndexOf(line) > failureAt, output);
   assert.match(output, /cmd\.exe missing/u);
   assert.equal(output.includes("Cairn uninstall completed."), false, output);
 }));

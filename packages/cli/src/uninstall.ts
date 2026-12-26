@@ -452,7 +452,7 @@ async function underInstallLock(initial: UninstallPlan, context: UninstallContex
 function printNothingLeft(plan: UninstallPlan, context: UninstallContext, confirmed: boolean): number {
   if (plan.nothingToRemove) context.print("Nothing to remove.");
   plan.left.forEach(context.print);
-  if (!confirmed) plan.cloudflare.forEach(context.print);
+  plan.cloudflare.forEach(context.print);
   for (const kept of plan.state.kept) if (confirmed || kept.volume === undefined) context.print(keptLine(kept, context.platform));
   if (!confirmed) previewHeld(plan.state, context.print);
   if (plan.namedOnly) context.print("Nothing else to remove; remove the items above by hand.");
@@ -472,11 +472,13 @@ async function onlyAfterExit(plan: UninstallPlan, confirmed: boolean, context: U
   plan.left.forEach(context.print);
   printKept(plan.state, context);
   if (confirmed) removal.plan = plan;
-  else previewHeld(plan.state, context.print);
+  else {
+    previewHeld(plan.state, context.print);
+    plan.cloudflare.forEach(context.print);
+  }
   // A rerun must still find the bootstrap's Node while an agent CLI's MCP entry is unaccounted for.
   if (!reportMcp(plan.mcp, context.print)) { printKept(plan.state, context, true); return 1; }
   if (!confirmed) {
-    plan.cloudflare.forEach(context.print);
     await printAfterExitPreview(plan, context.print);
     context.print("Uninstall requires --yes; no changes made.");
     return 1;
@@ -787,6 +789,7 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     const preview = receiptPlan.planned;
     const refused = await confirmUninstall({ initial, loaded, preview }, context, confirmed, removeAgentClis);
     if (refused !== undefined) return refused;
+    if (confirmed) initial.cloudflare.forEach(context.print);
     await removeMemberCodexDefault(recordPath, context.print);
     const lockedReplay = locks.release === undefined ? undefined : receiptPlan;
     const interactive = !confirmed;
