@@ -1521,7 +1521,7 @@ void test("an approach round keeps the machine's own sign-in while the setting i
   ] as const;
   for (const [id, choose] of settings) {
     choose();
-    const round = await run(id);
+    const round = await run(`approach-${id}`);
     assert.deepEqual(round.seats, [[0, "Codex standard subscription", undefined], [0, "Claude subscription", undefined], [0, "yo gateway", undefined]], id);
     assert.deepEqual(listenerPorts(), [], id);
     assert.ok(launched("codex-launches")[0]!.options.includes('cli_auth_credentials_store="file"'), id);
