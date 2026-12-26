@@ -2091,10 +2091,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       state.readOutcome = !canRecognizePrompt ? PROMPT_UNRECOGNIZED
         : recognizeEmptyPrompt(paneText, state.agentKind) ? EMPTY_PROMPT
           : recognizeTurnInProgress(paneText, state.agentKind) ? TURN_RUNNING : PROMPT_UNRECOGNIZED;
-      const record = machine.agents.get(state.agentId);
-      const idStatus = record?.snapshot.cairn_agent_id_status;
-      state.knownStartupScreen = state.readOutcome.kind === "unrecognized" && record?.hasWorked === false
-        && (idStatus === "bound" || idStatus === "unproven") && this.options.isKnownStartupScreen?.(paneText) === true;
+      state.knownStartupScreen = state.readOutcome.kind === "unrecognized"
+        && this.matchesStartupScreen(machine.agents.get(state.agentId), paneText);
     } else {
       const observation = question.observer.observation(machine.source.nodeId, state.paneId);
       state.readOutcome = {
@@ -2124,6 +2122,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
 
   private currentReadOutcome(state: PaneQuestionState): ScreenReadOutcome {
     return state.waiting ? state.readOutcome : NOT_READ;
+  }
+
+  private matchesStartupScreen(record: InternalAgentRecord | undefined, paneText: string): boolean {
+    const idStatus = record?.snapshot.cairn_agent_id_status;
+    return record?.hasWorked === false && (idStatus === "bound" || idStatus === "unproven")
+      && this.options.isKnownStartupScreen?.(paneText) === true;
   }
 
   private knownStartupScreen(machine: MachineState, paneId: string): boolean {
@@ -2377,10 +2381,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (subscription !== undefined) {
       const { listener, screenOnly } = subscription;
       if (message.message.type !== "agent.feed.status") {
-        const current = screenOnly && message.message.type === "agent.state"
-          ? this.machines.get(message.nodeId)?.agents.get(message.message.agentId) : undefined;
-        listener(current?.screenMessage !== undefined && current.occurrenceId === message.message.occurrenceId
-          ? this.attributed(message.nodeId, refreshAgentStateSidecarNow(current.screenMessage, this.now())) : message);
+        listener(screenOnly ? this.withScreenReading(message) : message);
         return;
       }
       const report = message.message.slashCommands;
@@ -2397,6 +2398,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         revisions.set(message.nodeId, revision);
       }
     }
+  }
+
+  private withScreenReading(message: AgentFeedMessage): AgentFeedMessage {
+    if (message.message.type !== "agent.state") return message;
+    const current = this.machines.get(message.nodeId)?.agents.get(message.message.agentId);
+    return current?.screenMessage !== undefined && current.occurrenceId === message.message.occurrenceId
+      ? this.attributed(message.nodeId, refreshAgentStateSidecarNow(current.screenMessage, this.now())) : message;
   }
 
   private armHeartbeatTimer(machine: MachineState): void {
