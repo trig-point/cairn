@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from "react";
-import { Image as ImageIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type DragEvent } from "react";
+import { Camera, Image as ImageIcon } from "lucide-react";
 
+import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { Button } from "../../../shared/ui/index.ts";
 import { NO_MACHINE_IMAGES_NOTICE, heldImageSendOutcome, type RecentSend } from "../surfaceState.ts";
 import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
@@ -9,6 +10,8 @@ import {
   type DraftAttachment,
   type DraftImageSnapshot,
 } from "../../send/index.ts";
+
+const ACCEPTED_IMAGES = "image/png,image/jpeg";
 
 interface PromptAttachmentsControl {
   readonly attachments: readonly DraftAttachment[];
@@ -198,39 +201,58 @@ export function AttachImageButton({
   sizeClass: string;
 }): React.JSX.Element | null {
   const inputRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const touch = useCoarsePointer();
   if (!visible) {
     return null;
   }
+  const picked = (changeEvent: ChangeEvent<HTMLInputElement>): void => {
+    const files = Array.from(changeEvent.currentTarget.files ?? []);
+    changeEvent.currentTarget.value = "";
+    onFiles(files);
+  };
+  const buttonProps = {
+    className: `${sizeClass} shrink-0 border-border-strong bg-bg text-ink disabled:pointer-events-auto disabled:cursor-not-allowed`,
+    disabled,
+    size: "icon",
+    title: ATTACHMENT_HINT_TEXT,
+    type: "button",
+    variant: "outline",
+  } as const;
   return (
     <>
       <input
-        accept="image/png,image/jpeg"
+        accept={ACCEPTED_IMAGES}
         aria-hidden="true"
         className="hidden"
         data-prompt-attachment-input
         multiple
-        onChange={(changeEvent) => {
-          const files = Array.from(changeEvent.currentTarget.files ?? []);
-          changeEvent.currentTarget.value = "";
-          onFiles(files);
-        }}
+        onChange={picked}
         ref={inputRef}
         tabIndex={-1}
         type="file"
       />
-      <Button
-        aria-label="Attach image"
-        className={`${sizeClass} shrink-0 border-border-strong bg-bg text-ink disabled:pointer-events-auto disabled:cursor-not-allowed`}
-        data-walk="agent-attach"
-        disabled={disabled}
-        onClick={() => inputRef.current?.click()}
-        size="icon"
-        title={ATTACHMENT_HINT_TEXT}
-        type="button"
-        variant="outline"
-      >
+      <Button {...buttonProps} aria-label="Attach image" data-walk="agent-attach" onClick={() => inputRef.current?.click()}>
         <ImageIcon aria-hidden className="size-5!" />
       </Button>
+      {touch ? (
+        <>
+          <input
+            accept={ACCEPTED_IMAGES}
+            aria-hidden="true"
+            capture="environment"
+            className="hidden"
+            data-prompt-camera-input
+            onChange={picked}
+            ref={cameraRef}
+            tabIndex={-1}
+            type="file"
+          />
+          <Button {...buttonProps} aria-label="Take photo" onClick={() => cameraRef.current?.click()}>
+            <Camera aria-hidden className="size-5!" />
+          </Button>
+        </>
+      ) : null}
     </>
   );
 }

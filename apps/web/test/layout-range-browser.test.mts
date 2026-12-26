@@ -197,3 +197,62 @@ void test("on the inner screen notices show beside Kill without resizing the pag
     }
   });
 });
+
+/** The composer with images offered, on a touch screen or with a mouse. */
+async function openComposer(browser: Browser, width: number, touch: boolean): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width, height: 844 }, hasTouch: touch, isMobile: touch });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(sharedWebTestServerUrl() + "/", { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    await import(`${origin}/src/styles.css`);
+    const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+    const host = document.createElement("div");
+    document.body.replaceChildren(host);
+    harness.mountComposerDraftsFixture(host);
+  }, sharedWebTestServerUrl());
+  await page.getByRole("button", { name: "Attach image" }).waitFor();
+  return page;
+}
+
+void test("Take photo shows beside Attach image on a touch screen only, in one row with no sideways scroll", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    for (const [width, touch] of [[390, true], [360, true], [1280, false]] as const) {
+      const page = await openComposer(browser, width, touch);
+      assert.equal(await page.getByRole("button", { name: "Take photo" }).count(), touch ? 1 : 0, `${String(width)} px`);
+      assert.equal(await page.locator("input[type=file][capture]").count(), touch ? 1 : 0);
+      assert.equal(await page.locator("[data-prompt-attachment-input]").getAttribute("capture"), null);
+      if (touch) {
+        const tops = await Promise.all(["Attach image", "Take photo"].map(async (name) => (await page.getByRole("button", { name }).boundingBox())!.y));
+        const text = (await page.locator("textarea").boundingBox())!;
+        assert.equal(tops[0], tops[1]);
+        assert.ok(tops[0]! < text.y + text.height, "the buttons share the text box's row");
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      }
+      await page.close();
+    }
+  });
+});
+
+void test("a photo is attached like a picked image, and a camera closed without one changes nothing", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openComposer(browser, 390, true);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAfbLI3wAAAABJRU5ErkJggg==", "base64");
+    const previews = page.getByRole("list", { name: "Attached images" }).getByRole("img");
+    await page.locator("textarea").fill("Look.");
+    await page.locator("[data-prompt-attachment-input]").setInputFiles({ name: "picked.png", mimeType: "image/png", buffer: png });
+    await previews.first().waitFor();
+    const camera = page.locator("[data-prompt-camera-input]");
+    assert.equal(await camera.getAttribute("accept"), "image/png,image/jpeg");
+    assert.equal(await camera.getAttribute("capture"), "environment");
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Take photo" }).click();
+    assert.equal(await (await chooser).element().getAttribute("capture"), "environment");
+    await camera.setInputFiles([]);
+    await camera.setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: png });
+    await previews.nth(1).waitFor();
+    assert.deepEqual(await previews.evaluateAll((images) => images.map((image) => image.getAttribute("alt"))), ["picked.png", "photo.png"]);
+    assert.equal(await page.locator("textarea").inputValue(), "Look.");
+    await page.getByRole("button", { name: "Remove photo.png" }).click();
+    await previews.nth(1).waitFor({ state: "detached" });
+  });
+});
