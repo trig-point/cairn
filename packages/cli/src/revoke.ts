@@ -22,6 +22,8 @@ import { describeLockRefusal, tryTakeRunLock } from "./backup/run-lock.ts";
 import { validInstallerNodeId } from "./admit-arguments.ts";
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 import type { AdmitContext } from "./install-shared-types.ts";
+import type { emitHostOutage } from "./command-telemetry.ts";
+import { hostOutage } from "./host-outage.ts";
 import { waitForRevokeCleanup } from "./revoke-cleanup.ts";
 
 export type RevokeOutcome = {
@@ -29,7 +31,7 @@ export type RevokeOutcome = {
   teardown: "confirmed" | "unconfirmed"; cleanup: "not-configured" | "unconfirmed" | "confirmed";
   complete: boolean; generation?: number; reason?: string;
 };
-type RevokeContext = AdmitContext & { revocation?: { health?: (config: CairnConfig, signal: AbortSignal) => Promise<boolean> } };
+type RevokeContext = AdmitContext & { revocation?: { health?: (config: CairnConfig, signal: AbortSignal) => Promise<boolean>; recordOutage?: typeof emitHostOutage } };
 type Host = { config: CairnConfig; text: string; record: InstallRecord; paths: ReturnType<typeof resolveHostInstallPaths>; service: OwnedSidecar; inspect: () => Promise<OwnedSidecar>;
   release: { root: string; digest: string } | { problem: string } };
 type Selection = { state: Host; hash: string; baseline: number; rowless: boolean };
@@ -263,6 +265,7 @@ async function restart(context: RevokeContext, state: Host, generation: number, 
   let running = state.service.running;
   let repair = "restore owned sidecar inspection";
   let lastError = "";
+  const outage = hostOutage(context.environment, context.revocation?.recordOutage);
   const command = context.hostAdmission?.command ?? runAdmissionCommand;
   const clock = context.hostAdmission?.clock ?? admissionClock;
   const abort = new AbortController();
@@ -277,6 +280,7 @@ async function restart(context: RevokeContext, state: Host, generation: number, 
     if ("problem" in state.release) throw new Error(state.release.problem);
     const { root: releaseRoot, digest: release } = state.release;
     repair = "restore owned sidecar service access";
+    outage.stopping(previous.running);
     const execution = state.service.target.kind === "launchd" ? command(CONNECTOR_SUPERVISOR_EXECUTABLES.launchd, ["kickstart", "-k", `gui/${process.getuid?.()}/${state.service.target.label}`])
       : withPowerShellScript(commands.restart, (argumentList) => command("powershell.exe", argumentList));
     const failure = await execution.then(({ code, stdout, stderr }) => code === 0 ? undefined : `Sidecar restart failed (exit ${code}): ${restartDiagnostic(stdout, stderr)}; ${advice(running)}`);
@@ -286,7 +290,11 @@ async function restart(context: RevokeContext, state: Host, generation: number, 
         const current = await state.inspect(); running = current.running;
         const snapshot = await snapshotFor(context, state);
         if (replacementMatches(previous, current, state.paths.configPath) && release === readSidecarRuntimeDigest(releaseRoot) && snapshot.generation > generation
-          && await (context.revocation?.health ?? sidecarReachable)(state.config, abort.signal)) return { pid: current.pid!, generation: snapshot.generation };
+          && await (context.revocation?.health ?? sidecarReachable)(state.config, abort.signal)) {
+          outage.answered();
+          await outage.report();
+          return { pid: current.pid!, generation: snapshot.generation };
+        }
         lastError = "";
       } catch (error) { lastError = `${errorMessage(error)}; `; }
       await clock.wait(100, abort.signal);

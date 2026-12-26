@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { parseServerMessage, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
 import { configSchema } from "@cairn/contract/config";
 import { buildHostInstallConfig, HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
@@ -72,5 +74,25 @@ for (const kind of ["missing", "unreadable"] as const) void test(`a${kind === "u
       : new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
     assert.deepEqual(await checkHostReadiness({ ...inputs, waitForRetry }),
       { ready: false, reason: `sidecar web build is missing or unreadable at ${indexPath}` });
+  });
+});
+
+void test("host readiness announces the sidecar answering over HTTP before its later checks", readinessOptions, async (context) => {
+  await readinessFixture(async (inputs) => {
+    const server = createServer((request, response) => { response.end(request.url === "/" ? "index" : ""); });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+    await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
+    await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "index.html"), "index");
+    const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port: (server.address() as { port: number }).port } };
+    let stop = () => {};
+    const clock = { now: () => 0, schedule: (callback: () => void) => { stop = callback; return () => {}; },
+      wait: (_milliseconds: number, signal: AbortSignal) => signal.aborted ? Promise.resolve()
+        : new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })) };
+    let announced = 0;
+    const result = await checkHostReadiness({ ...inputs, config, clock, onHttpReady: () => { announced++; stop(); } });
+    assert.equal(announced, 1);
+    assert.equal(result.ready, false);
   });
 });

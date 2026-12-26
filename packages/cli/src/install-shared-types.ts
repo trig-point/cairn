@@ -102,6 +102,7 @@ type HostInstallOptions = Readonly<{
   manager?: ServiceManager;
   resolveCli?: AgentCliResolver;
   readiness?: HostReadiness;
+  recordOutage?: typeof import("./command-telemetry.ts").emitHostOutage;
   clock?: AdmissionClock;
   keyRunner?: KeyRunner;
   servicePrefix?: string;
