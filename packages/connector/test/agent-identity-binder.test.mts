@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,7 +26,7 @@ import { fakeSockets } from "./support/fake-socket.mts";
 import { awaitWithDeadline } from "./support/await-with-deadline.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
-import { shutdownFixture } from "./support/shutdown-fixture.mts";
+import { nextShutdownMessage, shutdownFixture } from "./support/shutdown-fixture.mts";
 
 const CLAUDE_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
 const CODEX_ID = "0d1c2b3a-4e5f-4061-a728-39404a5b6c7d";
@@ -311,7 +312,7 @@ function rotationsFor(
 function rotationTo(base: AgentIdentityRecord, session: string) {
   return [{
     cairnAgentId: base.cairnAgentId, fromTuple: base.tuple, tuple: { ...base.tuple, value: session },
-    launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: "launch-1",
+    launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: "launch-1", judgedSwitch: null,
   }];
 }
 
@@ -337,6 +338,12 @@ void test("a record follows its own process to a new session, and any ambiguity 
   for (const [name, agents, records, read, emits] of table) {
     assert.deepEqual(rotationsFor(agents, records, read), emits ? rotationTo(base, CLEARED_SESSION) : [], name);
   }
+  // A list without panes may not move a record with an open switch, since the move closes it.
+  const switching = { ...base, switch: { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION,
+    home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, process: LAUNCH_PROCESS, deadlineAtMs: 5 } } as const;
+  const moves = (view?: Parameters<typeof stampFeedEvent>[4]) => stampFeedEvent({ event: "agent.list", agents: [cleared] },
+    { kind: "ok", records: [switching] }, "default", () => reading(LAUNCH_PROCESS), view).sessionRotations.map((move) => move.judgedSwitch);
+  assert.deepEqual([moves(), moves({ panes: [], run: undefined, counts: { since: new Map() }, nowMs: 0 })], [[], ["switch-1"]]);
   const codex = record(CODEX_ID, "codex", CODEX_THREAD, ROTATING);
   const rotated = [agent("term-1", "w1:p1", "codex", NEW_CODEX_THREAD)];
   const codexReading = reading(LAUNCH_PROCESS, NEW_CODEX_THREAD);
@@ -703,6 +710,38 @@ void test("a status Herdr has not read yet keeps the last known turn and the res
   assert.deepEqual(stamped.attachments, [{ cairnAgentId: CLAUDE_ID, attached: { cwd: "/work/two", working: true, tried: "term-1" } }]);
 });
 
+void test("a listed agent with a saved switch carries what a row may show of it", () => {
+  const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION, home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" },
+    process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } as const;
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved })];
+  const { event } = stampFeedEvent(CLAUDE_LIST, { kind: "ok", records }, "default");
+  assert.ok(event.event === "agent.list");
+  assert.deepEqual(event.agents[0]?.agent_switch, { id: "switch-1", permissionMode: "bypass", state: "waiting" });
+});
+
+void test("a switch's home follows the list while its agent is listed there, and then stays", () => {
+  const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION,
+    home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } as const;
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved })];
+  const decided = (agents: readonly RawAgentSnapshot[]) => stampFeedEvent({ event: "agent.list", agents }, { kind: "ok", records }, "default",
+    () => undefined, { panes: [], run: undefined, counts: { since: new Map() }, nowMs: 0 }).decide!(records).filter((update) => "switchHome" in update || "switchClosed" in update);
+  const moved = { ...agent("term-1", "w2:p3", "claude", CLAUDE_SESSION), cwd: "/work", foreground_cwd: "/work/tree" };
+  assert.deepEqual(decided([moved]), [{ cairnAgentId: CLAUDE_ID, judgedSwitch: "switch-1", switchHome: { paneId: "w2:p3", terminalId: "term-1", cwd: "/work", agentFolder: "/work/tree" } }]);
+  assert.deepEqual(decided([]), []);
+});
+
+void test("a missing agent with an open switch keeps its mark while the run knows no pane for it, whoever sits on its old one", () => {
+  const missing = record(CLAUDE_ID, "claude", CLAUDE_SESSION, { lastBoundTerminalId: "old-1", lastBoundPaneId: "w1:p1", attached: { cwd: "/work" },
+    switch: { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION,
+      home: { paneId: "w1:p1", terminalId: "old-1", cwd: "/work" }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } });
+  const other = record(CODEX_ID, "codex", CODEX_THREAD);
+  const run = { closed: new Set<string>(), missing: new Map([[CLAUDE_ID, { reason: "switch open" }]]), dismissed: new Map(), pane: () => undefined };
+  const stamped = stampFeedEvent({ event: "agent.list", agents: [agent("term-2", "w1:p1", "codex", CODEX_THREAD)] },
+    { kind: "ok", records: [missing, other] }, "default", () => undefined,
+    { panes: [{ paneId: "w1:p1", terminalId: "term-2" }], run: run as never, counts: { since: new Map() }, nowMs: 0 });
+  assert.deepEqual(stamped.attachments.filter((update) => update.cairnAgentId === CLAUDE_ID), []);
+});
+
 const MINE = "3f1d9a52-6c0e-4b7d-9a18-2e5c4b6a7d01";
 const THEIRS = "4a2e8b63-7d1f-4c8e-8b29-3f6d5c7b8e12";
 const CLEARED = "5b3f9c74-8e20-4d9f-9c3a-4a7e6d8c9f23";
@@ -753,7 +792,7 @@ void test("a rotation writes the Gemini mark with the new conversation, for an a
       attached: { cwd: FOLDER, ...(before ? { otherSession: true } : {}) } });
     await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
     await recordSessionRotations(path, [{ cairnAgentId, fromTuple: geminiTuple(MINE), tuple: geminiTuple(CLEARED),
-      launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: undefined, heldNow: () => held }]);
+      launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: undefined, judgedSwitch: null, heldNow: () => held }]);
     const after = await readAgentIdentities(path);
     assert.equal(after.kind === "ok" && after.records[0]?.tuple.value, CLEARED);
     assert.equal(after.kind === "ok" && after.records[0]?.attached?.otherSession === true, marked, String(held));
@@ -771,11 +810,29 @@ void test("a second Gemini in a pane takes it over from the first", () => {
 void test("through the connector, the list that shows an agy gone is judged with what the sync last read",
   { timeout: CONNECTOR_TEST_HANG_CEILING_MS, skip: process.platform === "win32" }, async (context) => {
     const directory = await mkdtemp(join(tmpdir(), "cairn-gemini-connector-"));
+    context.after(() => rm(directory, { recursive: true, force: true }));
     const geminiHome = join(directory, "gemini");
     await mkdir(join(geminiHome, "presence"), { recursive: true });
-    // This process stands in for agy: it holds the lock of the conversation it moved to.
-    const lock = await open(join(geminiHome, "presence", `${CLEARED}.lock`), "w");
-    context.after(async () => { await lock.close(); await rm(directory, { recursive: true, force: true }); });
+    // macOS ps needs the fixture's pane marker in its startup environment.
+    const agyProcess = spawn(process.execPath, ["-e", `
+      const { openSync, closeSync } = require("node:fs");
+      const lock = openSync(process.argv[1], "w");
+      process.once("disconnect", () => closeSync(lock));
+      process.send("ready");
+    `, join(geminiHome, "presence", `${CLEARED}.lock`)], {
+      env: { HERDR_PANE_ID: "w1:p1" },
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      windowsHide: true,
+    });
+    const exited = agyProcess.pid === undefined ? Promise.resolve() :
+      new Promise<void>((resolve) => agyProcess.once("exit", () => resolve()));
+    context.after(async () => {
+      if (agyProcess.connected) agyProcess.disconnect();
+      await exited;
+    });
+    assert.equal(await awaitWithDeadline(nextShutdownMessage(agyProcess), "the agy lock fixture"), "ready");
+    const agyPid = agyProcess.pid;
+    assert.ok(agyPid);
     const summaries = new DatabaseSync(join(geminiHome, "conversation_summaries.db"));
     summaries.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
     summaries.prepare("INSERT INTO conversation_summaries VALUES (?, 2)").run(CLEARED);
@@ -789,29 +846,35 @@ void test("through the connector, the list that shows an agy gone is judged with
     let listedSession = MINE;
     // The sync asks for a list when it first reads the lock, and again when its pass has reported.
     const reported = Promise.withResolvers<void>();
+    const diagnostics: string[] = [];
+    const onDiagnostic = (message: string, error?: unknown) => {
+      diagnostics.push(error instanceof Error ? `${message} ${error.message}` : message);
+      if (message.startsWith("Gemini ") && error !== undefined) reported.reject(new Error("the sync pass failed"));
+    };
     let asked = 0;
     const rotations: SessionRotation[] = [];
     const sockets = fakeSockets();
-    const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), onDiagnostic: () => undefined,
+    const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), onDiagnostic,
       startCodexThreadServer: () => assert.fail("unexpected Codex process"), startMuseSessionServer: () => assert.fail("unexpected Muse process") });
     const hintWriter = new IdentityHintWriter((updates) => rewriteIdentityHints(path, updates), () => undefined);
     const daemon = { request: (_node: string, method: string) => {
       if (method === "pane.get") return Promise.resolve({ pane: { terminal_id: "term-1", workspace_id: "w1", agent_session: geminiTuple(listedSession) } });
       if (method === "pane.process_info") {
-        return Promise.resolve({ process_info: { foreground_process_group_id: process.pid,
-          foreground_processes: [{ pid: process.pid, name: "agy", argv: ["agy"] }] } });
+        return Promise.resolve({ process_info: { foreground_process_group_id: agyPid,
+          foreground_processes: [{ pid: agyPid, name: "agy", argv: ["agy"] }] } });
       }
       if (method === "pane.report_agent_session") listedSession = CLEARED;
       return Promise.resolve(method === "agent.get" ? { agent: {} } : {});
     } };
     const connector = shutdownFixture({
+      onDiagnostic,
       socketFactory: sockets.factory, reconnectDelayTimer: new ManualTimer(), transcript: { geminiHome },
       daemonClient: daemon as unknown as HerdrDaemonClient,
       feedSource: { nodeId: "gateway", subscribe: (subscribed) => { listener = subscribed; return () => { listener = undefined; }; },
         refresh: () => { asked += 1; if (asked === 2) reported.resolve(); } },
       agentIdentities: { ...identities, hintWriter, processes: {
         reader: { observe: () => undefined, resetFeed: () => undefined, readingFor: () => ({ process: LAUNCH_PROCESS, listedSession }) },
-        rotations: { write: (updates: readonly SessionRotation[]) => { rotations.push(...updates); } },
+        rotations: { write: (updates: readonly SessionRotation[]) => { rotations.push(...updates); }, idle: () => Promise.resolve(), failures: 0 },
       } as unknown as NonNullable<ReturnType<typeof createAgentIdentities>["processes"]> },
     });
     context.after(async () => await connector.stop());
@@ -831,9 +894,11 @@ void test("through the connector, the list that shows an agy gone is judged with
       return read.records[0]?.attached?.otherSession;
     };
 
-    await list([agy(MINE)]);
     // The helper also keeps the loop alive: reading a process start time holds nothing open.
-    await awaitWithDeadline(reported.promise, "the sync pass");
+    const syncPass = awaitWithDeadline(reported.promise, "the sync pass").catch((error: Error) => {
+      throw new Error([error.message, ...diagnostics].join("\n"), { cause: error });
+    });
+    await Promise.all([syncPass, list([agy(MINE)])]);
     // One turn of the loop, so the pass has ended and the next list starts one of its own.
     await new Promise((done) => setImmediate(done));
     await list([]);

@@ -32,6 +32,7 @@ import type {
 import { admissionErrorCode } from "./index.ts";
 import {
   ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT,
+  ATTACHMENT_PASTE_FAILED_TEXT,
   ATTACHMENT_REFUSED_TEXT,
   ATTACHMENT_WRITE_FAILED_TEXT,
   MENU_OPEN_TEXT,
@@ -203,7 +204,7 @@ export class RemoteInputPort implements DaemonInputPort {
         options?.requestId,
       );
     } catch (failure: unknown) {
-      throw attachments === undefined ? failure : attachmentFailure(failure);
+      throw attachmentFailure(failure, attachments !== undefined);
     }
     if (!writesEveryImage(result)) {
       throw new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
@@ -570,15 +571,22 @@ function markedNothingTyped(failure: unknown): unknown {
  * A refusal the connector proved before typing keeps its own short line; an unknown settlement
  * means the prompt may have been typed, so it reads as delivery unconfirmed. Others pass through.
  */
-function attachmentFailure(failure: unknown): unknown {
+function attachmentFailure(failure: unknown, withImages: boolean): unknown {
   if (!(failure instanceof RemoteInputPortError)) {
     return failure;
   }
+  if (failure.message.includes("prompt-image-draft-held")) {
+    return Object.assign(new PromptAttachmentRefusal(PROMPT_HELD_TEXT, "operator-session-required"), { nothingTyped: failure.nothingTyped });
+  }
+  if (!withImages) return failure;
   if (failure.routerCode === "delivery-unconfirmed") {
     return new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
   }
   if (failure.message.includes("attachment-write-failed")) {
     return new PromptAttachmentRefusal(ATTACHMENT_WRITE_FAILED_TEXT, "internal");
+  }
+  if (failure.message.includes("attachment-paste-failed")) {
+    return new PromptAttachmentRefusal(ATTACHMENT_PASTE_FAILED_TEXT, "internal");
   }
   if (failure.message.includes("invalid-payload") || failure.message.includes("unsupported-action")) {
     return new PromptAttachmentRefusal(ATTACHMENT_REFUSED_TEXT, "validation-failed");

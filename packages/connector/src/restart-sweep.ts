@@ -1,3 +1,5 @@
+import { shownSwitch, switchInEffect } from "./agent-identities.ts";
+import type { MissingCancel } from "./agent-switch-action.ts";
 import { isDeepStrictEqual } from "node:util";
 
 import { constants } from "node:fs";
@@ -7,7 +9,7 @@ import type { AgentNotBack, AgentRestartsResult, RawAgentSnapshot, UplinkRefusal
 import type { ListedPane } from "@cairn/herdr-client";
 import { shellCommandLine, type RunLock } from "@cairn/host-service";
 
-import type { AgentIdentityRecord, AgentIdentityStoreRead, IdentityDecision } from "./agent-identities.ts";
+import type { AgentIdentityRecord, AgentIdentityStoreRead, CancelSwitchOutcome, IdentityDecision, SavedSwitch } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
 import { foregroundShellVerdict } from "./environment-probe.ts";
 import type { HerdrRun, MissingAgent, RestartReason } from "./herdr-run.ts";
@@ -32,6 +34,8 @@ export type RestartSweepOptions = Readonly<{
   /** Queues the decision behind the list's own writes; `idle` settles once it is on disk or dropped. */
   write(decision: IdentityDecision): void;
   idle(): Promise<void>;
+  /** Closes the switch of a dismissed agent and removes its mark, in one write of its own. */
+  closeSwitch(switchId: string, assertWanted: () => void): Promise<CancelSwitchOutcome>;
   ready(): boolean;
   resume(target: LocalResume): Promise<unknown>;
   processInfo(paneId: string): Promise<unknown>;
@@ -94,6 +98,8 @@ type Assessment =
   | Readonly<{ kind: "reason"; reason: RestartReason; paneId: string | undefined }>
   /** `folder` is where the agent is to be started; `shut` are the better ones that cannot be entered. */
   | Readonly<{ kind: "candidate"; pane: ListedPane; folder: string; shut: readonly string[] }>;
+
+class UnrecordedDismissal extends Error {}
 
 /**
  * Brings back, once, the agents a Herdr restart ended. It runs only off complete lists, and its
@@ -163,6 +169,7 @@ export class RestartSweep {
         cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }),
         kind: record.agentKind, ...(paneId === undefined ? {} : { paneId }), reason,
         working: record.attached?.working === true, ...(command === undefined ? {} : { command }),
+        ...(record.switch === undefined ? {} : { switch: shownSwitch(record.switch) }),
       }];
     });
     return { state: "listed", since: this.options.run.since, entries };
@@ -178,7 +185,8 @@ export class RestartSweep {
    * Removes a listed agent's mark, or returns why it did not. Throws unless the store reads back
    * without it; `assertWanted` throws once the caller has been told that the action failed.
    */
-  private async dismiss(cairnAgentId: string, assertWanted: () => void): Promise<string | undefined> {
+  private async dismiss(cairnAgentId: string, assertWanted: () => void,
+    onClosed: (saved: SavedSwitch) => void = () => undefined): Promise<string | undefined> {
     await this.idle();
     if (!this.worked) return "still waiting for Herdr";
     const { run } = this.options;
@@ -194,28 +202,72 @@ export class RestartSweep {
     assertWanted();
     if (!this.worked || lists === undefined) return "still waiting for Herdr";
     if ([...this.starts.values()].includes(cairnAgentId)) return "the agent is restarting";
+    if (record.switch !== undefined && switchInEffect(record.switch)) return "The switch is still running";
     run.dismissed.set(cairnAgentId, new Set(lists.agents.filter((agent) => listedTuple(agent)?.value === record.tuple.value)
       .map((agent) => agent.terminal_id)));
-    let unwanted: unknown;
-    let moved = false;
-    // Re-checked inside the write: the caller's budget, and a mark or terminal that changed since the check.
-    this.options.write((records) => {
-      try { assertWanted(); }
-      catch (error) { unwanted = error; return []; }
-      const current = records.find((candidate) => candidate.cairnAgentId === cairnAgentId);
-      moved = !isDeepStrictEqual(current?.attached, record.attached) || current?.lastBoundTerminalId !== record.lastBoundTerminalId;
-      return moved ? [] : [{ cairnAgentId, attached: null }];
-    });
-    const marked = (await this.records()).some((after) => after.cairnAgentId === cairnAgentId && after.attached !== undefined);
-    if (marked) {
+    const refused = record.switch === undefined ? await this.unmark(record, assertWanted)
+      : await this.close(record.switch.id, assertWanted, onClosed);
+    if (refused !== undefined) {
       run.dismissed.delete(cairnAgentId);
-      if (unwanted !== undefined) throw unwanted as Error;
-      if (moved) return "the agent changed";
-      throw new Error("restart sweep: the dismissal could not be recorded");
+      return refused;
     }
     run.forget(cairnAgentId);
     this.attempts.delete(cairnAgentId);
     return undefined;
+  }
+
+  private async close(switchId: string, assertWanted: () => void,
+    onClosed: (saved: SavedSwitch) => void): Promise<string | undefined> {
+    let outcome: CancelSwitchOutcome;
+    try { outcome = await this.options.closeSwitch(switchId, assertWanted); }
+    catch (error) {
+      // The caller's own error where it stopped waiting.
+      assertWanted();
+      throw new UnrecordedDismissal("restart sweep: the dismissal could not be recorded", { cause: error });
+    }
+    if (outcome.kind === "store-unreadable") throw new UnrecordedDismissal("restart sweep: the dismissal could not be recorded");
+    if (outcome.kind === "in-effect") return "The switch is still running";
+    if (outcome.kind === "not-found") return "the agent changed";
+    onClosed(outcome.switch);
+    return undefined;
+  }
+
+  private async unmark(record: AgentIdentityRecord, assertWanted: () => void): Promise<string | undefined> {
+    const { cairnAgentId } = record;
+    let unwanted: unknown;
+    let moved = false;
+    // Re-checked inside the write: the caller's budget, and a mark, terminal or switch that changed since the check.
+    this.options.write((records) => {
+      try { assertWanted(); }
+      catch (error) { unwanted = error; return []; }
+      const current = records.find((candidate) => candidate.cairnAgentId === cairnAgentId);
+      moved = !isDeepStrictEqual(current?.attached, record.attached) || current?.lastBoundTerminalId !== record.lastBoundTerminalId
+        || current?.switch !== undefined;
+      return moved ? [] : [{ cairnAgentId, attached: null }];
+    });
+    const marked = (await this.records()).some((after) => after.cairnAgentId === cairnAgentId && after.attached !== undefined);
+    if (!marked) return undefined;
+    if (unwanted !== undefined) throw unwanted as Error;
+    if (moved) return "the agent changed";
+    throw new UnrecordedDismissal("restart sweep: the dismissal could not be recorded");
+  }
+
+  /** Cancel for a saved switch: of a missing agent it is the dismissal, so nothing starts it afterwards. */
+  public async cancelSwitch(cairnAgentId: string, assertWanted: () => void): Promise<MissingCancel> {
+    await this.idle();
+    if (!this.worked) return "waiting";
+    if (this.options.run.missing?.has(cairnAgentId) !== true) return "not-missing";
+    let refused: string | undefined;
+    let closed: SavedSwitch | undefined;
+    try { refused = await this.dismiss(cairnAgentId, assertWanted, (saved) => { closed = saved; }); }
+    catch (error) {
+      if (!(error instanceof UnrecordedDismissal)) throw error;
+      return "unrecorded";
+    }
+    if (refused === undefined) return closed === undefined ? "not-missing" : { cancelled: closed };
+    // Back after all, so it lives and its switch only closes.
+    if (refused === "the agent is back" || refused === "not in the list") return "not-missing";
+    return refused === "still waiting for Herdr" || refused === "the agent changed" ? "waiting" : "running";
   }
 
   /** The host link dropped with Herdr unchanged: starts stop, and what is listed stays readable here. */
@@ -299,6 +351,16 @@ export class RestartSweep {
     for (const record of store?.records ?? []) {
       const entry = missing.get(record.cairnAgentId);
       if (entry === undefined) continue;
+      // A dropped mark leaves nothing to start from, and must not stop the agents after it.
+      if (record.attached === undefined) {
+        this.options.run.forget(record.cairnAgentId);
+        continue;
+      }
+      if (record.switch !== undefined && record.switch.state !== "closed") {
+        this.report({ cairnAgentId: record.cairnAgentId, paneId: this.options.run.pane(record.cairnAgentId, lists.panes)?.paneId,
+          reason: "switch open" });
+        continue;
+      }
       if (!restoreOff) {
         missing.set(record.cairnAgentId, { reason: WAITING_REASON });
         continue;
@@ -469,8 +531,6 @@ export class RestartSweep {
     lists: RestartLists): Promise<Assessment> {
     const reason = (value: RestartReason): Assessment => ({ kind: "reason", reason: value, paneId: pane?.paneId });
     if (pane === undefined) return reason("no pane");
-    // A record can lose its mark while a pass runs; with no folder to judge, the next pass looks again.
-    if (record.attached === undefined) return reason(WAITING_REASON);
     const { agentKind } = record;
     const gemini = agentKind === "gemini" ? await this.geminiReason(record, pane) : undefined;
     if (gemini !== undefined) return reason(gemini);
@@ -489,7 +549,7 @@ export class RestartSweep {
     if (folder === undefined) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
     if (pane.cwd === undefined) return reason(WAITING_REASON);
-    if (pane.cwd !== record.attached.cwd) return reason("another folder");
+    if (pane.cwd !== record.attached!.cwd) return reason("another folder");
     if (record.lastName === undefined || !isValidAgentName(record.lastName) || record.launchSettings === undefined) {
       return reason("no name or settings recorded");
     }
