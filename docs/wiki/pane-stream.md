@@ -109,6 +109,12 @@ When an epoch starts because output was lost, the strip shows `Screen reset`. Ho
 reason, `overflow` or `frame-too-large`. A `resubscribe` or `resize` epoch shows nothing, because
 it sends the whole screen again and you lose nothing.
 
+The sidecar keeps a bounded history of each pane's frames so that a page attaching later can be
+drawn. When it fills, the sidecar reads the screen again. A page that has been sent every frame, at
+the same size, gets that screen as the next frame of its current epoch: nothing is reset, and its
+scroll position and selected text stay. A page that is behind gets a new epoch with `overflow`.
+Output produced between the two readings of the screen is in neither's history.
+
 ## What the browser does with a frame
 
 The rules are short (`apps/web/src/features/terminal/reducer.ts`).

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { shownSwitch, standingSwitch } from "./agent-identities.ts";
 import { supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot, RawCairnAgentIdStatus, RawFeedEvent } from "@cairn/contract/fleet";
 
@@ -7,10 +9,12 @@ import type {
   AttachmentUpdate,
   IdentityDecision,
   IdentityHintUpdate,
+  IdentityUpdate,
   LaunchProcessUpdate,
   ProcessIdentity,
   ProviderTuple,
   SessionRotation,
+  SwitchUpdate,
 } from "./agent-identities.ts";
 import type { HerdrRun } from "./herdr-run.ts";
 
@@ -259,6 +263,7 @@ export function sessionRotations(
       launchProcess: match.launchProcess,
       launchTerminalId: match.launchTerminalId,
       launchId: match.launchId,
+      judgedSwitch: standingSwitch(match),
     });
   });
   return rotations;
@@ -308,7 +313,7 @@ const ATTACHED_GONE_MS = 60_000;
 export type AttachmentView = Readonly<{
   panes: readonly ListedPane[];
   /** Absent where nothing is restarted after a Herdr restart. */
-  run: Pick<HerdrRun, "closed" | "missing" | "dismissed"> | undefined;
+  run: Pick<HerdrRun, "closed" | "missing" | "dismissed" | "pane"> | undefined;
   counts: GoneCounts;
   nowMs: number;
   /** What each terminal's agy holds, as this list arrived. */
@@ -346,7 +351,10 @@ function attachmentUpdates(
     const paneId = view.panes.find((pane) => pane.terminalId === record.lastBoundTerminalId)?.paneId;
     const lastBoundPaneId = paneId ?? record.lastBoundPaneId;
     const missing = view.run?.missing?.has(cairnAgentId) === true;
-    if (!missing && lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
+    // An open switch starts its own agent, so its mark must not also hold a pane another agent now sits in.
+    const switchOpen = record.switch !== undefined && record.switch.state !== "closed";
+    const homePaneId = missing ? view.run?.pane(cairnAgentId, view.panes)?.paneId : lastBoundPaneId;
+    if ((!missing || switchOpen) && homePaneId !== undefined && boundPanes.has(homePaneId)) {
       updates.push({ cairnAgentId, attached: null });
       continue;
     }
@@ -361,6 +369,14 @@ function attachmentUpdates(
   return { updates, goneSince };
 }
 
+/** The pane's folder, and Claude's own where it differs (a worktree). */
+export function markFolders(agentKind: string, agent: RawAgentSnapshot,
+  attached: Readonly<{ cwd?: string; agentFolder?: string }> | undefined): Readonly<{ cwd: string | undefined; agentFolder: string | undefined }> {
+  const cwd = agent.cwd || attached?.cwd;
+  const front = agentKind !== "claude" ? undefined : agent.cwd ? agent.foreground_cwd || undefined : attached?.agentFolder;
+  return { cwd, agentFolder: front === cwd ? undefined : front };
+}
+
 /** Whether the terminal's agy is away from the record's conversation; undefined leaves the mark as it is. */
 function geminiAway(record: AgentIdentityRecord, terminalId: string | undefined, { geminiHeld }: AttachmentView,
   bound: boolean): boolean | undefined {
@@ -373,14 +389,12 @@ function geminiAway(record: AgentIdentityRecord, terminalId: string | undefined,
 /** The mark of a bound agent, when this list changes it. A bound agent lists the record's own session. */
 function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, view: AttachmentView): readonly AttachmentUpdate[] {
   const { cairnAgentId, attached } = record;
-  const cwd = agent.cwd || attached?.cwd;
   // Herdr lists unknown before it has read an agent's screen, which says nothing about its turn.
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
   const marked = attached?.otherSession === true;
   const away = record.agentKind === "gemini" && (geminiAway(record, agent.terminal_id, view, true) ?? marked);
-  const front = record.agentKind !== "claude" ? undefined : agent.cwd ? agent.foreground_cwd || undefined : attached?.agentFolder;
-  const agentFolder = front === cwd ? undefined : front;
+  const { cwd, agentFolder } = markFolders(record.agentKind, agent, attached);
   if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && away === marked)) return [];
   const tried = attached?.tried;
   return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(away ? { otherSession: true as const } : {}),
@@ -440,6 +454,26 @@ function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly Ag
   return { hints: hintUpdates(agents, records, stamps), attachment };
 }
 
+/** Until the checked process is proved gone, its terminal's list says where the agent is, or that it left. */
+function switchUpdates(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[],
+  judged: ReadonlyMap<string, string | null>): readonly SwitchUpdate[] {
+  return records.flatMap(({ cairnAgentId, agentKind, tuple, switch: saved }): SwitchUpdate[] => {
+    if (saved === undefined || saved.state === "closed" || saved.goneAtMs !== undefined) return [];
+    const on = { cairnAgentId, judgedSwitch: judged.get(cairnAgentId) ?? null };
+    const there = agents.filter((agent) => agent.terminal_id === saved.home.terminalId && listedTuple(agent) !== undefined);
+    const own = there.find((agent) => sameListedTuple(agent, tuple));
+    if (own === undefined) return there.length === 0 ? [] : [{ ...on, switchClosed: "conversation-changed" }];
+    const { cwd = saved.home.cwd, agentFolder } = markFolders(agentKind, own, saved.home);
+    const home = { paneId: own.pane_id ?? saved.home.paneId, terminalId: saved.home.terminalId, cwd,
+      ...(agentFolder === undefined ? {} : { agentFolder }) };
+    return isDeepStrictEqual(home, saved.home) ? [] : [{ ...on, switchHome: home }];
+  });
+}
+
+function switchStamp(record: AgentIdentityRecord | undefined): Pick<RawAgentSnapshot, "agent_switch"> {
+  return record?.switch === undefined ? {} : { agent_switch: shownSwitch(record.switch) };
+}
+
 /** Stamps every agent of a complete list; any other event passes through unchanged. */
 export function stampFeedEvent(
   event: RawFeedEvent,
@@ -454,13 +488,15 @@ export function stampFeedEvent(
   launchProcesses: readonly LaunchProcessUpdate[];
   sessionRotations: readonly SessionRotation[];
   attachments: readonly (AttachmentUpdate | IdentityHintUpdate)[];
-  /** The hints and marks again, for the records and gone counts as they are when written. Puts the new counts in the view. */
+  /** Everything this list changes on a record, as `decide` works it out: a list with none has nothing to write. */
+  changes: readonly IdentityUpdate[];
+  /** The same, for the records and gone counts as they are when written. Puts the new counts in the view. */
   decide?: IdentityDecision;
   /** For a list that is not queued. Absent when this event could not be judged. */
   goneSince?: GoneSince;
 }> {
   if (event.event !== "agent.list") {
-    return { event, hints: [], launchProcesses: [], sessionRotations: [], attachments: [] };
+    return { event, hints: [], launchProcesses: [], sessionRotations: [], attachments: [], changes: [] };
   }
   if (store.kind === "unreadable") {
     return {
@@ -472,6 +508,7 @@ export function stampFeedEvent(
       launchProcesses: [],
       sessionRotations: [],
       attachments: [],
+      changes: [],
     };
   }
   const records = bindable(store.records, herdrSession);
@@ -481,6 +518,14 @@ export function stampFeedEvent(
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
   const { hints, attachment } = recordChanges(agents, records, view, readings);
+  // A queued write reads the store later, where a switch may be newer than this list.
+  const onArrival = new Map(records.map((record) => [record.cairnAgentId, standingSwitch(record)]));
+  // The one place a list's changes are put together, so a new kind of change is written like the others.
+  const judge = (now: readonly AgentIdentityRecord[]) => {
+    const judged = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
+    return { judged, updates: [...judged.hints, ...judged.attachment?.updates ?? [], // Only a fresh list has panes; an older one, stamped again, decides nothing about a switch.
+      ...view === undefined ? [] : switchUpdates(event.agents, now, onArrival)] };
+  };
   return {
     event: {
       ...event,
@@ -495,19 +540,22 @@ export function stampFeedEvent(
           cairn_agent_id_status: entry.status,
           ...(restoredName?.trim() ? { restored_name: restoredName } : {}),
           ...(marks[index] === true ? { permission_mode: "bypass" as const } : {}),
+          ...switchStamp(entry.cairnAgentId === null ? undefined : recordsById.get(entry.cairnAgentId)),
           ...launchRepository(agent, records, readings),
         };
       }),
     },
     hints,
+    changes: judge(records).updates,
     decide: (current) => {
-      const now = bindable(current, herdrSession);
-      const changes = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
-      if (view !== undefined && changes.attachment !== undefined) view.counts.since = changes.attachment.goneSince;
-      return [...changes.hints, ...changes.attachment?.updates ?? []];
+      const { judged, updates } = judge(bindable(current, herdrSession));
+      if (view !== undefined && judged.attachment !== undefined) view.counts.since = judged.attachment.goneSince;
+      return updates;
     },
     launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession),
-    sessionRotations: sessionRotations(agents, records, readings),
+    // Moving a record closes its switch, which only a fresh list may do.
+    sessionRotations: sessionRotations(agents, records, readings).filter((rotation) => view !== undefined
+      || (recordsById.get(rotation.cairnAgentId)?.switch?.state ?? "closed") === "closed"),
     attachments: attachment?.updates ?? [],
     ...(attachment === undefined ? {} : { goneSince: attachment.goneSince }),
   };

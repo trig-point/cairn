@@ -38,6 +38,9 @@ import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
+import { runAgentSwitch, settleAgentSwitches, type MissingCancel } from "../agent-switch-action.ts";
+import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome } from "../agent-identities.ts";
+import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
   CLAUDE_SHIM_REMOVES, isForeignWindowsScript, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
@@ -467,6 +470,7 @@ export type ActionExecutorOptions = Readonly<{
   sessionTokens?: SessionTokensReader | undefined;
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
+  cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
   commandProof?: CommandProofReader | undefined;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
@@ -493,6 +497,11 @@ export type AgentIdentityPort = Readonly<{
   relaunch(request: RelaunchIdentityRequest): Promise<RelaunchIdentityOutcome>;
   /** Only for a launch refused before its request was written. */
   forget(cairnAgentId: string, expectedLaunchId?: string): Promise<boolean>;
+  /** Absent, agent.switch is not served. */
+  saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
+  cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean) => Promise<CancelSwitchOutcome>;
+  peek?: () => AgentIdentityStoreRead;
+  updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
   newClaudeSessionId(): string;
   codexHookTrust?: (
     context: CodexHookLaunchContext, args: readonly string[], signal: AbortSignal, budgetMs: number, clock: MonotonicClock,
@@ -573,6 +582,7 @@ type PendingAction = {
 
 type ActionResult =
   | AgentSettingsReadResult
+  | AgentSwitchActionResult
   | AgentPaidModelReadResult
   | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
@@ -836,6 +846,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "agent.sessions.tokens": new Map(),
   // The restart list reads the connector's marks and its last agent list.
   "agent.restarts": new Map(),
+  "agent.switch": new Map(),
   // It reads a session's transcript and the saved launch.
   "agent.settings.read": new Map(),
   // It reads the balancer's model list through the paid port.
@@ -988,6 +999,9 @@ export class ActionExecutor {
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
   private readonly newGeminiStart: ActionExecutorOptions["newGeminiStart"];
   private readonly identities: ActionExecutorOptions["identities"];
+  private settlingSwitches = false;
+  private readonly switchReads = new Map<string, number>();
+  private readonly switchSeenDead = new Map<string, number>();
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly readPaidModel: ActionExecutorOptions["readPaidModel"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
@@ -1038,6 +1052,7 @@ export class ActionExecutor {
   private readonly sessionLister: SessionLister | undefined;
   private readonly sessionTokens: SessionTokensReader | undefined;
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
+  private readonly cancelMissingSwitch: ActionExecutorOptions["cancelMissingSwitch"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
@@ -1116,6 +1131,7 @@ export class ActionExecutor {
         (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
+        && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
         && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
@@ -1145,6 +1161,7 @@ export class ActionExecutor {
     this.sessionLister = options.sessionLister;
     this.sessionTokens = options.sessionTokens;
     this.agentRestarts = options.agentRestarts;
+    this.cancelMissingSwitch = options.cancelMissingSwitch;
     this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
     this.allowBypass = options.allowBypass === true;
@@ -1600,6 +1617,8 @@ export class ActionExecutor {
         return await this.readResumedSettings(entry, entry.request.payload);
       case "agent.paid-model.read":
         return await this.paidModelReading(entry, entry.request.payload.name, entry.request.payload.model);
+      case "agent.switch":
+        return await this.executeAgentSwitch(entry, entry.request.payload);
       case "agent.restarts":
         if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
         this.assertRunnable(entry);
@@ -3904,6 +3923,60 @@ export class ActionExecutor {
     const list = parseRawFeedEvent({ event: "agent.list", agents: result.agents });
     if (list.event !== "agent.list") throw new Error("Managed launch inventory is unavailable");
     return list.agents;
+  }
+
+  /** Run with each complete list, so a switch whose agent never stopped is given up. */
+  public async settleSwitches(list: number, newestList: () => number): Promise<void> {
+    const { identities, startProcessReader } = this;
+    if (identities === undefined || startProcessReader === undefined || this.settlingSwitches) return;
+    this.settlingSwitches = true;
+    try {
+      await settleAgentSwitches({
+        identities,
+        lastReads: this.switchReads,
+        seenDead: this.switchSeenDead,
+        list,
+        newestList,
+        onError: (message, error) => this.onDiagnostic(message, error),
+        readBirth: async (pid) => await startProcessReader.readBirth(pid),
+        processExists: (pid) => {
+          try { return process.kill(pid, 0); }
+          catch (error: unknown) {
+            // Only "no such process" proves it gone; a refusal to signal still names a live one.
+            const { code } = error as NodeJS.ErrnoException;
+            if (code === "ESRCH") return false;
+            if (code === "EPERM") return true;
+            throw error;
+          }
+        },
+        nowMs: () => this.wallClock().getTime(),
+      });
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not settle saved switches", error);
+    } finally {
+      this.settlingSwitches = false;
+    }
+  }
+
+  private async executeAgentSwitch(entry: PendingAction, payload: AgentSwitchActionPayload): Promise<AgentSwitchActionResult> {
+    const { identities, startProcessReader } = this;
+    if (identities === undefined || startProcessReader === undefined) {
+      throw new ActionRefusalError("unsupported-action", "This connector saves no switch");
+    }
+    return await runAgentSwitch(payload, {
+      identities,
+      listAgents: async () => await this.listStartAgents(entry),
+      processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
+        undefined, { readOnly: true })).process_info,
+      readBirth: async (pid) => await startProcessReader.readBirth(pid),
+      nowMs: () => this.wallClock().getTime(),
+      newAgentId: () => randomUUID(),
+      allowBypass: this.allowBypass,
+      // The words go as the cause too, which is what reaches the caller.
+      refuse: (code, words) => new ActionRefusalError(code, words, words),
+      assertWanted: () => this.assertRunnable(entry),
+      ...(this.cancelMissingSwitch === undefined ? {} : { cancelMissing: this.cancelMissingSwitch }),
+    });
   }
 
   private waitForLaunchPoll(deadline: Deadline): Promise<void> {
@@ -7626,6 +7699,11 @@ export class ActionExecutor {
       detail = undefined;
     }
     const reason = codeOnlyRefusalReason(code);
+    // Every sidecar that knows the action reads its words.
+    if (request.action === "agent.switch") {
+      const words = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
+      return words === undefined ? reason : { ...reason, cause: words };
+    }
     if (request.action !== "agent.start") return reason;
     const fixedCause = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
     const cause = fixedCause ?? (code === "daemon-refused" ? "Herdr refused the launch."
