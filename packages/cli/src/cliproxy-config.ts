@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
+import { PANEL_OFF } from "@cairn/host-service/cliproxy-install";
 import { validCliproxyManagementSecret } from "@cairn/host-service/cliproxy-management";
 
-/** Publish the credential-bearing config atomically before starting the listener. */
+/** Publish the credential-bearing config atomically before starting the listener. The page stays off until its file is in the volume. */
 export async function writeInitialCliproxyConfig(
   managementSecret: string, publish: (contents: string) => Promise<void>,
 ): Promise<void> {
@@ -12,7 +13,7 @@ export async function writeInitialCliproxyConfig(
   const config = {
     "config-version": 8,
     server: { host: "", port: CLIPROXYAPI_HOST_PORT },
-    management: { "allow-remote": false, "secret-key": managementSecret, "disable-control-panel": true },
+    management: { "secret-key": managementSecret, ...PANEL_OFF },
     access: { "api-keys": [placeholder] },
     "api-keys": { gemini: [] },
     oauth: { "auth-dir": CLIPROXY_AUTH_DIR },

@@ -1,6 +1,7 @@
 * text=auto eol=lf
 *.png binary !eol
 packages/host-service/assets/*/*.exe binary !eol
+packages/host-service/assets/cliproxy-page/management.html.gz binary !eol
 packages/sidecar/test/fixtures/answer/claude-question-narrow-visible-ansi.txt -text !eol
 packages/sidecar/test/fixtures/answer/claude-question-visible-ansi.txt -text !eol
 packages/sidecar/test/fixtures/answer/codex-code-block-visible-ansi-herdr-0-9-1.txt -text !eol

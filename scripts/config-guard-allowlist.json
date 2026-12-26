@@ -2086,5 +2086,35 @@
   ["scripts/deploy-watchdog\u002emts", [{"className": "hostname", "values": ["body\u002estatus", "body\u002eaccessVerification", "Exception\u002eResponse"], "reason": "PowerShell members in the health script that the guard reads as hostnames"}]],
   ["scripts/deploy-watchdog\u002etest\u002emts", [{"className": "hostname", "values": ["github\u002ecom"], "reason": "The test writes out the public address of the way-back page"}]],
   ["packages/host-service/src/cliproxy-paid-keys\u002ets", [{"className": "hostname", "values": ["api\u002eopenai\u002ecom"], "reason": "A paid OpenAI key is only ever sent to OpenAI's own API address, which is fixed and not a setting of a machine"}]],
-  ["packages/cli/test/cliproxy-endpoints\u002etest\u002emts", [{"className": "hostname", "values": ["api\u002eopenai\u002ecom"], "reason": "The case writes out OpenAI's API address by hand, so a paid key stored for another address goes red"}]]
+  ["packages/cli/test/cliproxy-endpoints\u002etest\u002emts", [{"className": "hostname", "values": ["api\u002eopenai\u002ecom"], "reason": "The case writes out OpenAI's API address by hand, so a paid key stored for another address goes red"}]],
+  [
+    "packages\u002fconnector\u002ftest\u002fmodel-gateway-transport\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "api\u002eanthropic\u002ecom",
+          "anthropic\u002ecom",
+          "172\u002e17\u002e0\u002e3",
+          "172\u002e17\u002e0\u002e1",
+          "host\u002edocker\u002einternal",
+          "anthropic\u002ecom\u002eexample\u002etest",
+          "notanthropic\u002ecom"
+        ],
+        "reason": "The gateway's end is tested with the one host it lets a Claude stream reach, and with made-up private and look-alike targets it refuses"
+      }
+    ]
+  ],
+  [
+    "openspec\u002fchanges\u002fcross-machine-control-plane\u002fspecs\u002fmodel-gateway\u002fspec\u002emd",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "anthropic\u002ecom"
+        ],
+        "reason": "The spec names the one host a Claude relay stream may reach"
+      }
+    ]
+  ]
 ]
