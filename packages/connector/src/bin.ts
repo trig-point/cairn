@@ -66,7 +66,7 @@ import {
   decodeUnixSocketPath,
   monotonicNowMs,
 } from "@cairn/herdr-client";
-import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError } from "./connector.ts";
+import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError, type FleetConnectorOptions } from "./connector.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { acquireNodeLock, type NodeLock } from "./actions/node-lock.ts";
@@ -824,7 +824,7 @@ export async function buildConnector(
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
     codexSessionRoute: (sessionId, signal, codexHome) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, onDiagnostic),
-    geminiMode: () => fleetGateway.geminiMode(),
+    newGeminiStart: () => fleetGateway.newGeminiStart(),
     launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -837,7 +837,7 @@ export async function buildConnector(
       },
       undefined, managed, requireGateway,
     )),
-    onFleetModelGateway: (fleet, geminiMode) => fleetGateway.acknowledged(fleet, geminiMode),
+    onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
@@ -951,7 +951,7 @@ export async function buildConnector(
         onDiagnostic: (message) => writeLine(process.stderr, message),
       }, entry),
     },
-  });
+  } satisfies FleetConnectorOptions & { newGeminiStart: FleetConnectorOptions["newGeminiStart"] });
   connectorHolder.connector = connector;
   if (publication.store !== undefined) operationStores.set(connector, publication.store);
   reportLockFailure?.();

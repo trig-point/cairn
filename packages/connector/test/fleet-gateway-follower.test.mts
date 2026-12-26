@@ -376,31 +376,72 @@ void test("a client's gateway attribution guards Codex too, including changed ac
   assert.equal((await launch("codex")).accepted, false);
 }));
 
-void test("the reported Gemini route is what a new start does under the saved mode", () => scratch(async directory => {
+void test("one answer for a new Gemini start is what starts and what is reported", () => scratch(async directory => {
   const route = { ...clientRoute(join(directory, "ca.pem")), gemini: { port: 18317 } };
   writeGatewayCaFile(join(directory, "ca.pem"), { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
-  await writeRecord(fleetModeRecordPath(directory), gatewayFleet("gateway-a"));
+  const recordPath = fleetModeRecordPath(directory);
   const table = { claude: { route: "none" }, gemini: { route: "configured", label: "gemini key" } } as const;
   const gateway = { route: "configured", label: "Gemini gateway" } as const;
-  const reported = (mode: "cli" | "api" | "unreadable" | undefined, member: Route | undefined) => {
+  const served = { ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] } as const;
+  const unserved = { ...gatewayFleet("gateway-a"), balancers: ["claude"] } as const;
+  const unread = { ...gatewayFleet("gateway-a"), balancersUnavailable: true } as const;
+  const check = (member: Route | undefined, fleet: Fleet | undefined | "unanswered", expected: string) => {
     const follower = follow(directory, member, { now: () => CA_A_EXPIRED - 2_000 });
-    follower.acknowledged({ ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] }, mode);
-    return follower.launchRoutes(table, () => gateway);
-  };
-  // The wire takes a code; a sentence there drops the whole entry.
-  const unusable = (reason: string) => {
-    const gemini = { route: "unusable", reason } as const;
+    if (fleet !== "unanswered") follower.acknowledged(fleet);
+    const start = follower.newGeminiStart();
+    assert.equal(start.route === "refused" ? start.reason : start.route, expected);
+    const reported = start.route === "own-sign-in" ? { route: "none" } as const
+      : start.route === "gateway" ? gateway : { route: "unusable", reason: start.reason } as const;
+    assert.deepEqual(follower.launchRoutes(table, () => gateway), { ...table, gemini: reported });
+    // The wire takes a code; a sentence there drops the whole entry.
     const frame = parseConnectorFrame(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
-      forkCommit: "8504e5cf", daemonProtocolVersion: 20, geminiKind: true, launchRoutes: { gemini } }));
-    assert.deepEqual((frame as { launchRoutes?: LaunchRoutes }).launchRoutes?.gemini, gemini, reason);
-    return { ...table, gemini };
+      forkCommit: "8504e5cf", daemonProtocolVersion: 20, geminiKind: true, launchRoutes: { gemini: reported } }));
+    assert.deepEqual((frame as { launchRoutes?: LaunchRoutes }).launchRoutes?.gemini, reported);
   };
-  assert.deepEqual(reported(undefined, route), table);
-  assert.deepEqual(reported("cli", route), { ...table, gemini: { route: "none" } });
-  assert.deepEqual(reported("api", route), { ...table, gemini: gateway });
-  assert.deepEqual(reported("api", undefined), unusable("route-missing"));
-  // Windows reads the route like any other system; the route itself refuses the systems it can't serve.
-  assert.deepEqual(reported("unreadable", route), unusable("mode-unreadable"));
+  // No record yet: a host that states no choice may only have failed to read it.
+  check(undefined, undefined, "choice-unknown");
+  check(undefined, "unanswered", "choice-unknown");
+  await writeRecord(recordPath, gatewayFleet("gateway-a"));
+  check(route, served, "gateway");
+  check(route, unserved, "own-sign-in");
+  check(route, undefined, "choice-unknown");
+  check(route, "unanswered", "choice-unknown");
+  check(route, unread, "kinds-unreadable");
+  check(undefined, served, "route-missing");
+  await writeRecord(recordPath, { mode: "pending", gatewayNodeId: "gateway-a" });
+  check(route, served, "record-pending");
+  await writeFile(recordPath, "malformed");
+  check(route, served, "record-unreadable");
+  await writeRecord(recordPath, { mode: "own-logins" });
+  check(undefined, "unanswered", "own-sign-in");
+  check(undefined, undefined, "own-sign-in");
+  check(undefined, { mode: "own-logins" }, "own-sign-in");
+}));
+
+void test("a Gemini list read without Gemini leaves a machine with no Gemini route on its own sign-in", () => scratch(async directory => {
+  const recordPath = fleetModeRecordPath(directory);
+  const route = clientRoute(join(directory, "ca.pem"));
+  const unserved = { ...gatewayFleet("gateway-a"), balancers: ["claude", "codex"] } as const;
+  const served = { ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] } as const;
+  for (const [record, member, fleet, expected] of [
+    [{ mode: "own-logins" }, undefined, unserved, "own-sign-in"],
+    [gatewayFleet("gateway-b"), undefined, unserved, "own-sign-in"],
+    [{ mode: "own-logins" }, route, unserved, "own-sign-in"],
+    [gatewayFleet("gateway-a"), route, { mode: "own-logins" }, "own-sign-in"],
+    [{ mode: "own-logins" }, undefined, served, "refused"],
+    [{ mode: "own-logins" }, undefined, { ...unserved, balancersUnavailable: true }, "refused"],
+    [{ mode: "pending", gatewayNodeId: "gateway-a" }, undefined, unserved, "refused"],
+    ["malformed", undefined, unserved, "refused"],
+  ] as const) {
+    if (record === "malformed") await writeFile(recordPath, record);
+    else await writeRecord(recordPath, record);
+    const follower = follow(directory, member);
+    follower.acknowledged(fleet);
+    const row = JSON.stringify([record, member === undefined, fleet]);
+    assert.equal(follower.newGeminiStart().route, expected, row);
+    // What the page says starts has to be let through.
+    if (expected === "own-sign-in") assert.deepEqual(await follower.launchRoute(() => accepted)(null, "gemini", "pane-1", 1_000), accepted, row);
+  }
 }));
 
 void test("a paid Codex start needs the Gemini balancer and nothing of Codex's own route", () => scratch(async directory => {

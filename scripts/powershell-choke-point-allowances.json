@@ -2330,22 +2330,6 @@
       "arguments": "launch",
       "reason": "createGatewayCleanupPublisher: a parameter reaches publish"
     },
-    "packages/sidecar/src/provider-settings.ts#createProviderSettingsHandler": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "createProviderSettingsHandler: a parameter reaches serve"
-    },
-    "packages/sidecar/src/sidecar.ts#startSidecar": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "startSidecar: a parameter reaches createProviderSettingsHandler"
-    },
     "packages/sidecar/src/tracked-work-refresh.ts#startTrackedWork": {
       "value": [
         ""
@@ -2754,8 +2738,7 @@
     "packages/host-service/src/index.ts#withPowerShellScript": "packages/host-service/src/windows-powershell.ts#withPowerShellScript",
     "packages/host-service/src/index.ts#withSharedPowerShell": "packages/host-service/src/windows-powershell.ts#withSharedPowerShell",
     "packages/model-relay/src/index.ts#RegistryFollower": "packages/model-relay/src/follower.ts#RegistryFollower",
-    "packages/sidecar/src/index.ts#composeSidecar": "packages/sidecar/src/compose.ts#composeSidecar",
-    "packages/sidecar/src/index.ts#startSidecar": "packages/sidecar/src/sidecar.ts#startSidecar"
+    "packages/sidecar/src/index.ts#composeSidecar": "packages/sidecar/src/compose.ts#composeSidecar"
   },
   "files": {
     "packages/cli/src/admission-files.ts": {
@@ -3411,8 +3394,8 @@
       "reason": "captureRegistryReloadReporter in main; composeSidecar in apply; composeSidecar in main (2); createRequestedReload in main; readExactReloadConfig in main; reportRegistryReload in main; withSharedPowerShell in module scope"
     },
     "packages/sidecar/src/compose.ts": {
-      "count": 14,
-      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startSidecar in composeStartedSidecar; startTrackedWork in composeStartedSidecar; verifyReloadConfigDigest in reloadFleet"
+      "count": 13,
+      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startTrackedWork in composeStartedSidecar; verifyReloadConfigDigest in reloadFleet"
     },
     "packages/sidecar/src/connector-uplink/registry-reload-report.ts": {
       "count": 23,
@@ -3434,17 +3417,9 @@
       "count": 6,
       "reason": "createGatewayCleanupPublisher in composeGatewayCleanupStatus; publish in createGatewayCleanupPublisher (3); qualifyDirectory in publish; readProtectedDocument in publish"
     },
-    "packages/sidecar/src/provider-settings.ts": {
-      "count": 5,
-      "reason": "createWindowsConfigWriteOperations in saveMode; saveMode in serve; serve in createProviderSettingsHandler; takePrivateRunLock in saveMode; withSharedPowerShell in serve"
-    },
     "packages/sidecar/src/sent-images.ts": {
       "count": 1,
       "reason": "securePrivateDirectory in #openFolder"
-    },
-    "packages/sidecar/src/sidecar.ts": {
-      "count": 1,
-      "reason": "createProviderSettingsHandler in startSidecar"
     },
     "packages/sidecar/src/tracked-work-refresh.ts": {
       "count": 2,
