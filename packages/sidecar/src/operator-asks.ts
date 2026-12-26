@@ -346,7 +346,7 @@ type StagedImages = NonNullable<Awaited<ReturnType<AskImageStore["stage"]>>>;
 export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
   knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`, crews: DirectedPorts = {},
   checkFolder?: CheckFolder,
-  imageOptions: { limit?: number } = {}): AskDisposition {
+  imageOptions: { limit?: number; ready?: () => Promise<void> } = {}): AskDisposition {
   const origin = browserOrigin === undefined ? undefined : new URL(browserOrigin);
   const lifetime = new AbortController();
   const sending = new Set<string>();
@@ -521,7 +521,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if (problem !== undefined) return { code: "validation-failed", message: promptAttachmentProblemText(problem) };
     if (!imagesWritable) return { code: "internal", message: "Answer images unavailable" };
     let staged: StagedImages | undefined;
-    try { staged = await images.stage(database, incoming); }
+    try {
+      await imageOptions.ready?.();
+      if (!current()) return { code: "unauthorized", message: "Ask access denied" };
+      staged = await images.stage(database, incoming);
+    }
     catch (error: unknown) { return imageFailure(error); }
     if (staged === undefined) return { code: "validation-failed", message: "Answer image store is full" };
     let keepImages = false;

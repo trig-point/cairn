@@ -8259,7 +8259,6 @@ function requireText(record: Record<string, unknown>, key: string, context: stri
 
 type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?: string }>;
 
-/** A Claude Code agent with a known session; without one, nothing proves the pane still hosts it. */
 function promptImageOccupant(payload: PromptInputActionPayload, agent: unknown): ClaudeOccupant | undefined {
   const occupant = claudeOccupantOf(agent);
   if (payload.attachments !== undefined && payload.verifySubmission === true && occupant === undefined) {
@@ -8268,6 +8267,7 @@ function promptImageOccupant(payload: PromptInputActionPayload, agent: unknown):
   return occupant;
 }
 
+/** A Claude Code agent with a known session; without one, nothing proves the pane still hosts it. */
 function claudeOccupantOf(agent: unknown): ClaudeOccupant | undefined {
   const record = asOptionalRecord(agent);
   const sessionId = asOptionalRecord(record?.agent_session)?.value;

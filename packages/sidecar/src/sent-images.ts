@@ -1,4 +1,4 @@
-import { open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -79,7 +79,7 @@ export function askImageStore(path: string, limit = ASK_IMAGE_LIMIT_BYTES) {
         } finally { pendingBytes -= size; }
       };
       try {
-        await securePrivateDirectory(directory);
+        await mkdir(directory, { recursive: true, mode: 0o700 });
         const images: StagedAskImage[] = [];
         for (const bytes of batch) {
           const id = `ask-${randomUUID()}`;
@@ -161,6 +161,7 @@ export class SentImageStore {
   readonly #sending = new Map<string, number>();
   /** File work nobody waits for until the store closes. */
   readonly #background = new Set<Promise<void>>();
+  readonly #protected = Promise.withResolvers<boolean>();
   #ready = false;
 
   public constructor(options: SentImageStoreOptions) {
@@ -171,13 +172,18 @@ export class SentImageStore {
 
   /** Makes the folder private and clears cut-off saves. No image is kept before this ends; it reports its own failure. */
   public open(): Promise<void> {
-    return this.#runInBackground(this.#openFolder());
+    return this.#runInBackground(this.#openFolder().finally(() => this.#protected.resolve(false)));
+  }
+
+  public async waitUntilReady(): Promise<void> {
+    if (!await this.#protected.promise) throw new Error("The private image folder is unavailable");
   }
 
   async #openFolder(): Promise<void> {
     const { directory, index, onDiagnostic, privateDirectory } = this.#options;
     try {
       await securePrivateDirectory(directory, privateDirectory);
+      this.#protected.resolve(true);
       // What stays in here after the walk is recorded as kept but has no file, as after a restore without this folder.
       const missing = new Set(index.keptDeliveries().map(delivery => delivery.deliveryId));
       const kept = new Set(missing);
