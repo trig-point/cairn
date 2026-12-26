@@ -217,7 +217,8 @@ showed, absent when it showed none. The same `runId`, a click that does not name
 a click while a run has not ended all answer that run and start nothing. The sidecar opens a new terminal under an ID it makes,
 records `sending` with the nonce, then sends `terminal.run` once. The states are `opening`,
 `sending`, `running`, and the final `exited`, `ended` and `not-started`. Only a line proven unsent
-ends `not-started`; `unknown` is watched. After a restart `opening` is `not-started`, and nothing is
+ends `not-started`; `unknown` is watched, and the first read with `startSeen` makes that run
+`running`. A later read without it changes nothing. After a restart `opening` is `not-started`, and nothing is
 typed again. Until the line is out, every write to that terminal but the run's own and a close is
 refused. The sidecar reads one result at a time, every second, every 5 seconds after the first minute.
 A machine that is away does not end a run; a terminal that is gone does. No time limit ends one: a run

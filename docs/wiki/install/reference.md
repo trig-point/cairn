@@ -585,6 +585,10 @@ recorded reviews, on its next reads, with no store migration. An older release t
 summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken
 before the upgrade.
 
+A release that keeps why each of the board's next steps ended moves the store to version 16. An older release refuses a
+version 16 store, so tracked work reads stay off until you restore the backup above. What the board recorded after that
+backup is then gone.
+
 ## Uninstall details
 
 [Uninstall](day-two.md#uninstall) previews what it will remove before making changes.
