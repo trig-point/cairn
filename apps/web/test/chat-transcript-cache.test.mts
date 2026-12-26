@@ -557,8 +557,9 @@ void test("Compact says Compacted only for a compaction later than the send, the
   const run = compactLane();
   await run.open();
   assert.equal(run.sends(), 1);
-  // An older page's compaction is new to the thread and still not this send's.
-  await run.answer([compaction(0), compaction(1)]);
+  // An earlier compaction the thread has not held yet is still not this send's.
+  await run.answer([compaction(0)]);
+  assert.ok(run.cache.hold(LANE).controller.getState().items.some((item) => item.itemId === compaction(0).itemId));
   assert.deepEqual(run.last(), ["Compacting", true]);
   await run.answer([compaction(1), compaction(2)]);
   assert.deepEqual(run.last(), ["Compacted", false]);
