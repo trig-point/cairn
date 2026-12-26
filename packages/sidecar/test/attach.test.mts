@@ -8,6 +8,7 @@ import {
   type PaneFrame,
   type PaneFrameListener,
   type PaneFrameSource,
+  type PaneSourceFailureListener,
   type PaneStreamMessage,
 } from "../src/attach/index.ts";
 
@@ -57,6 +58,7 @@ class DeferredValue<TValue> {
  */
 class ScriptedFrameSource implements PaneFrameSource {
   private readonly listeners = new Set<PaneFrameListener>();
+  private readonly failureListeners = new Set<PaneSourceFailureListener>();
   private readonly screenByteLength: number;
   private readonly requestedGeometries: Array<Readonly<{ width: number; height: number }> | undefined> = [];
   private screenText = "";
@@ -103,8 +105,11 @@ class ScriptedFrameSource implements PaneFrameSource {
     return this.requestedGeometries;
   }
 
-  public subscribe(listener: PaneFrameListener): () => void {
+  public subscribe(listener: PaneFrameListener, onFailure?: PaneSourceFailureListener): () => void {
     this.listeners.add(listener);
+    if (onFailure !== undefined) {
+      this.failureListeners.add(onFailure);
+    }
     let unsubscribed = false;
     return () => {
       if (unsubscribed) {
@@ -163,6 +168,12 @@ class ScriptedFrameSource implements PaneFrameSource {
 
   public repeatObservationEpoch(): void {
     this.staleSnapshotEpoch = true;
+  }
+
+  public loseLeg(): void {
+    for (const listener of [...this.failureListeners]) {
+      listener({ kind: "leg-lost", reason: "the link went away" });
+    }
   }
 
   public emitDiff(text: string): PaneFrame {
@@ -436,6 +447,104 @@ void test("a full frame of another size inside one observation still reaches the
   assert.equal(resized.type === "pane.output" && resized.full, true);
   assert.deepEqual(resized.type === "pane.output" && resized.geometry, { width: 100, height: 30 });
   assert.equal(resized.epoch, client.messages[0]!.epoch);
+  handle.detach();
+});
+
+void test("a repaint in the middle of a stream reaches an in-step page as its next output", async () => {
+  const source = new ScriptedFrameSource();
+  const ring = new PaneFrameRing(1_024);
+  const client = new RecordingClient();
+
+  const handle = await attachPane(source, ring, client, attachOptions());
+  source.emitDiff("aaaaaaaa");
+  await flushMicrotasks();
+  source.emitFull("repainted");
+  await flushMicrotasks();
+  source.emitDiff("bbbb");
+  await flushMicrotasks();
+
+  const epoch = client.messages[0]!.epoch;
+  assert.deepEqual(outputPlaces(client), [[epoch, 1, false], [epoch, 2, false], [epoch, 3, false]]);
+  assert.deepEqual(client.outputs.map((message) => message.type === "pane.output" && message.redraw), [undefined, true, undefined]);
+  assert.equal(source.readCount, 1);
+
+  const later = new RecordingClient();
+  const laterHandle = await attachPane(source, ring, later, attachOptions({ requestId: "attach-2" }));
+  assert.equal(decodeMessageText(later.messages[0]!), "repaintedbbbb", "the history starts at the repaint");
+  handle.detach();
+  laterHandle.detach();
+});
+
+void test("a repaint reaches a page with a frame still waiting as full", async () => {
+  const source = new ScriptedFrameSource();
+  const client = new RecordingClient();
+
+  const handle = await attachPane(source, new PaneFrameRing(1_024), client, attachOptions());
+  const gate = client.holdNextSend();
+  source.emitDiff("aaaaaaaa");
+  source.emitDiff("bbbbbbbb");
+  source.emitFull("repainted");
+  gate.resolve();
+  await flushMicrotasks();
+
+  assert.deepEqual(outputPlaces(client).map(([, , full]) => full), [false, false, true]);
+  handle.detach();
+});
+
+void test("the first full frame of a new observation reaches an up-to-date page as full", async () => {
+  const source = new ScriptedFrameSource();
+  const client = new RecordingClient();
+
+  const handle = await attachPane(source, new PaneFrameRing(1_024), client, attachOptions());
+  source.emitDiff("aaaaaaaa");
+  await flushMicrotasks();
+  source.emit({ observationEpoch: 2, sequence: 2, full: true, geometry: { ...TEST_GEOMETRY }, bytes: bytesFromText("new") });
+  await flushMicrotasks();
+
+  const epoch = client.messages[0]!.epoch;
+  assert.deepEqual(outputPlaces(client), [[epoch, 1, false], [epoch + 1, 2, true]]);
+  handle.detach();
+});
+
+void test("a full frame after a skipped one reaches the page as full", async () => {
+  const source = new ScriptedFrameSource();
+  const client = new RecordingClient();
+
+  const handle = await attachPane(source, new PaneFrameRing(1_024), client, attachOptions());
+  source.emitDiff("aaaaaaaa");
+  await flushMicrotasks();
+  // The host reads the screen again; that screen's number happens to be the next this page expects.
+  const gate = source.holdSnapshot();
+  source.emit({ observationEpoch: 1, sequence: 3, full: true, geometry: { ...TEST_GEOMETRY }, bytes: bytesFromText("gap") });
+  source.emitDiff("lost");
+  gate.resolve();
+  await flushMicrotasks();
+
+  const epoch = client.messages[0]!.epoch;
+  assert.deepEqual(outputPlaces(client), [[epoch, 1, false], [epoch + 1, 2, true]]);
+  assert.equal(source.readCount, 2);
+  handle.detach();
+});
+
+void test("the full frame after a lost link reaches the page as full, though its numbers continue", async () => {
+  const source = new ScriptedFrameSource();
+  const ring = new PaneFrameRing(1_024);
+  const client = new RecordingClient();
+
+  const handle = await attachPane(source, ring, client, attachOptions());
+  source.emitDiff("aaaaaaaa");
+  await flushMicrotasks();
+  // The replacement counts its observations from one, and its sequence happens to be the next.
+  source.repeatObservationEpoch();
+  const gate = source.holdSnapshot();
+  source.loseLeg();
+  ring.forgetObservationEpochs();
+  source.emitDiff("lost");
+  gate.resolve();
+  await flushMicrotasks();
+
+  const epoch = client.messages[0]!.epoch;
+  assert.deepEqual(outputPlaces(client), [[epoch, 1, false], [epoch + 1, 2, true]]);
   handle.detach();
 });
 
