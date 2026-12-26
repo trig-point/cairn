@@ -44,11 +44,11 @@ import {
   type SessionPromptMessage,
   isSetupCheckAgentName,
   supportedAgentKindFor,
+  type SupportedAgentKind,
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
-import { OCCUPIED_LINE_RETRY_MS, occupiedLineReason } from "./occupied-line.ts";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
 import { PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
@@ -235,6 +235,9 @@ export const realInputTimer: InputTimer = (callback, delayMs) => {
   const handle = setTimeout(callback, delayMs);
   return () => clearTimeout(handle);
 };
+
+/** How long a refused message waits before the agent's input line is read again. */
+export const OCCUPIED_LINE_RETRY_MS = 5_000;
 
 function abortOf(signal: AbortSignal): Pick<PromptStartWatch, "onSettled"> {
   return { onSettled: (wake) => {
@@ -470,6 +473,7 @@ export interface SessionInputHandlerOptions {
   readonly observer: PaneObserver;
   /** The visible screen with its colours, read right before a write that is not the operator's; absent means no such check. */
   readonly readScreen?: (nodeId: string, paneId: string) => Promise<string>;
+  readonly occupiedLineReason?: (screen: string, agentKind: SupportedAgentKind | undefined) => string | undefined;
   readonly deliveryTimeoutMs: number;
   readonly pollIntervalMs: number;
   readonly observationLines: number;
@@ -964,6 +968,7 @@ export class SessionInputHandler {
   readonly #inputStateForAgent: SessionInputHandlerOptions["inputStateForAgent"];
   readonly #observer: PaneObserver;
   readonly #readScreen: SessionInputHandlerOptions["readScreen"];
+  readonly #occupiedLineReason: SessionInputHandlerOptions["occupiedLineReason"];
   readonly #deliveryTimeoutMs: number;
   readonly #pollIntervalMs: number;
   readonly #observationLines: number;
@@ -994,6 +999,7 @@ export class SessionInputHandler {
     this.#inputStateForAgent = options.inputStateForAgent;
     this.#observer = options.observer;
     this.#readScreen = options.readScreen;
+    this.#occupiedLineReason = options.occupiedLineReason;
     this.#deliveryTimeoutMs = options.deliveryTimeoutMs;
     this.#pollIntervalMs = options.pollIntervalMs;
     this.#observationLines = options.observationLines;
@@ -1070,11 +1076,11 @@ export class SessionInputHandler {
     { nodeId, sessionId, occurrenceId }: OccurrenceTarget & Readonly<{ sessionId: string }>,
   ): Promise<string | undefined> {
     const session = this.#locateSessionPane(nodeId, sessionId, occurrenceId);
-    if (session === undefined || this.#readScreen === undefined) return undefined;
+    if (session === undefined || this.#readScreen === undefined || this.#occupiedLineReason === undefined) return undefined;
     const agent = this.#occupantOf(nodeId, session.occurrenceId);
     if (agent?.agentStatus === "working") return undefined;
     try {
-      return occupiedLineReason(await this.#readScreen(nodeId, session.paneId), supportedAgentKindFor(agent?.agentKind));
+      return this.#occupiedLineReason(await this.#readScreen(nodeId, session.paneId), supportedAgentKindFor(agent?.agentKind));
     } catch (failure: unknown) {
       return `${PANE_UNREAD_TEXT}: ${describeFailure(failure)}`;
     }

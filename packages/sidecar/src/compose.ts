@@ -140,6 +140,7 @@ import {
 } from "./connector-uplink/machine-authority.ts";
 import { SessionInputHandler, type PaneObserver } from "./input/index.ts";
 import { createNodeRoutedPaneObserver } from "./input/node-routed-observer.ts";
+import { occupiedLineReason } from "./input/occupied-line.ts";
 import { feedSessionActivity } from "./input/session-activity.ts";
 import {
   RemotePaneObserver,
@@ -1498,6 +1499,7 @@ async function composeStartedSidecar(
       machineAuthority,
     }),
     readScreen: (nodeId, paneId) => inputScreen.readPane(nodeId, paneId, config.question.paneReadLines),
+    occupiedLineReason,
     deliveryTimeoutMs: config.input.deliveryTimeoutMilliseconds,
     pollIntervalMs: config.input.pollIntervalMilliseconds,
     observationLines: config.input.observationLines,

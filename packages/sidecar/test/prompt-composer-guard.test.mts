@@ -8,9 +8,10 @@ import type { FeedConsumer } from "../src/feed/index.ts";
 import {
   SessionInputHandler,
   type InputOrigin,
+  OCCUPIED_LINE_RETRY_MS,
 } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
-import { OCCUPIED_LINE_RETRY_MS } from "../src/input/occupied-line.ts";
+import { occupiedLineReason } from "../src/input/occupied-line.ts";
 import { LeaseRegistry, occurrenceLeaseKey, type LeaseScheduler } from "../src/lease/index.ts";
 import { REPORT_HOLD_MS, ReportPrompts } from "../src/router/report-prompts.ts";
 import { readPromptFixture } from "./feed-question-harness.mts";
@@ -74,7 +75,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
     locator: { locate: () => ({ paneId: PANE_ID, ...(pane === undefined ? {} : { occurrenceId: "occurrence-a" }) }) },
     occurrenceLocator: { locateOccurrence: () => ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID,
       ...(pane === undefined ? {} : { agentKind: pane.kind, agentStatus: pane.status, name: pane.name, ...(pane.sessionId === null ? { sessionId: null } : {}) }) }) },
-    ...(pane === undefined ? {} : { readScreen: () => Promise.resolve(pane.screen) }),
+    ...(pane === undefined ? {} : { readScreen: () => Promise.resolve(pane.screen), occupiedLineReason }),
     port: {
       sendText: (...callArguments) => remote.sendText(...callArguments),
       sendKeys: (...callArguments) => remote.sendKeys(...callArguments),

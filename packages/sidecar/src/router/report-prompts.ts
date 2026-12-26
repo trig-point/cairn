@@ -5,8 +5,7 @@ import { laneSenderSuffix, readCompletionReport } from "@cairn/contract/fleet";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import type { MachineAuthorityRegistry } from "../connector-uplink/machine-authority.ts";
 import type { FeedConsumer } from "../feed/index.ts";
-import { sessionDeliveryRefusal, type SessionInputHandler } from "../input/index.ts";
-import { OCCUPIED_LINE_RETRY_MS } from "../input/occupied-line.ts";
+import { OCCUPIED_LINE_RETRY_MS, sessionDeliveryRefusal, type SessionInputHandler } from "../input/index.ts";
 import type { LeaseRegistry } from "../lease/index.ts";
 import type { RouterDiagnostics, RouterHandlerContext } from "./router.ts";
 

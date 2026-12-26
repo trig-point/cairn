@@ -3,9 +3,6 @@ import type { SupportedAgentKind } from "@cairn/contract";
 import { parseInteraction, recognizeEmptyPrompt, recognizeGeminiWorkingEmptyPrompt } from "../answer/index.ts";
 import { MENU_OPEN_TEXT, NO_CLAUDE_COMPOSER_TEXT, NO_COMPOSER_TEXT } from "./prompt-attachment-refusal.ts";
 
-/** How long a refused message waits before the agent's input line is read again. */
-export const OCCUPIED_LINE_RETRY_MS = 5_000;
-
 /** Why nothing may be typed over this visible ANSI screen of a resting agent; undefined when its line is empty. */
 export function occupiedLineReason(screen: string, agentKind: SupportedAgentKind | undefined): string | undefined {
   if (agentKind === "claude") {
