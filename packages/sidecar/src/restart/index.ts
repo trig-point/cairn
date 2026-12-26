@@ -314,7 +314,6 @@ export class AgentRestartHandler {
     if (origin !== "operator") return this.#operatorRequired(message);
     // Money is the operator's: a paid row needs the live one on every host, where an ordinary row may need less.
     const paidRow = this.#snapshotOf(message.nodeId, message.agentId)?.paid_key !== undefined;
-    if (paidRow && !liveOperator()) return this.#operatorRequired(message);
     const prepared = this.#prepare(message, ownerId, paidRow ? () => operatorCurrent() && liveOperator() : operatorCurrent);
     if (prepared.kind === "reply") {
       return prepared.reply;
