@@ -28,7 +28,7 @@ import {
   useRailGroups,
   useRailWidthControls,
 } from "../../features/fleet/index.ts";
-import { pinnedMachineNames, reasonText } from "../../features/settings/index.ts";
+import { pinnedMachineNames, providerKeysQueryKey, reasonText } from "../../features/settings/index.ts";
 import { MachineFeedsStrip } from "../../shared/index.ts";
 import { recentLanesView, type PaidKeyKind } from "../../features/spawn/state.ts";
 import { SpawnForm } from "../../features/spawn/components/SpawnForm.js";
@@ -55,12 +55,12 @@ function QueryState({ message, error }: { message: string; error?: boolean }): R
  * @public
  */
 export function paidKeyChoices(read: ProviderAccountsResult | ProviderKeysResult | undefined, failed: boolean,
-  reasons: Readonly<Record<string, string | null>> = reasonText) {
+  kind: PaidKeyKind = "claude") {
   // Claude's keys are rows among its accounts. Codex's are names that no subscription request can reach.
   const rows = read?.status === "paid" ? read.names.map((name) => ({ name, switchedOn: false }))
     : read?.status !== "available" || !("accounts" in read) ? undefined : read.accounts.flatMap(({ paidKey, displayLabel }) =>
       paidKey === undefined || displayLabel === null ? [] : [{ name: displayLabel.slice(PAID_KEY_PREFIX.length), switchedOn: paidKey.switchedOn }]);
-  const paidKeysUnread = failed ? "request refused" : read?.status === "unavailable" ? reasons[read.reason]! : null;
+  const paidKeysUnread = failed ? "request refused" : read?.status === "unavailable" ? PAID_LISTS[kind].reasons[read.reason]! : null;
   // A switched-on key is in the rotation, so a start on the subscriptions can be billed to it.
   return { paidKeys: rows?.map(({ name }) => name), switchedOn: rows?.filter((row) => row.switchedOn).map(({ name }) => name), paidKeysUnread };
 }
@@ -70,7 +70,9 @@ const PAID_LISTS: Record<PaidKeyKind, Readonly<{ queryKey: readonly string[]; re
   read: (signal: AbortSignal) => Promise<ProviderAccountsResult | ProviderKeysResult> }>> = {
   claude: { queryKey: ["spawn", "claude-accounts"], reasons: reasonText,
     read: (signal) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal) },
-  codex: { queryKey: ["settings", "provider-keys", "codex"], reasons: PROVIDER_KEYS_REASON_TEXT,
+  codex: { queryKey: providerKeysQueryKey("codex"),
+    // With no Gemini balancer there can be no paid OpenAI key, which is most machines: nothing to say.
+    reasons: { ...PROVIDER_KEYS_REASON_TEXT, "not-configured": null },
     read: (signal) => requestProviderKeys({ balancer: "codex", op: "list" }, signal) },
 };
 
@@ -85,7 +87,7 @@ function usePaidKeys(operator: boolean) {
     retry: false,
     gcTime: 0,
   });
-  return { ...paidKeyChoices(read.data, read.isError, list.reasons), readPaidKeys: setKind };
+  return { ...paidKeyChoices(read.data, read.isError, kind), readPaidKeys: setKind };
 }
 
 export function SpawnPage(): React.JSX.Element {

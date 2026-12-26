@@ -81,7 +81,7 @@ export interface SpawnFormProps {
   readonly paidKeysUnread?: string | null | undefined;
   /** The paid keys in the rotation, which a start on the subscriptions can be billed to. */
   readonly paidKeysSwitchedOn?: readonly string[] | undefined;
-  /** Called once Claude is the chosen agent, the only one the keys are read for. */
+  /** Called with a chosen kind that has paid keys, so that its list is read. */
   readonly onPaidKindChosen?: ((kind: PaidKeyKind) => void) | undefined;
 }
 

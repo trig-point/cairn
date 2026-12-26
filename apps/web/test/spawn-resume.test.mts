@@ -58,7 +58,7 @@ type FieldProps = Readonly<{
   onChange: (name: string | null) => void;
 }>;
 let fieldModule!: { PaidKeyField: ComponentType<FieldProps> };
-type KeyChoices = (read: unknown, failed: boolean) => Readonly<{ paidKeys: readonly string[] | undefined; switchedOn: readonly string[] | undefined; paidKeysUnread: string | null }>;
+type KeyChoices = (read: unknown, failed: boolean, kind?: string) => Readonly<{ paidKeys: readonly string[] | undefined; switchedOn: readonly string[] | undefined; paidKeysUnread: string | null }>;
 let pageModule!: { paidKeyChoices: KeyChoices };
 
 before(async function loadSelect() {
@@ -336,6 +336,9 @@ void test("the start page offers only the paid keys of the list, and says why a 
   assert.match(pageModule.paidKeyChoices({ status: "unavailable", reason: "unreachable" }, false).paidKeysUnread ?? "", /\S/u);
   // Codex's list holds names alone, and no subscription request can reach one of its keys.
   assert.deepEqual(pageModule.paidKeyChoices({ status: "paid", names: ["work"] }, false), { paidKeys: ["work"], switchedOn: [], paidKeysUnread: null });
+  const unread = (reason: string) => pageModule.paidKeyChoices({ status: "unavailable", reason }, false, "codex").paidKeysUnread;
+  assert.equal(unread("not-configured"), null, "no Gemini balancer, so no key to miss");
+  assert.match(unread("unreachable") ?? "", /\S/u);
 });
 
 void test("a refusal is not carried into the next start", () => {
