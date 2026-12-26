@@ -264,6 +264,8 @@ void test("a message whose delivery is unknown never comes back", async () => {
   await withComposer(async (page, box) => {
     await box.send("Maybe.");
     await box.press("Lose A's sends");
+    await page.getByText("Send outcome unknown", { exact: true }).waitFor();
+    assert.equal(await box.input.inputValue(), "");
     await box.press("Refuse A's send");
     await box.send("Next.");
     await box.press("Refuse A's send");
@@ -299,10 +301,12 @@ void test("a refusal that arrives under another agent waits for its own", async 
 });
 
 void test("a refused slash command stays gone", async () => {
-  await withComposer(async (_page, box) => {
+  await withComposer(async (page, box) => {
     await box.send("/model opus");
     await box.holds("");
     await box.press("Refuse A's send");
+    await page.getByText("Send failed", { exact: true }).waitFor();
+    assert.equal(await box.input.inputValue(), "");
     await box.send("Next.");
     await box.press("Refuse A's send");
     await box.holds("Next.");
