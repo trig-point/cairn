@@ -8,6 +8,8 @@ export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
 export const BOOTSTRAP_URL_FILE_NAME = "BOOTSTRAP_URL.txt";
 export const BOOTSTRAP_DEFER_LAUNCHER = "CAIRN_BOOTSTRAP_DEFER_LAUNCHER";
 export const BOOTSTRAP_LAUNCHER_CAPABILITY = "cairn-bootstrap-deferred-launcher-v1";
+export const CONFIRM_SAVED_ANSWERS_OPTION = "confirm-saved-answers";
+export const CONFIRM_SAVED_ANSWERS_FLAG = `--${CONFIRM_SAVED_ANSWERS_OPTION}`;
 // Run 44674916462 spent about 21 ms per file reading 5,595 files. Allow 32 in flight to overlap those waits.
 export const RELEASE_IO_CONCURRENCY = 32;
 export const HERDR_SIGNING_IDENTITY_NAME = "herdr local code signing";

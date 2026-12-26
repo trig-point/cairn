@@ -62,9 +62,16 @@ the images.
   Paste command or press Ctrl+V in the message box for images. The terminal's Ctrl+Shift+V
   shortcut reads text. The images wait beside the message box until you send. Each thumbnail
   has a **Remove** button. A machine that can't take images yet says
-  `This machine can't take images yet.`
+  `This machine can't take images yet.` On a touch screen the button asks first: **Take photo**
+  opens the camera and **Choose photo** opens your existing photos. A photo that comes back after
+  the composer is gone, or after images can no longer be added to it, is not added, and a message
+  at the top says `Photo not added`.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
+- **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
+  approval or menu is open, the page tells you and leaves it open. A prompt returned to the
+  agent's input line stays there for you to review. **Stop** requires a machine that can check
+  the terminal before sending the key.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
   (sticky), the arrow keys, `^C`, `^D`, `^U`, `^L`, `^R` and `Enter`, plus `⇧Tab` and a few
   shortcuts for Claude Code and Codex. Swipe the row sideways to see them all; `Enter` stays put.
@@ -80,6 +87,8 @@ and reports **Not delivered**.
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
 - The **Operator asks** page (`/operator-asks`) lists asks under **Open** and **Answered**. An ask
   lets you choose an option, type a reply, or both. Select **Send reply** to submit it.
+  Use **Attach image**, paste, or drop PNG or JPEG images into the reply. Include a note or choose an option.
+  You can open saved images from the answered ask.
   **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
@@ -332,6 +341,7 @@ including `--template` for saved spawn templates.
   in use, the lane gets the next free one, such as `misc-2`. **Rename** and
   **Delete** change the saved list; **Delete** asks first. `cairn lane templates` lists the same
   templates, and `cairn lane start --template <id>` uses one.
+- Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to fill the working directory and check the path. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of

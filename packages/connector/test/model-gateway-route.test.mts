@@ -1546,10 +1546,15 @@ void test("only a plain port number in a regular file is taken back", posixOnly,
       symlinkSync(target, claudePortFile(paths));
     }
     const diagnostics: string[] = [];
+    // A refused row holds the saved port, so the system cannot hand it out by chance, and taking it back says so.
+    const holder = row.reused ? undefined : createServer().listen(saved, "127.0.0.1");
+    context.after(() => holder?.close());
+    if (holder !== undefined) await once(holder, "listening");
     const gateway = claudeGateway(paths, 18456, diagnostics);
     context.after(() => gateway.stop());
     await gateway.start();
     assert.deepEqual([claudePort(paths) === saved, diagnostics], [row.reused, []], row.name);
+    holder?.close();
     await gateway.stop();
   }
 });
@@ -1926,8 +1931,8 @@ void test("a row is paid only where the process in its pane now was started on t
     ["a shim's shell in front, naming the paid file", "claude", leader(50, ["cmd.exe", "/c", "claude", "--settings", paid]), ["unmatched", null]],
     ["a settings file that is gone", "claude", claude(60, "--settings", join(paths.root, "gone.json")), ["unreadable", undefined]],
     ["no argument list", "claude", { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20 }] }, ["unreadable", undefined]],
-    ["a paid Codex", "codex", codex("-c", "model_provider='cairn-gateway-paid'", "-m", "paid-work/gpt-5.5"), [undefined, "work"]],
-    ["an ordinary Codex on a paid conversation", "codex", codex(), [undefined, null]],
+    ["a paid Codex", "codex", codex("-c", "model_provider='cairn-gateway-paid'", "-m", "paid-work/gpt-5.5"), ["work", "work"]],
+    ["an ordinary Codex on a paid conversation", "codex", codex(), ["unmatched", null]],
   ];
   for (const [name, kind, process, expected] of rows) assert.deepEqual(await listed(kind, process), expected, name);
 });

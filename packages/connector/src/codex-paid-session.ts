@@ -1,6 +1,7 @@
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { PAID_MODEL_PREFIX } from "@cairn/contract";
+import { PAID_MODEL_PREFIX, paidKeyName } from "@cairn/contract";
+import type { CodexSessionRoute } from "./paid-conversations.ts";
 import { PAID_CODEX_PROVIDER } from "./model-gateway/codex-default.ts";
 import { codexRolloutSettings } from "./session-settings.ts";
 import { codexSessionFile } from "./sessions/tokens.ts";
@@ -9,7 +10,7 @@ import { codexSessionFile } from "./sessions/tokens.ts";
 const FIRST_LINE_LIMIT_BYTES = 1024 * 1024;
 
 /** Whether a session with no paid record ran on a paid key; "unreadable" when its file can't say. */
-export type CodexSessionRoute = "paid" | "ordinary" | "unreadable";
+export type { CodexSessionRoute };
 
 async function archivedSessionFile(codexHome: string, sessionId: string): Promise<string | undefined> {
   const folder = join(codexHome, "archived_sessions");
@@ -42,18 +43,22 @@ async function sessionProvider(path: string): Promise<unknown> {
 
 export async function codexSessionRoute(codexHome: string, sessionId: string, signal: AbortSignal,
   onDiagnostic: (message: string) => void): Promise<CodexSessionRoute> {
+  let paidProvider = false;
   try {
     const path = await codexSessionFile(codexHome, sessionId) ?? await archivedSessionFile(codexHome, sessionId);
     if (path === undefined) {
       onDiagnostic(`no Codex session file for ${sessionId}`);
       return "unreadable";
     }
-    if (await sessionProvider(path) === PAID_CODEX_PROVIDER) return "paid";
+    paidProvider = await sessionProvider(path) === PAID_CODEX_PROVIDER;
     const { model } = await codexRolloutSettings(path, codexHome, { sessionId, signal });
-    return model !== undefined && PAID_MODEL_PREFIX.test(model) ? "paid" : "ordinary";
+    if (model === undefined || !PAID_MODEL_PREFIX.test(model)) return paidProvider ? "paid" : "ordinary";
+    const named = paidKeyName.safeParse(model.slice("paid-".length, model.indexOf("/")));
+    return paidProvider && named.success ? { paidKey: named.data } : "paid";
   } catch (error: unknown) {
     // The code alone: a parse error quotes the file.
     onDiagnostic(`the Codex session file of ${sessionId} could not be read (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`);
-    return "unreadable";
+    // A first line that named the paid provider stands, so that no resume takes it to the subscription.
+    return paidProvider ? "paid" : "unreadable";
   }
 }

@@ -120,6 +120,7 @@ export {
   MCP_LIST_REFUSAL_CAUSES,
   isStartRefusalCause,
   paidConversationCause,
+  paidModelCause,
   GEMINI_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,

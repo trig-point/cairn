@@ -218,6 +218,8 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Split from 6.48, and the last of the three: until 6.6 runs on every machine, Linear's links are the only check of the order. It ships in trig-point/agent-config.
 - [x] 6.56 The board reads Linear with far fewer requests, so 20 projects fit the hourly limit and the board stops going stale (CAI-6904) (merged: #726)
   Labels and states are read once for a round of polls, and the light batches ask for 25 tickets a request. Tests: the requests of a quiet round; one missing ticket in a batch leaves the others stored; the host's log names the hour's requests.
+- [ ] 6.57 The board keeps each project's plan itself: tasks are added, reordered and finished there, without a pull request (CAI-7125)
+  Today every small change of a plan costs a pull request and a CI run, and counts only after the merge. It needs an approach check and a split before a build. Tests: named by the split.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -328,7 +330,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   The full text stays in the tooltip, and the colour that marks a waiting box stays. Tests: a known reason; no reason; the list below the map.
 - [ ] 9.37 The review store sends when a round started, so a round counts at its start and not only when it was recorded (CAI-7083)
   Split from 9.30, which accepts the field before anything sends it. Tests: a round with a start; an older round without one; a start after the end.
-- [ ] 9.38 The host loads a tracked project's stored facts again only when they changed (CAI-7064)
+- [x] 9.38 The host loads a tracked project's stored facts again only when they changed (CAI-7064) (merged: #1026)
   Today one click reads the facts of every project, about 1.3 seconds on the real host, and the board's pass reads them all again for each listed project. Tests: two reads without a change; a change of a ticket, a merge and a project; a removed project; a restored store; a pass over several projects.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
@@ -445,6 +447,7 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "6.54", "ticket": "CAI-6851", "noPr": null, "dependsOn": ["6.42"], "complexity": "judgment", "gate": "none" },
     { "task": "6.55", "ticket": "CAI-6852", "noPr": null, "dependsOn": ["6.6", "6.48", "6.53", "6.54"], "waitsFor": "100 real lane starts are counted since 6.6 went live, and hardly any could not read the plan.", "complexity": "judgment", "gate": "none" },
     { "task": "6.56", "ticket": "CAI-6904", "noPr": null, "dependsOn": ["6.53"], "complexity": "standard", "gate": "none" },
+    { "task": "6.57", "ticket": "CAI-7125", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is released.", "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },

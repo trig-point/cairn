@@ -168,6 +168,7 @@ type PendingEntry = {
   cancellationReserved?: true;
   deferred: DeferredSettlement | undefined;
   readonly onLateOk: ((settlement: UplinkActionSettlement<UplinkActionName>) => void) | undefined;
+  readonly reportLateRefusal: boolean;
   /** For pane.read, the most rows its source may return; undefined for every other action. */
   readonly rowCap: number | undefined;
   readonly correlationId: string | undefined;
@@ -191,6 +192,7 @@ type LateReplyEntry = Readonly<{
   sentAt: number;
   expiresAt: number;
   onLateOk: (settlement: UplinkActionSettlement<UplinkActionName>) => void;
+  reportLateRefusal: boolean;
   timer: UplinkActionTimer;
 }>;
 
@@ -356,6 +358,8 @@ export class UplinkActionDispatcher {
       sending: true,
       deferred: undefined,
       onLateOk: options.onLateOk as PendingEntry["onLateOk"],
+      reportLateRefusal: action === "agent.prompt" && "attachments" in payload && payload.attachments !== undefined
+        && "verifySubmission" in payload && payload.verifySubmission === true,
       rowCap: paneReadRowCap(action, payload),
       correlationId,
       workspaceProfile: workspaceProfileFor(action, payload),
@@ -799,6 +803,7 @@ export class UplinkActionDispatcher {
       sentAt: entry.sentAt,
       expiresAt,
       onLateOk: entry.onLateOk,
+      reportLateRefusal: entry.reportLateRefusal,
       timer,
     });
   }
@@ -813,14 +818,15 @@ export class UplinkActionDispatcher {
     // Apply terminal evidence before the deadline settlement can count the write as unknown.
     if (resolved) this.clearUnresolved(leg.nodeId, frame.requestId);
     if (expiredEntry !== undefined) this.cleanup(expiredEntry, "deadline");
-    if (resolved && terminalRefusal) this.clearLateReply(frame.requestId);
     if (frame.action === "agent.start" && frame.outcome === "refused" && frame.reason.code === "stale-fence") {
       this.onDiagnostic(`${new Date().toISOString()} machine ${leg.nodeId} agent.start refused late: stale-fence request=${frame.requestId}`);
     }
 
     const retained = this.lateRepliesByRequest.get(frame.requestId);
+    if (resolved && terminalRefusal && !retained?.reportLateRefusal) this.clearLateReply(frame.requestId);
     if (retained?.leg !== leg || retained.action !== frame.action
-      || frame.outcome !== "ok" || this.now() > retained.expiresAt) return resolved;
+      || (frame.outcome !== "ok" && !(resolved && terminalRefusal && retained.reportLateRefusal))
+      || this.now() > retained.expiresAt) return resolved;
     this.clearLateReply(frame.requestId);
     const allowanceMs = this.allowances.get(leg) ?? this.initialTransitAllowanceMs;
     this.learnTransitAllowance(
@@ -830,13 +836,11 @@ export class UplinkActionDispatcher {
       frame.executionDurationMs,
     );
     try {
-      retained.onLateOk({
-        requestId: frame.requestId,
-        action: frame.action,
-        outcome: "ok",
-        cause: "reply",
-        result: frame.result,
-      });
+      const identity = { requestId: frame.requestId, action: frame.action, cause: "reply" } as const;
+      if (frame.outcome === "ok") retained.onLateOk({ ...identity, outcome: "ok", result: frame.result });
+      else if (frame.outcome === "refused" || frame.outcome === "unsupported") {
+        retained.onLateOk({ ...identity, outcome: frame.outcome, reason: frame.reason });
+      }
     } catch (error: unknown) {
       this.onDiagnostic(`late ok callback for ${frame.requestId} failed`, error);
     }

@@ -63,7 +63,7 @@ export class PaidPaneReader {
       if (session === undefined || recorded !== "unknown" && !recorded.has(session)) return agent;
       listed.add(agent.terminal_id);
       this.#read(agent, session);
-      const mark = agent.agent === "claude" ? this.#mark(agent, session) : undefined;
+      const mark = this.#mark(agent, session);
       if (mark === undefined) return agent;
       return typeof mark === "string" ? { ...agent, paid_record: mark } : { ...agent, paid_key: mark.key };
     });
@@ -153,11 +153,7 @@ export class PaidPaneReader {
     const argv = harnessArgv(info);
     if (argv === undefined || argv.length === 0) return undefined;
     if (kind === "codex") return agentProcessId(info) === undefined ? undefined : paidCodexKey(argv);
-    // A shim's shell or node in front of Claude shows nothing about what Claude was started with.
-    if (agentProcessId(info) === undefined || !CLAUDE_PROGRAM.test(programName(argv[0] ?? ""))) return null;
-    // Only the file's content tells: an ordinary routed Claude has one from the same folder.
-    const path = settingsFilePath(argv);
-    return path === undefined ? null : settingsPaid(path)?.key ?? null;
+    return claudePaidKey(info) ?? null;
   }
 
   /** Said once for each cause, or every listing would repeat it. */
@@ -167,6 +163,13 @@ export class PaidPaneReader {
     this.#said.add(message);
     this.#options.onDiagnostic(message);
   }
+}
+
+export function claudePaidKey(info: unknown): LaunchAccount | undefined {
+  const argv = harnessArgv(info);
+  if (argv === undefined || agentProcessId(info) === undefined || !CLAUDE_PROGRAM.test(programName(argv[0] ?? ""))) return undefined;
+  const path = settingsFilePath(argv);
+  return path === undefined ? null : settingsPaid(path)?.key ?? null;
 }
 
 function openSession(agent: RawAgentSnapshot): string | undefined {

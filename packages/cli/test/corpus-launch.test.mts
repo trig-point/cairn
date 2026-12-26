@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { createInterface } from "node:readline";
+import { resolveCorpusRelaySocketPath } from "@cairn/contract/config";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import test, { mock } from "node:test";
@@ -16,6 +20,24 @@ mock.module("../src/mcp-mux-runtime.ts", { namedExports: { verifyPinnedMux: ({ e
 const { deriveCorpusLaunch, corpusControlInvocation, preflightCorpusSockets, assertNamespaceAvailable } = await import("../src/corpus-launch.ts");
 const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+type RelayedRead = { type: string; requestId: string; tool: string; arguments: unknown };
+/** Answers the member's corpus read where its connector would listen, and keeps what arrived. */
+async function standInRelay(socketPath: string) {
+  const requests: RelayedRead[] = [];
+  const server = createServer((socket) => {
+    createInterface({ input: socket }).once("line", (line) => {
+      const request = JSON.parse(line) as RelayedRead;
+      requests.push(request);
+      socket.end(`${JSON.stringify({ relay: 1, type: `${request.type}.reply`, requestId: request.requestId,
+        result: { outcome: "answered", isError: false, text: "relayed content" } })}\n`);
+    });
+  });
+  await mkdir(dirname(socketPath), { recursive: true });
+  server.listen(socketPath);
+  await once(server, "listening");
+  return { requests, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
 
 void test("E1 complete independent P1/P3 argv and environment model, relative paths and stable bundle swaps", options, async (context) => {
   const fixture = await launchFixture();
@@ -131,9 +153,13 @@ void test("E3 real MCP reads select authoring or member relay and writes enforce
     assert.deepEqual(member.environment, { ...allowedEnvironment(fixture.home, member.namespace, fixture.paths.configHome), CAIRN_DISABLE_DENSE: "1" });
     assert.equal(Object.hasOwn(member.environment, "AIDB_ROOT"), false);
     await mkdir(member.namespace, { mode: 0o700 });
+    const relay = await standInRelay(resolveCorpusRelaySocketPath(config.connector!.paths.stateRoot));
+    context.after(relay.close);
     const memberRead = await read({ ...member.environment });
-    assert.equal(memberRead.isError, true, memberRead.text);
-    assert.match(memberRead.text, /connector-relay-down/u);
+    assert.equal(memberRead.isError, false, memberRead.text);
+    assert.match(memberRead.text, /relayed content/u);
+    assert.deepEqual(relay.requests.map(({ type, tool, arguments: input }) => ({ type, tool, input })),
+      [{ type: "connector.corpus.read", tool: "aidb_get", input: { relative_path: document } }]);
     assert.doesNotMatch(memberRead.text, /authoring content|snapshot content/u);
     const memberResult = JSON.parse((await run({ ...member.environment }, snapshot)).stdout) as { write: string };
     assert.equal(memberResult.write, "ROOT_IS_SNAPSHOT");

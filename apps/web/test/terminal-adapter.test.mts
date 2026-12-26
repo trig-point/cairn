@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+
+import xtermModule from "@xterm/xterm";
 
 import {
   createTerminalAdapter,
@@ -210,6 +213,54 @@ void test("opening scrolls once and writes preserve a reader unless already near
   adapter.dispose();
 });
 
+void test("a replacement frame never leaves the screen empty before its bytes are drawn", async () => {
+  // Two full frames a busy Codex pane sent: its first, and the one that replaced a full frame history.
+  const recorded = JSON.parse(
+    readFileSync(new URL("./fixtures/terminal-flash-frames.json", import.meta.url), "utf8"),
+  ) as { readonly geometry: { readonly width: number; readonly height: number }; readonly data: string }[];
+  const xterm = new xtermModule.Terminal({ allowProposedApi: true });
+  const adapter = createTerminalAdapter(
+    {} as HTMLElement,
+    {
+      createTerminal: () => ({
+        get cols() { return xterm.cols; },
+        options: {},
+        open: () => undefined,
+        loadAddon: () => undefined,
+        onData: (listener) => xterm.onData(listener),
+        onRender: (listener) => xterm.onRender(listener),
+        resize: (columns, rows) => xterm.resize(columns, rows),
+        reset: () => xterm.reset(),
+        write: (bytes, callback) => xterm.write(bytes, callback),
+        dispose: () => xterm.dispose(),
+      }),
+      createFitAddon: () => new RecordingFitAddon([], undefined),
+    },
+    { addResizeListener: () => undefined, removeResizeListener: () => undefined },
+  );
+  const screen = (): string => Array.from(
+    { length: xterm.rows },
+    (_unused, row) => xterm.buffer.active.getLine(xterm.buffer.active.baseY + row)?.translateToString(true) ?? "",
+  ).join("\n").trim();
+  const drawn = (): Promise<void> => new Promise((resolve) => xterm.write("", resolve));
+  const [first, replacement] = recorded.map((frame) => ({
+    bytes: new Uint8Array(Buffer.from(frame.data, "base64")),
+    reset: true,
+    geometry: frame.geometry,
+  }));
+
+  writeTerminalFrame(adapter, first!);
+  writeTerminalFrame(adapter, { bytes: new TextEncoder().encode("\r\n".repeat(100) + "kept"), reset: false, geometry: undefined });
+  await drawn();
+  writeTerminalFrame(adapter, replacement!);
+  assert.notEqual(screen(), "", "the old picture must stay until the new one is drawn");
+  await drawn();
+
+  assert.notEqual(screen(), "");
+  assert.equal(xterm.buffer.active.length, xterm.rows, "the replacement must still clear what was above the screen");
+  adapter.dispose();
+});
+
 void test("resets the terminal before writing a replacement snapshot", () => {
   const calls: string[] = [];
   const terminal = new RecordingTerminal(calls);
@@ -272,12 +323,10 @@ void test("resets the terminal before writing a replacement snapshot", () => {
     )),
     [
       "terminal.resize:80x24",
-      "terminal.reset",
-      "terminal.write:9",
+      "terminal.write:11",
       "terminal.write:11",
       "terminal.resize:80x24",
-      "terminal.reset",
-      "terminal.write:11",
+      "terminal.write:13",
     ],
   );
   adapter.dispose();

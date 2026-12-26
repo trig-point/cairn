@@ -106,7 +106,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
 - [ ] 5.14 Let the reader go on when an older page holds only hidden tool calls (CAI-6722)
   The log stays at the top then, so nothing asks for the next page. Tests: a second request at the top loads the next page.
 - [ ] 5.15 Send no message while the agent's own input holds a half-typed line (CAI-6724)
-  Both go out as one message today, and the chat says "Sent". Tests: the message is refused by name and the line stays; an empty input sends as today.
+  Both go out as one message today, and the chat says "Sent". It happens after an early Stop, which puts the message back into the input. Tests: the message is refused by name and the line stays; an empty input sends as today.
 - [x] 5.16 Keep each image the operator sends on the host, and serve it to his browser only (CAI-6733) (merged: #470)
   The agents' own histories hold only the image's path. The host keeps a copy, capped at 2 GB, dropping the oldest message's images first; a full store never blocks a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
 - [ ] 5.17 Keep the reader's place when a message grows while the chat is hidden, a tool row opens, or Tool calls is switched (CAI-6736)
@@ -174,7 +174,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "waitsFor": "The operator says he wants to open Markdown files from the chat again.", "complexity": "judgment", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The operator meets a long chat that stops at hidden tool calls, or a check on a long chat shows it.", "complexity": "standard", "gate": "none" },
-    { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "waitsFor": "A message to an agent goes out together with a half-typed line in its input.", "complexity": "judgment", "gate": "none" },
+    { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The saved place in ChatPanel.tsx changes for another reason, or the operator reports a jump.", "complexity": "standard", "gate": "none" },
     { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "waitsFor": "A quiet moment: nobody uses the setting. Before the update that removes it, check that no installed config holds the key.", "complexity": "standard", "gate": "none" },

@@ -2,6 +2,7 @@ import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
+import { PaidCodexPaneSessions } from "./paid-conversations.ts";
 import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
@@ -53,6 +54,7 @@ import type { ProcessReadBounds } from "./agent-process-reader.ts";
 import type { ProcessIdentity } from "./agent-identities.ts";
 import { readPosixCommandLines } from "./posix-command-lines.ts";
 import { readWindowsCommandLines } from "./windows-command-lines.ts";
+import { RestoredWorkspaces } from "./restored-workspaces.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
@@ -418,6 +420,7 @@ export type FleetConnectorOptions = Readonly<{
   readPaidModel?: ActionExecutorOptions["readPaidModel"];
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
+  switchGatewayReady?: ActionExecutorOptions["switchGatewayReady"];
   newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
@@ -645,6 +648,7 @@ export class FleetConnector {
   private judgeHistoryAckLink: OwnedSocket | undefined;
   private feedUnsubscribe: FeedUnsubscribe | undefined;
   private daemonGeneration: number | undefined;
+  private readonly restoredWorkspaces: RestoredWorkspaces | undefined;
   private readonly restartSweep: RestartSweep | undefined;
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
@@ -791,6 +795,7 @@ export class FleetConnector {
     this.startAttempts = starts.startAttempts;
     this.unroutedGemini = this.createGeminiDetector(starts.startAttempts, daemonClient);
     this.geminiSessions = this.createGeminiSessionSync(daemonClient);
+    this.restoredWorkspaces = this.createRestoredWorkspaces(daemonClient);
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
@@ -809,6 +814,9 @@ export class FleetConnector {
           startProcessReader: options.agentIdentities?.processes?.reader,
           ...(process.platform === "linux" ? { readLaunchProcessClockMs: readLinuxProcessClockMs } : {}),
           ...agentPresenceOptions(options),
+          switchClaudeSessions: async () => await options.claudeSessionStatus?.sessionsByProcess(),
+          switchRoute: () => ({ managed: options.managedRoutes?.().claude, current: options.launchRoutes?.().claude }),
+          switchGatewayReady: options.switchGatewayReady,
           client: daemonClient,
           unroutedGemini: this.unroutedGemini,
           maxBudgetMilliseconds:
@@ -855,6 +863,7 @@ export class FleetConnector {
           sessionTokens: options.sessionTokens,
           commandProof: options.commandProof,
           ...processTableOptions(options),
+          ...this.restoredWorkspaceActionOptions(),
           ...launchOptions(options),
           ...transcriptOptions(options),
           ...gatewayKeyOptions(options),
@@ -1143,6 +1152,40 @@ export class FleetConnector {
 
   private geminiLockOptions() {
     return { geminiHome: this.geminiHome(), onDiagnostic: this.onDiagnostic };
+  }
+
+  private createRestoredWorkspaces(daemonClient: FleetConnectorOptions["daemonClient"]): RestoredWorkspaces | undefined {
+    const { agentIdentities, processTable, actionClock } = this.options;
+    const attempts = this.startAttempts;
+    if (agentIdentities === undefined || processTable === undefined || attempts === undefined || daemonClient === undefined) return undefined;
+    return new RestoredWorkspaces({
+      clock: actionClock ?? monotonicNowMs, wallClock: () => Date.now(), windows: processTable.platform === "windows",
+      table: async () => await this.readCleanupTable(processTable),
+      session: agentIdentities.port.herdrSession,
+      identities: async () => {
+        await agentIdentities.hintWriter.idle();
+        await agentIdentities.processes?.rotations.idle();
+        return await agentIdentities.port.read();
+      },
+      hasAttempt: (paneId, generation) => attempts.hasAvailablePane(paneId, generation),
+      log: this.onDiagnostic,
+    });
+  }
+
+  private restoredWorkspaceActionOptions(): Pick<ActionExecutorOptions, "restoredWorkspaces"> {
+    const { restoredWorkspaces } = this;
+    return restoredWorkspaces === undefined ? {} : { restoredWorkspaces };
+  }
+
+  private async readCleanupTable(port: NonNullable<FleetConnectorOptions["processTable"]>): Promise<ProcessTableRead> {
+    return port.platform === "windows" ? await this.readPaneShellTable() : await this.readPosixPaneTable(port);
+  }
+
+  private async readPosixPaneTable({ platform, maxBufferBytes, read }: NonNullable<FleetConnectorOptions["processTable"]>): Promise<ProcessTableRead> {
+    const table = read === undefined ? await readProcessTable({ platform, maxBufferBytes, timeoutMs: 2_000 }) : await read(2_000);
+    const { kind, durationMs } = table;
+    return kind === "ok" ? { kind, durationMs, rows: table.rows }
+      : { kind, durationMs, reason: table.reason, detail: table.reason };
   }
 
   private async readPaneShellTable(): Promise<ProcessTableRead> {
@@ -1910,8 +1953,7 @@ export class FleetConnector {
         if (windows) return await this.readPaneShellTable();
         const table = options.processTable;
         if (table === undefined || table.platform === "windows") return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
-        const { platform, maxBufferBytes, read } = table;
-        return read === undefined ? await readProcessTable({ platform, maxBufferBytes, timeoutMs: 2_000 }) : await read(2_000);
+        return await this.readPosixPaneTable(table);
       },
       daemonIdentity: windows
         ? () => this.daemonGeneration === undefined ? undefined : this.actionExecutor?.geminiDaemonIdentity(this.daemonGeneration)
@@ -2161,6 +2203,7 @@ export class FleetConnector {
       ...resume,
       ...launchModels,
       ...launchStatus,
+      ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const } : {}),
       ...attachments,
       ...gatewayKey,
       ...gatewayCa,
@@ -2322,13 +2365,31 @@ export class FleetConnector {
     });
   }
 
+  private paidCodexPanes: PaidCodexPaneSessions | undefined;
+
   private stampPaid(event: RawFeedEvent): RawFeedEvent {
     const reader = this.options.paidPanes;
     if (reader === undefined) return event;
+    this.askPaidCodexSessions(event);
     const stamped = reader.apply(event);
     const seen = stamped.event === "agent.list" ? reader.seen(stamped.agents) : [];
     if (seen.length > 0) this.options.agentIdentities?.hintWriter.write(seen);
     return stamped;
+  }
+
+  private askPaidCodexSessions(event: RawFeedEvent): void {
+    const { paidConversationsPath, codexSessionRoute, agentIdentities } = this.options;
+    const store = agentIdentities?.cache.current();
+    if (event.event !== "agent.list" || paidConversationsPath === undefined || codexSessionRoute === undefined || store?.kind !== "ok") return;
+    this.paidCodexPanes ??= new PaidCodexPaneSessions({ folder: paidConversationsPath, onDiagnostic: this.onDiagnostic,
+      route: (sessionId, signal, note) => codexSessionRoute(sessionId, signal, undefined, note) });
+    for (const { agent, agent_session: session, cairn_agent_id: id, terminal_id: terminalId } of event.agents) {
+      if (agent !== "codex" || session?.kind !== "id") continue;
+      // /new before the first turn leaves the launch unbound, so its terminal stands for it; the file still has to prove the key.
+      const launchedOn = store.records.find((record) => id ? record.cairnAgentId === id
+        : record.agentKind === "codex" && record.launchTerminalId === terminalId)?.launchSettings?.paidKey;
+      if (launchedOn !== undefined) this.paidCodexPanes.observe(session.value, launchedOn);
+    }
   }
 
   /** Only a fresh list passes its panes; a republished one changes no attached mark. */
@@ -2382,6 +2443,16 @@ export class FleetConnector {
     return stamped.event;
   }
 
+  private cleanupRestoredWorkspaces(link: OwnedSocket): void {
+    const generation = this.daemonGeneration;
+    const daemon = this.options.daemonClient;
+    if (generation === undefined || daemon === undefined) return;
+    void this.restoredWorkspaces?.listed(generation, this.listedPanes,
+      (method, params, result, options) => daemon.request(this.options.credential.nodeId, method, params, result,
+        { ...options, expectedGeneration: generation }),
+      () => !this.stopped && this.controlLink === link && this.daemonGeneration === generation);
+  }
+
   private subscribeToFeedOrThrow(link: OwnedSocket): void {
     this.slashCommandsUnsubscribe = this.options.slashCommands?.subscribe((republished) => {
       if (this.controlLink === link) {
@@ -2414,6 +2485,7 @@ export class FleetConnector {
           if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {
             this.restartSweep?.listed({ generation: this.daemonGeneration, panes: this.listedPanes, agents: event.agents });
           }
+          if (event.event === "agent.list") this.cleanupRestoredWorkspaces(link);
           this.sendFeedFrame(link, {
             type: "connector.feed",
             event: decorated.event === "agent.list" ? { ...decorated, fresh: true } : decorated,

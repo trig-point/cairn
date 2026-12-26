@@ -49,6 +49,7 @@ interface PageHarness {
     back: () => void;
     forward: () => void;
   };
+  readonly SentImagesProvider: typeof import("@cairn/chat-view/sentImages").SentImagesProvider;
   readonly createPageStory: (initialEntry: string, scenario: "allLive", options: Record<string, unknown>) => ReactNode;
 }
 
@@ -109,6 +110,8 @@ export interface StoryAsks {
   readonly set: (feed: StoryAskFeed) => void;
   /** Drops the ask feed's connection, as a lost socket does. */
   readonly disconnect: () => void;
+  readonly connect: () => void;
+  readonly refuseAnswers: (message: string) => void;
   /** List requests answered so far. */
   readonly answered: () => number;
   /** Replaces the stored ask with the same id, for the next read of it. */
@@ -457,6 +460,7 @@ export async function openDashboardPage(
       let stored = answers ?? [];
       let details = askDetails;
       let answered = 0;
+      let answerRefusal: string | undefined;
       let reads: "answer" | "hold" | "fail" = "answer";
       let unanswered = 0;
       const held: { requestId: string; operation: AskOperation }[] = [];
@@ -465,7 +469,9 @@ export async function openDashboardPage(
         if (operation.action === "list-answers") {
           return { kind: "answers", answers: [...stored], unreadCount: unreadAnswers(), nextOffset: null };
         }
-        const asked = operation.action === "get" ? details.find(ask => ask.id === operation.id) : undefined;
+        const asked = operation.action === "get" || operation.action === "answer"
+          ? details.find(ask => ask.id === operation.id && (operation.action === "get" || ask.status === "answered"))
+          : undefined;
         if (asked !== undefined) return { kind: "detail", link: null, ask: asked };
         if (operation.action !== "open-answer") return undefined;
         stored = stored.map(answer => answer.id === operation.id ? { ...answer, readAt: answer.readAt ?? "2026-11-24T21:00:00.000Z" } : answer);
@@ -479,7 +485,7 @@ export async function openDashboardPage(
           return true;
         }
         const { requestId, operation } = frame;
-        if (operation.action === "answer") sent.push(frame);
+        if (operation.action === "answer") { sent.push(frame); if (reads === "hold") return true; }
         if (operation.action === "get" && reads !== "answer") {
           unanswered += 1;
           if (reads === "fail") queueMicrotask(() => void harness.act(() => { fail(requestId); }));
@@ -491,7 +497,9 @@ export async function openDashboardPage(
         queueMicrotask(() => {
           answered += 1;
           void harness.act(() => {
-            bridge.receive(answerReply !== undefined ? { type: "operator.ask.result", requestId, result: answerReply }
+            bridge.receive(operation.action === "answer" && answerRefusal !== undefined
+              ? { type: "error", requestId, code: "validation-failed", message: answerRefusal }
+              : answerReply !== undefined ? { type: "operator.ask.result", requestId, result: answerReply }
               : served === "unreadable" ? { type: "error", requestId, code: "internal", message: "Ask store unreadable" }
                 : { type: "operator.ask.result", requestId, result: { kind: "list", asks: [...listedAsks], openCount: served, nextOffset: null, unreadAnswers: unreadAnswers() } });
           });
@@ -500,9 +508,9 @@ export async function openDashboardPage(
       });
       const fail = (requestId: string) => { bridge.receive({ type: "error", requestId, code: "internal", message: "Ask store unreadable" }); };
       bridge.connect();
-      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, answered: () => answered,
+      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, connect: () => { bridge.connect(); }, answered: () => answered,
         replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); },
-        sent, unanswered: () => unanswered,
+        sent, refuseAnswers: message => { answerRefusal = message; }, unanswered: () => unanswered,
         reads: (mode) => {
           reads = mode;
           if (mode === "hold") return;
@@ -597,6 +605,12 @@ export async function openDashboardPage(
       bridge.connect();
       return (children: ReactNode) => harness.createElement(shared.AgentRolesContext.Provider, { value: bridge.client }, children);
     })();
+    const askToaster = operatorAsks === undefined ? undefined : (await import(`${harnessOrigin}/src/shared/ui/sonner.tsx`) as typeof import("../../src/shared/ui/sonner.tsx")).Toaster;
+    const savedImages = !askDetails.some(ask => ask.answerImages?.length) ? undefined : await (async () => {
+      const { createSentImageSource } = await import(`${harnessOrigin}/src/features/transport/sent-images.ts`) as typeof import("../../src/features/transport/sent-images.ts");
+      const { SentImageDialog } = await import(`${harnessOrigin}/src/features/chat/SentImageDialog.tsx`) as typeof import("../../src/features/chat/SentImageDialog.tsx");
+      return (children: ReactNode) => harness.createElement(harness.SentImagesProvider, { source: createSentImageSource(undefined), viewer: SentImageDialog, children });
+    })();
     await harness.act(async () => {
       const page = harness.createElement(
         chat.ChatTranscriptProvider,
@@ -618,7 +632,10 @@ export async function openDashboardPage(
       const story = terminalBridge === undefined ? page
         : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client }, page);
       const hovered = hoverProviders === undefined ? story : hoverProviders(story);
-      harness.createRoot(container).render(agentRoles === undefined ? hovered : agentRoles(hovered));
+      const content = agentRoles === undefined ? hovered : agentRoles(hovered);
+      const rendered = savedImages?.(content) ?? content;
+      harness.createRoot(container).render(askToaster === undefined ? rendered
+        : harness.createElement("div", { className: "contents" }, rendered, harness.createElement(askToaster, {})));
       await Promise.resolve();
     });
   }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true });

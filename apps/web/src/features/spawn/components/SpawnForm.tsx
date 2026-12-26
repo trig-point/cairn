@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { oneShotRefusal, type RecentClosedLane, type SavedLaneTemplate } from "@cairn/contract";
+import { oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
 import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
@@ -14,11 +14,14 @@ import {
   resumesAtSessionSettings,
   draftFromTemplate,
   withSavedPaidKey,
+  isPaidKeyKind,
+  type PaidKeyKind,
   templateFromDraft,
   emptySpawnDraft,
   listSpawnMachineOptions,
   listSpawnParentOptions,
   readStoredSpawnDraft,
+  recentFolderChoices,
   resolveSpawnParentNode,
   spawnParentOptionValue,
   updateSpawnDraft,
@@ -68,18 +71,20 @@ export interface SpawnFormProps {
   readonly snapshot: FleetSnapshot;
   readonly initialDraft?: Partial<SpawnDraft>;
   readonly pendingRecord?: SpawnRecord | undefined;
-  readonly recentLanes?: Readonly<{ lanes: readonly RecentClosedLane[] | undefined; isLoading: boolean; isError: boolean }> | undefined;
+  readonly recentLanes?: Readonly<{ lanes: readonly RecentClosedLane[] | undefined; folders?: RecentLaneHistory["folders"]; isLoading: boolean; isError: boolean }> | undefined;
   readonly templates?: SavedLaneTemplatesProps | undefined;
   readonly onSubmit?: (draft: SpawnDraft, previousRequestId?: string) => void;
   readonly onDiscard?: (requestId: string) => void;
   readonly onSaveTemplate?: ((template: SavedLaneTemplate) => void) | undefined;
-  /** The paid Claude keys in Settings; empty where the page cannot read them. */
+  /** The paid keys in Settings of the chosen kind; empty where the page cannot read them. */
   readonly paidKeys?: readonly string[] | undefined;
   readonly paidKeysUnread?: string | null | undefined;
+  /** The kind the names, the unread line and the switched-on keys were read for. */
+  readonly paidKeysKind?: PaidKeyKind | undefined;
   /** The paid keys in the rotation, which a start on the subscriptions can be billed to. */
   readonly paidKeysSwitchedOn?: readonly string[] | undefined;
-  /** Called once Claude is the chosen agent, the only one the keys are read for. */
-  readonly onClaudeChosen?: (() => void) | undefined;
+  /** Called with a chosen kind that has paid keys, so that its list is read. */
+  readonly onPaidKindChosen?: ((kind: PaidKeyKind) => void) | undefined;
 }
 
 function fieldError(record: SpawnRecord | undefined, fieldName: SpawnDraftField): string | null {
@@ -635,15 +640,17 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
   };
 }
 
-/** Shown for Claude alone. A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
-function AccountField({ kind, held, saved, paidKeys, switchedOn, unread, value, disabled, onChange }: Readonly<{
+/** Shown for the kinds that have paid keys. A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
+function AccountField({ kind, held, saved, listKind, paidKeys, switchedOn, unread, value, disabled, onChange }: Readonly<{
   kind: string;
   held: boolean;
   saved: Readonly<{ paidRecord?: unknown }> | undefined;
+  listKind: PaidKeyKind | undefined;
 }> & Pick<Parameters<typeof PaidKeyField>[0], "paidKeys" | "switchedOn" | "unread" | "value" | "disabled" | "onChange">): React.JSX.Element | null {
-  if (kind !== "claude") return null;
+  if (!isPaidKeyKind(kind)) return null;
+  // Another kind's list is one not read yet: the page changes its query a drawing after the kind changes.
   return (
-    <PaidKeyField paidKeys={paidKeys} switchedOn={switchedOn} unread={unread} value={value} disabled={disabled} onChange={onChange}
+    <PaidKeyField {...listKind === kind ? { paidKeys, switchedOn, unread } : { paidKeys: [], unread: null }} value={value} disabled={disabled} onChange={onChange}
       locked={held || saved !== undefined} recordUnreadable={!held && saved?.paidRecord !== undefined} />
   );
 }
@@ -656,9 +663,9 @@ function draftOfRecord(record: SpawnRecord): SpawnDraft {
   return draft;
 }
 
-/** The resumed Claude conversation's row in the list that the picker reads. */
-function useResumedSession({ machine, workingDirectory, resumeSessionId }: SpawnDraft) {
-  const state = usePastConversations(machine, "claude", workingDirectory.trim());
+/** The resumed conversation's row in the list that the picker reads. */
+function useResumedSession({ machine, kind, workingDirectory, resumeSessionId }: SpawnDraft) {
+  const state = usePastConversations(machine, kind === "codex" ? "codex" : "claude", workingDirectory.trim());
   return { state, saved: state?.kind === "listed" ? state.listing.entries.find((entry) => entry.sessionId === resumeSessionId) : undefined };
 }
 
@@ -673,8 +680,9 @@ export function SpawnForm({
   onSaveTemplate,
   paidKeys = [],
   paidKeysUnread = null,
+  paidKeysKind,
   paidKeysSwitchedOn,
-  onClaudeChosen,
+  onPaidKindChosen,
 }: SpawnFormProps): React.JSX.Element {
   const [draft, setDraft] = useState<SpawnDraft>(() => ({
     ...emptySpawnDraft,
@@ -709,6 +717,7 @@ export function SpawnForm({
   const { label: submitLabel, retryArgs } = spawnSubmitDetails(pendingRecord);
   const hasAction = hasPlacementAction(pendingRecord);
   const formLocked = isPending || hasAction;
+  const recentFolders = recentFolderChoices(draft.machine, recentLanes?.folders, snapshot.agents);
   const automatic = draft.machine === "";
   const isParentSelectionUnavailable = parentOptions.length === 0;
   const directoryUnavailableReason = automatic ? null : missingDirectoryCapability(selectedMachineOption?.feed);
@@ -726,8 +735,8 @@ export function SpawnForm({
   const routeRefusal = routeView?.refusal ?? null;
   const resumed = useResumedSession(draft);
   useEffect(() => {
-    if (selectedAgentKind === "claude") onClaudeChosen?.();
-  }, [selectedAgentKind, onClaudeChosen]);
+    if (isPaidKeyKind(selectedAgentKind)) onPaidKindChosen?.(selectedAgentKind);
+  }, [selectedAgentKind, onPaidKindChosen]);
   const savedSession = resumed.saved;
   const readingSavedChoice = savedChoiceReading(resumed.state, machineListsSessions(selectedMachineOption?.feed),
     { kind: selectedAgentKind, resumeSessionId: draft.resumeSessionId, workingDirectory: draft.workingDirectory });
@@ -901,7 +910,9 @@ export function SpawnForm({
         <ModelAndEffortFields kind={selectedAgentKind} draft={draft} machineFeed={selectedMachineOption?.feed} disabled={isPending} onChange={updateDraft} />
 
         <WorkingDirectoryPicker
+          key={draft.machine}
           machine={draft.machine}
+          recentFolders={recentFolders}
           value={draft.workingDirectory}
           disabled={isPending}
           canBrowse={canBrowseDirectories}
@@ -924,7 +935,7 @@ export function SpawnForm({
           disabled={isPending}
           onClear={() => updateDraft("resume", null)}
         />
-        <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread} switchedOn={paidKeysSwitchedOn}
+        <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread} switchedOn={paidKeysSwitchedOn} listKind={paidKeysKind}
           saved={draft.resumeSessionId === undefined ? undefined : savedSession} disabled={isPending || readingSavedChoice} onChange={(name) => updateDraft("paidKey", name)} />
 
         <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-parent">
