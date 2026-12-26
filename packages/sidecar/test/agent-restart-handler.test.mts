@@ -447,7 +447,7 @@ void test("a switch of a paid row needs the live operator, before anything is st
   void target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, () => false).then(reply => { answer = reply; });
   await until(() => answer !== undefined || target.port.calls.length > 0, "the refusal or a first write");
   assert.deepEqual(target.port.calls, []);
-  assert.equal(errorOf(answer!).code, "operator-required");
+  assert.equal(errorOf(answer!).code, "operator-session-required");
 });
 
 void test("a paid row that changes after the exit text is typed gets no Enter", async () => {

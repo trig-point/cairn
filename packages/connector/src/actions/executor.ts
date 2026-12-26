@@ -6036,7 +6036,9 @@ export class ActionExecutor {
       ...(request.payload.permissionMode === "bypass"
         ? { bypass: { paneTerminalId: async () => await this.readPaneTerminalId(entry, request.payload.paneId) } }
         : {}),
-      ...(attempt === undefined ? {} : { attemptTerminalId: attempt.terminalId }),
+      // A paid key is brought back only for the agent's own terminal, so a paid start always records one.
+      ...(attempt !== undefined ? { attemptTerminalId: attempt.terminalId }
+        : entry.paidKey === undefined ? {} : { attemptTerminalId: await this.readPaneTerminalId(entry, request.payload.paneId) }),
       ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
         permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }),
