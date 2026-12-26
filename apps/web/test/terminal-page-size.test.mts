@@ -365,11 +365,11 @@ void test("a pane change over a closed socket leaves its old detach failure hidd
       return null;
     }
     const root = createRoot(document.body.appendChild(document.createElement("div")));
-    await act(() => root.render(createElement(Pane, { paneId: "left" })));
+    await Promise.resolve(act(() => root.render(createElement(Pane, { paneId: "left" }))));
     if (!socket.sent.some((message) => message.type === "hello")) throw new Error("No socket opened");
     socket.closeBeforeEvent();
-    await act(() => root.render(createElement(Pane, { paneId: "right" })));
-    await act(() => root.unmount());
+    await Promise.resolve(act(() => root.render(createElement(Pane, { paneId: "right" }))));
+    act(() => root.unmount());
     return error;
   });
   assert.equal(error, null);
