@@ -5,7 +5,7 @@ export const CODEX_QUEUE_COUNT_PATTERN = new RegExp(String.raw`^\? 1 question(?:
 export const CODEX_QUEUE_OPEN_HINT_PATTERN = /^(?:⇧|shift\+)← to answer$/u;
 export const CODEX_QUEUE_SUBMIT_PATTERN = /^enter submit (?:⌃|ctrl\+)\] skip (?:⇧|shift\+)→ main prompt$/u;
 export const CODEX_STATUS_PARAGRAPH_PATTERN = new RegExp(
-  String.raw`^\S.*? \(${CODEX_ELAPSED_SOURCE} \u2022 esc to interrupt\)(?:$| · )`,
+  String.raw`^\S.*? \(${CODEX_ELAPSED_SOURCE} \u2022 esc to interrupt\)(?:$|…| · )`,
   "u",
 );
 export const CODEX_APPROVAL_FOOTER = "Press enter to confirm or esc to cancel";
@@ -17,13 +17,15 @@ export function readCodexStopScreen(lines: readonly string[]): "approval" | "que
   const bottom = rows.at(-1) ?? "";
   if (bottom === CODEX_APPROVAL_FOOTER) return "approval";
   if (CODEX_QUEUE_SUBMIT_PATTERN.test(bottom) || CODEX_WIDGET_SUBMIT_PATTERN.test(bottom)) return "question";
-  const queue = rows.findLastIndex((row) => CODEX_QUEUE_HEADING_PATTERN.test(row));
-  if (queue >= 0 && CODEX_QUEUE_COUNT_PATTERN.test(rows[queue + 1] ?? "")
-    && CODEX_QUEUE_OPEN_HINT_PATTERN.test(rows[queue + 2] ?? "")) return "question";
-
   const prompt = painted.findLastIndex((row) => row.startsWith("\u203a"));
   if (prompt < 0) return "unclear";
-  const abovePrompt = painted.slice(0, prompt);
+  let abovePrompt = painted.slice(0, prompt);
+  const queue = abovePrompt.findLastIndex((row) => CODEX_QUEUE_HEADING_PATTERN.test(row));
+  const queueRows = abovePrompt.slice(queue + 1);
+  if (queue >= 0 && queueRows.every((row) => row === "" || /^\s|^─{10,}$/u.test(row))) {
+    if (queueRows.some((row) => /^\? \d+ questions?\b/u.test(row.trimStart()))) return "question";
+    abovePrompt = abovePrompt.slice(0, queue);
+  }
   const statusEnd = abovePrompt.findLastIndex((row) => row !== "" && !/^─{10,}$/u.test(row));
   const beforeStatus = abovePrompt.slice(0, statusEnd + 1).findLastIndex((row) => row === "");
   const status = beforeStatus + 1;

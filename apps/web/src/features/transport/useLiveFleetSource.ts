@@ -854,6 +854,7 @@ export function createLiveFleetSocketBridge(
 
   // Close and dispose both end the connection, and no answer comes after either.
   const endConnection = (): void => {
+    keyboardStore.markStopsUnconfirmed();
     wakeProbe.reset();
     wakeCheck = undefined;
     for (const settle of pendingMachineNameSaves.values()) settle(false);

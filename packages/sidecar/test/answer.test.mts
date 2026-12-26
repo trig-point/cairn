@@ -973,13 +973,21 @@ const QUEUED_SHORT_COLLAPSED = readPromptFixture("codex-0.162.1-queued-question-
 const QUEUED_FOOTER_ONLY = readPromptFixture("codex-0.162.1-windows-queued-question-footer-only-plain.txt");
 
 void test("a folded Codex question survives the spinner frame and changing heading", () => {
-  const activeRow = readPromptFixture("codex-0.179.0-working-plain.txt")
+  const activeRow = readFileSync(new URL("./fixtures/stop/codex-0.179.0-working-plain.txt", import.meta.url), "utf8")
     .split(/\r?\n/u).find((row) => row.startsWith("◦ Working"));
   assert.ok(activeRow);
   const screen = QUEUED_FOOTER_ONLY.replace(/^• (?:Working|Waiting for background terminal) \([^\n]+$/mu,
     activeRow.replace("Working", "Mapping the app structure"));
   assert.notEqual(screen, QUEUED_FOOTER_ONLY);
   assert.deepEqual(parseInteraction(screen, "codex"), parseInteraction(QUEUED_FOOTER_ONLY, "codex"));
+});
+
+void test("a folded Codex question survives a clipped status line", () => {
+  const screen = QUEUED_FOOTER_ONLY.replace(/(esc to interrupt\))[^\n]*/u, "$1…");
+  const original = parseInteraction(QUEUED_FOOTER_ONLY, "codex");
+  assert.ok(original);
+  assert.notEqual(screen, QUEUED_FOOTER_ONLY);
+  assert.deepEqual(parseInteraction(screen, "codex"), original);
 });
 const QUEUED_WINDOWS_OPEN = readPromptFixture("codex-0.162.1-windows-queued-question-open-plain.txt");
 

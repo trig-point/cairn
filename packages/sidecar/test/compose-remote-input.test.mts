@@ -74,6 +74,27 @@ void test("guarded Escape requires the current connector to offer the check", as
   assert.deepEqual(sent, [{ paneId: REMOTE_PANE_ID, keys: ["escape"], stopSessionId: "session-a" }]);
 });
 
+void test("guarded Escape uses the connector refusal to explain why no key was sent", async () => {
+  for (const [code, message] of [
+    ["stop-approval-open", "An approval is open"],
+    ["stop-question-open", "A question is open"],
+    ["stop-menu-open", "A menu is open"],
+    ["daemon-refused", "Not sent"],
+  ]) {
+    const authority = { dispatch: () => ({ kind: "dispatched", settled: Promise.resolve({
+      settlement: { outcome: "refused", reason: { code } },
+    }) }) } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+    const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+      capabilitiesFor: () => ["pane.keys"], guardedStopFor: () => true });
+    const admission: InputAdmissionValidator = {
+      inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1 },
+      admit: () => ({ kind: "ok" }),
+      guardedStop: true,
+    };
+    await assert.rejects(remote.sendKeys(REMOTE_NODE_ID, REMOTE_PANE_ID, ["escape"], admission), { message, routerCode: "validation-failed" });
+  }
+});
+
 // These connectors send no harness report, so every compared field reads unknown, not reported (CAI-2440).
 
 

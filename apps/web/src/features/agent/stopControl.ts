@@ -1,4 +1,4 @@
-import { NOT_SENT_NOTICE, type KeyboardStateStore } from "../keyboard/index.ts";
+import { NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE, type KeyboardStateStore } from "../keyboard/index.ts";
 
 type KeyboardOutcome = ReturnType<KeyboardStateStore["lastOutcome"]>;
 
@@ -76,5 +76,5 @@ export function keyboardOutcomeNotice(outcome: KeyboardOutcome | null): string |
 }
 
 export function isStopNotice(message: string): boolean {
-  return ["An approval is open", "A question is open", "A menu is open", NOT_SENT_NOTICE, "Stop unconfirmed"].includes(message);
+  return ["An approval is open", "A question is open", "A menu is open", NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE].includes(message);
 }
