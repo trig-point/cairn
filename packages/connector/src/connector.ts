@@ -1098,6 +1098,7 @@ export class FleetConnector {
       read: async () => await identities.port.read(),
       write: (decision) => identities.hintWriter.write([decision]),
       idle: async () => await identities.hintWriter.idle(),
+      closeSwitch: async (switchId, assertWanted) => await identities.port.cancelSwitch?.(switchId, assertWanted, true) ?? { kind: "not-found" },
       ready: () => this.resumeReady(),
       resume: async (target) => await this.resumeInPane(target),
       processInfo: async (paneId) =>

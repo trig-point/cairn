@@ -14,6 +14,8 @@ import {
 } from "../src/agent-identities.ts";
 import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
+import { stampFeedEvent } from "../src/agent-identity-binder.ts";
+import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { runAgentSwitch, settleAgentSwitches, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
 import { connectorLists } from "./support/connector-lists.mts";
 import { fakeSockets } from "./support/fake-socket.mts";
@@ -340,6 +342,22 @@ void test("a republished list from before the switch decides nothing about it", 
   made.connector["decorateFeedEvent"]({ event: "agent.list", agents: [listedOn("session-1")] });
   await made.list([listedOn("session-2")], HOME);
   assert.deepEqual((await stored()).map((saved) => [saved?.state, saved?.reason]), [["waiting", undefined]]);
+  // Only the fresh list is counted for settling.
+  assert.equal(made.connector["freshLists"], 1);
+});
+
+void test("a list judged before a switch was saved changes nothing about it", async (t) => {
+  const { path, stored } = await switchedStore(t, [{ ...SAVED, id: "switch-2" }]);
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok");
+  // What the list was judged on: another switch, or none.
+  for (const earlier of [{ ...SAVED }, undefined]) {
+    const records = read.records.map((record) => ({ ...record, switch: earlier }) as AgentIdentityRecord);
+    const { decide } = stampFeedEvent({ event: "agent.list", agents: [listedOn("session-1")] }, { kind: "ok", records }, "default",
+      () => undefined, { panes: HOME, run: undefined, counts: { since: new Map() }, nowMs: 0 });
+    await rewriteIdentityHints(path, [decide!]);
+  }
+  assert.deepEqual((await stored()).map((saved) => [saved?.id, saved?.state]), [["switch-2", "waiting"]]);
 });
 
 void test("a process that died after a list is called gone only once a later list is written", async (t) => {
@@ -357,17 +375,19 @@ void test("a process that died after a list is called gone only once a later lis
 });
 
 void test("a failed write settles nothing, and one switch that cannot be read does not stop the next", async (t) => {
-  const one = await switchedStore(t, [{ ...SAVED, sessionId: "session-1" }]);
-  const made = connectorLists(one.path);
-  t.after(async () => await made.connector.stop());
-  made.state.failWrites = true;
-  made.state.now = 1;
-  await made.list([{ ...listedOn("session-1"), pane_id: "w1:p7" }], [{ paneId: "w1:p7", terminalId: "term-1", cwd: "/work" }]);
-  made.state.failWrites = false;
-  made.state.now = 2;
-  await made.list([listedOn("session-1")], HOME);
-  assert.equal(await waitUntil(() => made.state.reads.length > 0, CONNECTOR_TEST_HANG_CEILING_MS), true);
-  assert.deepEqual(made.state.reads, [2]);
+  for (const failure of ["failWrites", "unreadable"] as const) {
+    const one = await switchedStore(t, [{ ...SAVED, sessionId: "session-1" }]);
+    const made = connectorLists(one.path);
+    t.after(async () => await made.connector.stop());
+    made.state[failure] = true;
+    made.state.now = 1;
+    await made.list([{ ...listedOn("session-1"), pane_id: "w1:p7" }], [{ paneId: "w1:p7", terminalId: "term-1", cwd: "/work" }]);
+    made.state[failure] = false;
+    made.state.now = 2;
+    await made.list([listedOn("session-1")], HOME);
+    assert.equal(await waitUntil(() => made.state.reads.length > 0, CONNECTOR_TEST_HANG_CEILING_MS), true);
+    assert.deepEqual(made.state.reads, [2], failure);
+  }
 
   const two = await switchedStore(t, [{ ...SAVED, sessionId: "session-1", deadlineAtMs: 1 },
     { ...SAVED, id: "switch-2", sessionId: "session-3", process: { pid: 12, startedAtMs: 100 }, deadlineAtMs: 1 }]);

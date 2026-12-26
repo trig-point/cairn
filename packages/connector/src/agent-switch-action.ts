@@ -40,7 +40,7 @@ export type AgentSwitchDependencies = Readonly<{
 }>;
 
 /** "not-missing" leaves the plain close to the caller. */
-export type MissingCancel = "cancelled" | "not-missing" | "waiting" | "running" | "unrecorded";
+export type MissingCancel = Readonly<{ cancelled: SavedSwitch }> | "not-missing" | "waiting" | "running" | "unrecorded";
 
 export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: AgentSwitchDependencies): Promise<AgentSwitchActionResult> {
   const { identities, refuse, assertWanted = () => undefined } = deps;
@@ -68,10 +68,10 @@ async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
   const saved = owner?.switch;
   if (owner === undefined || saved === undefined) throw refuse("not-found", WORDS.notFound);
   const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted) ?? "not-missing";
+  if (typeof missing === "object") return shownSwitch(missing.cancelled);
   if (missing === "waiting") throw refuse("busy", WORDS.waiting);
   if (missing === "unrecorded") throw refuse("launch-precondition-failed", WORDS.unrecorded);
   if (missing === "running" || switchInEffect(saved)) throw refuse("busy", WORDS.running);
-  if (missing === "cancelled") return shownSwitch(saved.state === "closed" ? saved : { ...saved, state: "closed", reason: "cancelled" });
   const outcome = await cancelSwitch(switchId, assertWanted);
   if (outcome.kind === "cancelled") return shownSwitch(outcome.switch);
   if (outcome.kind === "in-effect") throw refuse("busy", WORDS.running);

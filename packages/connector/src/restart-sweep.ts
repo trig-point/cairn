@@ -9,7 +9,7 @@ import type { AgentNotBack, AgentRestartsResult, RawAgentSnapshot, UplinkRefusal
 import type { ListedPane } from "@cairn/herdr-client";
 import { shellCommandLine, type RunLock } from "@cairn/host-service";
 
-import type { AgentIdentityRecord, AgentIdentityStoreRead, IdentityDecision } from "./agent-identities.ts";
+import type { AgentIdentityRecord, AgentIdentityStoreRead, CancelSwitchOutcome, IdentityDecision, SavedSwitch } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
 import { foregroundShellVerdict } from "./environment-probe.ts";
 import type { HerdrRun, MissingAgent, RestartReason } from "./herdr-run.ts";
@@ -34,6 +34,8 @@ export type RestartSweepOptions = Readonly<{
   /** Queues the decision behind the list's own writes; `idle` settles once it is on disk or dropped. */
   write(decision: IdentityDecision): void;
   idle(): Promise<void>;
+  /** Closes the switch of a dismissed agent and removes its mark, in one write of its own. */
+  closeSwitch(switchId: string, assertWanted: () => void): Promise<CancelSwitchOutcome>;
   ready(): boolean;
   resume(target: LocalResume): Promise<unknown>;
   processInfo(paneId: string): Promise<unknown>;
@@ -183,7 +185,8 @@ export class RestartSweep {
    * Removes a listed agent's mark, or returns why it did not. Throws unless the store reads back
    * without it; `assertWanted` throws once the caller has been told that the action failed.
    */
-  private async dismiss(cairnAgentId: string, assertWanted: () => void): Promise<string | undefined> {
+  private async dismiss(cairnAgentId: string, assertWanted: () => void,
+    onClosed: (saved: SavedSwitch) => void = () => undefined): Promise<string | undefined> {
     await this.idle();
     if (!this.worked) return "still waiting for Herdr";
     const { run } = this.options;
@@ -202,28 +205,51 @@ export class RestartSweep {
     if (record.switch !== undefined && switchInEffect(record.switch)) return "The switch is still running";
     run.dismissed.set(cairnAgentId, new Set(lists.agents.filter((agent) => listedTuple(agent)?.value === record.tuple.value)
       .map((agent) => agent.terminal_id)));
+    const refused = record.switch === undefined ? await this.unmark(record, assertWanted)
+      : await this.close(record.switch.id, assertWanted, onClosed);
+    if (refused !== undefined) {
+      run.dismissed.delete(cairnAgentId);
+      return refused;
+    }
+    run.forget(cairnAgentId);
+    this.attempts.delete(cairnAgentId);
+    return undefined;
+  }
+
+  private async close(switchId: string, assertWanted: () => void,
+    onClosed: (saved: SavedSwitch) => void): Promise<string | undefined> {
+    let outcome: CancelSwitchOutcome;
+    try { outcome = await this.options.closeSwitch(switchId, assertWanted); }
+    catch (error) {
+      // The caller's own error where it stopped waiting.
+      assertWanted();
+      throw new UnrecordedDismissal("restart sweep: the dismissal could not be recorded", { cause: error });
+    }
+    if (outcome.kind === "store-unreadable") throw new UnrecordedDismissal("restart sweep: the dismissal could not be recorded");
+    if (outcome.kind === "in-effect") return "The switch is still running";
+    if (outcome.kind === "not-found") return "the agent changed";
+    onClosed(outcome.switch);
+    return undefined;
+  }
+
+  private async unmark(record: AgentIdentityRecord, assertWanted: () => void): Promise<string | undefined> {
+    const { cairnAgentId } = record;
     let unwanted: unknown;
     let moved = false;
-    // Re-checked inside the write: the caller's budget, and a mark or terminal that changed since the check.
+    // Re-checked inside the write: the caller's budget, and a mark, terminal or switch that changed since the check.
     this.options.write((records) => {
       try { assertWanted(); }
       catch (error) { unwanted = error; return []; }
       const current = records.find((candidate) => candidate.cairnAgentId === cairnAgentId);
       moved = !isDeepStrictEqual(current?.attached, record.attached) || current?.lastBoundTerminalId !== record.lastBoundTerminalId
-        || !isDeepStrictEqual(current?.switch, record.switch);
-      return moved ? [] : [{ cairnAgentId, attached: null },
-        ...(current?.switch === undefined ? [] : [{ cairnAgentId, switchClosed: "cancelled" as const }])];
+        || current?.switch !== undefined;
+      return moved ? [] : [{ cairnAgentId, attached: null }];
     });
     const marked = (await this.records()).some((after) => after.cairnAgentId === cairnAgentId && after.attached !== undefined);
-    if (marked) {
-      run.dismissed.delete(cairnAgentId);
-      if (unwanted !== undefined) throw unwanted as Error;
-      if (moved) return "the agent changed";
-      throw new UnrecordedDismissal("restart sweep: the dismissal could not be recorded");
-    }
-    run.forget(cairnAgentId);
-    this.attempts.delete(cairnAgentId);
-    return undefined;
+    if (!marked) return undefined;
+    if (unwanted !== undefined) throw unwanted as Error;
+    if (moved) return "the agent changed";
+    throw new UnrecordedDismissal("restart sweep: the dismissal could not be recorded");
   }
 
   /** Cancel for a saved switch: of a missing agent it is the dismissal, so nothing starts it afterwards. */
@@ -232,12 +258,13 @@ export class RestartSweep {
     if (!this.worked) return "waiting";
     if (this.options.run.missing?.has(cairnAgentId) !== true) return "not-missing";
     let refused: string | undefined;
-    try { refused = await this.dismiss(cairnAgentId, assertWanted); }
+    let closed: SavedSwitch | undefined;
+    try { refused = await this.dismiss(cairnAgentId, assertWanted, (saved) => { closed = saved; }); }
     catch (error) {
       if (!(error instanceof UnrecordedDismissal)) throw error;
       return "unrecorded";
     }
-    if (refused === undefined) return "cancelled";
+    if (refused === undefined) return closed === undefined ? "not-missing" : { cancelled: closed };
     // Back after all, so it lives and its switch only closes.
     if (refused === "the agent is back" || refused === "not in the list") return "not-missing";
     return refused === "still waiting for Herdr" || refused === "the agent changed" ? "waiting" : "running";

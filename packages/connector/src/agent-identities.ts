@@ -128,6 +128,8 @@ export type SessionRotation = Readonly<{
   launchId: string | undefined;
   /** What the person had changed in the session being left. */
   changed?: SessionSettings;
+  /** The switch on the record this was judged on; the write does nothing where another stands. */
+  judgedSwitch: string | null;
   /** What the terminal's agy was last seen holding, asked as this is written, under the store's lock. */
   heldNow?: () => string | null | undefined;
 }>;
@@ -150,8 +152,11 @@ export type IdentityHintUpdate = Readonly<{
 }>;
 
 /** What a list says about an open switch: where its agent now is, or that its conversation was left. */
-export type SwitchUpdate = Readonly<{ cairnAgentId: string }>
-  & (Readonly<{ switchHome: SwitchHome }> | Readonly<{ switchClosed: AgentSwitchReason }>);
+export type SwitchUpdate = Readonly<{
+  cairnAgentId: string;
+  /** The switch on the record this was judged on; the write does nothing where another stands. */
+  judgedSwitch: string | null;
+}> & (Readonly<{ switchHome: SwitchHome }> | Readonly<{ switchClosed: "conversation-changed" }>);
 
 export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate | SwitchUpdate;
 
@@ -411,6 +416,7 @@ export async function recordSessionRotations(
         || current.launchId !== update.launchId
         || current.launchTerminalId !== update.launchTerminalId
         || !sameProviderTuple(current.tuple, update.fromTuple)
+        || standingSwitch(current) !== update.judgedSwitch
         || current.launchProcess?.pid !== update.launchProcess.pid
         || current.launchProcess.startedAtMs !== update.launchProcess.startedAtMs
         || [...records.values()].some((other) => sameProviderTuple(other.tuple, update.tuple))) {
@@ -421,12 +427,12 @@ export async function recordSessionRotations(
       changed = true;
     }
     return changed;
-  }, () => undefined);
+  });
 }
 
 /**
  * Applies updates and decisions in order, in one write, each decision on the records as the entries before it left
- * them. A record that has gone or an unreadable store is skipped, and nothing is written when no entry changes a record.
+ * them. A record that has gone is skipped, an unreadable store throws, and nothing is written when no entry changes a record.
  */
 export async function rewriteIdentityHints(
   identitiesPath: string,
@@ -449,7 +455,7 @@ export async function rewriteIdentityHints(
       }
     }
     return changed;
-  }, () => undefined);
+  });
 }
 
 export type SaveSwitchOutcome =
@@ -515,9 +521,9 @@ export function switchInEffect(saved: SavedSwitch): boolean {
   return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.goneAtMs === undefined);
 }
 
-/** A closed switch is dismissed, an open one closed. The restore mark is not this write's to change. */
+/** A closed switch is dismissed, an open one closed. `unmark` also removes the restore mark, for a missing agent. */
 export async function cancelAgentSwitch(path: string, switchId: string,
-  assertWanted: () => void = () => undefined): Promise<CancelSwitchOutcome> {
+  assertWanted: () => void = () => undefined, unmark = false): Promise<CancelSwitchOutcome> {
   let outcome: CancelSwitchOutcome = { kind: "not-found" };
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
@@ -531,6 +537,7 @@ export async function cancelAgentSwitch(path: string, switchId: string,
     const next = { ...record };
     if (saved.state === "closed") delete (next as { switch?: SavedSwitch }).switch;
     else next.switch = closedSwitch(saved, "cancelled");
+    if (unmark) delete (next as { attached?: AttachedMark }).attached;
     assertWanted();
     outcome = { kind: "cancelled", switch: next.switch ?? saved };
     records.set(id, next);
@@ -543,11 +550,6 @@ export async function cancelAgentSwitch(path: string, switchId: string,
 
 function closedSwitch(saved: SavedSwitch, reason: AgentSwitchReason): SavedSwitch {
   return { ...saved, state: "closed", reason };
-}
-
-/** Cancel and dismiss of a missing agent, as one write with the removal of its mark. */
-function dismissedSwitch(saved: SavedSwitch): SavedSwitch | undefined {
-  return saved.state === "closed" ? undefined : closedSwitch(saved, "cancelled");
 }
 
 /** An open switch ends with the conversation it was asked for, until its process is proved gone. */
@@ -569,20 +571,19 @@ export async function updateAgentSwitch(path: string, switchId: string, change: 
     if (found === undefined || next === undefined) return false;
     records.set(found[0], { ...found[1], switch: next });
     return true;
-  }, () => undefined);
+  });
+}
+
+/** The switch a judgement of this record is about; null is a record with none. */
+export function standingSwitch({ switch: saved }: Readonly<{ switch?: SavedSwitch }>): string | null {
+  return saved?.id ?? null;
 }
 
 /** Undefined where the record has nothing left to change. */
 function switchUpdated(current: StoredRecord, update: SwitchUpdate): StoredRecord | undefined {
+  if (standingSwitch(current) !== update.judgedSwitch) return undefined;
   if ("switchHome" in update) {
     return current.switch === undefined ? undefined : { ...current, switch: { ...current.switch, home: { ...update.switchHome } } };
-  }
-  if (update.switchClosed === "cancelled") {
-    const next = { ...current };
-    const kept = current.switch === undefined ? undefined : dismissedSwitch(current.switch);
-    if (kept === undefined) delete (next as { switch?: SavedSwitch }).switch;
-    else next.switch = kept;
-    return next;
   }
   const closed = switchLeftBehind(current);
   return closed.switch === undefined ? undefined : { ...current, ...closed };
@@ -615,7 +616,8 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
 async function mutateAgentIdentities(
   identitiesPath: string,
   mutation: (records: Map<string, StoredRecord>) => boolean,
-  onUnreadable: (reason: string) => void,
+  // A caller that answers with an outcome of its own says so; for every other, nothing was written is an error.
+  onUnreadable: (reason: string) => void = (reason) => { throw new Error(`Identity store is unreadable (${reason}).`); },
   replaceOptions: StoreReplaceOptions = {},
 ): Promise<void> {
   await mkdir(dirname(identitiesPath), { recursive: true });

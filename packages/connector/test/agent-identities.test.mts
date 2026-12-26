@@ -136,7 +136,8 @@ for (const [label, contents] of [
     assert.equal(read.kind, "unreadable");
     const outcome = await recordAgentIdentity(path, claudeRecord(SECOND_ID, "session-9"), []);
     assert.equal(outcome.kind, "store-unreadable");
-    await rewriteIdentityHints(path, [{ cairnAgentId: FIRST_ID, lastBoundTerminalId: "t", lastBoundPaneId: "p" }]);
+    // Test contract corrected because: a queued write that could skip in silence was taken to be in the store.
+    await assert.rejects(rewriteIdentityHints(path, [{ cairnAgentId: FIRST_ID, lastBoundTerminalId: "t", lastBoundPaneId: "p" }]), /unreadable/u);
     assert.equal(await deleteAgentIdentity(path, FIRST_ID), false);
     assert.equal(await readFile(path, "utf8"), contents);
   });
@@ -302,9 +303,21 @@ void test("a new conversation closes the switch in the same write", async (t) =>
   const path = await scratchStore(t);
   await saveAgentSwitch(path, { ...switchCandidate, launchId: "launch-1", launchTerminalId: "term-1", launchProcess });
   await recordSessionRotations(path, [{ cairnAgentId: FIRST_ID, fromTuple: switchTuple, tuple: { ...switchTuple, value: "session-2" },
-    launchProcess, launchTerminalId: "term-1", launchId: "launch-1" }]);
+    launchProcess, launchTerminalId: "term-1", launchId: "launch-1", judgedSwitch: wish.id }]);
   const record = await only(path);
   assert.deepEqual([record.tuple.value, record.switch?.state, record.switch?.reason], ["session-2", "closed", "conversation-changed"]);
+});
+
+void test("a move judged on a switch that has since gone leaves the newer one open", async (t) => {
+  const path = await scratchStore(t);
+  await saveAgentSwitch(path, { ...switchCandidate, launchId: "launch-1", launchTerminalId: "term-1", launchProcess,
+    switch: { ...wish, id: "switch-2" } });
+  for (const judgedSwitch of [null, "switch-1"]) {
+    await recordSessionRotations(path, [{ cairnAgentId: FIRST_ID, fromTuple: switchTuple, tuple: { ...switchTuple, value: "session-2" },
+      launchProcess, launchTerminalId: "term-1", launchId: "launch-1", judgedSwitch }]);
+  }
+  const record = await only(path);
+  assert.deepEqual([record.tuple.value, record.switch?.id, record.switch?.state], [switchTuple.value, "switch-2", "waiting"]);
 });
 
 void test("a save for a conversation whose record went, or a caller that stopped waiting, writes nothing", async (t) => {

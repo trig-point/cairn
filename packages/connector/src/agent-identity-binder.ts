@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { shownSwitch } from "./agent-identities.ts";
+import { shownSwitch, standingSwitch } from "./agent-identities.ts";
 import { supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot, RawCairnAgentIdStatus, RawFeedEvent } from "@cairn/contract/fleet";
 
@@ -263,6 +263,7 @@ export function sessionRotations(
       launchProcess: match.launchProcess,
       launchTerminalId: match.launchTerminalId,
       launchId: match.launchId,
+      judgedSwitch: standingSwitch(match),
     });
   });
   return rotations;
@@ -454,16 +455,18 @@ function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly Ag
 }
 
 /** Until the checked process is proved gone, its terminal's list says where the agent is, or that it left. */
-function switchUpdates(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[]): readonly SwitchUpdate[] {
+function switchUpdates(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[],
+  judged: ReadonlyMap<string, string | null>): readonly SwitchUpdate[] {
   return records.flatMap(({ cairnAgentId, agentKind, tuple, switch: saved }): SwitchUpdate[] => {
     if (saved === undefined || saved.state === "closed" || saved.goneAtMs !== undefined) return [];
+    const on = { cairnAgentId, judgedSwitch: judged.get(cairnAgentId) ?? null };
     const there = agents.filter((agent) => agent.terminal_id === saved.home.terminalId && listedTuple(agent) !== undefined);
     const own = there.find((agent) => sameListedTuple(agent, tuple));
-    if (own === undefined) return there.length === 0 ? [] : [{ cairnAgentId, switchClosed: "conversation-changed" }];
+    if (own === undefined) return there.length === 0 ? [] : [{ ...on, switchClosed: "conversation-changed" }];
     const { cwd = saved.home.cwd, agentFolder } = markFolders(agentKind, own, saved.home);
     const home = { paneId: own.pane_id ?? saved.home.paneId, terminalId: saved.home.terminalId, cwd,
       ...(agentFolder === undefined ? {} : { agentFolder }) };
-    return isDeepStrictEqual(home, saved.home) ? [] : [{ cairnAgentId, switchHome: home }];
+    return isDeepStrictEqual(home, saved.home) ? [] : [{ ...on, switchHome: home }];
   });
 }
 
@@ -516,12 +519,12 @@ export function stampFeedEvent(
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
   const { hints, attachment } = recordChanges(agents, records, view, readings);
   // A queued write reads the store later, where a switch may be newer than this list.
-  const asked = new Set(records.flatMap((record) => record.switch === undefined ? [] : [record.switch.id]));
+  const onArrival = new Map(records.map((record) => [record.cairnAgentId, standingSwitch(record)]));
   // The one place a list's changes are put together, so a new kind of change is written like the others.
   const judge = (now: readonly AgentIdentityRecord[]) => {
     const judged = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
     return { judged, updates: [...judged.hints, ...judged.attachment?.updates ?? [], // Only a fresh list has panes; an older one, stamped again, decides nothing about a switch.
-      ...view === undefined ? [] : switchUpdates(event.agents, now.filter((record) => asked.has(record.switch?.id ?? "")))] };
+      ...view === undefined ? [] : switchUpdates(event.agents, now, onArrival)] };
   };
   return {
     event: {

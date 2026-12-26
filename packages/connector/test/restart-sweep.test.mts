@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import {
   readAgentIdentities,
   recordAgentIdentity,
   rewriteIdentityHints,
+  cancelAgentSwitch,
   type AgentIdentityRecord,
   type IdentityDecision,
 } from "../src/agent-identities.ts";
@@ -122,6 +124,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
       state.written();
     },
     idle: async () => await writer.idle(),
+    closeSwitch: async (switchId, assertWanted) => await cancelAgentSwitch(path, switchId, assertWanted, true),
     ready: () => state.ready,
     resume: async (target) => {
       state.started.push(target);
@@ -1440,7 +1443,7 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
       if (event === "cancel" || event === "dismiss") {
         made.state.ready = false;
         await made.list(panes);
-        if (event === "cancel") assert.equal(await made.sweep.cancelSwitch(idOf(1), () => undefined), "cancelled", state);
+        if (event === "cancel") assert.ok(typeof await made.sweep.cancelSwitch(idOf(1), () => undefined) === "object", state);
         else await made.sweep.answer(idOf(1));
         made.state.ready = true;
       }
@@ -1462,6 +1465,22 @@ void test("the not-back entry carries the open switch, and neither the paid key'
   assert.ok(answer.state === "listed");
   assert.deepEqual([answer.entries[0]?.reason, answer.entries[0]?.switch], ["switch open", { id: "switch-1", permissionMode: "bypass", state: "waiting" }]);
   assert.doesNotMatch(JSON.stringify(answer), /secret|e{64}/u);
+});
+
+void test("cancel closes the switch of a missing agent whose mark went while it was being answered", async (context) => {
+  const made = await rig(context, [record(1, { switch: switched({ goneAtMs: 5 }) })]);
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  // As a list that binds another agent in the home pane does, during the wait.
+  const unmark = () => {
+    const stored = JSON.parse(readFileSync(made.path, "utf8")) as { records: Record<string, { attached?: unknown }> };
+    delete stored.records[idOf(1)]!.attached;
+    writeFileSync(made.path, JSON.stringify(stored));
+  };
+  await made.sweep.cancelSwitch(idOf(1), unmark);
+  const store = await readAgentIdentities(made.path);
+  assert.ok(store.kind === "ok");
+  assert.deepEqual([store.records[0]?.switch?.state, store.records[0]?.attached], ["closed", undefined]);
 });
 
 void test("a mark dropped before the pass stops no agent listed after it", async (context) => {

@@ -309,7 +309,7 @@ function rotationsFor(
 function rotationTo(base: AgentIdentityRecord, session: string) {
   return [{
     cairnAgentId: base.cairnAgentId, fromTuple: base.tuple, tuple: { ...base.tuple, value: session },
-    launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: "launch-1",
+    launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: "launch-1", judgedSwitch: null,
   }];
 }
 
@@ -335,6 +335,12 @@ void test("a record follows its own process to a new session, and any ambiguity 
   for (const [name, agents, records, read, emits] of table) {
     assert.deepEqual(rotationsFor(agents, records, read), emits ? rotationTo(base, CLEARED_SESSION) : [], name);
   }
+  // A list without panes may not move a record with an open switch, since the move closes it.
+  const switching = { ...base, switch: { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION,
+    home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, process: LAUNCH_PROCESS, deadlineAtMs: 5 } } as const;
+  const moves = (view?: Parameters<typeof stampFeedEvent>[4]) => stampFeedEvent({ event: "agent.list", agents: [cleared] },
+    { kind: "ok", records: [switching] }, "default", () => reading(LAUNCH_PROCESS), view).sessionRotations.map((move) => move.judgedSwitch);
+  assert.deepEqual([moves(), moves({ panes: [], run: undefined, counts: { since: new Map() }, nowMs: 0 })], [[], ["switch-1"]]);
   const codex = record(CODEX_ID, "codex", CODEX_THREAD, ROTATING);
   const rotated = [agent("term-1", "w1:p1", "codex", NEW_CODEX_THREAD)];
   const codexReading = reading(LAUNCH_PROCESS, NEW_CODEX_THREAD);
@@ -717,8 +723,20 @@ void test("a switch's home follows the list while its agent is listed there, and
   const decided = (agents: readonly RawAgentSnapshot[]) => stampFeedEvent({ event: "agent.list", agents }, { kind: "ok", records }, "default",
     () => undefined, { panes: [], run: undefined, counts: { since: new Map() }, nowMs: 0 }).decide!(records).filter((update) => "switchHome" in update || "switchClosed" in update);
   const moved = { ...agent("term-1", "w2:p3", "claude", CLAUDE_SESSION), cwd: "/work", foreground_cwd: "/work/tree" };
-  assert.deepEqual(decided([moved]), [{ cairnAgentId: CLAUDE_ID, switchHome: { paneId: "w2:p3", terminalId: "term-1", cwd: "/work", agentFolder: "/work/tree" } }]);
+  assert.deepEqual(decided([moved]), [{ cairnAgentId: CLAUDE_ID, judgedSwitch: "switch-1", switchHome: { paneId: "w2:p3", terminalId: "term-1", cwd: "/work", agentFolder: "/work/tree" } }]);
   assert.deepEqual(decided([]), []);
+});
+
+void test("a missing agent with an open switch keeps its mark while the run knows no pane for it, whoever sits on its old one", () => {
+  const missing = record(CLAUDE_ID, "claude", CLAUDE_SESSION, { lastBoundTerminalId: "old-1", lastBoundPaneId: "w1:p1", attached: { cwd: "/work" },
+    switch: { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION,
+      home: { paneId: "w1:p1", terminalId: "old-1", cwd: "/work" }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } });
+  const other = record(CODEX_ID, "codex", CODEX_THREAD);
+  const run = { closed: new Set<string>(), missing: new Map([[CLAUDE_ID, { reason: "switch open" }]]), dismissed: new Map(), pane: () => undefined };
+  const stamped = stampFeedEvent({ event: "agent.list", agents: [agent("term-2", "w1:p1", "codex", CODEX_THREAD)] },
+    { kind: "ok", records: [missing, other] }, "default", () => undefined,
+    { panes: [{ paneId: "w1:p1", terminalId: "term-2" }], run: run as never, counts: { since: new Map() }, nowMs: 0 });
+  assert.deepEqual(stamped.attachments.filter((update) => update.cairnAgentId === CLAUDE_ID), []);
 });
 
 const MINE = "3f1d9a52-6c0e-4b7d-9a18-2e5c4b6a7d01";
@@ -771,7 +789,7 @@ void test("a rotation writes the Gemini mark with the new conversation, for an a
       attached: { cwd: FOLDER, ...(before ? { otherSession: true } : {}) } });
     await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
     await recordSessionRotations(path, [{ cairnAgentId, fromTuple: geminiTuple(MINE), tuple: geminiTuple(CLEARED),
-      launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: undefined, heldNow: () => held }]);
+      launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: undefined, judgedSwitch: null, heldNow: () => held }]);
     const after = await readAgentIdentities(path);
     assert.equal(after.kind === "ok" && after.records[0]?.tuple.value, CLEARED);
     assert.equal(after.kind === "ok" && after.records[0]?.attached?.otherSession === true, marked, String(held));

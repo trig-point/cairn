@@ -140,7 +140,7 @@ export function createAgentIdentities(options: Readonly<{
       relaunch: async (request) => await relaunchAgentIdentity(options.path, request),
       forget: async (cairnAgentId, launchId) => await deleteAgentIdentity(options.path, cairnAgentId, launchId),
       saveSwitch: async (candidate, checks) => await saveAgentSwitch(options.path, candidate, checks),
-      cancelSwitch: async (switchId, assertWanted) => await cancelAgentSwitch(options.path, switchId, assertWanted),
+      cancelSwitch: async (switchId, assertWanted, unmark) => await cancelAgentSwitch(options.path, switchId, assertWanted, unmark),
       peek: () => switches.current(),
       updateSwitch: async (switchId, change) => await updateAgentSwitch(options.path, switchId, change),
       newClaudeSessionId: () => randomUUID(),
