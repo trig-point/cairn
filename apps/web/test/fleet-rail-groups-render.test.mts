@@ -2,7 +2,7 @@ import { directorForLegacyPeer, groupFleetAgents } from "@cairn/contract";
 
 import assert from "node:assert/strict";
 import { createElement, type ComponentType } from "react";
-import test, { after, before } from "node:test";
+import test, { after, before, type TestContext } from "node:test";
 
 import type { FleetRailGroupsRequestMessage, ServerMessage } from "@cairn/contract";
 import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright";
@@ -454,56 +454,64 @@ async function holdOverGroup(page: Page, name: string): Promise<void> {
   await page.mouse.move(to.x + 40, to.y + to.height / 2);
 }
 
-for (const { name, memberId, ungrouped } of [
-  { name: "web-orch", memberId: second, ungrouped: true },
-  { name: "api-orch", memberId: first, ungrouped: false },
-]) {
-  void test(`drag moves ${name} to ${ungrouped ? "a folded" : "an open"} group header`, ceiling, async (testContext) => {
-    const source = { ...storedGroup, memberIds: ungrouped ? [first, away, last] : storedGroup.memberIds };
-    const target = { ...destination, expanded: !ungrouped };
-    const page = await openRail({}, [source, target]);
-    testContext.after(() => page.context().close());
-    await holdOverGroup(page, name);
-    assert.equal(await page.locator('[data-rail-drop="group"]:has([data-rail-group-header="destination"])').count(), 1);
-    await page.mouse.up();
-    const saved = await page.evaluate(() => {
-      const { operation } = window.railWire.sent.at(-1)!;
-      return operation.action === "replace" ? operation.groups : null;
-    });
-    assert.deepEqual(saved?.map((group) => group.memberIds), [
-      source.memberIds.filter((id) => id !== memberId), [memberId],
-    ]);
+async function checkGroupMove(testContext: TestContext, name: string, memberId: string, ungrouped: boolean): Promise<void> {
+  const source = { ...storedGroup, memberIds: ungrouped ? [first, away, last] : storedGroup.memberIds };
+  const target = { ...destination, expanded: !ungrouped };
+  const page = await openRail({}, [source, target]);
+  testContext.after(() => page.context().close());
+  await holdOverGroup(page, name);
+  assert.equal(await page.locator('[data-rail-drop="group"]:has([data-rail-group-header="destination"])').count(), 1);
+  await page.mouse.up();
+  const saved = await page.evaluate(() => {
+    const { operation } = window.railWire.sent.at(-1)!;
+    return operation.action === "replace" ? operation.groups : null;
   });
+  assert.deepEqual(saved?.map((group) => group.memberIds), [
+    source.memberIds.filter((id) => id !== memberId), [memberId],
+  ]);
 }
 
-for (const cancellation of ["outside", "Escape", "group disappears"] as const) {
-  void test(`a group move is cancelled when ${cancellation}`, ceiling, async (testContext) => {
-    const page = await openRail({}, [storedGroup, destination]);
-    testContext.after(() => page.context().close());
-    const marker = page.locator('[data-rail-drop="group"]');
-    const header = page.locator('[data-rail-group-header="destination"]');
-    const snapshot = (groups: RailGroup[]) => page.evaluate((groups) =>
-      window.railWire.reply({ type: "fleet.rail-groups.snapshot", groups }), groups);
-    await holdOverGroup(page, "scratch");
-    assert.equal(await marker.count(), 1);
-    if (cancellation === "outside") {
-      const rail = (await page.getByRole("complementary", { name: "Fleet" }).boundingBox())!;
-      await page.mouse.move(rail.x + 10, rail.y + rail.height - 4);
-    } else if (cancellation === "Escape") {
-      await page.keyboard.press("Escape");
-    } else {
-      await snapshot([storedGroup]);
-      await header.waitFor({ state: "detached" });
-      await snapshot([storedGroup, destination]);
-      await header.waitFor();
-      const box = (await header.boundingBox())!;
-      await page.mouse.move(box.x + 35, box.y + 6, { steps: 2 });
-    }
-    assert.equal(await marker.count(), 0);
-    await page.mouse.up();
-    assert.deepEqual(await sentOrders(page), []);
-  });
+void test("drag moves an ungrouped orchestrator onto a folded group", ceiling, (testContext) =>
+  checkGroupMove(testContext, "web-orch", second, true));
+
+void test("drag moves a grouped orchestrator onto another group", ceiling, (testContext) =>
+  checkGroupMove(testContext, "api-orch", first, false));
+
+async function checkCancelledMove(testContext: TestContext, cancellation: "outside" | "Escape" | "group disappears"): Promise<void> {
+  const page = await openRail({}, [storedGroup, destination]);
+  testContext.after(() => page.context().close());
+  const marker = page.locator('[data-rail-drop="group"]');
+  const header = page.locator('[data-rail-group-header="destination"]');
+  const snapshot = (groups: RailGroup[]) => page.evaluate((groups) =>
+    window.railWire.reply({ type: "fleet.rail-groups.snapshot", groups }), groups);
+  await holdOverGroup(page, "scratch");
+  assert.equal(await marker.count(), 1);
+  if (cancellation === "outside") {
+    const rail = (await page.getByRole("complementary", { name: "Fleet" }).boundingBox())!;
+    await page.mouse.move(rail.x + 10, rail.y + rail.height - 4);
+  } else if (cancellation === "Escape") {
+    await page.keyboard.press("Escape");
+  } else {
+    await snapshot([storedGroup]);
+    await header.waitFor({ state: "detached" });
+    await snapshot([storedGroup, destination]);
+    await header.waitFor();
+    const box = (await header.boundingBox())!;
+    await page.mouse.move(box.x + 35, box.y + 6, { steps: 2 });
+  }
+  assert.equal(await marker.count(), 0);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), []);
 }
+
+void test("a group move is cancelled when dropped outside", ceiling, (testContext) =>
+  checkCancelledMove(testContext, "outside"));
+
+void test("a group move is cancelled when Escape is pressed", ceiling, (testContext) =>
+  checkCancelledMove(testContext, "Escape"));
+
+void test("a group move is cancelled when group disappears", ceiling, (testContext) =>
+  checkCancelledMove(testContext, "group disappears"));
 
 void test("a row with an ambiguous Cairn ID starts no drag", ceiling, async (testContext) => {
   const page = await openRail({}, [storedGroup, destination], [
