@@ -34,6 +34,7 @@ import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refr
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
+import { openFastStore } from "./support/tracked-work-fast-store.mts";
 import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
 import { PROJECT_UUID, classLabel, fakeLinear, issue, move, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
@@ -61,7 +62,7 @@ const OPENED = { stores: openedStores, holders: openedHolders };
 const BUSY_READ = { project: { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work" }, readAt: NOW.toISOString() };
 
 function openStore(path = storePath()): TrackedWorkStore {
-  const opened = TrackedWorkStore.open(path);
+  const opened = openFastStore(path);
   assert.equal(opened.kind, "opened");
   if (opened.kind !== "opened") return assert.fail();
   openedStores.push(opened.store);
