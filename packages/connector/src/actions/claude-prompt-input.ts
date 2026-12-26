@@ -31,6 +31,8 @@ const RESULT_MARKER = /^\s*⎿/u;
 // Selection cursors, option lists and their key hints belong to permission prompts, questions and
 // autocomplete lists, where Enter picks an option instead of submitting.
 const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to select/u, /Do you want to proceed\?/u];
+/** Claude Code writes some of these hints in lower case. */
+const CLAUDE_MENU_MARKERS = MENU_MARKERS.map((marker) => new RegExp(marker.source, "iu"));
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 const PLACEHOLDERS = [/^Try ".*"$/u, /^Press up to edit queued messages$/u];
@@ -60,18 +62,20 @@ const MAX_ACTIVE_LINES_WITHOUT_COMPOSER = 24;
 
 /**
  * Reads only the active input area: the composer, what sits below it, and the list block directly
- * above it. Menu words in the conversation history never count.
+ * above it. Menu words in the conversation history never count. Any other kind's pane keeps the exact
+ * case, because a working Gemini agent always shows "esc to cancel".
  */
-export function readComposer(screen: string): ComposerReading {
+export function readComposer(screen: string, claudePane = true): ComposerReading {
+  const markers = claudePane ? CLAUDE_MENU_MARKERS : MENU_MARKERS;
   const lines = screenLines(screen);
   const composer = composerOf(lines);
   if (composer === undefined) {
     const bottom = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
-    return bottom.some((line) => MENU_MARKERS.some((marker) => marker.test(line))) ? "menu" : "unconfirmed";
+    return bottom.some((line) => markers.some((marker) => marker.test(line))) ? "menu" : "unconfirmed";
   }
   const listBlock = blockAbove(lines, composer.topRuleIndex);
   const activeLines = [...listBlock, ...lines.slice(composer.topRuleIndex)];
-  if (activeLines.some((line) => MENU_MARKERS.some((marker) => marker.test(line)))) {
+  if (activeLines.some((line) => markers.some((marker) => marker.test(line)))) {
     return "menu";
   }
   return listBlock.some((line) => LIST_ITEM_ABOVE_COMPOSER.test(line)) ? "menu" : "ready";

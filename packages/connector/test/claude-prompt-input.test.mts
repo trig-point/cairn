@@ -33,6 +33,11 @@ void test("a menu below a Claude composer with an effort badge takes precedence"
 
 const RULE = "─".repeat(60);
 
+void test("a menu hint counts in any case on a Claude pane, and only as written on another agent's", () => {
+  const hinted = `${RULE}\n❯\n${RULE}\n  Enter to confirm · esc to cancel`;
+  assert.deepEqual([readComposer(hinted), readComposer(hinted, false)], ["menu", "ready"]);
+});
+
 void test("invalid effort badge text and glyphs cannot be the upper composer rule", () => {
   const labels = ["Notes", "● turbo · /effort", "◐ turbo · /effort", "━ high · /effort", "┄ medium · /effort", "🔵 high · /effort"];
   const readings = labels.map((label) => {

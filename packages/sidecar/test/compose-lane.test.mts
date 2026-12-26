@@ -1510,6 +1510,17 @@ void test("held reports keep the browser epoch and deliver in FIFO order after r
   assert.equal((await reportStatus(lane, receipt.attemptId)).status, "written");
 });
 
+void test("a report to an idle agent whose screen holds a draft waits and is not typed", async (context) => {
+  const draft = await readFile(new URL("./fixtures/prompt/claude-mac-typed-suggestion-ansi.txt", import.meta.url), "utf8");
+  const world = await startWorld(context, undefined, { screenOf: () => draft });
+  const lane = await openLane(world, undefined, OTHER_SECRET, ["report.queued"]);
+  laneReport(lane, "00000021");
+  const typed = () => world.actionRequests.some(request => request.action === "agent.prompt");
+  await waitFor(() => typed() || lane.messages.some(message => message.type === "report.status" && message.held === true), "the report is held or typed");
+  assert.equal(typed(), false);
+  assert.partialDeepStrictEqual(await reportStatus(lane, "00000021"), { status: "queued", held: true });
+});
+
 void test("a fresh report claim and delivery reuse the acknowledged fence and settle once with no pending reply", async (context) => {
   const world = await startWorld(context);
   const lane = await openLane(world, undefined, OTHER_SECRET);
