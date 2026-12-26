@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type AddressInfo } from "node:net";
 import { emitHelperRun } from "../src/command-telemetry.ts";
-import { createModelGatewayDockerAdapter, dockerAvailable, installModelGateway, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter, type ModelGatewayPlanOverride } from "../src/model-gateway-install.ts";
+import { createModelGatewayDockerAdapter, dockerAvailable, installModelGateway, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type ModelGatewayDockerAdapter, type ModelGatewayPlanOverride } from "../src/model-gateway-install.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { cleanupCreatedResources, createSmokeRunNames, createSmokeTrackingAdapter, type SmokeVolumeIdentity } from "./model-gateway-smoke-cleanup.mts";
 import { filterTeamClaudeLogLines, SafeSmokeOutput } from "./model-gateway-smoke-output.mts";
@@ -25,7 +24,6 @@ const PROTECTED_PORTS = new Set([1455, 2455, 3456]);
 const smokeOutput = new SafeSmokeOutput();
 
 async function runSmoke(): Promise<void> {
-  if (process.platform !== "win32") throw new Error("The model gateway smoke runs on the Windows gateway.");
   const timeTag = new Date().toISOString().replaceAll(/[^0-9]/gu, "").slice(0, 17);
   const runNames = createSmokeRunNames(timeTag, process.pid);
   const prefix = runNames.prefix;
@@ -42,7 +40,7 @@ async function runSmoke(): Promise<void> {
   const publicCaPath = join(scratchDirectory, "teamclaude-ca.pem");
   const createdContainers = new Map<string, string>();
   const createdVolumes = new Map<string, SmokeVolumeIdentity>();
-  const baseAdapter = createModelGatewayDockerAdapter(process.platform, createDockerRunner());
+  const baseAdapter = createModelGatewayDockerAdapter(process.platform);
   const adapter = createSmokeTrackingAdapter(baseAdapter, createdContainers, createdVolumes, prefix);
   const containers: readonly SmokeContainer[] = [
     { name: teamClaudeName, image: TEAMCLAUDE_IMAGE, volume: teamClaudeVolume, mountPath: "/data",
@@ -63,31 +61,25 @@ async function runSmoke(): Promise<void> {
     await assertSmokeResourcesAvailable(adapter, containers, [teamClaudeVolume, codexLbVolume]);
     cleanupAllowed = true;
     writeSafeLine(process.stdout, `SMOKE_CONTAINERS=${teamClaudeName},${teamClaudeLoginName},${codexLbName}`);
-    writeSafeLine(process.stdout, `SMOKE_LOOPBACK_PORTS=teamclaude-unstarted:${teamClaudeHostPort},codex-lb-dashboard:${codexDashboardHostPort},codex-lb-oauth:${codexOAuthHostPort}`);
+    writeSafeLine(process.stdout, `SMOKE_LOOPBACK_PORTS=teamclaude:${teamClaudeHostPort},codex-lb-dashboard:${codexDashboardHostPort},codex-lb-oauth:${codexOAuthHostPort}`);
 
     const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
-    const skipLogin = () => Promise.resolve(false);
-    const firstOutput: string[] = [], rerunOutput: string[] = [];
-    const firstProblem = await installModelGateway({ adapter, codexGatewayImage: undefined, stateDirectory: scratchDirectory, rerunCommand: "cairn model-gateway login", platform: process.platform, record, balancers: ["claude", "codex"],
-      persist: () => Promise.resolve(), print: (line) => firstOutput.push(line), planOverride: plan, confirmTeamClaudeLogin: skipLogin, confirmTeamClaudeCompany: skipLogin });
-    writeSafeLine(process.stdout, `SMOKE_FRESH_INSTALL_EXIT=${firstProblem === undefined ? 0 : 1}`);
-    if (firstProblem !== "TeamClaude login incomplete.") {
-      await reportFilteredTeamClaudeLogs(adapter, teamClaudeName);
-      throw new Error(firstProblem ?? "Skipped login unexpectedly completed install.");
-    }
-    assertIncompleteLogin(firstOutput);
-    await assertResourceAbsent(adapter, "container", teamClaudeName);
-    writeSafeLine(process.stdout, "SMOKE_TEAMCLAUDE_SERVER_ABSENT_EXIT=0");
-    await assertSmokeContainersRunning(adapter, [containers[1]!, containers[2]!]);
-
-    const rerunProblem = await installModelGateway({ adapter, codexGatewayImage: undefined, stateDirectory: scratchDirectory, rerunCommand: "cairn model-gateway login", platform: process.platform, record, balancers: ["claude", "codex"],
-      persist: () => Promise.resolve(), print: (line) => rerunOutput.push(line), planOverride: plan, confirmTeamClaudeLogin: skipLogin, confirmTeamClaudeCompany: skipLogin });
-    writeSafeLine(process.stdout, `SMOKE_EMPTY_VOLUME_RERUN_EXIT=${rerunProblem === undefined ? 0 : 1}`);
-    if (rerunProblem !== "TeamClaude login incomplete.") throw new Error(rerunProblem ?? "Skipped login unexpectedly completed install.");
-    assertIncompleteLogin(rerunOutput);
-    await assertResourceAbsent(adapter, "container", teamClaudeName);
-    await assertSmokeContainersRunning(adapter, [containers[1]!, containers[2]!]);
-    writeSafeLine(process.stdout, "SMOKE_EMPTY_VOLUME_RERUN_STATE_EXIT=0");
+    const servers = [containers[0]!, containers[2]!];
+    const run = async (name: string): Promise<void> => {
+      const output: string[] = [];
+      const problem = await installModelGateway({ adapter, codexGatewayImage: undefined, askForSignIn: false, stateDirectory: scratchDirectory, rerunCommand: "cairn install", platform: process.platform, record, balancers: ["claude", "codex"],
+        persist: () => Promise.resolve(), print: (line) => output.push(line), planOverride: plan, loginPrompt: () => Promise.reject(new Error("The install asked a question.")) });
+      writeSafeLine(process.stdout, `SMOKE_${name}_EXIT=${problem === undefined ? 0 : 1}`);
+      if (problem !== undefined) {
+        await reportFilteredTeamClaudeLogs(adapter, teamClaudeName);
+        throw new Error(problem);
+      }
+      if (output.at(-1) !== "Gateways running. Add accounts with: cairn model-gateway login") throw new Error("The install did not end with the next step.");
+      await assertSmokeContainersRunning(adapter, servers);
+      await assertResourceAbsent(adapter, "container", teamClaudeLoginName);
+    };
+    await run("FRESH_INSTALL");
+    await run("RERUN");
 
   } finally {
     try {
@@ -111,14 +103,6 @@ async function assertSmokeResourcesAvailable(adapter: ModelGatewayDockerAdapter,
 
 async function assertSmokeContainersRunning(adapter: ModelGatewayDockerAdapter, containers: readonly SmokeContainer[]): Promise<void> {
   for (const container of containers) await assertContainerSettings(adapter, container);
-}
-
-function assertIncompleteLogin(output: readonly string[]): void {
-  const retry = "Retry: cairn model-gateway login";
-  if (output.length !== 1 || output[0] !== retry) {
-    throw new Error("Skipped login must print only its retry command.");
-  }
-  writeSafeLine(process.stdout, "SMOKE_SKIPPED_LOGIN_RETRY_EXIT=0");
 }
 
 async function reportFilteredTeamClaudeLogs(adapter: ModelGatewayDockerAdapter, containerName: string): Promise<void> {
@@ -184,31 +168,6 @@ async function freeLoopbackPort(): Promise<number> {
     server.close((error) => error === undefined ? resolveClose() : rejectClose(error));
   });
   return address.port;
-}
-
-function createDockerRunner(): DockerProgramRunner {
-  return (program: string, argumentsList: readonly string[], outputMode: DockerOutputMode) => new Promise((resolveResult) => {
-    const output: Buffer[] = [];
-    let settled = false;
-    const finish = (result: DockerCommandResult) => {
-      if (settled) return;
-      settled = true;
-      resolveResult(result);
-    };
-    let childProcess;
-    try {
-      childProcess = spawn(program, [...argumentsList], {
-        stdio: ["ignore", outputMode === "capture" ? "pipe" : "ignore", "ignore"],
-        windowsHide: true,
-      });
-    } catch {
-      finish({ exitCode: 127, stdout: "" });
-      return;
-    }
-    childProcess.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
-    childProcess.on("error", () => finish({ exitCode: 127, stdout: "" }));
-    childProcess.on("close", (code: number | null) => finish({ exitCode: code ?? 1, stdout: Buffer.concat(output).toString("utf8") }));
-  });
 }
 
 async function assertResourceAbsent(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string): Promise<void> {

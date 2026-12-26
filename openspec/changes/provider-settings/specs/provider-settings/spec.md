@@ -2,26 +2,13 @@
 
 The requirements on key storage, key revocation, saved policy and readiness are not scheduled. See "Not scheduled" in the proposal.
 
-### Requirement: Operators choose a mode for each provider
+### Requirement: Settings offers no mode choice
 
-The operator-only Providers section SHALL show Claude, Codex, Muse and Antigravity. Each row SHALL show the saved enabled state and CLI or API mode, as well as the route, billing and readiness. Settings SHALL save modes in `provider-modes.json` beside the host install lock. Managed launch SHALL read the mode from that file independently of deployed config, browser state and keys. The sidecar SHALL authorize updates, check revisions and acknowledge only durable writes. The enabled switch SHALL stay read-only until the live deployment enforces provider policy.
+The operator-only Providers section SHALL hold provider accounts, keys and endpoints and SHALL offer no CLI or API choice. No saved mode SHALL decide a launch route. A `provider-modes.json` file left on a host SHALL NOT be read or changed.
 
-#### Scenario: A choice follows the operator across browsers
-- **WHEN** the operator saves a mode or enabled state and opens Settings in another browser
-- **THEN** the second browser shows the saved choice and the other providers keep their states
-
-#### Scenario: A stale update is refused
-- **WHEN** a write uses a stale revision or cannot commit durably
-- **THEN** the server reports the failure and keeps the previous confirmed policy effective when readable
-
-#### Scenario: The selector ships before mode enforcement
-- **WHEN** a version with the selector alone reads an absent mode
-- **THEN** it shows CLI and leaves the fleet's current launch behavior in effect
-
-#### Scenario: Setup seeds modes
-- **WHEN** a new install initializes provider policy
-- **THEN** it saves CLI for Claude, Codex and Muse and API for Antigravity
-- **AND** an upgrade preserves explicit choices and verified incumbent routes
+#### Scenario: The operator opens Providers
+- **WHEN** the operator opens Settings
+- **THEN** Providers shows the accounts and keys with no CLI or API choice
 
 ### Requirement: Settings saves provider API keys on the gateway host
 

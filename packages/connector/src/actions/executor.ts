@@ -5,6 +5,7 @@ import type { CommandProofReader } from "../claude-command-proof.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
+import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, isStartRefusalCause, type ConnectorHelloAckFrame, type StartRefusalCause } from "@cairn/contract/fleet";
@@ -469,8 +470,8 @@ export type ActionExecutorOptions = Readonly<{
   }> | undefined;
   /** True only on a machine known to run agents on its own logins. */
   ownSignIn?: (() => boolean) | undefined;
-  /** The fleet's saved Gemini mode, from the last hello acknowledgement. */
-  geminiMode?: (() => ConnectorHelloAckFrame["geminiMode"]) | undefined;
+  /** What a new Gemini start does on this machine now, as its gateway serves. */
+  newGeminiStart?: (() => NewGeminiStart) | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
 }>;
@@ -973,7 +974,7 @@ export class ActionExecutor {
   private readonly paidConversationsPath: string | undefined;
   private readonly codexSessionRoute: ActionExecutorOptions["codexSessionRoute"];
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
-  private readonly geminiMode: ActionExecutorOptions["geminiMode"];
+  private readonly newGeminiStart: ActionExecutorOptions["newGeminiStart"];
   private readonly identities: ActionExecutorOptions["identities"];
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly readPaidModel: ActionExecutorOptions["readPaidModel"];
@@ -1070,7 +1071,7 @@ export class ActionExecutor {
     this.paidConversationsPath = options.paidConversationsPath;
     this.codexSessionRoute = options.codexSessionRoute;
     this.ownSignIn = options.ownSignIn;
-    this.geminiMode = options.geminiMode;
+    this.newGeminiStart = options.newGeminiStart;
     this.agentCliPresence = options.agentCliPresence;
     this.probeAgentCliPresence = options.probeAgentCliPresence;
     this.probeAgentSignedOut = options.probeAgentSignedOut;
@@ -1280,7 +1281,8 @@ export class ActionExecutor {
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
     const argumentsRefused = reason.code === "daemon-refused"
       && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true, local.paidRefused === true);
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true, local.paidRefused === true,
+      "cause" in reason ? reason.cause : undefined);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -4296,9 +4298,12 @@ export class ActionExecutor {
     if (payload.kind !== "gemini") return false;
     const requested = payload.expectedRoute?.label === "Gemini gateway";
     if (payload.resumeSessionId === undefined) {
-      const mode = this.geminiMode?.();
-      if (mode === "unreadable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["mode-unreadable"]);
-      return requested || mode === "api";
+      const start = this.newGeminiStart?.();
+      if (start === undefined) return requested;
+      if (start.route === "refused") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS[start.reason]);
+      if (start.route === "own-sign-in") return requested;
+      if (payload.expectedRoute !== undefined && !requested) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
+      return true;
     }
     const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId, folder);
     if (conversation === "unreadable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversations-unreadable"]);
@@ -5944,6 +5949,9 @@ export class ActionExecutor {
     return { beforeWrite: async () => {
       await this.checkLocalResumePane(entry, local);
       await verifyRoute?.();
+      if (local.stillFree !== undefined && !await local.stillFree()) {
+        throw new ActionRefusalError("source-held", "The conversation is open in another agy.");
+      }
     } };
   }
 

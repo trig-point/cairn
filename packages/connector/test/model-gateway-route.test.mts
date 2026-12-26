@@ -1125,6 +1125,13 @@ async function geminiMachine(context: TestContext, machine: GeminiMachine) {
   return route;
 }
 
+void test("the reported Gemini route names what is wrong with agy, as the start would", async context => {
+  for (const [machine, reason] of [[{ registered: undefined }, "agy-unregistered"], [{ onboarding: "" }, "agy-never-opened"]] as const) {
+    const route = await geminiMachine(context, machine);
+    assert.deepEqual(route.report("gemini"), { route: "unusable", reason });
+  }
+});
+
 void test("each reason this machine refuses a Gemini gateway start has its own cause", async context => {
   for (const [name, machine, expected] of [
     ["Windows", { platform: "win32" }, { startCause: "Gemini gateway does not support Windows yet." }],

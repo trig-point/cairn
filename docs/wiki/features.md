@@ -162,8 +162,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
   puts the old one back if the new one fails. Run it again if it was stopped partway.
-- The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
-  lanes keep their machine's own login. Setup doesn't ask about it:
+- The gateway can also serve Gemini, for Gemini (`agy`) agents, small apps and the review judge.
+  New Gemini agents on connected machines then go through it. Setup doesn't ask about it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
 - A paid key lane runs your hooks even if you switched them off.
@@ -310,11 +310,12 @@ day and holds nothing. From a terminal, `cairn lane starts list --machine <node>
 ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
 has not ended.
 
-After a reboot or a Herdr restart, Cairn starts the Claude and Codex agents it has been following again, in
-their own panes and with their sessions. An install turns Herdr's own agent restore off for this, keeps the
+After a reboot or a Herdr restart, Cairn starts the Claude, Codex and Gemini agents it has been following
+again, in their own panes and with their sessions. Gemini agents start again on macOS and Linux; on Windows
+they are listed with the command that resumes them. An install turns Herdr's own agent restore off for this, keeps the
 earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
-non-zero with the names of those that are not back. Agents started outside Cairn, and Gemini agents for now,
-come back as a shell.
+non-zero with the names of those that are not back. Agents started outside Cairn come
+back as a shell.
 
 After a Herdr restart, the home page shows, for each machine, the agents that did not come back, each
 with its reason, **Dismiss**, and the command that resumes it where there is one. While a machine is

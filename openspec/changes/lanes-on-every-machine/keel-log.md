@@ -78,3 +78,4 @@
 - 2026-12-25 | 12.93 | added | bug | Split from 12.90 at the line limit
 - 2026-12-25 | 12.91 | dependency | other | Director's decision: built beside 12.90, so it waits for 12.73 only
 - 2026-12-25 | 12.87 | dependency | bug | It now waits for 12.93 too, the start split from 12.90
+- 2026-12-25 | 12.91 | dependency | bug | It needs the types 12.90 adds, so it waits for it

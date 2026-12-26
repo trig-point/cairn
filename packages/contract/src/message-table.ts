@@ -188,6 +188,12 @@ const askRunFields = {
   // For an operator only.
   terminalId: { ...askIdField, optional: true },
 } as const;
+/** A machine's latest update, for an operator only: the run of an ask, and the builds that settle it. */
+const machineUpdateRunFields = {
+  ...askRunFields, nodeId: requiredIdentifier, wantedBuild: nonEmptyStringField,
+  // What the machine said about itself after the click.
+  reportedBuild: { ...nonEmptyStringField, optional: true },
+} as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
 const askTicketField = { kind: "string", pattern: `^(?=.{1,64}$)${KEEL_TICKET_KEY.source.slice(1)}`, optional: true } as const;
@@ -1358,6 +1364,43 @@ export const wireMessageTable = {
   "operator.ask.output": {
     direction: "client-to-server",
     fields: { type: { kind: "literal", value: "operator.ask.output" }, requestId: requestIdField, askId: askIdField },
+  },
+  // The host makes the command itself, so a click names the machine only.
+  "machine.update.run": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "machine.update.run" },
+      requestId: requestIdField, nodeId: nodeIdField, runId: askIdField,
+      // As for an ask: only a click that names the latest run can start another.
+      endedRunId: { ...askIdField, optional: true },
+    },
+  },
+  "machine.update.output": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "machine.update.output" }, requestId: requestIdField, nodeId: nodeIdField },
+  },
+  "machine.update.subscribe": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "machine.update.subscribe" }, requestId: requestIdField },
+  },
+  "machine.update.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "machine.update.result" },
+      requestId: requestIdField,
+      result: { kind: "union", discriminator: "kind", variants: {
+        run: { run: { kind: "object", fields: machineUpdateRunFields } },
+        output: { nodeId: requiredIdentifier, runId: askIdField, output: { kind: "string" } },
+      } },
+    },
+  },
+  "machine.update.list": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "machine.update.list" },
+      requestId: requestIdField,
+      runs: { kind: "array", items: { kind: "object", fields: machineUpdateRunFields } },
+    },
   },
   "operator.ask.result": {
     direction: "server-to-client",

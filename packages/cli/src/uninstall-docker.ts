@@ -61,6 +61,12 @@ export async function removeContainer(adapter: ModelGatewayDockerAdapter, resour
   return true;
 }
 
+/** Only Docker's own empty listing proves it: an answer Docker did not give means the volume may still be there. */
+export async function volumeGone(adapter: ModelGatewayDockerAdapter, name: string): Promise<boolean> {
+  const listing = await adapter.run(["volume", "ls", "--quiet", "--filter", `name=^${name}$`]).catch((error: unknown) => ({ exitCode: 1, stdout: "", error }));
+  return listing.exitCode === 0 && listing.stdout.trim() === "";
+}
+
 export async function removeVolume(adapter: ModelGatewayDockerAdapter, name: string, print: (line: string) => void, problems: string[]): Promise<void> {
   const removed = await adapter.run(["volume", "rm", name]);
   const listing = await adapter.run(["volume", "ls", "--quiet", "--filter", `name=^${name}$`]);
