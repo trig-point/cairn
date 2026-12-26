@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { endWebTestRunner, type RunnerHost } from "../apps/web/test/support/web-test-exit.mts";
 import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
 
 const reporter = pathToFileURL(process.env.WEB_TEST_PROGRESS_REPORTER ?? resolve("apps/web/test/support/web-test-progress.mts")).href;
@@ -99,4 +100,35 @@ void test("a passing file does not clear an earlier failed file from the progres
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+void test("a runner held open is ended with its result only after both outputs are written", () => {
+  const written: (() => void)[] = [];
+  const printed: string[] = [];
+  const exits: number[] = [];
+  let graceOver: (() => void) | undefined;
+  const pipe = new (class Pipe {})();
+  let resources = ["PipeWrap", "PipeWrap", "PipeWrap", "TCPServerWrap", "ProcessWrap", "ProcessWrap"];
+  const output = { _handle: pipe, write: (text: string, done: () => void) => { printed.push(text); written.push(done); } };
+  const host: RunnerHost = {
+    stdin: { _handle: pipe },
+    stdout: output,
+    stderr: output,
+    activeResources: () => resources,
+    afterGrace: (run) => { graceOver = run; },
+    exit: (code) => { exits.push(code); },
+  };
+  endWebTestRunner(1, host);
+  assert.deepEqual([printed, exits], [[], []], "a runner that ends by itself prints nothing");
+  assert.ok(graceOver, "a runner still open after the grace period is ended");
+  graceOver();
+  assert.equal(printed[0], "WEB_TEST_RUNNER_STILL_OPEN TCPServerWrap=1 ProcessWrap=2\n");
+  written[0]!();
+  assert.deepEqual(exits, [], "one output is still on its way");
+  written[1]!();
+  assert.deepEqual(exits, [1]);
+  resources = ["PipeWrap", "PipeWrap", "PipeWrap"];
+  endWebTestRunner(0, host);
+  graceOver();
+  assert.equal(printed.at(-2), "WEB_TEST_RUNNER_STILL_OPEN nothing listed, yet the runner had not ended\n", "its own streams are not named");
 });

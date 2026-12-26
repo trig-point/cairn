@@ -18,6 +18,7 @@ import {
   writeWebTestServerDiagnostics,
 } from "./shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./smoke-runtime.mts";
+import { endWebTestRunner } from "./web-test-exit.mts";
 import {
   buildStorybook,
   SHARED_STORYBOOK_DIRECTORY_ENV,
@@ -324,4 +325,5 @@ try {
   process.exitCode = runnerExitCode;
   process.removeListener("SIGINT", onSigint);
   process.removeListener("SIGTERM", onSigterm);
+  endWebTestRunner(runnerExitCode);
 }
