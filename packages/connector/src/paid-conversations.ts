@@ -44,7 +44,8 @@ export class PaidStartRefusal extends Error {
  * The account of a start, and the only way a record becomes one: a resumed conversation's recorded key
  * has to be the key that was named. Refused where they differ in any way, or the record cannot be read.
  */
-export function paidStartAccount(folder: string | undefined, sessionId: string | undefined, named: string | undefined): LaunchAccount {
+export function paidStartAccount(folder: string | undefined, sessionId: string | undefined, named: string | undefined,
+  codexFile?: "unread" | Readonly<{ paidKey?: string | undefined }>): LaunchAccount {
   if (sessionId === undefined) return named ?? null;
   let recorded: LaunchAccount;
   try {
@@ -53,6 +54,9 @@ export function paidStartAccount(folder: string | undefined, sessionId: string |
     throw new PaidStartRefusal("The paid record for this conversation cannot be read.", undefined, { cause: error });
   }
   if (recorded === (named ?? null)) return recorded;
+  // A Codex session made inside a paid pane has no record: its own file has to name the same key, and is read
+  // before the first write.
+  if (recorded === null && named !== undefined && (codexFile === "unread" || codexFile?.paidKey === named)) return named;
   throw new PaidStartRefusal(recorded === null ? "This conversation does not run on that paid key."
     : paidConversationCause(recorded), recorded);
 }

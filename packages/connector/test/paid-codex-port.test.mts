@@ -123,12 +123,13 @@ void test("a session file says it ran on a paid key by its provider or its last 
     [lines("openai"), "ordinary"],
     [lines("cairn-gateway", "paid-tier-model"), "ordinary"],
     [lines("cairn-gateway-paid", "gpt-5.5"), "paid"],
+    [lines("cairn-gateway-paid", "paid-work/gpt-5.5"), { paidKey: "work" }],
     [lines("cairn-gateway", "gpt-5.5", "paid-work/gpt-5.5"), "paid"],
     ["not json\n", "unreadable"],
     ['{"type":"turn_context","payload":{}}\n', "unreadable"],
   ] as const) {
     await writeFile(file, contents);
-    assert.equal(await route(), expected, contents.slice(0, 80));
+    assert.deepEqual(await route(), expected, contents.slice(0, 80));
   }
   await rm(file);
   await writeFile(join(home, "archived_sessions", `rollout-x-${id}.jsonl`), lines("cairn-gateway-paid"));

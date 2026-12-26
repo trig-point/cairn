@@ -1,3 +1,4 @@
+import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
@@ -485,6 +486,8 @@ export type SpawnHandlerOptions = Readonly<{
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   /** Why a start on that paid key is refused; without it, every paid start is. */
   paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
+  /** The machine's answer about a paid Codex key, with the route a start on it must take. */
+  readPaidModel?: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
@@ -530,6 +533,8 @@ type ReadySpawn = Readonly<{
   kind: "ready";
   parentResolution: ReadyParent;
   resolvedWorkingDirectory: string;
+  /** Set where a paid Codex start was answered "served". */
+  paidRoute?: ManagedRoute | undefined;
 }>;
 type PlacementReading = Readonly<{ leg: object; daemonGeneration: number; runtime: string; route: ManagedRoute }>;
 type PlacementPort = Readonly<{
@@ -679,6 +684,14 @@ function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expe
   return expected !== undefined && (kind === "muse" || (kind === "gemini" && !isGeminiGatewayRoute(expected.route)));
 }
 
+const PAID_MODELS_UNREAD = "The paid key's model list could not be read.";
+
+/** A paid Codex start takes its key's route, which the machine does not report among its own. */
+function placedRoute(kind: string, route: ManagedRoute, { message, preflight }: PlacementCandidate): Pick<SpawnRequester, "expectedRoute" | "paidCodexKey"> {
+  return preflight.paidRoute === undefined ? { expectedRoute: { kind, route } }
+    : { expectedRoute: { kind, route: preflight.paidRoute }, paidCodexKey: message.paidKey! };
+}
+
 export class SpawnHandler {
   readonly #machines: MachineDirectory;
   readonly #reservations: LaneReservations | undefined;
@@ -703,6 +716,7 @@ export class SpawnHandler {
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
   readonly #paidKeyRefusalFor: SpawnHandlerOptions["paidKeyRefusalFor"];
+  readonly #readPaidModel: SpawnHandlerOptions["readPaidModel"];
   /** Refusals of a paid start, by whether they speak for that machine alone or for the start. */
   readonly #paidRefusals = new WeakMap<ErrorMessage, "machine" | "start">();
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
@@ -753,6 +767,7 @@ export class SpawnHandler {
     this.#launchRouteFor = options.launchRouteFor;
     this.#accountRefusalFor = options.accountRefusalFor;
     this.#paidKeyRefusalFor = options.paidKeyRefusalFor;
+    this.#readPaidModel = options.readPaidModel;
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
@@ -965,7 +980,7 @@ export class SpawnHandler {
       if (directory !== candidate.preflight.resolvedWorkingDirectory) throw new ReservationRefused("Workspace changed");
     };
     const result = await this.spawn(candidate.message,
-      { ...requester, requestId, expectedRoute: { kind, route }, checkPlacement, recheckWorkspace }, progress,
+      { ...requester, requestId, ...placedRoute(kind, route, candidate), checkPlacement, recheckWorkspace }, progress,
       () => reservation, candidate.preflight);
     if (changedRoute !== undefined && !reservation.dispatched()) {
       return response("confirm", { offer: { ...offer, route: changedRoute } });
@@ -1023,7 +1038,7 @@ export class SpawnHandler {
       }
       const expectedRoute = message.kind === "gemini" ? { kind: message.kind, route: reading.route } : undefined;
       const preflight = await this.preflightSpawn(message, { ...requester, requestId: message.requestId,
-        ...(expectedRoute === undefined ? {} : { expectedRoute }) });
+        ...(expectedRoute === undefined ? {} : { expectedRoute }) }, true);
       if (preflight.kind === "error") return preflight.response;
       if (!posix.isAbsolute(preflight.resolvedWorkingDirectory) && !win32.isAbsolute(preflight.resolvedWorkingDirectory)) {
         return "Workspace unavailable";
@@ -1495,6 +1510,7 @@ export class SpawnHandler {
   private async preflightSpawn(
     message: AgentSpawnMessage,
     requester: SpawnRequester,
+    placed = false,
   ): Promise<
     ReadySpawn
     | Readonly<{ kind: "error"; response: ErrorMessage }>
@@ -1576,10 +1592,23 @@ export class SpawnHandler {
     // The connector refuses it too, but only after workspace.create has opened a pane.
     const route = this.#launchRouteFor?.(message.nodeId, message.kind);
     // Only a paid start waits here: an await on every start would move the reservation's ordering.
-    const refusal = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
-      ? this.routeRefusal(message, route) : await this.paidRefusal(message, message.paidKey, requester));
+    let paidRoute: ManagedRoute | undefined;
+    let refusal = ownRouteRefusal(message, route, requester);
+    let thisMachine = false;
+    if (refusal === undefined && message.paidKey === undefined) refusal = this.routeRefusal(message, route);
+    else if (refusal === undefined) {
+      refusal = await this.paidRefusal(message, message.paidKey!, requester);
+      thisMachine = refusal === NO_PAID_GATEWAY;
+      if (refusal === undefined && message.kind === "codex") {
+        const asked = await this.paidCodexAnswer(message, message.paidKey!, placed);
+        if (typeof asked === "string") {
+          refusal = asked;
+          thisMachine = asked === PAID_MODELS_UNREAD;
+        } else paidRoute = asked;
+      }
+    }
     if (refusal !== undefined) {
-      return { kind: "error", response: this.startRefusal(message, refusal, refusal === NO_PAID_GATEWAY) };
+      return { kind: "error", response: this.startRefusal(message, refusal, thisMachine) };
     }
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {
@@ -1601,7 +1630,7 @@ export class SpawnHandler {
     }
     const resolvedWorkingDirectory = await this.resolveWorkingDirectory(message, requester);
     return typeof resolvedWorkingDirectory === "string"
-      ? { kind: "ready", parentResolution, resolvedWorkingDirectory }
+      ? { kind: "ready", parentResolution, resolvedWorkingDirectory, paidRoute }
       : {
           kind: "error",
           response: this.preSendError(
@@ -1629,10 +1658,22 @@ export class SpawnHandler {
   private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
     // Lane automation may start agents, but money is the operator's.
     if (requester.operator !== true) return "Only the operator can start on a paid key.";
-    if (message.kind !== "claude") return "A paid key starts Claude only.";
+    if (message.kind !== "claude" && message.kind !== "codex") return "A paid key starts Claude or Codex only.";
     if (requester.profile != null) return "A pinned profile cannot use a paid key.";
     if (this.#paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
     return await this.#paidKeyRefusalFor(message.nodeId, name);
+  }
+
+  /** Asked before anything is made: the model has to be served, and the start takes the route of the answer. */
+  private async paidCodexAnswer(message: AgentSpawnMessage, name: string, placed: boolean): Promise<ManagedRoute | string> {
+    // Only a placed start carries the route the connector compares.
+    if (!placed) return "A paid Codex agent starts from the start form.";
+    const asked = message.resumeSessionId === undefined ? undefined : { name, sessionId: message.resumeSessionId };
+    const payload = message.model === undefined ? asked : { name, model: message.model };
+    if (payload === undefined) return "Choose a model for a paid key.";
+    const reading = await this.#readPaidModel?.(message.nodeId, payload);
+    if (reading?.answer === "served") return reading.route;
+    return reading?.answer === "not-served" ? "This paid key does not serve that model." : PAID_MODELS_UNREAD;
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */
