@@ -25,6 +25,7 @@ type SiteRole =
   | "operator input into a plain terminal, under the operator's grant and no lease"
   | "sidecar to connector forwarder"
   | "connector to daemon write"
+  | "operator session command into the named idle Claude with an empty input line"
   | "pinned Claude launch into the attempt's verified empty shell"
   | "environment probe into the throwaway workspace it created, never an agent's pane"
   | "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check"
@@ -74,6 +75,8 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/sidecar/src/input/remote-port.ts :: submitPrompt :: this.#dispatch :: agent.prompt":
     "sidecar to connector forwarder",
+  "packages/sidecar/src/input/remote-port.ts :: #submitSessionCommand :: this.#dispatch :: agent.prompt":
+    "sidecar to connector forwarder",
   "packages/sidecar/src/answer/remote-port.ts :: sendKeys :: this.#write :: pane.keys":
     "sidecar to connector forwarder",
   "packages/sidecar/src/answer/remote-port.ts :: sendText :: this.#write :: pane.input":
@@ -84,6 +87,8 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: writeAgentPrompt :: this.requestDaemon :: agent.prompt":
     "connector to daemon write",
+  "packages/connector/src/actions/executor.ts :: executeSessionCommand :: this.requestDaemon :: agent.prompt":
+    "operator session command into the named idle Claude with an empty input line",
   "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: pasteClaudeImages :: this.requestDaemon :: pane.send_text":
