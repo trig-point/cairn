@@ -465,6 +465,7 @@ void test("a repaint in the middle of a stream reaches an in-step page as its ne
 
   const epoch = client.messages[0]!.epoch;
   assert.deepEqual(outputPlaces(client), [[epoch, 1, false], [epoch, 2, false], [epoch, 3, false]]);
+  assert.deepEqual(client.outputs.map((message) => message.type === "pane.output" && message.redraw), [undefined, true, undefined]);
   assert.equal(source.readCount, 1);
 
   const later = new RecordingClient();

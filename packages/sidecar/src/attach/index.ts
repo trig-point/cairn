@@ -1370,6 +1370,7 @@ export async function attachPane(
           sequence: outputSequence,
           // An in-step page draws this over its screen: full would reset its terminal.
           full: redraw ? false : event.frame.full,
+          ...(redraw ? { redraw: true as const } : {}),
           geometry: {
             width: event.frame.geometry.width,
             height: event.frame.geometry.height,

@@ -159,7 +159,8 @@ export function reducePaneFrame(
     bytes: decodeBase64(frame.data),
     outcome: "applied",
     reset: false,
-    geometry: undefined,
+    // A repaint has to land on its own grid; the page may have refitted while its report was held.
+    geometry: frame.type === "pane.output" && frame.redraw === true ? frame.geometry : undefined,
     epochReason: undefined,
   };
 }

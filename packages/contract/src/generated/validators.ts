@@ -2601,6 +2601,7 @@ const paneOutputValidator = zod.object({
   "epoch": zod.number().int().min(1),
   "sequence": zod.number().int().min(0),
   "full": zod.boolean(),
+  "redraw": zod.literal(true).optional(),
   "geometry": zod.object({
     "width": zod.number().int().min(1),
     "height": zod.number().int().min(1),

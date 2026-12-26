@@ -107,9 +107,9 @@ start over in the middle of a stream.
 
 Herdr also repaints a whole screen in the middle of a running stream, several times a minute while
 some agents work. A page that has been sent every frame before it, at the same size and with no lost
-link between, gets that repaint as its next frame with `full` false: it is drawn over the screen, and
-nothing is reset. A page that is behind gets it as a full frame. The sidecar's own history starts at
-the repaint either way.
+link between, and with nothing waiting to be sent, gets that repaint as its next frame with `full`
+false and `redraw` true: it is drawn over the screen at the frame's size, and nothing is reset. A page
+that is behind gets it as a full frame. The sidecar's own history starts at the repaint either way.
 
 When an epoch starts because output was lost, the strip shows `Screen reset`. Hover it for the
 reason, `overflow` or `frame-too-large`. A `resubscribe` or `resize` epoch shows nothing, because

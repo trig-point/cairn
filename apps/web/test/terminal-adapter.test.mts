@@ -266,6 +266,31 @@ void test("a replacement frame never leaves the screen empty before its bytes ar
   adapter.dispose();
 });
 
+type XtermTerminal = ReturnType<typeof xtermAdapter>["xterm"];
+
+/** Everything a reader can see of the screen: cells, the cursor and whether it shows, modes and the buffer. */
+async function xtermPicture(xterm: XtermTerminal) {
+  await new Promise<void>((resolve) => xterm.write("", resolve));
+  const buffer = xterm.buffer.active;
+  const cells = Array.from({ length: xterm.rows * xterm.cols }, (_unused, index) => {
+    const cell = buffer.getLine(buffer.baseY + Math.floor(index / xterm.cols))!.getCell(index % xterm.cols)!;
+    return [
+      cell.getChars() || " ", cell.getWidth(), cell.getFgColorMode(), cell.getFgColor(), cell.getBgColorMode(), cell.getBgColor(),
+      cell.isBold(), cell.isDim(), cell.isItalic(), cell.isUnderline(), cell.isInverse(), cell.isInvisible(),
+    ].join(" ");
+  });
+  const core = xterm as unknown as { readonly _core: { readonly coreService: { readonly isCursorHidden: boolean } } };
+  return {
+    cells, cursor: [buffer.cursorX, buffer.cursorY], cursorHidden: core._core.coreService.isCursorHidden,
+    buffer: buffer.type, modes: { ...xterm.modes },
+  };
+}
+
+/** A row of old text on every line of the screen, down to the last. */
+function filledRows(rows: number): Uint8Array {
+  return new TextEncoder().encode(Array.from({ length: rows }, (_unused, row) => `\u001b[${row + 1};1H\u001b[31mold text on row ${row + 1}\u001b[0m`).join(""));
+}
+
 void test("a repaint drawn over the screen gives the reset's picture and keeps the rows above it", async () => {
   // Three frames a busy Codex pane sent in a row: a full one, a diff, and a repaint of the whole screen.
   const recorded = JSON.parse(
@@ -274,44 +299,73 @@ void test("a repaint drawn over the screen gives the reset's picture and keeps t
   const play = async (repaintIsFull: boolean) => {
     const { xterm, adapter } = xtermAdapter();
     let state = createPaneReducerState("pane-1");
+    const pictures = [];
     for (const [index, frame] of recorded.entries()) {
+      const full = index === 0 || (frame.full && repaintIsFull);
       const reduction = reducePaneFrame(state, {
-        type: "pane.output",
-        paneId: "pane-1",
-        epoch: 1,
-        sequence: index + 1,
-        full: index === 0 || (frame.full && repaintIsFull),
-        geometry: frame.geometry,
-        epochReason: "resubscribe",
-        data: frame.data,
+        type: "pane.output", paneId: "pane-1", epoch: 1, sequence: index + 1, full,
+        ...(!full && frame.full ? { redraw: true as const } : {}),
+        geometry: frame.geometry, epochReason: "resubscribe", data: frame.data,
       });
       assert.equal(reduction.outcome, "applied");
       state = reduction.state;
       writeTerminalFrame(adapter, reduction);
+      if (frame.full) pictures.push(await xtermPicture(xterm));
       if (index === 0) {
-        // Rows above the screen, and a changed screen that the repaint has to cover.
-        writeTerminalFrame(adapter, { bytes: new TextEncoder().encode("\u001b[H\u001b[31mold\u001b[0m\u001b[32;1H" + "\r\n".repeat(5)), reset: false, geometry: undefined });
+        // Rows above the screen, then old text down to the last row for the repaint to cover.
+        writeTerminalFrame(adapter, { bytes: new TextEncoder().encode("\u001b[32;1H" + "\r\n".repeat(5)), reset: false, geometry: undefined });
+        writeTerminalFrame(adapter, { bytes: filledRows(frame.geometry.height), reset: false, geometry: undefined });
       }
     }
-    await new Promise<void>((resolve) => xterm.write("", resolve));
-    const buffer = xterm.buffer.active;
-    const cells = Array.from({ length: xterm.rows * xterm.cols }, (_unused, index) => {
-      const cell = buffer.getLine(buffer.baseY + Math.floor(index / xterm.cols))!.getCell(index % xterm.cols)!;
-      return [
-        cell.getChars() || " ", cell.getWidth(), cell.getFgColorMode(), cell.getFgColor(), cell.getBgColorMode(), cell.getBgColor(),
-        cell.isBold(), cell.isDim(), cell.isItalic(), cell.isUnderline(), cell.isInverse(), cell.isInvisible(),
-      ].join(" ");
-    });
-    const picture = { cells, cursor: [buffer.cursorX, buffer.cursorY], modes: { ...xterm.modes } };
-    const rowsAbove = buffer.baseY;
+    await xtermPicture(xterm);
+    const rowsAbove = xterm.buffer.active.baseY;
     adapter.dispose();
-    return { picture, rowsAbove };
+    return { pictures, rowsAbove };
   };
 
   const [drawnOver, afterReset] = [await play(false), await play(true)];
 
-  assert.deepEqual(drawnOver.picture, afterReset.picture);
+  assert.equal(drawnOver.pictures.length, 2);
+  for (const [index, picture] of drawnOver.pictures.entries()) assert.deepEqual(picture, afterReset.pictures[index], `full frame ${index + 1}`);
   assert.deepEqual([drawnOver.rowsAbove, afterReset.rowsAbove], [5, 0]);
+});
+
+void test("a repaint leaves no old cell beside a character xterm draws narrower", async () => {
+  // Herdr counts a check mark with the emoji selector as two columns and places what follows after both.
+  // Like a real repaint, it writes every other cell of the screen.
+  const rest = Array.from({ length: 7 }, (_unused, row) => `\u001b[${row + 2};1H${" ".repeat(40)}`).join("");
+  const repaint = encodeBytes(new TextEncoder().encode(`\u001b[1;1H\u2714\ufe0f\u001b[1;3H${"done".padEnd(38)}${rest}`));
+  const picture = async (full: boolean) => {
+    const { xterm, adapter } = xtermAdapter();
+    const state = reducePaneFrame(createPaneReducerState("pane-1"), {
+      type: "pane.output", paneId: "pane-1", epoch: 1, sequence: 1, full: true,
+      geometry: { width: 40, height: 8 }, epochReason: "resubscribe", data: encodeBytes(filledRows(8)),
+    });
+    writeTerminalFrame(adapter, state);
+    writeTerminalFrame(adapter, reducePaneFrame(state.state, {
+      type: "pane.output", paneId: "pane-1", epoch: 1, sequence: 2, full, ...(full ? {} : { redraw: true as const }),
+      geometry: { width: 40, height: 8 }, epochReason: "resubscribe", data: repaint,
+    }));
+    const drawn = await xtermPicture(xterm);
+    adapter.dispose();
+    return drawn;
+  };
+
+  assert.deepEqual(await picture(false), await picture(true));
+});
+
+void test("a redraw on another grid is drawn at its own size, and ordinary output never resizes", () => {
+  const first = reducePaneFrame(createPaneReducerState("pane-1"), {
+    type: "pane.output", paneId: "pane-1", epoch: 1, sequence: 1, full: true,
+    geometry: { width: 80, height: 24 }, epochReason: "resubscribe", data: encodeBytes(new TextEncoder().encode("a")),
+  });
+  const next = (redraw: boolean) => reducePaneFrame(first.state, {
+    type: "pane.output", paneId: "pane-1", epoch: 1, sequence: 2, full: false, ...(redraw ? { redraw: true as const } : {}),
+    geometry: { width: 100, height: 30 }, epochReason: "resubscribe", data: encodeBytes(new TextEncoder().encode("b")),
+  });
+
+  assert.deepEqual([next(true).geometry, next(true).reset], [{ width: 100, height: 30 }, false]);
+  assert.deepEqual([next(false).geometry, next(false).reset], [undefined, false]);
 });
 
 void test("resets the terminal before writing a replacement snapshot", () => {
