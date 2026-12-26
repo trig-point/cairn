@@ -198,7 +198,7 @@ void test("failed WSL probes preserve captured stdout diagnostics and UTF-8 stde
       const adapter = createModelGatewayDockerAdapter("win32");
       assert.equal(await dockerAvailable(adapter), false);
       assert.equal(adapter.unavailableReason, diagnostic.expected === undefined
-        ? "Docker in WSL: Allow your WSL user to use Docker. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway"
+        ? "Docker in WSL: Join the docker group. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway"
         : `Docker is missing or unreachable. Native Docker: exit 17 (native daemon unavailable). WSL Docker: exit 4294967295 (${diagnostic.expected}).`);
       await assert.rejects(adapter.run(["volume", "create", "must-not-exist"]));
       assert.deepEqual(calls, ["docker", "wsl.exe"]);

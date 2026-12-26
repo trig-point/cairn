@@ -19,7 +19,7 @@ type Runtime = Readonly<{
 
 export function wslDockerPermissionHint(output: string): string | undefined {
   if (/execvpe\(docker\) failed: permission denied|permission denied while trying to connect to the Docker[^\r\n]*unix:\/\/\/var\/run\/docker\.sock\b/iu.test(output)) {
-    return `Docker in WSL: Allow your WSL user to use Docker. ${WINDOWS_DOCKER_GUIDE}`;
+    return `Docker in WSL: Join the docker group. ${WINDOWS_DOCKER_GUIDE}`;
   }
   return undefined;
 }
@@ -27,14 +27,13 @@ export function wslDockerPermissionHint(output: string): string | undefined {
 function wslDockerPrerequisiteHint(result: Result): string | undefined {
   if (result.code === 0) return undefined;
   const output = result.output.replaceAll("\0", "");
-  if (result.missing === true || /WSL_E_(?:WSL_NOT_INSTALLED|WSL_OPTIONAL_COMPONENT_REQUIRED)\b|Windows Subsystem for Linux is not installed/iu.test(output)) {
-    return `Docker in WSL: Install WSL. ${WINDOWS_DOCKER_GUIDE}`;
-  }
-  if (/WSL_E_(?:DEFAULT_)?DISTRO_NOT_FOUND\b|(?:WSL|Windows Subsystem for Linux) has no installed distributions/iu.test(output)) {
-    return `Docker in WSL: Install a WSL distribution. ${WINDOWS_DOCKER_GUIDE}`;
+  if (result.missing === true
+    || /WSL_E_(?:WSL_NOT_INSTALLED|WSL_OPTIONAL_COMPONENT_REQUIRED|(?:DEFAULT_)?DISTRO_NOT_FOUND)\b/iu.test(output)
+    || /Windows Subsystem for Linux is not installed|(?:WSL|Windows Subsystem for Linux) has no installed distributions/iu.test(output)) {
+    return `Docker: Install Docker Desktop or Docker in WSL. ${WINDOWS_DOCKER_GUIDE}`;
   }
   if (/execvpe\(docker\) failed: no such file or directory|the command ['"]docker['"] could not be found in this WSL 2 distro/iu.test(output)) {
-    return `Docker in WSL: Install Docker in WSL. ${WINDOWS_DOCKER_GUIDE}`;
+    return `Docker in WSL: Install Docker. ${WINDOWS_DOCKER_GUIDE}`;
   }
   return wslDockerPermissionHint(output);
 }
