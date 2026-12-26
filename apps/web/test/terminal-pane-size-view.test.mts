@@ -11,6 +11,7 @@ import {
   type PaneMachineEvent,
   type PaneMachineState,
 } from "../src/features/terminal/state-machine.ts";
+import { LeaseStateStore, type LeaseState } from "../src/features/lease/state.ts";
 
 const paneConfig: PaneConnectionConfig = { nodeId: "node-1", sessionId: "session-1", paneId: "pane-1" };
 const ownFit = { width: 150, height: 44 } as const;
@@ -234,4 +235,96 @@ void test("a reply from a previous occurrence with a coincidentally equal geomet
   const reply = resized(earlierId, { outcome: "reverted", geometry: ownFit });
   assert.equal(resizeReplyMatches(moved, reply), false);
   assert.notEqual(run(moved, { type: "server-message", message: reply }).state.resizeReverted, true);
+});
+
+const agentKey = { nodeId: "node-1", sessionId: "session-1" } as const;
+
+function holdGrant(epoch: number) {
+  return {
+    type: "lease.granted", ...agentKey, requestId: "lease-replay", ownerId: "page-a", epoch,
+    expiresAt: "2026-09-05T12:05:00.000Z",
+  } as const;
+}
+
+/**
+ * A viewed page that read another page's hold, lost its connection and is subscribed again. Its
+ * resizes are the ones the pane machine sends for the readings the lease store publishes.
+ */
+function reconnectedPage(): Readonly<{
+  store: LeaseStateStore;
+  sent: () => unknown[];
+  runTimeLimit: () => void;
+}> {
+  let timeLimit = (): void => assert.fail("no replay wait was started");
+  const store = new LeaseStateStore({
+    schedule: (_delayMs, callback) => {
+      timeLimit = callback;
+      return () => undefined;
+    },
+  });
+  let page = attachedPage(undefined);
+  const commands: PaneMachineCommand[] = [];
+  const feed = (...events: readonly PaneMachineEvent[]): void => {
+    const step = run(page, ...events);
+    page = step.state;
+    commands.push(...step.commands);
+  };
+  store.subscribe((_key, reading: LeaseState) => feed(paneLeaseChangedEvent(reading)));
+  store.setConnectionIdentity("page-b");
+  store.receive(holdGrant(3));
+  feed({ type: "viewed" });
+  store.markConnectionLost();
+  store.beginResumeSettling();
+  store.beginRosterReplay();
+  store.setConnectionIdentity("page-b");
+  return {
+    store,
+    sent: () => resizes({ state: page, commands }).map(({ width, height }) => ({ width, height })),
+    runTimeLimit: () => timeLimit(),
+  };
+}
+
+void test("a hold that ended while the page was offline sends the page's size once the replay is over", () => {
+  const page = reconnectedPage();
+  assert.deepEqual(page.sent(), []);
+  page.store.endRosterReplay();
+  page.store.endRosterReplay();
+  assert.deepEqual(page.sent(), [ownFit]);
+});
+
+void test("a hold the replay names again, at a lower epoch, stays another page's", () => {
+  const page = reconnectedPage();
+  page.store.receive(holdGrant(1));
+  page.store.endRosterReplay();
+  assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
+  assert.deepEqual(page.sent(), []);
+});
+
+void test("a replay wait that reaches its time limit ends no hold", () => {
+  const page = reconnectedPage();
+  page.runTimeLimit();
+  assert.equal(page.store.isResumeSettling(), false);
+  assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
+  assert.deepEqual(page.sent(), []);
+});
+
+void test("a hold learned after the replay is over survives a later status", () => {
+  const page = reconnectedPage();
+  page.store.endRosterReplay();
+  page.store.beginClaim(agentKey, "claim-b");
+  page.store.receive({
+    type: "lease.rejected", ...agentKey, requestId: "claim-b", reason: "already-owned", ownerId: "page-c", epoch: 3,
+  });
+  page.store.endRosterReplay();
+  assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
+});
+
+void test("this page's own hold, named for a row not listed yet, is not read as ended", () => {
+  const page = reconnectedPage();
+  page.store.receive({ ...holdGrant(4), ownerId: "page-b" });
+  page.store.endRosterReplay();
+  assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
+  assert.deepEqual(page.sent(), []);
+  page.store.observeListed(agentKey, "occurrence-1");
+  assert.equal(page.store.get(agentKey).kind, "yours");
 });
