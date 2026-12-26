@@ -349,7 +349,7 @@ await test("observed missing resources reopen the token path while network and s
     assert.equal(reading.state, outcome.startsWith("missing") ? "absent" : "unknown", outcome);
     if (reading.state === "absent") {
       input.dns.clear();
-      await step.action(input.setupContext, { human: () => Promise.resolve(), terminal: () => Promise.resolve(), terminalTask: async (_instruction, operation) => operation(),
+      await step.action(input.setupContext, { human: () => Promise.resolve(), terminal: () => Promise.resolve(), 
         secret: async (_instruction, accept) => { asks += 1; await accept(Buffer.from("synthetic".repeat(5))); } }, signal);
     }
     assert.equal(asks, outcome.startsWith("missing") ? 1 : 0, outcome);

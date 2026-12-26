@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { SOURCE_REVISION_INPUT_FILE_NAME } from "./config-values.ts";
+import { BOOTSTRAP_URL_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "./config-values.ts";
 import {
   RELEASE_BUILD_UNKNOWN,
   RELEASE_BUILD_UNREADABLE,
@@ -9,6 +9,8 @@ import {
 
 const WORKSPACE_ROOT_MARKER = "pnpm-workspace.yaml";
 const FULL_COMMIT = /^[a-f0-9]{40}$/u;
+// The address goes into shell commands as it stands, so it holds no character a shell reads.
+const BUNDLE_URL = /^https:\/\/[A-Za-z0-9._~:/-]+\.tar\.gz$/u;
 
 export const BUILD_CAPABILITIES_FILE = "BUILD_CAPABILITIES.json";
 
@@ -46,6 +48,23 @@ export function readReleaseBuild(
     }
     directory = parent;
   }
+}
+
+/** Where the installer bundle of `build` is downloaded from; undefined unless the release's own stamp names that build. */
+export function readBootstrapUrl(root: string, build: string, onWarning: (message: string) => void): string | undefined {
+  const path = join(root, BOOTSTRAP_URL_FILE_NAME);
+  if (!FULL_COMMIT.test(build) || !existsSync(path)) return undefined;
+  let url: string;
+  try {
+    url = readFileSync(path, "utf8").trim();
+  } catch (error: unknown) {
+    onWarning(`${path} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+  const file = url.slice(url.lastIndexOf("/") + 1);
+  if (BUNDLE_URL.test(url) && file.includes(`-${build}.`)) return url;
+  onWarning(`${path} does not hold the download address of ${build}`);
+  return undefined;
 }
 
 function releaseBuildFrom(revisionPath: string, onWarning: (message: string) => void): string {

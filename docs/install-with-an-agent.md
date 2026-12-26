@@ -51,7 +51,7 @@ Start the members when [Install in order](wiki/onboarding.md#install-in-order) s
 
 On exit 3, ask the person to do the step in their own terminal or browser. Pick up again once they tell you it's done, then run the same command again.
 
-- Accounts and access: the Cloudflare token and its pages, the Zero Trust plan and gateway sign-in. Agent sign-ins are the person's too, though setup doesn't stop for them. Never type a password, passphrase, OAuth code or MFA response for them.
+- Accounts and access: the Cloudflare token and its pages, the Zero Trust plan, and the gateway's accounts. Setup doesn't stop for those: give the person its last line, which says where to add them in Settings. If a member runs the gateway, the host's setup exits 3 with `Finish setup on <member>.`; finish that member, then run the host's command again. Agent sign-ins are the person's too, though setup doesn't stop for them. Never type a password, passphrase, OAuth code or MFA response for them.
 - The Cloudflare token: the person creates it and saves it in a private file, and you pass `--cloudflare-token-file <file>`. Never open that file.
 - Operating system setup: dialogs, installer approvals, Docker Desktop and the OpenSSH client on Windows. An unexpected password, account or approval prompt is a handoff too.
 

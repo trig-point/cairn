@@ -1343,10 +1343,6 @@
     "count": 1,
     "reason": "isMissingOperatorEmailHealth: silent rejection handler."
   },
-  "packages/contract/src/provider-settings.ts": {
-    "count": 1,
-    "reason": "requestProviderModes: silent rejection handler."
-  },
   "packages/contract/src/release-build.ts": {
     "count": 1,
     "reason": "releaseReadsRegistryV2: catch without a binding."

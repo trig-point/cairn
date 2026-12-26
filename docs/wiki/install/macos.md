@@ -45,10 +45,10 @@ The script first asks for your role and `Node ID (permanent)?`, then asks about 
 It downloads and verifies the archive, prints the Cairn commit it installed, and starts setup. Setup opens a file in TextEdit for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
 
 1. Docker, only if this Mac runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. Keep the Mac awake.
-2. The host install. If this Mac runs the gateway, setup also stops here for [gateway sign-in](reference.md#gateway-sign-in), and the TeamClaude code goes into a TextEdit file the same way.
-3. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If a member runs the gateway, setup then says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
+2. The host install. If this Mac runs the gateway, setup starts it here and asks for no account.
+3. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If this Mac runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Finish setup on <member>.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
 
-Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. macOS may then show an App Background Activity notice for software from "Node.js Foundation"; those are Cairn's services, so leave them allowed in Login Items & Extensions. Once every member has joined, run the [final check](final-check.md).
+Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. If this Mac runs the gateway, the last line says where to [add accounts](reference.md#gateway-sign-in). macOS may then show an App Background Activity notice for software from "Node.js Foundation"; those are Cairn's services, so leave them allowed in Login Items & Extensions. Once every member has joined, run the [final check](final-check.md).
 
 Setup doesn't sign herdr or ask for Screen Recording. If an agent you run takes screenshots, see [Screen Recording for herdr](sign-herdr.md).
 
@@ -74,7 +74,8 @@ The bootstrap asks for your permanent node ID (`Node ID (permanent)?`) and agent
 
 1. Docker, if this Mac runs the gateway, the same as on the host.
 2. Browser approval: Setup prints `Approve this machine at <origin>`, then `Code: <comparison code>`. Open that address, sign in, and approve the machine whose code matches the code on this Mac's screen. Setup waits up to ten minutes for you to approve, then carries on. No secret or code is copied between machines. If setup prints `Approve this machine in the host's Cairn web app.`, open the host's web address and match the code there.
-3. [Gateway sign-in](reference.md#gateway-sign-in), if this Mac runs the gateway.
+
+If this Mac runs the gateway, setup starts it, asks for no account, and waits up to three minutes for its key. The last line says where to [add accounts](reference.md#gateway-sign-in).
 
 Setup then reads the [corpus](corpus.md) once through the host to check that it can. Once every member is done, run the [final check](final-check.md) on the host.
 

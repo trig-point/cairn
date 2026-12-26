@@ -6,25 +6,22 @@ export type { DashboardSessionTransport } from "./model-gateway-runtime.ts";
 type DashboardSetup = "bootstrap-required" | "configured";
 
 // codex-lb 69f128af uses /var/lib/codex-lb/store.db (app/core/config/settings.py) and accounts (app/db/models.py).
-const codexAccountScript = (query: string): string => String.raw`
+const CODEX_ACCOUNT_PRESENCE_SCRIPT = String.raw`
 import sqlite3
 import sys
 try:
     with sqlite3.connect("file:/var/lib/codex-lb/store.db?mode=ro", uri=True) as database:
-        present = database.execute("${query}").fetchone()[0]
+        present = database.execute("select exists(select 1 from accounts)").fetchone()[0]
     print(present)
 except Exception:
     sys.exit(1)
 `;
-const CODEX_ACCOUNT_PRESENCE_SCRIPT = codexAccountScript("select exists(select 1 from accounts)");
-// Paused and rate-limited accounts keep their sign-in; these two states do not.
-const CODEX_SIGNED_IN_ACCOUNT_SCRIPT = codexAccountScript("select exists(select 1 from accounts where status not in ('reauth_required','deactivated'))");
 
 export async function readCodexAccountPresence(adapter: ModelGatewayDockerAdapter, containerId: string,
-  clock: AdmissionClock, deadline: number, signal?: AbortSignal, signedInOnly?: boolean): Promise<"present" | "missing" | "unavailable"> {
+  clock: AdmissionClock, deadline: number, signal?: AbortSignal): Promise<"present" | "missing" | "unavailable"> {
   try {
     const result = await withinGatewayReadiness(clock, deadline,
-      (operationSignal) => adapter.run(["exec", containerId, "python3", "-c", signedInOnly === true ? CODEX_SIGNED_IN_ACCOUNT_SCRIPT : CODEX_ACCOUNT_PRESENCE_SCRIPT], "capture", operationSignal), true, signal);
+      (operationSignal) => adapter.run(["exec", containerId, "python3", "-c", CODEX_ACCOUNT_PRESENCE_SCRIPT], "capture", operationSignal), true, signal);
     if (result.exitCode !== 0) return "unavailable";
     if (["1", "1\n", "1\r\n"].includes(result.stdout)) return "present";
     if (["0", "0\n", "0\r\n"].includes(result.stdout)) return "missing";
@@ -34,16 +31,27 @@ export async function readCodexAccountPresence(adapter: ModelGatewayDockerAdapte
   }
 }
 
+const sessionAddress = (port: number) => new URL(`http://127.0.0.1:${port}/api/dashboard-auth/session`);
+
 export async function readCodexDashboardSetup(port: number, clock: AdmissionClock, deadline: number,
   transport: DashboardSessionTransport = requestSession, signal?: AbortSignal): Promise<DashboardSetup> {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || clock.now() >= deadline) throw new Error("Dashboard unavailable");
   return withinGatewayReadiness(clock, deadline, async (operationSignal) => {
-    const value = await transport(new URL(`http://127.0.0.1:${port}/api/dashboard-auth/session`), operationSignal);
+    const value = await transport(sessionAddress(port), operationSignal);
     if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("Dashboard unavailable");
     const state = value as Record<string, unknown>;
     if (state.bootstrapRequired === true && state.localPasswordConfigured === false) return "bootstrap-required";
     if (state.bootstrapRequired === false && state.localPasswordConfigured === true) return "configured";
     throw new Error("Dashboard unavailable");
+  }, false, signal);
+}
+
+/** Any answer about the session will do, so this works before a password exists and where the owner turned passwords off. */
+export async function readCodexDashboardAnswer(port: number, clock: AdmissionClock, deadline: number,
+  transport: DashboardSessionTransport = requestSession, signal?: AbortSignal): Promise<void> {
+  await withinGatewayReadiness(clock, deadline, async (operationSignal) => {
+    const value = await transport(sessionAddress(port), operationSignal);
+    if (typeof (value as Record<string, unknown> | null)?.bootstrapRequired !== "boolean") throw new Error("Dashboard unavailable");
   }, false, signal);
 }
 
@@ -72,6 +80,23 @@ export async function withinGatewayReadiness<Result>(clock: AdmissionClock, dead
     abort.abort();
     // An owned subprocess must close before its caller reports refusal.
     if (waitForSettlement) await pending?.then(() => undefined, () => undefined);
+  }
+}
+
+/** Three times the minute in which the host's service looks for a missing client key. */
+export const GATEWAY_KEY_WAIT_MILLISECONDS = 3 * 60_000;
+
+/** `final` means waiting does not help. */
+export type GatewayKeyReading = Readonly<{ accepted: true }> | Readonly<{ accepted: false; reason: string; final?: true }>;
+
+/** The last reading: accepted, final, or the one at the limit. */
+export async function waitForGatewayKey(clock: AdmissionClock, signal: AbortSignal, read: (signal: AbortSignal) => Promise<GatewayKeyReading>): Promise<GatewayKeyReading> {
+  const limit = clock.now() + GATEWAY_KEY_WAIT_MILLISECONDS;
+  for (;;) {
+    const reading = await read(signal);
+    signal.throwIfAborted();
+    if (reading.accepted || reading.final === true || clock.now() >= limit) return reading;
+    await clock.wait(2_000, signal);
   }
 }
 

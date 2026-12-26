@@ -6,7 +6,8 @@ import { Deadline, type MonotonicClock } from "@cairn/herdr-client";
 import { serializeFrame, type TranscriptItem } from "@cairn/contract/fleet";
 
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
-import { SentIdCounts, sentIdProblems } from "../indexed-paging.ts";
+import { boundedLine, outputSliceOf, SentIdCounts, sentIdProblems } from "../indexed-paging.ts";
+import { maskedJson, type MaskedItem, type MaskedText, type OpenMask, type TextMask } from "../mask.ts";
 import {
   fitTranscriptPage,
   TranscriptReadRefusal,
@@ -54,6 +55,7 @@ export type CodexTranscriptReaderOptions = Readonly<{
   /** Whether any pane herdr lists on this machine names the thread; a rejection means unknown. */
   threadListed: (threadId: string, bound: ListingBound) => Promise<boolean>;
   onDiagnostic: (message: string) => void;
+  openMask: OpenMask;
   /** The executor's clip and frame limits, so repeats never push the anchor out of a reply. */
   inlineClipBytes?: number;
   replyFrameBytes?: number;
@@ -90,6 +92,8 @@ type RawEntry = Readonly<{
   item: Record<string, unknown>;
   startedAtMs: unknown;
   completedAtMs: unknown;
+  /** The entry mapped and masked, once however often a read asks. */
+  mapped: () => MappedEntry;
   /** Where this entry sits: the vendor cursor its page was read from and its index there. */
   position: VendorPosition;
 }>;
@@ -98,7 +102,7 @@ type TranscriptReadResultShape = Parameters<Parameters<typeof fitTranscriptPage>
 
 type VendorPage = Readonly<{ entries: readonly RawEntry[]; nextCursor: string | null }>;
 
-type ReadContext = Readonly<{ threadId: string; signal: AbortSignal; deadline: number }>;
+type ReadContext = Readonly<{ mask: TextMask; threadId: string; signal: AbortSignal; deadline: number }>;
 
 type LocatedItem = Readonly<{ page: VendorPage; from: string | null; index: number }>;
 
@@ -135,6 +139,7 @@ export class CodexTranscriptReader implements TranscriptReader {
     const threadId = request.sessionId.toLowerCase();
     const cursor = request.cursor === undefined ? undefined : decodeCursor(request.cursor, threadId);
     const context: ReadContext = {
+      mask: this.#options.openMask(),
       threadId,
       signal: request.signal,
       deadline: this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS,
@@ -160,6 +165,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       throw new Error("the codex session id is not a thread id");
     }
     const context: ReadContext = {
+      mask: this.#options.openMask(),
       threadId: request.sessionId.toLowerCase(),
       signal: request.signal,
       deadline: this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS,
@@ -177,13 +183,12 @@ export class CodexTranscriptReader implements TranscriptReader {
     if (entry === undefined) {
       throw new TranscriptReadRefusal("not-found", "no item with that id is among the codex thread's newest items");
     }
-    const item = mapCodexEntry(entry).item;
-    const output = recordedOutput(entry.kind, entry.item, true);
-    if (item?.kind !== "tool" || item.text === null || output === undefined) {
+    const { item } = entry.mapped();
+    // An output with every part present is the chat row's own text, so the row's masked text is the whole of it.
+    if (item?.kind !== "tool" || item.text === null || recordedOutput(entry.kind, entry.item, true) === undefined) {
       throw new TranscriptReadRefusal("output-unavailable", "the item is not a finished tool call with a recorded output");
     }
-    const full = Buffer.from(output, "utf8");
-    return { bytes: full.subarray(request.offset, request.offset + request.maxBytes), totalBytes: full.length };
+    return outputSliceOf(item.text, request.offset, request.maxBytes);
   }
 
   async #newest(context: ReadContext, direction: TranscriptReadRequest["direction"], limit: number): Promise<TranscriptReaderPage> {
@@ -193,7 +198,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       const follow = { resend: [], window: ascending, anchorLeads: false, sourceExhausted: true };
       return this.#forwardPage(context.threadId, follow, walked.older, limit, { anchor: null, pending: [] });
     }
-    const shown = ascending.map((entry) => mapCodexEntry(entry).item).filter((item) => item !== undefined);
+    const shown = ascending.map((entry) => entry.mapped().item).filter((item) => item !== undefined);
     return this.#backwardPage(context.threadId, walked, {
       anchor: shown.at(-1)?.itemId ?? null,
       pending: newestPending(shown.filter(isUnfinished).map((item) => item.itemId)),
@@ -273,7 +278,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       const fresh = page.entries.slice(skip);
       for (const [index, entry] of fresh.entries()) {
         collected.push(entry);
-        if (mapCodexEntry(entry).item !== undefined) {
+        if (entry.mapped().item !== undefined) {
           mapped += 1;
         }
         if (mapped >= limit) {
@@ -361,8 +366,8 @@ export class CodexTranscriptReader implements TranscriptReader {
   ): TranscriptReaderPage {
     const anchorEntry = follow.anchorLeads ? follow.window[0] : undefined;
     const fresh = follow.anchorLeads ? follow.window.slice(1) : follow.window;
-    const firstNew = fresh.find((entry) => mapCodexEntry(entry).item !== undefined);
-    const anchorShown = anchorEntry !== undefined && mapCodexEntry(anchorEntry).item !== undefined;
+    const firstNew = fresh.find((entry) => entry.mapped().item !== undefined);
+    const anchorShown = anchorEntry !== undefined && anchorEntry.mapped().item !== undefined;
     const keepAnchor = anchorShown && (firstNew === undefined || (limit >= 2 && this.#fitsOneFrame([anchorEntry, firstNew])));
     const repeatSlots = !keepAnchor ? 0 : Math.max(0, limit - (firstNew === undefined ? 1 : 2));
     const tail = firstNew === undefined ? [anchorEntry] : [anchorEntry, firstNew];
@@ -371,7 +376,7 @@ export class CodexTranscriptReader implements TranscriptReader {
     let consumed = 0;
     let mapped = 0;
     while (consumed < progress.length && mapped < limit - resent.length) {
-      if (mapCodexEntry(progress[consumed] as RawEntry).item !== undefined) {
+      if ((progress[consumed] as RawEntry).mapped().item !== undefined) {
         mapped += 1;
       }
       consumed += 1;
@@ -379,7 +384,7 @@ export class CodexTranscriptReader implements TranscriptReader {
     const delivered = [...resent, ...progress.slice(0, consumed)];
     const followAfter = (count: number): Readonly<{ anchor: string | null; pending: readonly string[] }> => {
       const sent = delivered.slice(0, count);
-      const shown = sent.map((entry) => mapCodexEntry(entry).item).filter((item) => item !== undefined);
+      const shown = sent.map((entry) => entry.mapped().item).filter((item) => item !== undefined);
       const shownProgress = shown.slice(Math.min(count, resent.length));
       const finished = new Set(shown.filter((item) => !isUnfinished(item)).map((item) => item.itemId));
       // An unshown item anchors only a follow that has never shown one, so no overlap is lost.
@@ -418,7 +423,7 @@ export class CodexTranscriptReader implements TranscriptReader {
    * this reader's stated maximum and a request id longer than the sidecar's.
    */
   #fitsOneFrame(raw: readonly RawEntry[]): boolean {
-    const items = raw.map((entry) => mapCodexEntry(entry).item).filter((item) => item !== undefined);
+    const items = raw.map((entry) => entry.mapped().item).filter((item) => item !== undefined);
     const fitted = fitTranscriptPage({
       entries: items.map((item) => ({ item, resumeCursor: ESTIMATE_CURSOR })),
       cursor: ESTIMATE_CURSOR,
@@ -446,7 +451,7 @@ export class CodexTranscriptReader implements TranscriptReader {
     const entries: Array<TranscriptReaderPage["entries"][number]> = [];
     const dropped = new Map<string, number>();
     for (const [index, entry] of raw.entries()) {
-      const mapped = mapCodexEntry(entry);
+      const mapped = entry.mapped();
       this.#countSentIds(threadId, entry);
       if (mapped.item !== undefined) {
         entries.push({ item: mapped.item, resumeCursor: resumeCursor(entry, index) });
@@ -509,7 +514,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       remainingMs: () => context.deadline - this.#now(),
       signal: context.signal,
     });
-    return parseVendorPage(result, from);
+    return parseVendorPage(result, from, context.mask);
   }
 
   async #notSupportedYet(context: ReadContext): Promise<TranscriptReaderPage> {
@@ -577,10 +582,10 @@ export function agentListNamesThread(result: Readonly<Record<string, unknown>>, 
   });
 }
 
-type MappedEntry = Readonly<{ item?: TranscriptItem; unknownKind?: string }>;
+type MappedEntry = Readonly<{ item?: MaskedItem; unknownKind?: string }>;
 
 /** One vendor entry as a transcript item, or nothing; an unknown kind is named so it can be counted. */
-function mapCodexEntry(entry: RawEntry): MappedEntry {
+function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask): MappedEntry {
   const { item } = entry;
   const base = {
     itemId: entry.itemId,
@@ -588,7 +593,7 @@ function mapCodexEntry(entry: RawEntry): MappedEntry {
   };
   switch (entry.kind) {
     case "userMessage": {
-      const text = userText(item.content);
+      const text = mask(userText(item.content));
       if (text.trim() === CAIRN_CODEX_SESSION_LINE) {
         return {};
       }
@@ -602,14 +607,14 @@ function mapCodexEntry(entry: RawEntry): MappedEntry {
     }
     case "agentMessage":
       return {
-        item: { ...base, revision: 0, kind: "agent", text: stringOr(item.text, ""), clip: { clipped: false }, abandoned: false },
+        item: { ...base, revision: 0, kind: "agent", text: mask(stringOr(item.text, "")), clip: { clipped: false }, abandoned: false },
       };
     case "contextCompaction":
       return { item: { ...base, revision: 0, kind: "divider", reason: "compaction" } };
     case "reasoning":
       return {};
     default: {
-      const tool = toolRow(entry.kind, item);
+      const tool = toolRow(entry.kind, item, mask);
       if (tool === undefined) {
         return { unknownKind: VENDOR_KIND_SHAPE.test(entry.kind) ? entry.kind : "unnamed" };
       }
@@ -619,9 +624,9 @@ function mapCodexEntry(entry: RawEntry): MappedEntry {
           ...base,
           revision: finished ? 1 : 0,
           kind: "tool",
-          toolName: tool.name.length > 0 ? tool.name : entry.kind,
-          inputSummary: oneLine(tool.summary),
-          text: finished ? recordedOutput(entry.kind, item, false) ?? "" : null,
+          toolName: mask(tool.name.length > 0 ? tool.name : entry.kind),
+          inputSummary: boundedLine(tool.summary, MAX_INPUT_SUMMARY_CHARACTERS),
+          text: finished ? mask(recordedOutput(entry.kind, item, false) ?? "") : null,
           clip: { clipped: false },
           abandoned: false,
         },
@@ -630,9 +635,9 @@ function mapCodexEntry(entry: RawEntry): MappedEntry {
   }
 }
 
-type ToolRow = Readonly<{ name: string; summary: string; status: string | undefined }>;
+type ToolRow = Readonly<{ name: string; summary: MaskedText; status: string | undefined }>;
 
-function toolRow(kind: string, item: Record<string, unknown>): ToolRow | undefined {
+function toolRow(kind: string, item: Record<string, unknown>, mask: TextMask): ToolRow | undefined {
   const status = typeof item.status === "string" ? item.status : undefined;
   switch (kind) {
     case "commandExecution": {
@@ -642,7 +647,7 @@ function toolRow(kind: string, item: Record<string, unknown>): ToolRow | undefin
       const parsed = actions.every((command) => typeof command === "string") && actions.length > 0;
       return {
         name: "shell",
-        summary: parsed ? actions.join("; ") : stringOr(item.command, ""),
+        summary: mask(parsed ? actions.join("; ") : stringOr(item.command, "")),
         status,
       };
     }
@@ -650,30 +655,30 @@ function toolRow(kind: string, item: Record<string, unknown>): ToolRow | undefin
       const changes = Array.isArray(item.changes) ? item.changes.filter(isRecord) : [];
       return {
         name: "apply_patch",
-        summary: changes.map((change) => `${changeKind(change.kind)} ${stringOr(change.path, "")}`).join(", "),
+        summary: mask(changes.map((change) => `${changeKind(change.kind)} ${stringOr(change.path, "")}`).join(", ")),
         status,
       };
     }
     case "mcpToolCall":
       return {
         name: `${stringOr(item.server, "")}.${stringOr(item.tool, "")}`,
-        summary: jsonText(item.arguments),
+        summary: argumentsText(item.arguments, mask),
         status,
       };
     case "dynamicToolCall":
       return {
         name: typeof item.namespace === "string" ? `${item.namespace}.${stringOr(item.tool, "")}` : stringOr(item.tool, ""),
-        summary: jsonText(item.arguments),
+        summary: argumentsText(item.arguments, mask),
         status,
       };
     case "collabAgentToolCall":
-      return { name: stringOr(item.tool, ""), summary: stringOr(item.prompt, ""), status };
+      return { name: stringOr(item.tool, ""), summary: mask(stringOr(item.prompt, "")), status };
     case "functionCallOutput":
-      return { name: stringOr(item.name, ""), summary: "", status: undefined };
+      return { name: stringOr(item.name, ""), summary: mask(""), status: undefined };
     case "webSearch":
-      return { name: "web_search", summary: stringOr(item.query, ""), status: undefined };
+      return { name: "web_search", summary: mask(stringOr(item.query, "")), status: undefined };
     case "imageView":
-      return { name: "view_image", summary: stringOr(item.path, ""), status: undefined };
+      return { name: "view_image", summary: mask(stringOr(item.path, "")), status: undefined };
     default:
       return undefined;
   }
@@ -747,19 +752,8 @@ function recordedDiffs(changes: unknown, whole: boolean): string | undefined {
   return changes.filter(isRecord).map((change) => stringOr(change.diff, "")).join("\n");
 }
 
-function jsonText(value: unknown): string {
-  if (value === undefined || value === null) {
-    return "";
-  }
-  return typeof value === "string" ? value : JSON.stringify(value);
-}
-
-function oneLine(text: string): string {
-  const collapsed = text.replace(/\s+/gu, " ").trim();
-  const characters = [...collapsed];
-  return characters.length <= MAX_INPUT_SUMMARY_CHARACTERS
-    ? collapsed
-    : `${characters.slice(0, MAX_INPUT_SUMMARY_CHARACTERS - 1).join("")}…`;
+function argumentsText(value: unknown, mask: TextMask): MaskedText {
+  return value === undefined || value === null || typeof value === "string" ? mask(value ?? "") : maskedJson(value, mask);
 }
 
 function stringOr(value: unknown, fallback: string): string {
@@ -779,7 +773,7 @@ function codexItemId(vendorId: string): string {
   return `cx-${createHash("sha256").update(vendorId, "utf8").digest("base64url").slice(0, 32)}`;
 }
 
-function parseVendorPage(result: unknown, from: string | null): VendorPage {
+function parseVendorPage(result: unknown, from: string | null, mask: TextMask): VendorPage {
   if (!isRecord(result) || !Array.isArray(result.data)) {
     throw new Error("codex thread/items/list reply had no data list");
   }
@@ -795,14 +789,17 @@ function parseVendorPage(result: unknown, from: string | null): VendorPage {
     if (!isRecord(value) || !isRecord(item) || typeof item.type !== "string" || typeof item.id !== "string" || item.id.length === 0) {
       throw new Error("codex thread/items/list reply held an entry without an item type and id");
     }
-    return {
+    let mapped: MappedEntry | undefined;
+    const entry: RawEntry = {
       itemId: codexItemId(item.id),
       kind: item.type,
       item,
       startedAtMs: value.startedAtMs,
       completedAtMs: value.completedAtMs,
       position: { from, skip: index },
+      mapped: () => mapped ??= mapCodexEntry(entry, mask),
     };
+    return entry;
   });
   const next = typeof nextCursor === "string" && nextCursor.length > 0 ? nextCursor : null;
   if (entries.length === 0 && next !== null) {
