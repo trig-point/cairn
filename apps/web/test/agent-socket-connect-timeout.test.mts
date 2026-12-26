@@ -41,7 +41,7 @@ interface PendingTimer {
   readonly delayMs: number;
 }
 
-function setup(options: { readonly maxReconnectAttempts?: number } = {}) {
+function setup(options: Pick<Parameters<typeof createAgentSocketController>[0], "maxReconnectAttempts" | "reporter" | "reportTransport"> = {}) {
   const sockets: StallableSocket[] = [];
   const statuses: AgentSocketStatus[] = [];
   const closes: Array<CloseEvent | undefined> = [];
@@ -51,7 +51,7 @@ function setup(options: { readonly maxReconnectAttempts?: number } = {}) {
     url: "ws://127.0.0.1:1/ws",
     token: "test-token",
     reconnectDelayMs: 1_000,
-    ...(options.maxReconnectAttempts === undefined ? {} : { maxReconnectAttempts: options.maxReconnectAttempts }),
+    ...options,
     onStatusChange: (status) => statuses.push(status),
     callbacks: { onClose: (event) => closes.push(event) },
     environment: {
@@ -79,6 +79,25 @@ function setup(options: { readonly maxReconnectAttempts?: number } = {}) {
   controller.start();
   return { controller, sockets, statuses, closes, pending, fire, timerCount: () => timers.size };
 }
+
+void test("a throwing loss reporter cannot stop immediate reconnect", (context) => {
+  const log = context.mock.method(console, "error", () => undefined);
+  const reporter = {
+    signOut: () => undefined, receive: () => undefined,
+    socket: () => ({
+      authenticated: () => undefined, subscribed: () => undefined, answered: () => undefined, discard: () => undefined,
+      lost: () => { throw new Error("test reporter failure"); },
+    }),
+  };
+  const harness = setup({ reporter, reportTransport: "terminal" });
+  harness.sockets[0]!.open();
+  harness.controller.markAuthenticated();
+  assert.equal(harness.controller.reconnectNow(), true);
+  harness.sockets[0]!.finishClose();
+  assert.equal(harness.sockets.length, 2);
+  assert.equal(log.mock.callCount(), 1);
+  harness.controller.dispose();
+});
 
 void test("the handshake timeout sits within the 6 to 8 second window", () => {
   assert.ok(CONNECT_HANDSHAKE_TIMEOUT_MS >= 6_000 && CONNECT_HANDSHAKE_TIMEOUT_MS <= 8_000, String(CONNECT_HANDSHAKE_TIMEOUT_MS));

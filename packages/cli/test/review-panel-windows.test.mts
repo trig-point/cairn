@@ -434,3 +434,48 @@ void test("a Windows Codex round without a repository answers when it starts in 
   const round = await run("approach-home", "codex", []);
   assert.equal(round.exitCode, 0, round.answers.join("\n"));
 });
+
+// No key file, so the route is refused before Windows is asked who may read it.
+void test("a Windows approach round ends Claude and Codex with the reason the shared accounts give, on no other sign-in", {
+  skip: process.platform !== "win32" || fileSymlinkSkip,
+}, async context => {
+  const { run, home } = await approachSandbox(context, () => undefined);
+  const scratch = dirname(home);
+  const npm = join(home, "npm"), codex = join(npm, "node_modules", "@openai", "codex");
+  const native = join(codex, "vendor", process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc", "bin");
+  for (const directory of [join(codex, "bin"), native, join(home, ".codex")]) mkdirSync(directory, { recursive: true });
+  writeFileSync(join(native, "codex.exe"), "fixture");
+  // The machine's own sign-in works, and would answer if it were used.
+  writeFileSync(join(home, ".codex", "auth.json"), "fixture");
+  writeFileSync(join(npm, "codex.cmd"), '"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
+  writeFileSync(join(codex, "bin", "codex.js"), `
+    const args = process.argv.slice(2);
+    if (args[0] === "--version") console.log("codex-cli 0.172.0");
+    else if (args.includes("login")) console.log("Logged in using ChatGPT");
+    else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+    else process.stdin.resume().on("end", () => {
+      require("node:fs").writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "APPROVE" }));
+      console.log(JSON.stringify({ type: "turn.completed" }));
+    });
+  `);
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: home }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: join(scratch, "absent-key"),
+    claude: { port: 9, caCertPath: join(scratch, "absent-ca") }, codex: { port: 10 } };
+  config.connector!.reviewSeatsUsePool = true;
+  mkdirSync(join(scratch, "cairn"), { recursive: true });
+  writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config));
+  const prior = [["PATH", process.env.PATH], ["CODEX_HOME", process.env.CODEX_HOME]] as const;
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  });
+  Object.assign(process.env, { PATH: npm, CODEX_HOME: join(home, ".codex") });
+  context.mock.method(process, "cwd", () => home);
+  const round = await run("approach-refused", "codex,claude-opus", []);
+  assert.equal(round.exitCode, 2, round.answers.join("\n"));
+  assert.deepEqual(round.answers.map(answer => answer.split("\n", 1)[0]), ["SEAT: codex", "SEAT: claude-opus"]);
+  for (const answer of round.answers) {
+    assert.match(answer, /^SEAT_STATUS: UNAVAILABLE The pool route is unusable: /mu);
+    assert.match(answer, /^BILLING_PATH: none$/mu);
+  }
+});

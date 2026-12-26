@@ -7,7 +7,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 
 import { ParentContext, ParentStateStore, type ParentTransport } from "../features/parent/index.ts";
-import { useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
+import { transportReporter, useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
 import { OperatorAskProvider } from "./operator-asks.tsx";
 import { AgentRestartsProvider, StuckStartsProvider } from "../features/fleet/index.ts";
 import type { AgentRestartsClient } from "../shared/fleet/agent-restarts.ts";
@@ -478,6 +478,7 @@ function AppContent({
   const fallbackPaneRecentStore = useMemo(() => new PaneRecentStore(), []);
   const activePaneRecentStore = paneRecentStore ?? fallbackPaneRecentStore;
   const forgetToken = useCallback((): void => {
+    transportReporter.signOut();
     closeSocket?.();
     resetAppSessionState({
       queryClient,

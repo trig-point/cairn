@@ -1498,6 +1498,7 @@ export type AgentSpawnMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  numberTakenName?: boolean | undefined;
   setupCheck?: boolean | undefined;
   paidKey?: string | undefined;
 };
@@ -1515,6 +1516,7 @@ export type AgentSpawnManagedMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  numberTakenName?: boolean | undefined;
   placement: ({
     mode: "automatic";
     version: "1";

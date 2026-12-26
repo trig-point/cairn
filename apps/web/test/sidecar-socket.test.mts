@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as React from "react";
 
-import { JOIN_REQUESTS_CAPABILITY, LEASE_RENEW_CAPABILITY, PROMPT_ATTACHMENTS_CAPABILITY } from "@cairn/contract";
+import { parseClientMessage, JOIN_REQUESTS_CAPABILITY, LEASE_RENEW_CAPABILITY, PROMPT_ATTACHMENTS_CAPABILITY } from "@cairn/contract";
 import type {
   HelloAckMessage,
   ServerMessage,
@@ -10,6 +10,7 @@ import type {
 import {
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
+  TRANSPORT_DROP_CAPABILITY,
 } from "@cairn/contract/protocol";
 
 import {
@@ -725,6 +726,25 @@ void test("a reachable probe waits for one more opaque failure through useSideca
         Object.defineProperty(globalThis, name, descriptor);
       }
     }
+  }
+});
+
+void test("the terminal consumes a late connection report refusal", () => {
+  const harness = createSidecarHookHarness();
+  try {
+    harness.render();
+    const socket = harness.sockets[0]!;
+    socket.emitOpen();
+    const hello = parseClientMessage(JSON.parse(socket.sentPayloads[0] ?? "null"));
+    assert.equal(hello.type, "hello");
+    assert.ok(!hello.capabilities.includes(TRANSPORT_DROP_CAPABILITY));
+    socket.emitMessage(helloAcknowledgementForSocket(socket));
+    socket.emitMessage(JSON.stringify({
+      type: "error", requestId: "transport-drop-released", code: "unauthorized", message: "late refusal",
+    }));
+    assert.deepEqual(harness.failures, []);
+  } finally {
+    harness.dispose();
   }
 });
 

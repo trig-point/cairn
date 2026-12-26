@@ -9,7 +9,7 @@ export type SeatLogin =
   | Readonly<{ kind: "unreadable"; reason: string }>;
 
 export function usesClaude(seat: Readonly<{ kind: string }>): boolean {
-  return seat.kind === "sonnet" || seat.kind === "conventions";
+  return seat.kind === "sonnet" || seat.kind === "conventions" || seat.kind === "claude";
 }
 
 export function usesCodex(seat: Readonly<{ kind: string }>): boolean {
