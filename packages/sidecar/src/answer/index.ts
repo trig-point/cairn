@@ -1246,14 +1246,155 @@ function parseCodexInteraction(
     ?? parseCodexProse(lines);
 }
 
+/** Claude Code's own dialogs under these titles need no question mark to be a question. */
+const CLAUDE_DIALOG_TITLES: ReadonlySet<string> = new Set(["Background work is running", "Exiting worktree session"]);
+const CLAUDE_TRUST_TITLE = "Trust this folder?";
+const CLAUDE_TRUST_OPTIONS: ReadonlySet<string> = new Set(["No, exit", "Yes, I trust this folder"]);
+const CLAUDE_CONFIRM_FOOTER_PATTERN = /^enter to confirm · esc to cancel$/iu;
+const CLAUDE_SELECT_FOOTER_PATTERN = /^enter to select ·/iu;
+// An exit dialog indents its rows four spaces where the cursor is not.
+const CLAUDE_FIRST_OPTION_PATTERN = /^ {0,4}(?:❯ *)?1\. /u;
+
+type ClaudeDialog = Readonly<{
+  kind: "menu" | "titled" | "trust";
+  ruleIndex: number;
+  questionStartIndex: number;
+  questionEndIndex: number;
+  question: string;
+}>;
+
+/**
+ * A dialog still open at the bottom of the screen, found by its frame rather than by its wording.
+ * Anything printed below the footer means it is over.
+ */
+function findClaudeDialog(lines: readonly RenderedLine[]): ClaudeDialog | undefined {
+  const lastIndex = lines.findLastIndex((line) => line.normalized.length > 0);
+  const confirms = CLAUDE_CONFIRM_FOOTER_PATTERN.test(lines[lastIndex]?.normalized ?? "");
+  // A narrow pane wraps the select footer, which still ends on its cancel key.
+  const footerIndex = confirms ? lastIndex : lines.findLastIndex((line) => CLAUDE_SELECT_FOOTER_PATTERN.test(line.normalized));
+  const footer = lines.slice(footerIndex, lastIndex + 1).map((line) => line.normalized).join(" ");
+  if (footerIndex < 0 || (!confirms && !footer.endsWith("Esc to cancel"))) {
+    return undefined;
+  }
+  for (let ruleIndex = footerIndex - 1; ruleIndex >= 0; ruleIndex -= 1) {
+    const rule = lines[ruleIndex];
+    if (rule === undefined || !isFlatHorizontalRule(rule)) {
+      continue;
+    }
+    const headIndex = lines.findIndex((line, lineIndex) => lineIndex > ruleIndex && line.normalized.length > 0);
+    const head = lines[headIndex];
+    if (head === undefined) {
+      continue;
+    }
+    const firstOptionIndex = lines.findLastIndex((line, lineIndex) =>
+      lineIndex > headIndex && lineIndex < footerIndex && CLAUDE_FIRST_OPTION_PATTERN.test(line.plain));
+    if (confirms) {
+      // These dialogs draw one rule, so a rule below the title belongs to a newer part of the screen.
+      if (head.normalized === CLAUDE_TRUST_TITLE) {
+        return { kind: "trust", ruleIndex, questionStartIndex: headIndex, questionEndIndex: footerIndex, question: head.normalized };
+      }
+      return CLAUDE_DIALOG_TITLES.has(head.normalized) && firstOptionIndex >= 0
+        ? { kind: "titled", ruleIndex, questionStartIndex: headIndex, questionEndIndex: firstOptionIndex - 1, question: head.normalized }
+        : undefined;
+    }
+    if (isClaudeMenuTabRow(head)) {
+      return claudeMenuDialog(lines, ruleIndex, headIndex, firstOptionIndex);
+    }
+  }
+  return undefined;
+}
+
+function claudeMenuDialog(
+  lines: readonly RenderedLine[],
+  ruleIndex: number,
+  headIndex: number,
+  firstOptionIndex: number,
+): ClaudeDialog | undefined {
+  const questionRows = lines
+    .slice(0, Math.max(0, firstOptionIndex))
+    .flatMap((line, lineIndex) => lineIndex > headIndex && line.normalized.length > 0 ? [{ line, lineIndex }] : []);
+  const first = questionRows[0];
+  const last = questionRows.at(-1);
+  return first === undefined || last === undefined ? undefined : {
+    kind: "menu",
+    ruleIndex,
+    questionStartIndex: first.lineIndex,
+    questionEndIndex: last.lineIndex,
+    question: normalizeText(questionRows.map(({ line }) => stripBorderDecorations(line.plain)).join(" ")),
+  };
+}
+
+/** The trust dialog draws no numbers; answers move the cursor, so its rows are numbered as drawn. */
+function parseClaudeTrustDialog(lines: readonly RenderedLine[], dialog: ClaudeDialog): ParsedInteraction | undefined {
+  const body = lines.slice(dialog.questionStartIndex + 1, dialog.questionEndIndex);
+  while (body.at(-1)?.normalized === "") {
+    body.pop();
+  }
+  const rows = body.slice(body.findLastIndex((line) => line.normalized === "") + 1).map((line) => line.normalized);
+  const labels = rows.map((row) => row.replace(/^❯ /u, ""));
+  const selected = rows.flatMap((row, optionIndex) => row.startsWith("❯ ") ? [optionIndex] : []);
+  if (new Set(labels).size !== CLAUDE_TRUST_OPTIONS.size || !labels.every((label) => CLAUDE_TRUST_OPTIONS.has(label))
+    || labels.length !== CLAUDE_TRUST_OPTIONS.size || selected.length !== 1) {
+    return undefined;
+  }
+  return {
+    interaction: { kind: "question", question: dialog.question, options: labels, selectedOptionIndex: selected[0]! },
+    optionLabels: labels,
+    optionNumbers: labels.map((_, optionIndex) => optionIndex + 1),
+    subjectLines: [],
+  };
+}
+
+function parseClaudeDialog(lines: readonly RenderedLine[], dialog: ClaudeDialog): ParsedInteraction | undefined {
+  if (dialog.kind === "trust") {
+    return parseClaudeTrustDialog(lines, dialog);
+  }
+  const boundary: InteractionBoundary = {
+    startIndex: dialog.ruleIndex,
+    visibleWidth: terminalCellWidth(lines[dialog.ruleIndex]?.plain ?? ""),
+  };
+  return parseQuestionBlock(lines, dialog.questionStartIndex, dialog.question, boundary, dialog.questionEndIndex);
+}
+
+/** A question in a left border goes on over the bordered rows below it. */
+function withBorderedContinuation(
+  lines: readonly RenderedLine[],
+  lineIndex: number,
+  question: string,
+): Readonly<{ questionText: string; questionEndIndex: number }> {
+  let questionEndIndex = lineIndex;
+  let questionText = question;
+  for (let continuationIndex = lineIndex + 1; continuationIndex < lines.length; continuationIndex += 1) {
+    const continuationLine = lines[continuationIndex];
+    if (continuationLine === undefined || !hasQuestionBorder(continuationLine.plain)) {
+      break;
+    }
+    const continuation = normalizeText(stripBorderDecorations(continuationLine.plain));
+    if (
+      continuation.length === 0
+      || parseOptionLine(continuationLine, continuationIndex) !== undefined
+      || isOptionFooter(continuationLine)
+    ) {
+      break;
+    }
+    questionText = normalizeText(`${questionText} ${continuation}`);
+    questionEndIndex = continuationIndex;
+  }
+  return { questionText, questionEndIndex };
+}
+
 function parseRuledInteraction(
   lines: readonly RenderedLine[],
 ): ParsedInteraction | undefined {
+  const dialog = findClaudeDialog(lines);
   const borderedQuestionBlock = findClaudeBorderedQuestionBlock(lines);
-  if (borderedQuestionBlock !== undefined) {
+  if (borderedQuestionBlock !== undefined && (dialog === undefined || borderedQuestionBlock.ruleIndex >= dialog.ruleIndex)) {
     return parseClaudeBorderedMenu(lines, borderedQuestionBlock);
   }
-  for (let lineIndex = lines.length - 1; lineIndex >= 0; lineIndex -= 1) {
+  // Inside a dialog only its own question rows may supply the text; a titled dialog's title always does.
+  const scanStartIndex = dialog === undefined ? lines.length - 1 : dialog.kind === "menu" ? dialog.questionEndIndex : -1;
+  const scanEndIndex = dialog?.questionStartIndex ?? 0;
+  for (let lineIndex = scanStartIndex; lineIndex >= scanEndIndex; lineIndex -= 1) {
     const line = lines[lineIndex];
     if (line === undefined) {
       continue;
@@ -1263,30 +1404,14 @@ function parseRuledInteraction(
       continue;
     }
     const boundary = findInteractionBoundary(lines, lineIndex);
-    if (boundary === undefined) {
+    // The trust dialog's title reads as a question even after the dialog has closed.
+    if (boundary === undefined || (dialog === undefined && line.normalized === CLAUDE_TRUST_TITLE)) {
       return undefined;
     }
-    let questionEndIndex = lineIndex;
-    let questionText = question;
-    for (let continuationIndex = lineIndex + 1; continuationIndex < lines.length; continuationIndex += 1) {
-      const continuationLine = lines[continuationIndex];
-      if (continuationLine === undefined || !hasQuestionBorder(continuationLine.plain)) {
-        break;
-      }
-      const continuation = normalizeText(stripBorderDecorations(continuationLine.plain));
-      if (
-        continuation.length === 0
-        || parseOptionLine(continuationLine, continuationIndex) !== undefined
-        || isOptionFooter(continuationLine)
-      ) {
-        break;
-      }
-      questionText = normalizeText(`${questionText} ${continuation}`);
-      questionEndIndex = continuationIndex;
-    }
+    const { questionText, questionEndIndex } = withBorderedContinuation(lines, lineIndex, question);
     return parseQuestionBlock(lines, lineIndex, questionText, boundary, questionEndIndex);
   }
-  return undefined;
+  return dialog === undefined ? undefined : parseClaudeDialog(lines, dialog);
 }
 
 export function parseInteraction(

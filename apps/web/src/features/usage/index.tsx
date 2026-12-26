@@ -14,7 +14,7 @@ const readUnavailable = (): UsageReading => unavailable;
 const subscribeUnavailable = () => () => undefined;
 
 type PlaneUsageAccount = Extract<UsageProviderState, { status: "fresh" }>["accounts"][number];
-const accountStateText: Record<ProviderAccountState, string | null> = {
+export const accountStateText: Record<ProviderAccountState, string | null> = {
   active: null,
   "sign-in-required": "Needs sign-in",
   refused: "Access refused",

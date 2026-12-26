@@ -649,7 +649,7 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
   const state = await inspectGeminiRemoval(inputs, plan);
   if ("what" in state) return state;
   const { container, volume } = recordedGemini(inputs.record, plan);
-  print("Removing Gemini deletes its Google keys and every machine's access to Gemini.");
+  print("Removing Gemini deletes its Google keys, Google account, paid OpenAI keys and endpoints, and every machine's access to Gemini.");
   if (state.volumeExists) await warnOfEndpoints(inputs, plan.cliproxy, print);
   const problems: string[] = [];
   if (container !== undefined && !await removeContainer(inputs.adapter, container, print, problems)) {
