@@ -8,6 +8,7 @@ import { GroupBox, GroupLanes } from "../components/GroupBox.tsx";
 import { LastOutputLine } from "../components/LastOutputLine.tsx";
 import { RailGroupNameField } from "../components/RailGroupNameField.tsx";
 import { SwitchNote } from "../components/SwitchNote.tsx";
+import { showsSwitch } from "../switchWords.ts";
 import { preSessionTarget } from "../preSessionTarget.ts";
 import { groupHeaderName, stuckStartingText } from "../rowReadings.ts";
 import { RAIL_GROUPS_STATUS_TEXT, railGroupsDocument, railGroupsStatus } from "../state/railGroupsStore.ts";
@@ -180,7 +181,7 @@ function StuckLine({ card }: { readonly card: DashboardCard }): React.JSX.Elemen
 
 /** A card with a switch is framed with it on its own line, so the line cannot read as the next agent's. */
 function framed(row: AgentRow, card: React.JSX.Element): React.JSX.Element {
-  return row.agentSwitch === undefined ? card : <div className="fleet-dashboard__switched">{card}<SwitchNote row={row} /></div>;
+  return !showsSwitch(row) ? card : <div className="fleet-dashboard__switched">{card}<SwitchNote row={row} /></div>;
 }
 
 function AgentCard({

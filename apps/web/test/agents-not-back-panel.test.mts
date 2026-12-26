@@ -315,7 +315,9 @@ void test("a phone's agent list shows a running agent's open switch and cancels 
       createFixtureSnapshot: (scenario: string) => { agents: Record<string, unknown>[] } };
     const snapshot = fixtures.createFixtureSnapshot("allLive");
     const agents = snapshot.agents.map((agent, index) => index === 0
-      ? { ...agent, agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "waiting" } } : agent);
+      ? { ...agent, agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "waiting" } }
+      // A finished switch has no line, so its row gets no frame.
+      : index === 1 ? { ...agent, agentSwitch: { id: "switch-2", permissionMode: "bypass", state: "switched" } } : agent);
     const container = document.createElement("div");
     document.body.append(container);
     harness.act(() => harness.createRoot(container).render(harness.createPageStory("/", "allLive", {
@@ -328,6 +330,7 @@ void test("a phone's agent list shows a running agent's open switch and cancels 
   }, sharedWebTestServerUrl());
   const note = page.getByRole("group", { name: /^Permission switch of / });
   await note.getByText("Switching to bypass").waitFor();
+  assert.equal(await page.locator(".fleet-dashboard__switched").count(), 1);
   await note.getByRole("button", { name: "Cancel" }).click();
   await page.waitForFunction(() => document.body.dataset.acted !== undefined);
   assert.equal(await page.locator("body").getAttribute("data-acted"), "cancel=switch-1");

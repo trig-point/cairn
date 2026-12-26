@@ -53,6 +53,10 @@ export function switchLine({ state, permissionMode, reason, detail }: RowSwitch,
   return reason === "conversation-changed" ? "Conversation changed" : `Not switched: ${why}`;
 }
 
+/** Whether a row has a switch line to show, and so anything to frame. */
+export const showsSwitch = ({ agentSwitch }: Pick<AgentRow, "agentSwitch">): boolean =>
+  agentSwitch !== undefined && switchLine(agentSwitch) !== undefined;
+
 /** A switch that can still take effect, or still waits for the person. */
 export const isOpenSwitch = (saved: RowSwitch | undefined): boolean =>
   saved !== undefined && saved.state !== "closed" && saved.state !== "switched";

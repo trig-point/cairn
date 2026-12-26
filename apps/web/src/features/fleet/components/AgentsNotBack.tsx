@@ -124,7 +124,7 @@ function MachineNotBack({ nodeId, name, live, revision, request, onRows }: {
           const line = saved === undefined ? undefined : switchLine(saved, entry.paneId === undefined);
           // The machine keeps the entry of an open switch, so it is cancelled first and dismissed after.
           const open = isOpenSwitch(saved);
-          const since = list?.since === undefined ? "" : ` · since ${sinceText(list.since)}`;
+          const since = list?.since === undefined ? "" : <span className="whitespace-nowrap">{` · since ${sinceText(list.since)}`}</span>;
           return (
             <li key={entry.cairnAgentId} className="py-1">
               <span className="font-semibold">{entry.name ?? entry.cairnAgentId}</span> · {saved !== undefined && open

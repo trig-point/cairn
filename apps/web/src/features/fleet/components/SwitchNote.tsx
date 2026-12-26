@@ -1,12 +1,12 @@
 import type { AgentRow } from "../../../shared/fleet/model.ts";
-import { switchLine } from "../switchWords.ts";
+import { showsSwitch } from "../switchWords.ts";
 import { SavedSwitch } from "./SwitchActions.tsx";
 import "./RailRowMenu.css";
 
 /** A row's saved permission switch, beside the row and not in it: a row is itself a button. */
 export function SwitchNote({ row }: Readonly<{ row: AgentRow }>): React.JSX.Element | null {
   const saved = row.agentSwitch;
-  if (saved === undefined || switchLine(saved) === undefined) return null;
+  if (saved === undefined || !showsSwitch(row)) return null;
   return (
     <div className="fleet-rail__switch" role="group" aria-label={`Permission switch of ${row.name}`}>
       <SavedSwitch key={saved.id} nodeId={row.machine} saved={saved} />
