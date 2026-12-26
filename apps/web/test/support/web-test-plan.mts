@@ -70,7 +70,7 @@ export function readWebTestPlan(environment: NodeJS.ProcessEnv, webRoot = resolv
     storybookStoryFiles: readNullableStringList(fields.storybookStoryFiles, "storybookStoryFiles", source),
     lines: readStringList(fields.lines, "lines", source),
   };
-  return shardSetting === undefined ? plan : shardWebTestPlan(plan, parseWebTestShard(shardSetting), isBrowserTestFile(webRoot));
+  return shardSetting === undefined ? plan : shardWebTestPlan(plan, parseWebTestShard(shardSetting), isBrowserTestFile(webRoot), testFileLines(webRoot));
 }
 
 /**
@@ -94,21 +94,49 @@ export function parseWebTestShard(setting: string): WebTestShard {
   return { shard, count };
 }
 
-/**
- * Splits test files into `count` shards with no timing data: browser test files are dealt round-robin
- * first, then the rest continue the same deal, so shard sizes and browser-file counts each differ by at
- * most one. Each shard keeps the files in plan order.
- */
-export function splitWebTestFiles(testFiles: readonly string[], isBrowserFile: (testFile: string) => boolean, count: number): string[][] {
+/** A test file's line count, which no checkout's line endings change. */
+function testFileLines(webRoot: string): (testFile: string) => number {
+  return (testFile) => readFileSync(resolve(webRoot, testFile), "utf8").split("\n").length;
+}
+
+// Browser files by shard: one to each per group, longest to the shortest shard. Length only stands in
+// for run time, of which the repository keeps no record. A short last group goes to the first shards.
+function dealBrowserFiles(browserFiles: readonly string[], lengthOf: (testFile: string) => number, count: number): Map<string, number> {
+  const longestFirst = browserFiles
+    .map((testFile) => ({ testFile, length: lengthOf(testFile) }))
+    .toSorted((left, right) => right.length - left.length || (left.testFile < right.testFile ? -1 : 1));
+  const loads = Array.from({ length: count }, () => 0);
   const dealt = new Map<string, number>();
-  const dealOrder = [...testFiles.filter(isBrowserFile), ...testFiles.filter((testFile) => !isBrowserFile(testFile))];
-  for (const [position, testFile] of dealOrder.entries()) dealt.set(testFile, position % count);
+  for (let start = 0; start < longestFirst.length; start += count) {
+    const group = longestFirst.slice(start, start + count);
+    const shortestFirst = loads.slice(0, group.length).map((load, shardIndex) => ({ load, shardIndex }))
+      .toSorted((left, right) => left.load - right.load || left.shardIndex - right.shardIndex);
+    for (const [position, { testFile, length }] of group.entries()) {
+      const { shardIndex } = shortestFirst[position]!;
+      dealt.set(testFile, shardIndex);
+      loads[shardIndex]! += length;
+    }
+  }
+  return dealt;
+}
+
+/**
+ * Splits test files into `count` shards with no timing data: browser test files are dealt by length
+ * first, then the rest continue the deal round-robin, so shard sizes and browser-file counts each
+ * differ by at most one. Each shard keeps the files in plan order.
+ */
+export function splitWebTestFiles(testFiles: readonly string[], isBrowserFile: (testFile: string) => boolean, lengthOf: (testFile: string) => number, count: number): string[][] {
+  const browserFiles = testFiles.filter(isBrowserFile);
+  const dealt = dealBrowserFiles(browserFiles, lengthOf, count);
+  for (const [position, testFile] of testFiles.filter((testFile) => !isBrowserFile(testFile)).entries()) {
+    dealt.set(testFile, (browserFiles.length + position) % count);
+  }
   return Array.from({ length: count }, (_, shardIndex) => testFiles.filter((testFile) => dealt.get(testFile) === shardIndex));
 }
 
 /** One shard of a plan. Story selections stay whole, so every shard's Storybook build sees every planned story. */
-export function shardWebTestPlan(plan: WebTestPlan, { shard, count }: WebTestShard, isBrowserFile: (testFile: string) => boolean): WebTestPlan {
-  const testFiles = splitWebTestFiles(plan.testFiles, isBrowserFile, count)[shard - 1]!;
+export function shardWebTestPlan(plan: WebTestPlan, { shard, count }: WebTestShard, isBrowserFile: (testFile: string) => boolean, lengthOf: (testFile: string) => number): WebTestPlan {
+  const testFiles = splitWebTestFiles(plan.testFiles, isBrowserFile, lengthOf, count)[shard - 1]!;
   const browserFiles = testFiles.filter(isBrowserFile).length;
   const plannedBrowserFiles = plan.testFiles.filter(isBrowserFile).length;
   return {
