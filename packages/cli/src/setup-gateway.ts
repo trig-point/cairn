@@ -2,7 +2,7 @@ import type { AgentFeedStatusMessage } from "@cairn/contract";
 import type { ModelBalancerId } from "@cairn/contract/config";
 import { isGatewayKeyNodeId } from "@cairn/contract/fleet";
 import type { FleetModelGateway } from "./admission-probe.ts";
-import { CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, isGatewayPartlyCheckedLine, validModelGatewayRecord, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
+import { validModelGatewayRecord, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { SetupCheck } from "./setup-types.ts";
 
 export const GATEWAY_KINDS_DIFFER = "Gateway agent kinds differ from setup answers.";
@@ -13,16 +13,6 @@ export interface SetupGatewaySelection {
 }
 
 export type SetupGatewayProbe = (balancer: ModelBalancerId, signal: AbortSignal) => Promise<SetupCheck>;
-
-/** Undefined when the install finished without checking every kind, so setup reads the accounts itself. */
-export function gatewaySignInCompletionCheck(result: { readonly exitCode: number | null; readonly lines: readonly string[] }): SetupCheck | undefined {
-  if (result.exitCode === null || !Number.isInteger(result.exitCode) || result.exitCode < 0) return { state: "unknown", reason: "Cannot check gateway sign-in." };
-  if (result.exitCode !== 0) return { state: "absent" };
-  if (result.lines.some((line) => line.startsWith(CODEX_SIGN_IN_OWED))) return { state: "absent" };
-  const completions = result.lines.filter((line) => line === GATEWAY_SIGN_IN_COMPLETE || isGatewayPartlyCheckedLine(line));
-  if (completions.length === 1) return completions[0] === GATEWAY_SIGN_IN_COMPLETE ? { state: "done-and-ours" } : undefined;
-  return { state: "unknown", reason: "Gateway sign-in completion was not confirmed." };
-}
 
 function sameBalancers(expected: readonly ModelBalancerId[], actual: readonly ModelBalancerId[] | undefined): boolean {
   return actual !== undefined && actual.length === expected.length && new Set(actual).size === actual.length && expected.every((kind) => actual.includes(kind));

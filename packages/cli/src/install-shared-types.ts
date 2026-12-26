@@ -178,7 +178,7 @@ export type CheckedHostInstall = Readonly<{ status: "checked"; member?: true }>;
 
 export type InstallOutcome = (
   | Readonly<{ status: "written"; configPath: string; role: InstallRequest["role"]; nodeId: string; claudeRegistrationFailed?: true; failedAgents?: readonly ("claude" | "codex")[]; modelRegistry?: "installed" | "skipped" }>
-  | Readonly<{ status: "refused"; reason: string; usage?: boolean; admissionKind?: Exclude<AdmissionResult["kind"], "admitted"> | "join-stopped" | "approval-pending"; gatewayKind?: "sign-in-required";
+  | Readonly<{ status: "refused"; reason: string; usage?: boolean; admissionKind?: Exclude<AdmissionResult["kind"], "admitted"> | "join-stopped" | "approval-pending";
       reasonCode?: InstallReasonCode; publicationOutcome?: ConfigPublicationError["outcome"] }>
 ) & Readonly<{
   notificationRetry?: Readonly<{ operation: "application" | "retirement"; recordPath: string }>;
@@ -231,7 +231,6 @@ export type MemberInstallOptions = Readonly<{
   recoveryTool?: ToolRunner;
   runHerdrPlist?: DarwinHerdrVerificationTools["runPlist"];
   signal?: AbortSignal;
-  loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
   manager?: ServiceManager; resolveCli?: AgentCliResolver; keyRunner?: KeyRunner;
   nodeProgram?: string; servicePrefix?: string; clock?: AdmissionClock; socket?: AdmissionSocketFactory;
   connectorDigest?: (repositoryRoot: string) => string;
