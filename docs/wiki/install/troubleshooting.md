@@ -289,8 +289,9 @@ the host. In that case, `Balancer cleanup confirmed` means cleanup is done, even
 if the plain retry exits 1. If a plain retry reports cleanup unconfirmed, it
 shows both commands. The plain command checks cleanup, and
 `cairn revoke <node> --restart-sidecar` verifies teardown. If a plain retry
-confirms cleanup, use the restart command to verify teardown. Restore the
-gateway first if it was removed.
+confirms cleanup, use the restart command to verify teardown. In every other
+case, run `cairn revoke <node> --restart-sidecar`. Restore the gateway first if
+it was removed.
 
 If cleanup reports no observed gateway key, check the gateway machine:
 
