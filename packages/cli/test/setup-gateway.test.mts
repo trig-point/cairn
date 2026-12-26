@@ -18,7 +18,7 @@ const feed: AgentFeedStatusMessage = { type: "agent.feed.status", nodeId: "gatew
 await test("an installed host still checks every selected gateway balancer on each rerun", async () => {
   const inspected: string[] = [];
   let current: SetupCheck = { state: "absent" };
-  const inputs = { selection, installedHost: done, record, signal: new AbortController().signal,
+  const inputs = { selection, installedHost: done, record, configured: selection.balancers, signal: new AbortController().signal,
     inspect: (observed: ModelGatewayInstallRecord, balancer: string, signal: AbortSignal): Promise<SetupCheck> => {
       assert.equal(observed, record); assert.equal(signal, inputs.signal);
       inspected.push(balancer); return Promise.resolve(current);
@@ -36,7 +36,7 @@ await test("an installed host still checks every selected gateway balancer on ea
 });
 
 await test("local gateway checks preserve host refusal and reject missing, malformed or changed records", async () => {
-  const inputs = { selection, installedHost: done, record: record as unknown, signal: new AbortController().signal,
+  const inputs = { selection, installedHost: done, record: record as unknown, configured: ["claude"] as const, signal: new AbortController().signal,
     inspect: (): Promise<SetupCheck> => { throw new Error("Unexpected inspection"); } };
   for (const installedHost of [{ state: "absent" }, { state: "unknown", reason: "Unreadable" }, { state: "conflicting", reason: "Foreign service" }] as const) {
     assert.deepEqual(await checkLocalSetupGateway({ ...inputs, installedHost }), installedHost);
@@ -56,7 +56,7 @@ await test("a selected Gemini balancer is checked like the others", async () => 
   const seen: string[] = [];
   const probe = (kind: string): Promise<SetupCheck> => { seen.push(kind); return Promise.resolve(done); };
   const signal = new AbortController().signal;
-  assert.deepEqual(await checkLocalSetupGateway({ selection: { ...selection, balancers: kinds }, installedHost: done, record: { ...record, balancers: kinds }, signal,
+  assert.deepEqual(await checkLocalSetupGateway({ selection: { ...selection, balancers: kinds }, installedHost: done, record: { ...record, balancers: kinds }, configured: kinds, signal,
     inspect: (_record, balancer) => probe(balancer) }), done);
   assert.deepEqual(await checkMemberSetupGateway({ selection: { ...selection, balancers: kinds }, relayUrl: "wss://relay.example.test",
     fleet: { ...fleet, balancers: kinds }, feed, signal, probe }), done);

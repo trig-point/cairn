@@ -89,7 +89,18 @@ export type ModelGatewayInstallRecord = Readonly<{
   codexOnboarding?: Readonly<{ confirmed: true; containerId: string }>;
   /** The image each missing server container ran, so a new one is made on the same version. It says nothing about ownership. */
   missingImages?: Readonly<Partial<Record<ModelBalancerId, string>>>;
+  /** An install was ordered to delete Gemini's container and keys; any later install without Gemini finishes it. */
+  removingGemini?: true;
 }>;
+
+/** A choice with Gemini ends an earlier removal order; callers clear it with the first save of that choice. */
+export function cancelGeminiRemoval(record: { modelGateway?: ModelGatewayInstallRecord }): boolean {
+  if (record.modelGateway?.removingGemini === undefined) return false;
+  const gateway = { ...record.modelGateway };
+  delete gateway.removingGemini;
+  record.modelGateway = gateway;
+  return true;
+}
 
 export const resolveInstalledGemini: typeof import("@cairn/host-service/cliproxy-install").resolveInstalledGemini =
   async (...args) => (await import("@cairn/host-service/cliproxy-install")).resolveInstalledGemini(...args);
@@ -116,8 +127,8 @@ export function validModelGatewayRecord(value: unknown): value is ModelGatewayIn
   return value.codexOnboarding === undefined || validCodexOnboarding(value.codexOnboarding, value.resources);
 }
 
-function validOptionalFields({ move, missingImages }: Record<string, unknown>): boolean {
-  return (move === undefined || validGatewayMove(move)) && (missingImages === undefined || validMissingImages(missingImages));
+function validOptionalFields({ move, missingImages, removingGemini }: Record<string, unknown>): boolean {
+  return (removingGemini === undefined || removingGemini === true) && (move === undefined || validGatewayMove(move)) && (missingImages === undefined || validMissingImages(missingImages));
 }
 
 // No known-pin check: one unlisted version must not make the whole record unreadable.
