@@ -18,7 +18,7 @@ import { memberGatewayRerunCommand } from "./install-command.ts";
 import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
-import { CODEX_LB_CONTAINER_PORT, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
+import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
 import { removeContainer, removeVolume } from "./uninstall-docker.ts";
@@ -649,7 +649,7 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
   const state = await inspectGeminiRemoval(inputs, plan);
   if ("what" in state) return state;
   const { container, volume } = recordedGemini(inputs.record, plan);
-  print("Removing Gemini deletes its Google keys and every machine's access to Gemini.");
+  print("Removing Gemini deletes its Google keys, Google account, paid OpenAI keys and endpoints, and every machine's access to Gemini.");
   if (state.volumeExists) await warnOfEndpoints(inputs, plan.cliproxy, print);
   const problems: string[] = [];
   if (container !== undefined && !await removeContainer(inputs.adapter, container, print, problems)) {
@@ -2092,7 +2092,7 @@ export function buildPlan(stateDirectory: string, override: ModelGatewayPlanOver
     kind: "codex-lb",
     name: override?.codexLbName ?? MODEL_GATEWAY_CONTAINER_NAMES.codex,
     image: CODEX_LB_IMAGE,
-    volume: override?.codexLbVolume ?? "codex-lb-data",
+    volume: override?.codexLbVolume ?? CODEX_LB_VOLUME,
     mountPath: "/var/lib/codex-lb",
     ports: [
       { hostPort: override?.codexDashboardHostPort ?? CODEX_LB_HOST_PORT, containerPort: CODEX_LB_CONTAINER_PORT },
@@ -2480,7 +2480,7 @@ function effectivePortDifferences(port: PortMapping, bindings: readonly Readonly
   return differences;
 }
 
-async function inspectVolume(adapter: ModelGatewayDockerAdapter, name: string): Promise<VolumeInventory | Readonly<{ reason: string }>> {
+export async function inspectVolume(adapter: ModelGatewayDockerAdapter, name: string): Promise<VolumeInventory | Readonly<{ reason: string }>> {
   const listing = await runCaptured(adapter, ["volume", "ls", "--filter", `name=^${name}$`, "--format", "{{.Name}}"]);
   if ("reason" in listing) return { reason: `Docker could not inspect named volume ${name}.` };
   const names = lines(listing.stdout);

@@ -261,6 +261,10 @@
         "count": 1,
         "reason": "test \"a successor cannot overwrite retained keys while the old reconcile drains\": spawn(...) (child launch)."
       },
+      "packages/connector/test/gemini-lock.test.mts": {
+        "count": 1,
+        "reason": "test \"another process holding the lock counts, also while it is stopped\": spawn(...) (child launch).; the case needs a real second process holding a real file."
+      },
       "packages/connector/test/harness-versions.test.mts": {
         "count": 3,
         "reason": "test \"after the grace the whole process group is killed, even when the git stand-in itself has exited\": generated source: [ \"const { spawn } = require('node:child_process');\", `spawn(process.execPath, ['-e', ${JSON.stringify(grandchildScript)}], { stdio: 'inherit' });`, \"process.on('SIGTERM', () => process.exit(0));\", \"setInterval(() => undefined, 1000);\", ].join(\"\\n\") (unanalyzable reference); git: execFileSync(...) (child launch)."

@@ -208,7 +208,8 @@ showed, absent when it showed none. The same `runId`, a click that does not name
 a click while a run has not ended all answer that run and start nothing. The sidecar opens a new terminal under an ID it makes,
 records `sending` with the nonce, then sends `terminal.run` once. The states are `opening`,
 `sending`, `running`, and the final `exited`, `ended` and `not-started`. Only a line proven unsent
-ends `not-started`; `unknown` is watched. After a restart `opening` is `not-started`, and nothing is
+ends `not-started`; `unknown` is watched, and the first read with `startSeen` makes that run
+`running`. A later read without it changes nothing. After a restart `opening` is `not-started`, and nothing is
 typed again. Until the line is out, every write to that terminal but the run's own and a close is
 refused. The sidecar reads one result at a time, every second, every 5 seconds after the first minute.
 A machine that is away does not end a run; a terminal that is gone does. No time limit ends one: a run
@@ -228,6 +229,24 @@ A run's output, at most 4 KB, is kept in a database file of its own (`<state>.op
 0600) that no backup copies. Only a live operator reads it, with `operator.ask.output` (`askId`); no
 ask detail and no lane reply carries it. It is removed when the ask is answered or withdrawn, and
 output that arrives after that is not stored. A start removes what a crash left behind.
+
+A live operator updates a machine with `machine.update.run` (`nodeId`, `runId`, optional `endedRunId`).
+The page sends no command: the host makes it, for the build it runs itself. The host refuses the click
+unless the machine is admitted, has an update and can run a command in a terminal now. The run is that
+of an ask, by the same rules, with its own tables: one transaction makes it, two clicks start one, and
+another starts only for a click that names the run it saw end. The terminal opens in the machine's root
+folder, and the line names that folder resolved. Only the latest run of a machine is kept.
+
+A run carries `wantedBuild`, saved at the click, and `reportedBuild`, the build in the newest hello
+after it, from a refused connector too. The two and the exit code may come in any order. The update is
+done with exit code 0 and both builds equal, and no later build changes that. It is also done when the
+run ended without an exit code, as after its terminal was closed, and the machine reports the wanted
+build. Exit code 0 without a report waits, with no time limit. Everything else that ended has failed,
+and an exit code other than 0 stays a failure when the machine reports the wanted build. `machine.update.subscribe` gets `machine.update.list`, the latest run of each machine,
+at once and at every change. `machine.update.output` reads the latest run's output from the file that
+no backup copies; it goes when the update is done, at the next click, or with the machine. A start also
+removes the runs and output of a machine that is no longer admitted, unless the fleet state cannot be read. No lane,
+automation or setup host may send or receive any of these.
 
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and
