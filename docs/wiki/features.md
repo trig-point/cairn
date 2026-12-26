@@ -292,6 +292,10 @@ including `--template` for saved spawn templates.
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
 
+- **browse** opens the folder picker. Type in its box to keep only the folders in the current one
+  whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
+  open one; Enter also opens the only folder left. Type a path with a slash (on Windows, a
+  backslash or drive works too) and press Enter to go there.
 - **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
   **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
   and `cairn lane start --template <id>` uses one.
