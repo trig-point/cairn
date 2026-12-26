@@ -537,6 +537,7 @@ export const BOARD_NO_OPEN_WORDS = "No open step or stop recorded";
 export const BOARD_NOTHING_SEEN_WORDS = "Nothing new seen";
 export const BOARD_AFTER_NOT_READ_WORDS = "Could not read what happened";
 export const BOARD_NO_STEP_WORDS = "No step recorded";
+export const BOARD_WHOLE_PROJECT_WORDS = "Whole project";
 export const BOARD_RECORD_LIMITS_TEXT = "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.";
 
 /** What the host saw on a ticket. A thing that it only saw says "seen": when it began is not known. */
@@ -744,7 +745,7 @@ function boardProjectLines(project: BoardList["projects"][number], formatTime: F
   if (!project.named) return [title, `  ${project.overLimit ? BOARD_OVER_LIMIT_WORDS : BOARD_NOT_NAMED_WORDS}`];
   const rows = project.entries.map((entry) => {
     const clear = boardClearText(entry);
-    return `  ${entry.ticket ?? "Whole project"}  ${boardEntryText(entry)}, since ${formatTime(entry.since)}${clear === null ? "" : `. ${clear}`}`;
+    return `  ${entry.ticket ?? BOARD_WHOLE_PROJECT_WORDS}  ${boardEntryText(entry)}, since ${formatTime(entry.since)}${clear === null ? "" : `. ${clear}`}`;
   });
   return [
     title,
@@ -909,12 +910,15 @@ function directorWaitText(number: DirectorWait, formatTime: FormatTime): Readonl
   if (number.state !== "read") return number.state === "no-director" ? { line: `${name}: no director`, detail: "No director is named" }
     : { line: `${name}: not read`, detail: "The stored messages could not be read" };
   const { markedSince, answered, medianMs, longestMs, open, oldestOpenMs, notJudged } = number;
-  const parts = [`${answered} answered`,
+  const parts = [
+    ...(answered === 0 ? [] : [`${answered} answered`]),
     ...(medianMs === null ? [] : [`median ${durationText(medianMs)}`]),
     ...(longestMs === null ? [] : [`longest ${durationText(longestMs)}`]),
     ...(open === 0 ? [] : [`${open} open${oldestOpenMs === null ? "" : `, oldest ${durationText(oldestOpenMs)}`}`])];
   // With no message ever marked, zeros would read as a director who was never asked.
-  return { line: `${name}: ${markedSince === null && answered + open === 0 ? "no question marked yet" : parts.join(", ")}`, detail: [
+  const none = markedSince === null ? "no question marked yet" : `none seen, marked since ${formatTime(markedSince)}`;
+  const value = [...(parts.length === 0 ? [none] : parts), ...(notJudged === 0 ? [] : [`${notJudged} not judged`])].join(", ");
+  return { line: `${name}: ${value}`, detail: [
     `Last ${NUMBERS_WINDOW_DAYS} days`,
     `Not judged: ${notJudged}`,
     markedSince === null ? "No question marked yet" : `Questions marked since ${formatTime(markedSince)}`,
@@ -935,10 +939,12 @@ function reviewedAtMergeText(number: ReviewedAtMerge): Readonly<{ line: string; 
   if (number.state === "not-read") return { line: "Reviewed at merge: not read", detail };
   const { atReviewed, atOther, neverReviewed, commitNotKnown, resultNotRecorded } = number;
   const unknown = commitNotKnown + resultNotRecorded;
+  const total = atReviewed + atOther + neverReviewed + unknown;
+  if (total === 0) return { line: `Reviewed at merge: ${gaps ? "none seen (incomplete)" : "none merged (all linked ones read)"}`, detail };
   // Three zeros beside pull requests that could not be judged would read as a measured zero.
-  const value = atReviewed + atOther + neverReviewed > 0 ? `${atReviewed} yes, ${atOther} other commit, ${neverReviewed} no round`
-    : unknown === 0 ? "none merged" : `not known for ${unknown}`;
-  return { line: `Reviewed at merge: ${value}${gaps ? " (incomplete)" : ""}`, detail };
+  const value = total === unknown ? `not known for ${unknown}`
+    : `${atReviewed} yes, ${atOther} other commit, ${neverReviewed} no round${unknown === 0 ? "" : `, ${unknown} not known`}`;
+  return { line: `Reviewed at merge: ${value} (of ${total} seen${gaps ? ", incomplete" : ""})`, detail };
 }
 
 /** One line for each number, in the words the page and the command share; `detail` is what the page shows when the line is opened, and the command's second line. */

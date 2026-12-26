@@ -788,15 +788,17 @@ void test("CAI-6971: the director wait and reviewed at merge lines say what was 
   const zero = { ...counts, atReviewed: 0, atOther: 0, neverReviewed: 0, commitNotKnown: 0, resultNotRecorded: 0 };
   const merged = "Last 7 days, merged pull requests linked to a ticket";
   const cases: readonly [BoardNumbers, string, string][] = [
-    [{ directorWait: wait }, "Director waits: 12 answered, median 4 min, longest 2 h, 2 open, oldest 3 h", "Last 7 days. Not judged: 1. Questions marked since T0. Host words."],
+    [{ directorWait: wait }, "Director waits: 12 answered, median 4 min, longest 2 h, 2 open, oldest 3 h, 1 not judged", "Last 7 days. Not judged: 1. Questions marked since T0. Host words."],
     [{ directorWait: none }, "Director waits: no question marked yet", "Last 7 days. Not judged: 0. No question marked yet. Host words."],
+    [{ directorWait: { ...none, markedSince: "T0" } }, "Director waits: none seen, marked since T0", "Last 7 days. Not judged: 0. Questions marked since T0. Host words."],
     [{ directorWait: { state: "no-director" } }, "Director waits: no director", "No director is named"],
     [{ directorWait: { state: "not-read" } }, "Director waits: not read", "The stored messages could not be read"],
-    [{ reviewedAtMerge: counts }, "Reviewed at merge: 10 yes, 2 other commit, 1 no round", `${merged}. Commit not known: 3. Result not recorded: 4`],
-    [{ reviewedAtMerge: { ...zero, commitNotKnown: 3, resultNotRecorded: 2 } }, "Reviewed at merge: not known for 5", `${merged}. Commit not known: 3. Result not recorded: 2`],
-    [{ reviewedAtMerge: zero }, "Reviewed at merge: none merged", `${merged}. Commit not known: 0. Result not recorded: 0`],
-    [{ reviewedAtMerge: { ...counts, noAccess: 1, notRead: 2, incomplete: true } }, "Reviewed at merge: 10 yes, 2 other commit, 1 no round (incomplete)",
+    [{ reviewedAtMerge: counts }, "Reviewed at merge: 10 yes, 2 other commit, 1 no round, 7 not known (of 20 seen)", `${merged}. Commit not known: 3. Result not recorded: 4`],
+    [{ reviewedAtMerge: { ...zero, commitNotKnown: 3, resultNotRecorded: 2 } }, "Reviewed at merge: not known for 5 (of 5 seen)", `${merged}. Commit not known: 3. Result not recorded: 2`],
+    [{ reviewedAtMerge: zero }, "Reviewed at merge: none merged (all linked ones read)", `${merged}. Commit not known: 0. Result not recorded: 0`],
+    [{ reviewedAtMerge: { ...counts, noAccess: 1, notRead: 2, incomplete: true } }, "Reviewed at merge: 10 yes, 2 other commit, 1 no round, 7 not known (of 20 seen, incomplete)",
       `${merged}. Commit not known: 3. Result not recorded: 4. In a repository without access: 1. Not read: 2. Some reads are missing or old`],
+    [{ reviewedAtMerge: { ...zero, incomplete: true } }, "Reviewed at merge: none seen (incomplete)", `${merged}. Commit not known: 0. Result not recorded: 0. Some reads are missing or old`],
     [{ reviewedAtMerge: { state: "not-read", ...gaps } }, "Reviewed at merge: not read", merged],
   ];
   for (const [numbers, line, detail] of cases) assert.deepEqual(boardNumberLines(numbers, (time) => time), [{ line, detail }]);

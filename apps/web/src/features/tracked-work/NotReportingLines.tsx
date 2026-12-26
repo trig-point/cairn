@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { formatEastern } from "../../shared/easternTime.ts";
 import type { BoardReader } from "../transport/index.ts";
 import { boardStopsText, useBoardList } from "./boardList.ts";
+import { RetryButton } from "./NextSteps.tsx";
 import { notReportingText } from "./railText.ts";
 
 /** One line under the page header for each machine that gave no lanes, so the reason can be fixed there. */
@@ -46,7 +47,7 @@ export function NumberLines({ numbers, stops }: { readonly numbers: TrackedWorkP
 /** The number lines with the stops line under them, which comes from the board's list of all projects. */
 export function BoardNumberLines({ numbers, readBoard, enabled }: { readonly numbers: TrackedWorkPage["numbers"]; readonly readBoard: BoardReader; readonly enabled: boolean }): React.JSX.Element | null {
   const query = useBoardList(readBoard, undefined, enabled);
-  const retry = <button type="button" className="cursor-pointer underline underline-offset-4" onClick={() => { void query.refetch(); }}>Retry</button>;
+  const retry = <RetryButton busy={query.isFetching} onRetry={() => { void query.refetch({ cancelRefetch: false }); }} />;
   const reading = query.data;
   const text = reading?.list ? boardStopsText(reading.list) : null;
   const notRead = { line: `Stops, ${BOARD_WINDOW_DAYS} days: not read`, detail: null, action: retry };

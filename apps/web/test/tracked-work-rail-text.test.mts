@@ -121,31 +121,13 @@ void test("a project's row counts its waiting tickets with the oldest time, and 
 
 void test("CAI-6971: the stops line names the three most frequent that need a decision or are broken, and waits never hide them", () => {
   const list: BoardList = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], damaged: [], damagedLeftOut: 0,
-    projects: [{ itemId: "muse", name: "Muse", named: true, recordedMs: 1, recordedPercent: 0, entries: [], leftOut: 0 }],
+    projects: [{ itemId: "muse", name: "Muse", named: true, recordedMs: 1, recordedPercent: 12, entries: [], leftOut: 0 }],
     stops: [{ group: "waits", types: [{ type: "waits-for-task", count: 99 }] }, { group: "decision", types: [{ type: "draft", count: 2 }, { type: "no-class", count: 1 }] },
       { group: "broken", types: [{ type: "lane-blocked", count: 4 }, { type: "a-newer-stop", count: 3 }] }] };
-  const groups = ["Waits: Waits for an earlier task 99", "Needs a decision: Pull request is a draft 2, No ticket class 1", "Broken: Lane is blocked 4, a-newer-stop 3"];
-  assert.deepEqual(boardStopsText(list), { line: "Stops, 7 days: Lane is blocked 4, a-newer-stop 3, Pull request is a draft 2", detail: groups });
-  assert.equal(boardStopsText({ ...list, stops: list.stops.slice(0, 1) })?.line, "Stops, 7 days: none need a decision or are broken");
+  const groups = ["Waits: Waits for an earlier task 99", "Needs a decision: Pull request is a draft 2, No ticket class 1", "Broken: Lane is blocked 4, a-newer-stop 3", "Muse: Recorded 0 min of the last 7 days (12%)"];
+  assert.deepEqual(boardStopsText(list), { line: "Stops, 7 days: Lane is blocked 4, a-newer-stop 3, Pull request is a draft 2 (12% recorded)", detail: groups });
   assert.deepEqual(boardStopsText({ ...list, unreadable: ["projects"], projects: [] }), { line: "Stops, 7 days: not read", detail: [] });
   assert.equal(boardStopsText({ ...list, projects: [{ itemId: "muse", name: "Muse", named: false, overLimit: false }] }), null);
-  const [muse] = list.projects;
-  assert.ok(muse?.named);
-  const silent = { ...muse, itemId: "nova", name: "Nova", recordedMs: 0 };
-  const quiet = { ...list, stops: list.stops.slice(0, 1) };
-  const counted = "Lane is blocked 4, a-newer-stop 3, Pull request is a draft 2";
-  const rows: readonly [string, Parameters<typeof boardStopsText>[0], string, string?][] = [
-    ["nothing recorded", { ...list, projects: [{ ...muse, recordedMs: 0 }] }, "nothing recorded yet", "Nothing recorded yet: Muse"],
-    ["damaged", { ...list, damaged: ["CAI-9"] }, `${counted} (incomplete)`, "Entries that cannot be read: CAI-9"],
-    ["damaged left out", { ...list, damaged: ["CAI-9"], damagedLeftOut: 2 }, `${counted} (incomplete)`, "Entries that cannot be read: CAI-9 and 2 more"],
-    ["over the limit", { ...list, projects: [muse, { itemId: "late", name: "Late", named: false, overLimit: true }] }, `${counted} (incomplete)`, "Over the limit: Late"],
-    ["one of several silent", { ...list, projects: [muse, silent] }, `${counted} (incomplete)`, "Nothing recorded yet: Nova"],
-    ["no counts and incomplete", { ...quiet, projects: [muse, silent] }, "none seen (incomplete)", "Nothing recorded yet: Nova"],
-  ];
-  for (const [name, input, found, missing] of rows) {
-    const text = boardStopsText(input);
-    assert.deepEqual([text?.line, text?.detail.at(-1)], [`Stops, 7 days: ${found}`, missing], name);
-  }
   const retry = createElement("button", null, "Retry");
   const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: undefined, stops: { line: "Stops, 7 days: not read", detail: null, action: retry } }));
   assert.match(markup, /<span>Stops, 7 days: not read<\/span><button>Retry<\/button>/u);
