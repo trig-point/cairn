@@ -679,7 +679,7 @@ const EXITING = ["❯ /exit", "", RULE, "  Background work is running", "  The f
   "  enter to confirm · esc to cancel"];
 // Neither dashes set in from the edge nor a short run of them is one of Claude's rules.
 const LONG_COMMAND = [RULE, "  Bash command", "", "    cat <<'END'", `    ${"─".repeat(20)}`, "──────────",
-  ...Array.from({ length: 18 }, (_, line) => `    line ${String(line)}`), "    END", "", "  Do you want to proceed?",
+  ...Array.from({ length: 12 }, (_, line) => `    line ${String(line)}`), "    END", "", "  Do you want to proceed?",
   "  ❯ 1. Yes", "    2. No", "", "  Esc to cancel"];
 
 /** The rows among `wanted` that no finger or eye can reach now: off the screen, under the keyboard or covered. */
