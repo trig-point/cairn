@@ -130,7 +130,7 @@ const HOST_REFUSAL_LINES: ReadonlySet<string> = new Set([
   "no ready composer was recognised",
   "the pane could not be read",
   "the agent is waiting for interactive input",
-  ...(["count", "size", "type"] as const).map(promptAttachmentProblemText),
+  ...(["count", "image-size", "total-size", "type"] as const).map(promptAttachmentProblemText),
 ]);
 
 export type HeldSendOutcome =
