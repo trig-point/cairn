@@ -4,12 +4,16 @@ import { ATTACHMENT_LINE_PREFIX, dimSuggestionGlyph, styledCharacters } from "@c
 export type ClaudeImagePrompt = Readonly<{
   text: string;
   imagePaths: readonly string[];
+  imageNumbers?: readonly number[];
 }>;
 
 /** What the screen read just before the paste proves, so later reads can tell new from old. */
 export type PromptBaseline = Readonly<{
   /** The composer showed nothing the operator typed, so a matching draft can only be this send. */
   composerEmpty: boolean;
+  composerReading: ComposerReading;
+  composerHasImages: boolean;
+  imagePasting: boolean;
   imageNumbers: ReadonlySet<number>;
 }>;
 
@@ -36,7 +40,6 @@ const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to s
 const CLAUDE_MENU_MARKERS = MENU_MARKERS.map((marker) => new RegExp(marker.source, "iu"));
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
-const PLACEHOLDERS = [/^Try ".*"$/u, /^Press up to edit queued messages$/u];
 /** Claude counts pastes up in one session, so only the first one can be the first brief. */
 const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
@@ -45,24 +48,29 @@ const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 type Composer = Readonly<{ topRuleIndex: number; contentLines: readonly string[] }>;
 
 export function promptBaseline(screen: string): PromptBaseline {
-  const lines = screenLines(screen);
+  const raw = screenLines(screen);
+  const lines = raw.map((line) => styledCharacters(line)?.map(({ character }) => character).join("").trimEnd() ?? "");
   const composer = composerOf(lines);
-  const content = composer?.contentLines.join("\n").trim();
+  const content = composer?.contentLines.join("\n").trim() ?? "";
+  const composerReading = readComposer(lines.join("\n"));
   const composerEmpty = composer !== undefined
-    && !menuOpen(lines, composer)
-    && content !== undefined
-    && (content.length === 0 || PLACEHOLDERS.some((placeholder) => placeholder.test(content)));
-  return { composerEmpty, imageNumbers: new Set(imageNumbersIn(withoutWhitespace(screen))) };
+    && composerReading === "ready"
+    && composer.contentLines.length === 1
+    && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
+  return { composerEmpty, composerReading, composerHasImages: imageNumbersIn(withoutWhitespace(content)).length > 0,
+    imagePasting: composer !== undefined && lines.slice(composer.topRuleIndex + composer.contentLines.length + 2).some(line => line.trim() === "Pasting…"),
+    imageNumbers: new Set(imageNumbersIn(withoutWhitespace(lines.join("")))) };
 }
 
-export function hasImageDraft(screen: string, baseline: PromptBaseline, count: number): boolean {
+export function imageDraftNumbers(screen: string, baseline: PromptBaseline, previous: readonly number[]): readonly number[] | undefined {
   const lines = screenLines(screen);
   const composer = composerOf(lines);
-  if (composer === undefined || menuOpen(lines, composer)) return false;
+  if (composer === undefined || readComposer(screen) !== "ready") return undefined;
   const text = withoutWhitespace(composer.contentLines.join(""));
   const markers = imageNumbersIn(text);
-  return text.replace(IMAGE_TOKEN, "") === "" && markers.length === count
-    && new Set(markers.filter(number => !baseline.imageNumbers.has(number))).size === count;
+  return text.replace(IMAGE_TOKEN, "") === "" && markers.length === previous.length + 1
+    && markers.every((number, index) => index < previous.length ? number === previous[index]
+      : !baseline.imageNumbers.has(number) && !previous.includes(number)) ? markers : undefined;
 }
 
 /** ready: a Claude Code composer is on screen and no menu is. menu: a menu marker is. unconfirmed: neither. */
@@ -175,7 +183,7 @@ export function readPromptScreen(screen: string, prompt: ClaudeImagePrompt, base
   if (transcriptEnd !== -1 && newestTurnIsThisSend(lines.slice(0, transcriptEnd), prompt, baseline)) {
     return "submitted";
   }
-  if (composer === undefined || menuOpen(lines, composer) || !baseline.composerEmpty) {
+  if (composer === undefined || readComposer(screen) !== "ready" || !baseline.composerEmpty) {
     return "unclear";
   }
   return sameSend(composer.contentLines, prompt) === undefined ? "unclear" : "held";
@@ -267,9 +275,7 @@ function menuOpen(lines: readonly string[], composer: Composer): boolean {
   return false;
 }
 
-/**
- * The user turn ends at the result line. Image replies may have blank lines inside the turn.
- */
+/** The selected user turn must contain the image markers seen before submission. */
 function newestTurnIsThisSend(transcript: readonly string[], prompt: ClaudeImagePrompt, baseline: PromptBaseline): boolean {
   const turnLines = newestTurnLines(transcript, true);
   if (turnLines === undefined) return false;
@@ -312,6 +318,8 @@ function sameSend(
   if (!tailsMatch || imageNumbers.length > prompt.imagePaths.length) {
     return undefined;
   }
+  if (prompt.imageNumbers !== undefined && (imageNumbers.length !== prompt.imageNumbers.length
+    || imageNumbers.some((number, index) => number !== prompt.imageNumbers?.[index]))) return undefined;
   return { imageNumbers };
 }
 

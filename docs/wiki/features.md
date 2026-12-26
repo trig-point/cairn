@@ -27,6 +27,10 @@ shows the departure page.
   `Unverified` one with no recorded sender. A lane's first brief names the agent that ran
   `cairn lane start` in its own Herdr pane. A prompt you just sent shows as
   `sent, not yet received` until the agent's session records it.
+- A Windows path in a message, one that starts with a drive such as `C:\` or with `\\server\share`,
+  keeps its backslashes and the underscores in its names. It ends at the first space: after a space in
+  `C:\Program Files\App\.config`, Markdown applies again and hides a backslash before punctuation. A path in
+  code is always shown whole.
 - A divider marks where the conversation was compacted
   (`Context compacted · earlier messages remain here`) or rewound
   (`Rewound here · messages above were abandoned`).
@@ -52,7 +56,12 @@ the images.
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
   Enter to pick one, or Esc to close it.
 - **Attach image** adds PNG or JPEG images to the prompt, up to 4 per prompt, 16 MB each and
-  32 MB in all. Each thumbnail has a **Remove** button. A machine that can't take images yet says
+  32 MB in all. You can also drop an image onto an agent's Terminal or Chat view, or paste it
+  there from a clipboard containing only an image. In Terminal view, pasted text goes to the
+  terminal even if the clipboard also contains an image. On Windows and Linux, use the browser's
+  Paste command or press Ctrl+V in the message box for images. The terminal's Ctrl+Shift+V
+  shortcut reads text. The images wait beside the message box until you send. Each thumbnail
+  has a **Remove** button. A machine that can't take images yet says
   `This machine can't take images yet.`
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
@@ -64,7 +73,8 @@ the images.
 ## Operator asks and answers
 
 An agent that needs a decision from you posts an **ask**. You answer it in the browser, and the
-reply goes back to the agent's pane.
+reply goes back to the agent's pane. If the agent has closed, the ask keeps your reply
+and reports **Not delivered**.
 
 - The app bar's menu shows **Operator asks (N)** and **Operator answers (N)**. A banner on the home
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
@@ -123,6 +133,9 @@ Before you select **Run**:
 - In PowerShell, `exit` loses the exit code.
 - Programs that the command starts end with the terminal.
 
+When you run `cairn ask post` from an agent pane, Cairn uses that pane as the reply target if
+you omit `--pane`.
+
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
 ```
@@ -139,6 +152,12 @@ cairn answer get <id>
 `--command-file` holds the one command line, with LF line endings. `--machine` names the machine
 that runs it and `--folder` the folder it starts in; the three go together. From Git Bash, set
 `MSYS_NO_PATHCONV=1` for a folder on a Mac.
+
+When that machine is connected, the post looks up the folder there, as **Run** does. A folder that is
+not found, is a file or is outside the machine's root refuses the post with `Folder is invalid: <folder>`, showing the folder as the host got
+it, so a path your shell rewrote is visible. Nothing is stored and you get no alert. When the machine
+is not connected, cannot look the folder up or does not answer within 3 seconds, the ask is posted and the command prints
+`folder not checked on <machine>`. `cairn ask get` prints the machine, folder and command.
 
 `--id` makes a retried post safe: the same id never posts twice. A review-round ask adds
 `--review-round <owner/repo>#<pr>:<round>` and three `--review-answer` values. `cairn ask receipt`
@@ -307,9 +326,12 @@ including `--template` for saved spawn templates.
   open one. With nothing highlighted, Enter opens the folder with exactly the typed name, or the only
   folder left. Text with a slash or backslash, or starting with a drive such as `C:`, is a path:
   press Enter to go there.
-- **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
-  **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
-  and `cairn lane start --template <id>` uses one.
+- **Templates** lists saved forms. Select one, then **Confirm and start**, to start a lane from it (a
+  Gemini template that names a machine starts on the click),
+  or fill the form and use **Save this form as** with **Save template**. When the template name is
+  in use, the lane gets the next free one, such as `misc-2`. **Rename** and
+  **Delete** change the saved list; **Delete** asks first. `cairn lane templates` lists the same
+  templates, and `cairn lane start --template <id>` uses one.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of

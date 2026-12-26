@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
-import { requestLaneTemplates, requestRecentClosedLanes, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { PAID_KEY_PREFIX, deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestProviderAccounts, requestRecentClosedLanes, saveLaneTemplate, type ProviderAccountsResult, type SavedLaneTemplate } from "@cairn/contract";
 
 import {
   useSpawnRecord,
@@ -28,7 +28,7 @@ import {
   useRailGroups,
   useRailWidthControls,
 } from "../../features/fleet/index.ts";
-import { pinnedMachineNames } from "../../features/settings/index.ts";
+import { pinnedMachineNames, reasonText } from "../../features/settings/index.ts";
 import { MachineFeedsStrip } from "../../shared/index.ts";
 import { SpawnForm } from "../../features/spawn/components/SpawnForm.js";
 import { TerminalForm } from "../../features/spawn/components/TerminalForm.js";
@@ -46,6 +46,33 @@ function QueryState({ message, error }: { message: string; error?: boolean }): R
       <p className={error ? "text-caution" : "text-ink-2"} role={error ? "alert" : "status"}>{message}</p>
     </section>
   );
+}
+
+/**
+ * The paid keys that a start can name, and why they could not be read.
+ * Exported for its test, which loads it through Vite, where Knip cannot see it.
+ * @public
+ */
+export function paidKeyChoices(read: ProviderAccountsResult | undefined, failed: boolean) {
+  const rows = read?.status !== "available" ? undefined : read.accounts.flatMap(({ paidKey, displayLabel }) =>
+    paidKey === undefined || displayLabel === null ? [] : [{ name: displayLabel.slice(PAID_KEY_PREFIX.length), switchedOn: paidKey.switchedOn }]);
+  const paidKeysUnread = failed ? "request refused" : read?.status === "unavailable" ? reasonText[read.reason] : null;
+  // A switched-on key is in the rotation, so a start on the subscriptions can be billed to it.
+  return { paidKeys: rows?.map(({ name }) => name), switchedOn: rows?.filter((row) => row.switchedOn).map(({ name }) => name), paidKeysUnread };
+}
+
+/** The list that Settings reads, which only a signed-in operator is given; read once Claude is chosen. */
+function usePaidKeys(operator: boolean) {
+  const [claudeChosen, setClaudeChosen] = useState(false);
+  const readPaidKeys = useCallback(() => setClaudeChosen(true), []);
+  const claudeAccounts = useQuery({
+    queryKey: ["spawn", "claude-accounts"],
+    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal),
+    enabled: claudeChosen && operator,
+    retry: false,
+    gcTime: 0,
+  });
+  return { ...paidKeyChoices(claudeAccounts.data, claudeAccounts.isError), readPaidKeys };
 }
 
 export function SpawnPage(): React.JSX.Element {
@@ -72,10 +99,19 @@ export function SpawnPage(): React.JSX.Element {
     retry: false,
     gcTime: 0,
   });
+  const { paidKeys, switchedOn, paidKeysUnread, readPaidKeys } = usePaidKeys(auth?.accessSession === true);
   const queryClient = useQueryClient();
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),
     onSuccess: (templates) => queryClient.setQueryData(["spawn", "lane-templates"], templates),
+  });
+  const editTemplate = useMutation({
+    mutationFn: (edit: Readonly<{ id: string; to?: string }>) => edit.to === undefined
+      ? deleteLaneTemplate({ accessToken, id: edit.id })
+      : renameLaneTemplate({ accessToken, id: edit.id, to: edit.to }),
+    onSuccess: (templates) => queryClient.setQueryData(["spawn", "lane-templates"], templates),
+    // Another tab may have changed the list, so a refusal reads it again.
+    onError: () => queryClient.invalidateQueries({ queryKey: ["spawn", "lane-templates"] }),
   });
   const spawnTransport = useSpawnTransport();
   const [choice, setChoice] = useState<"agent" | "terminal">("agent");
@@ -211,7 +247,16 @@ export function SpawnPage(): React.JSX.Element {
                 isError: templatesQuery.isError,
                 isSaving: saveTemplate.isPending,
                 saveError: saveTemplate.isError ? "Could not save" : null,
+                editError: !editTemplate.isError ? null
+                  : editTemplate.variables.to === undefined ? "Could not delete"
+                    : editTemplate.error instanceof LaneTemplateError ? editTemplate.error.message : "Could not rename",
+                onRename: (id, to) => editTemplate.mutate({ id, to }),
+                onDelete: (id) => editTemplate.mutate({ id }),
               }}
+              paidKeys={paidKeys}
+              paidKeysSwitchedOn={switchedOn}
+              paidKeysUnread={paidKeysUnread}
+              onClaudeChosen={readPaidKeys}
               onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}
               onSubmit={(draft, previousRequestId) => {
                 const nextRequestId = spawnTransport.spawnAgent(draft, previousRequestId);

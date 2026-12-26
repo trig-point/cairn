@@ -141,6 +141,7 @@ export type InputAdmission = Readonly<{
 
 export type InputAdmissionVerdict =
   | DaemonAdmissionVerdict
+  | { readonly kind: "session-changed" }
   | { readonly kind: "operator-session-required" }
   | { readonly kind: "unauthorized" };
 
@@ -180,7 +181,7 @@ export interface DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
-      requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> }>,
+      requireIdleEmpty?: IdleEmptyPrompt }>,
   ): Promise<void>;
 }
 
@@ -311,6 +312,8 @@ class PromptStartWatch {
   }
 }
 
+type IdleEmptyPrompt = Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
+
 type SessionPromptContext = Readonly<{
   reconnectDeadline: number;
   sequence: number | undefined;
@@ -328,7 +331,7 @@ type SessionPromptContext = Readonly<{
   onWriteSent?: (() => void) | undefined;
   sender?: PromptSender | undefined;
   /** An approved slash command from another agent: typed only over an idle, empty composer, and no turn follows. */
-  idleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> | undefined;
+  idleEmpty?: IdleEmptyPrompt | undefined;
   /** A sidecar-written notice is typed whatever the input line holds. */
   notice?: boolean | undefined;
   onLineOccupied?: (() => void) | undefined;
@@ -824,10 +827,29 @@ function routerCodeFromFailure(failure: unknown): ErrorMessage["code"] | undefin
     || failure.routerCode === "not-found"
     || failure.routerCode === "validation-failed"
     || failure.routerCode === "machine-not-connected"
+    || failure.routerCode === "session-command-menu-open"
     || failure.routerCode === "delivery-unconfirmed"
     || failure.routerCode === "operator-session-required"
     ? failure.routerCode
     : undefined;
+}
+
+function sessionPromptFailure(requestId: string, admission: InputAdmission, failure: unknown, sessionCommand: boolean): ErrorMessage {
+  if (failure instanceof PromptAttachmentRefusal) {
+    return createError(requestId, failure.routerCode, failure.message);
+  }
+  const rejectedAdmission = admissionVerdictFromFailure(failure);
+  if (rejectedAdmission !== undefined) {
+    return createAdmissionError(requestId, admission, rejectedAdmission);
+  }
+  const code = routerCodeFromFailure(failure);
+  if (sessionCommand) {
+    return code === "session-command-menu-open" || provesNothingTyped(failure)
+      ? createError(requestId, code ?? "internal", describeFailure(failure))
+      : createError(requestId, "delivery-unconfirmed", "Command delivery unknown");
+  }
+  return createError(requestId, code ?? "internal",
+    `Failed to deliver session prompt to pane ${admission.paneId}: ${describeFailure(failure)}`);
 }
 
 function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; composerBusy?: boolean } {
@@ -902,6 +924,7 @@ function withPartialDelivery(error: ErrorMessage, writtenBatches: number, totalB
 }
 
 function sessionPaneNotFound(message: SessionInputMessage | SessionKeysMessage | SessionPromptMessage): ErrorMessage {
+  if (message.type === "session.prompt" && message.sessionCommand === true) return createError(message.requestId, "not-found", "Agent session changed");
   return createError(
     message.requestId,
     "not-found",
@@ -936,6 +959,7 @@ function admissionErrorText(
   admission: InputAdmission,
   verdict: Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>,
 ): string {
+  if (verdict.kind === "session-changed") return "Agent session changed";
   if (verdict.kind === "unauthorized") return "Operator sign-in required";
   if (verdict.kind === "no-lease") {
     return `Owner ${admission.ownerId} does not hold an input lease for session ${admission.sessionId} on node ${admission.nodeId}`;
@@ -1036,26 +1060,31 @@ export class SessionInputHandler {
     const sequence = message.type === "session.prompt" ? this.#reservePromptSequence() : undefined;
     const sessionChainKey = JSON.stringify([message.nodeId, message.sessionId]);
     let lineOccupied = false;
-    const send = (reconnectDeadline = this.#now() + this.#deliveryTimeoutMs) => this.#enqueueSessionFrame(
-      sessionChainKey,
-      message.requestId,
-      () => {
-        if (current?.() === false) return Promise.resolve(createError(message.requestId, "unauthorized", "Operator sign-in required"));
-        const outcome = takenOver(message, takeover);
-        return "refused" in outcome
-          ? Promise.resolve(outcome.refused)
-          : this.#handleValidatedMessage(
-              outcome.deliver,
-              ownerId,
-              deliveryText,
-              { reconnectDeadline, sequence, onLatePromptSettled, onPromptDelivered, signal, current, onPromptNotTyped, receiptOnly, ...dispatch,
-                onLineOccupied: () => { lineOccupied = true; dispatch.onLineOccupied?.(); },
-                onPromptWriteIssued: observeWireSend ? undefined : onPromptWriteIssued,
-                onWriteSent: observeWireSend ? onPromptWriteIssued : undefined },
-              origin,
-            );
-      },
-    );
+    const deliver = (reconnectDeadline: number): Promise<ServerMessage> => {
+      if (current?.() === false) return Promise.resolve(createError(message.requestId, "unauthorized", "Operator sign-in required"));
+      const outcome = takenOver(message, takeover);
+      return "refused" in outcome
+        ? Promise.resolve(outcome.refused)
+        : this.#handleValidatedMessage(
+            outcome.deliver,
+            ownerId,
+            deliveryText,
+            { reconnectDeadline, sequence, onLatePromptSettled, onPromptDelivered, signal, current, onPromptNotTyped, receiptOnly, ...dispatch,
+              onLineOccupied: () => { lineOccupied = true; dispatch.onLineOccupied?.(); },
+              onPromptWriteIssued: observeWireSend ? undefined : onPromptWriteIssued,
+              onWriteSent: observeWireSend ? onPromptWriteIssued : undefined },
+            origin,
+          );
+    };
+    if (dispatch.idleEmpty?.sessionCommand === true && message.occurrenceId !== undefined) {
+      const reconnectDeadline = this.#now() + this.#deliveryTimeoutMs;
+      const send = () => deliver(reconnectDeadline);
+      return this.runInAgentOrder(message.nodeId, message.sessionId, message.occurrenceId, send);
+    }
+    const send = () => {
+      const reconnectDeadline = this.#now() + this.#deliveryTimeoutMs;
+      return this.#enqueueSessionFrame(sessionChainKey, message.requestId, () => deliver(reconnectDeadline));
+    };
     let answer = await send();
     // Each wait is outside the session's order, so other input still reaches the agent.
     while (lineOccupied && signal !== undefined && !signal.aborted && (dispatch.kickoff === true || this.#isFirstPrompt(message, undefined))) {
@@ -2015,7 +2044,8 @@ export class SessionInputHandler {
       admit: () => {
         const verdict = admit();
         if (verdict.kind !== "ok") return verdict;
-        return prompt.canDispatch?.() === false ? { kind: "operator-session-required" } : verdict;
+        if (prompt.canDispatch?.() !== false) return verdict;
+        return { kind: prompt.idleEmpty?.sessionCommand === true ? "session-changed" : "operator-session-required" };
       },
       onWriteSent: prompt.onWriteSent,
       beforeDispatch: () => { prompt.beforeDispatch?.(); },
@@ -2144,18 +2174,7 @@ export class SessionInputHandler {
         if (provesNothingTyped(failure) || refusedBeforeTyping || admissionVerdictFromFailure(failure) !== undefined) {
           claimKept = false;
         }
-        if (failure instanceof PromptAttachmentRefusal) {
-          return createError(message.requestId, failure.routerCode, failure.message);
-        }
-        const rejectedAdmission = admissionVerdictFromFailure(failure);
-        if (rejectedAdmission !== undefined) {
-          return createAdmissionError(message.requestId, admission, rejectedAdmission);
-        }
-        return createError(
-          message.requestId,
-          routerCodeFromFailure(failure) ?? "internal",
-          `Failed to deliver session prompt to pane ${admission.paneId}: ${describeFailure(failure)}`,
-        );
+        return sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true);
       }
       confirmWrite();
       const deliveredAt = this.#now();
@@ -2493,7 +2512,7 @@ export class SessionInputHandler {
     message: SessionInputMessage | SessionPromptMessage, sender: PromptSender | undefined,
   ): SessionInputMessage | SessionPromptMessage {
     const { nodeId, sessionId, occurrenceId } = message;
-    if (message.type !== "session.prompt" || occurrenceId === undefined || sender?.via === "ask"
+    if (message.type !== "session.prompt" || message.sessionCommand === true || occurrenceId === undefined || sender?.via === "ask"
       || this.#locateSessionPane(nodeId, sessionId, occurrenceId) !== undefined) return message;
     const current = this.#occurrenceLocator?.occurrenceAfterReconnect?.(nodeId, occurrenceId);
     return current !== undefined && this.#locator.locate(nodeId, sessionId)?.occurrenceId === current

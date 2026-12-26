@@ -36,7 +36,7 @@ import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./trac
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the routes need from the running tracked-work reads. `store()` is undefined once shutdown begins. */
-type PaidAgent = Readonly<{ machine: string; agent: string; paidKey?: string; paidRecord?: "unreadable" }>;
+type PaidAgent = Readonly<{ machine: string; agent: string; paidKey?: string; paidRecord?: "unreadable" | "unmatched" }>;
 
 export type TrackedWorkAccess = Readonly<{
   store: () => TrackedWorkStore | undefined;
@@ -370,7 +370,7 @@ export function createTrackedWorkDispositions(
   function withFirst(key: string, ready: ReadyAnswer, meter: Meter, context: RouterHandlerContext): ReadyAnswer {
     try {
       const store = access?.store();
-      const first = store === undefined ? undefined : meter(() => firstBefore(key, pageInput(store, EVERY_PROJECT, context)));
+      const first = store === undefined ? undefined : meter(() => store.withObservationRows(() => firstBefore(key, pageInput(store, EVERY_PROJECT, context))));
       return first === undefined ? ready : { ...ready, first };
     } catch (error) {
       diagnostics(`Tracked work next step before ${key} could not be read: ${error instanceof Error ? error.message : String(error)}`);
@@ -472,7 +472,7 @@ export function createTrackedWorkDispositions(
 
   /** The full page, or the summary without completed history. A selected project whose body is over the limit is sent without it. */
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
-    return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => {
+    return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => store.withObservationRows(() => {
       const input = pageInput(store, request, context);
       const page = summary ? buildTrackedWorkSummary(input) : buildTrackedWorkPage(input);
       const encode = (value: unknown): PageCodecResult<Reply> => {
@@ -499,12 +499,12 @@ export function createTrackedWorkDispositions(
       if (encoded.failure === "too-large") return refuse(requestId, "reply-over-cap", "Tracked work reply too large");
       diagnostics(`Tracked work page failed its schema: ${encoded.detail}`);
       return refuse(requestId, "internal", "Tracked work read failed");
-    });
+    }));
   }
 
   function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
-      if (request.list === "review-tokens") return readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context));
+      if (request.list === "review-tokens") return store.withObservationRows(() => readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context)));
       if (request.list === "board") return readBoard(requestId, store, request.project);
       const item = store.item(request.project);
       const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },

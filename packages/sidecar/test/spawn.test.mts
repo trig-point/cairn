@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
-import type { AgentSpawnManagedMessage, AgentSpawnMessage } from "@cairn/contract";
+import type { AgentSpawnManagedMessage, AgentSpawnMessage, AgentStateMessage } from "@cairn/contract";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import {
@@ -150,6 +150,63 @@ void test("without lane policy a managed start needs a named machine and can rep
       { type: "agent.spawn.placement", status: "reusable", message: "Automatic placement is off" });
     assert.deepEqual(port.calls, ["create:machine-a:/workspace/project", "start:machine-a:created-pane:named-agent:codex"]);
   } finally { pool.close(); }
+});
+
+void test("a numbered start takes the first free name, and two at once never take the same one", async (context) => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const world = (agentNames: readonly string[]) => {
+    const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+    context.after(() => pool.close());
+    pool.useLiveFleet(() => ({ agents: agentNames.map((agentName) => ({ agentName }) as AgentStateMessage), panes: new Set<string>() }));
+    const port = new PanePerStartPort();
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool,
+      startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+      placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    });
+    const start = (number: number, numberTakenName = true) => {
+      const startId = `14a3b319-dded-49aa-b61e-${String(number).padStart(12, "0")}`;
+      return handler.handleManagedMessage({ ...fields, name: "misc", type: "agent.spawn.managed", workingDirectory: ".",
+        requestId: `request-${number}`, ...(numberTakenName ? { numberTakenName } : {}),
+        placement: { version: "1", mode: "explicit", nodeId, startId, confirmation: { nodeId, startId, kind: fields.kind, route } },
+      }, { ownerId: "operator", admissionOwner: "operator" });
+    };
+    return { handler, port, start };
+  };
+  const started = (port: FakeSpawnPort) => port.startOptions.map((options) => options.name);
+
+  const gap = world(["misc", "misc-3"]);
+  const both = await Promise.all([gap.start(1), gap.start(2)]);
+  assert.deepEqual(both.map((reply) => reply.type === "agent.spawned" ? reply.name : reply), ["misc-2", "misc-4"]);
+  assert.deepEqual(started(gap.port).toSorted(), ["misc-2", "misc-4"]);
+  // The same request again is the same start under the same name, never a second one.
+  assert.partialDeepStrictEqual(await gap.start(1), { type: "agent.spawn.placement", status: "replay", result: { name: "misc-2" } });
+  assert.equal(gap.port.startOptions.length, 2);
+
+  // No agent holds the name yet; only the start still open does.
+  const open = world([]);
+  open.port.held = Promise.withResolvers<void>();
+  const first = open.start(1);
+  await open.port.entered.promise;
+  const release = open.port.held;
+  open.port.held = undefined;
+  assert.partialDeepStrictEqual(await open.start(2), { type: "agent.spawned", name: "misc-2" });
+  release.resolve();
+  assert.partialDeepStrictEqual(await first, { type: "agent.spawned", name: "misc" });
+
+  const typed = world(["misc"]);
+  await typed.start(1, false);
+  assert.deepEqual(started(typed.port), ["misc"]);
+
+  const full = world(["misc", ...Array.from({ length: 9 }, (_unused, index) => `misc-${index + 2}`)]);
+  assert.partialDeepStrictEqual(await full.start(1), { type: "agent.spawn.placement", status: "reusable", message: "misc to misc-10 are all taken" });
+  assert.deepEqual(started(full.port), []);
+
+  const unmanaged = world(["misc"]);
+  assert.partialDeepStrictEqual(await unmanaged.handler.handleClientMessage(
+    { ...SPAWN_MESSAGE, name: "misc", numberTakenName: true }, { ownerId: "operator", admissionOwner: "operator", oneShot: true }),
+    { type: "agent.spawned", name: "misc-2" });
 });
 
 void test("a browser keeps an observed start when its final write fails", async () => {
@@ -1145,3 +1202,111 @@ void test("a paid start carries the key's name to the connector, and only for th
   const subscription = await run(SPAWN_MESSAGE, undefined, operator);
   assert.deepEqual([subscription.asked, subscription.port.startOptions.map((options) => "paidKey" in options)], [[], [false]]);
 });
+
+void test("a paid start Cairn places says why no machine took it", async () => {
+  const route = { label: "Cairn gateway", revision: "a".repeat(64) };
+  const unusable = "Launch route unavailable (unreadable)";
+  const rows = [
+    { why: "Only the operator can start on a paid key.", requester: { fromLane: true, operator: false } },
+    { why: "A paid key starts Claude only.", kind: "codex" },
+    { why: "A pinned profile cannot use a paid key.", requester: { profile: "work" } },
+    { why: "This machine has no gateway for a paid key.", refusal: "This machine has no gateway for a paid key." },
+    { why: unusable, reading: unusable },
+    // A second machine that fails for another cause: its paid refusal wins, and a folder leaves the usual answer.
+    { why: "Paid key work is not in Settings.", refusal: "This machine has no gateway for a paid key.", second: "Paid key work is not in Settings." },
+    { why: "No eligible machine", refusal: "This machine has no gateway for a paid key.", second: "folder" },
+    { why: "No eligible machine", reading: unusable, second: "folder" },
+  ];
+  for (const { why, requester = {}, kind = "claude", refusal, reading, second } of rows) {
+    const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind };
+    const nodes = second === undefined ? [nodeId] : [nodeId, "machine-b"];
+    const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2, "machine-b": 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: Object.fromEntries(nodes.map(node => [node, { slotOccupancy: 0, launchCredits: [] }])) }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
+      paidKeyRefusalFor: (node) => Promise.resolve(node === nodeId ? refusal : second === "folder" ? undefined : second),
+      machines: { isConnected: () => true }, port: new FakeSpawnPort(), reservations: pool, allowedKinds: ["claude", "codex"],
+      startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
+      ...(reading === undefined ? {} : { launchRouteFor: () => ({ route: "unusable" as const, reason: "unreadable" as const }) }),
+      placement: { nodes: () => nodes, read: (node) => node === nodeId && reading !== undefined ? reading : { leg: route, daemonGeneration: 1, runtime: "1.0.0", route } },
+      directoryResolver: { resolve: (request) => request.nodeId !== nodeId && second === "folder"
+        ? Promise.reject(new Error("no such folder")) : Promise.resolve({ absolutePath: "/workspace/project" }) },
+    });
+    try {
+      const anywhere = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", paidKey: "work", workingDirectory: ".",
+        placement: { mode: "automatic", version: "1", startId: "44a3b319-dded-49aa-b61e-47eca196ffcc" } },
+        { ownerId: "operator", admissionOwner: "operator", operator: true, ...requester });
+      assert.partialDeepStrictEqual(anywhere, { status: "reusable", message: why }, why);
+    } finally { pool.close(); }
+  }
+});
+
+void test("a managed paid start is checked on the chosen machine and keeps its key through the confirmation", async () => {
+  const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "claude" };
+  const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const port = new FakeSpawnPort();
+  const route = { label: "Cairn gateway", revision: "a".repeat(64) };
+  const asked: string[] = [];
+  let refusal: string | undefined;
+  let subscription: string | undefined;
+  const handler = new SpawnHandler({ accountRefusalFor: () => subscription,
+    machines: new FixedMachineDirectory(true), port, reservations: pool, allowedKinds: ["claude"],
+    paidKeyRefusalFor: (target, name) => { asked.push(`${target} ${name}`); return Promise.resolve(refusal); },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
+    placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+  });
+  const operator = { ownerId: "operator", admissionOwner: "operator", operator: true } as const;
+  const placement = { mode: "explicit", nodeId, version: "1", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const paid: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", placement, paidKey: "work" };
+  const unpaid: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", placement };
+  const confirmed = async (message: AgentSpawnManagedMessage, offered: AgentSpawnManagedMessage) => {
+    const preview = await handler.handleManagedMessage(offered, operator);
+    assert.equal(preview.type, "agent.spawn.placement");
+    return await handler.handleManagedMessage({ ...message, placement: { ...placement, confirmation: preview.offer! } }, operator);
+  };
+  try {
+    for (const [message, offered] of [[unpaid, paid], [paid, unpaid]] as const) {
+      assert.partialDeepStrictEqual(await confirmed(message, offered), { status: "confirm" });
+      assert.deepEqual(port.calls, []);
+    }
+    const lane = await handler.handleManagedMessage({ ...paid, placement: { ...placement, startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" } },
+      { ownerId: "lane", admissionOwner: "lane", fromLane: true });
+    assert.partialDeepStrictEqual(lane, { status: "reusable", message: "Only the operator can start on a paid key." });
+    // From here on there is no subscription, which a paid start must not need.
+    subscription = "No Claude account on the gateway. Add one in Settings.";
+    refusal = "Paid key work is not in Settings.";
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(paid, operator), { status: "reusable", message: refusal });
+    const anywhere = await handler.handleManagedMessage({ ...paid, workingDirectory: ".", placement: { mode: "automatic", version: "1", startId: "34a3b319-dded-49aa-b61e-47eca196ffcc" } }, operator);
+    assert.partialDeepStrictEqual(anywhere, { status: "reusable", message: refusal });
+    assert.deepEqual(port.calls, []);
+    refusal = undefined;
+    asked.length = 0;
+    await confirmed(paid, paid);
+    assert.deepEqual([[...new Set(asked)], port.startOptions.map((options) => options.paidKey)], [[`${nodeId} work`], ["work"]]);
+  } finally { pool.close(); }
+});
+
+class PanePerStartPort extends FakeSpawnPort {
+  /** While set, a start waits for it, so another can be sent meanwhile. */
+  public held: PromiseWithResolvers<void> | undefined;
+  public readonly entered = Promise.withResolvers<void>();
+  #panes = 0;
+
+  public override createPane(_nodeId: string, _workingDirectory: string, requester?: SpawnRequester): Promise<CreatedPane> {
+    this.#panes += 1;
+    const pane = { paneId: `pane-${this.#panes}`, terminalId: `terminal-${this.#panes}`, workspaceId: "workspace", ownership: "ownership" };
+    requester?.reservation?.beforeCreate(requester.replyFields);
+    requester?.reservation?.bind(pane);
+    return Promise.resolve(pane);
+  }
+
+  public override async startAgent(...args: Parameters<FakeSpawnPort["startAgent"]>): Promise<StartedAgent> {
+    const [, pane] = args;
+    const gate = this.held;
+    const started = await super.startAgent(...args);
+    this.entered.resolve();
+    await gate?.promise;
+    return { ...started, agentId: pane.terminalId, paneId: pane.paneId, sessionId: `session-${pane.paneId}` };
+  }
+}

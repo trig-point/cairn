@@ -266,8 +266,12 @@ export interface SpawnDraft {
   readonly bypass?: boolean;
   /** Close the lane after its report. Never stored, so a reload always starts unchecked. */
   readonly oneShot?: boolean;
+  /** A saved setup's start, whose taken name the host numbers. A typed name is never numbered. */
+  readonly numberTakenName?: boolean;
   /** The past conversation chosen to resume. Never stored; it belongs to one machine, type and folder. */
   readonly resumeSessionId?: string;
+  /** The paid Claude key, by its name in Settings. Never stored; absent means the subscriptions. */
+  readonly paidKey?: string;
 }
 
 export const emptySpawnDraft: SpawnDraft = {
@@ -327,7 +331,7 @@ export function templateStartable(template: SavedLaneTemplate): boolean {
   return template.kind !== undefined && template.folder !== undefined;
 }
 
-/** Names the lane exactly after the template; a name already in use is refused at start like any other. */
+/** Names the lane after the template; the host gives it the next free number when that name is in use. */
 export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
   const name = committedAgentName(normalizeAgentNameInput(template.id)).slice(0, AGENT_NAME_MAX_LENGTH).replace(/-+$/u, "");
   const kind = template.kind ?? "";
@@ -335,7 +339,7 @@ export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
   return {
     ...emptySpawnDraft,
     machine: template.machine ?? "", name: name || "lane", kind,
-    workingDirectory: template.folder ?? "", model: template.model ?? "", effort,
+    workingDirectory: template.folder ?? "", model: template.model ?? "", effort, numberTakenName: true,
     ...(template.bypass === true ? { bypass: true } : {}),
   };
 }
@@ -361,7 +365,8 @@ export type SpawnDraftField =
   | "parent"
   | "model"
   | "effort"
-  | "resume";
+  | "resume"
+  | "paidKey";
 
 export function updateSpawnDraft(
   currentDraft: SpawnDraft,
@@ -375,12 +380,13 @@ export function updateSpawnDraft(
       return {
         ...draftWithoutBypass(currentDraft),
         ...(currentDraft.oneShot === true ? { oneShot: true } : {}),
+        ...(currentDraft.numberTakenName === true ? { numberTakenName: true } : {}),
         machine: fieldValue ?? "",
         workingDirectory: "",
       };
     }
     case "name":
-      return { ...currentDraft, name: fieldValue ?? "" };
+      return { ...currentDraft, name: fieldValue ?? "", ...(currentDraft.numberTakenName === true ? { numberTakenName: false } : {}) };
     case "kind": {
       const nextKind = fieldValue ?? "";
       // A level the new harness does not accept would be refused at the connector, so it is
@@ -398,8 +404,10 @@ export function updateSpawnDraft(
     case "resume":
       return fieldValue === null || fieldValue === ""
         ? draftWithoutResume(currentDraft)
-        : { ...currentDraft, resumeSessionId: fieldValue,
+        : { ...draftWithoutPaidKey(currentDraft), resumeSessionId: fieldValue,
           ...(resumesAtSessionSettings(currentDraft.kind) ? { model: "", effort: "" } : {}) };
+    case "paidKey":
+      return fieldValue === null ? draftWithoutPaidKey(currentDraft) : { ...currentDraft, paidKey: fieldValue };
     case "parent": {
       const chosenParent = fieldValue === null ? null : parseSpawnParentOptionValue(fieldValue);
       return {
@@ -457,11 +465,27 @@ export function writeSpawnDraft(
   draft: SpawnDraft,
   storage: SpawnDraftStorage | undefined = browserSessionStorage(),
 ): void {
-  storage?.setItem(webConfig.spawnDraftStorageKey, JSON.stringify(draftWithoutBypass(draft)));
+  storage?.setItem(webConfig.spawnDraftStorageKey, JSON.stringify(draftWithoutPaidKey(draftWithoutBypass(draft))));
+}
+
+function draftWithoutPaidKey(draft: SpawnDraft): SpawnDraft {
+  const { paidKey, ...rest } = draft;
+  void paidKey;
+  return rest;
+}
+
+/**
+ * A resume names the key saved in its row, so the host checks that key and asks for no subscription.
+ * With no row the person's choice stands, and the host refuses one that is not the conversation's.
+ */
+export function withSavedPaidKey(draft: SpawnDraft, saved: Readonly<{ paidKey?: string | undefined }> | undefined): SpawnDraft {
+  if (draft.resumeSessionId === undefined || saved === undefined) return draft;
+  return saved.paidKey === undefined ? draftWithoutPaidKey(draft) : { ...draft, paidKey: saved.paidKey };
 }
 
 function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
-  return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}) };
+  return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}),
+    ...(draft.numberTakenName === true ? { numberTakenName: true } : {}) };
 }
 
 function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
@@ -474,6 +498,7 @@ function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
     parentNodeId: draft.parentNodeId,
     model: draft.model,
     effort: draft.effort,
+    ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
 }
 
@@ -495,7 +520,9 @@ export function agentSpawnMessage(
     ...(draft.effort === "" ? {} : { effort: draft.effort as AgentSpawnManagedMessage["effort"] }),
     ...(draft.bypass === true ? { permissionMode: "bypass" as const } : {}),
     ...(draft.oneShot === true ? { oneShot: true } : {}),
+    ...(draft.numberTakenName === true ? { numberTakenName: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
+    ...(draft.kind !== "claude" || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
   if (draft.kind === "gemini" && draft.machine !== "") {
     return { type: "agent.spawn", nodeId: draft.machine, ...shared };
@@ -522,6 +549,8 @@ export interface SpawnRecord extends SpawnDraft {
   readonly confirmation?: SpawnRouteOffer;
   readonly offer?: SpawnRouteOffer;
   readonly targetNodeId?: string;
+  /** The name the host gave a numbered start. Shown only: a retry sends `name`, the one asked for. */
+  readonly givenName?: string;
   /** How far the spawn has been observed to get, separate from whether the request settled. */
   readonly stage: ActionStage;
   /** The pane the machine created, known from the delivered stage onward. */
@@ -549,7 +578,6 @@ export class SpawnStateStore {
   private readonly now: () => string;
   private readonly onProtocolError: (error: Error) => void;
   private latest: string | null = null;
-
   public constructor(options: SpawnStateStoreOptions = {}) {
     this.now = options.now ?? (() => new Date().toISOString());
     this.onProtocolError = options.onProtocolError ?? (() => undefined);
@@ -580,14 +608,18 @@ export class SpawnStateStore {
     // Route confirmation belongs to the previous start ID.
     const continuing = previous?.status === "failed" ? undefined : previous;
     if (continuing !== undefined && (activeId === null || continuing.status === "pending")) return undefined;
-    const payload = continuing ?? draft;
+    const chosen = continuing ?? draft;
+    // A retry under a new start ID could run beside its first try, so the taken name has to stop it.
+    const payload = previousRequestId === undefined || continuing?.startId !== undefined ? chosen : { ...chosen, numberTakenName: false };
     const confirmation = continuing?.status === "confirm" ? continuing.offer : continuing?.confirmation;
     const message = agentSpawnMessage(payload, requestId, continuing?.startId, confirmation);
     return this.begin({ ...draftWithoutBypass(payload),
       ...(payload.bypass === true ? { bypass: true } : {}),
       ...(payload.oneShot === true ? { oneShot: true } : {}),
+      ...(payload.numberTakenName === true ? { numberTakenName: true } : {}),
       ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: payload.resumeSessionId }),
       requestId,
+      ...(continuing?.givenName === undefined ? {} : { givenName: continuing.givenName }),
       ...(message.type === "agent.spawn.managed" ? { startId: message.placement.startId } : {}),
       ...(confirmation === undefined ? {} : { confirmation }),
     }) ? message : undefined;
@@ -601,7 +633,7 @@ export class SpawnStateStore {
     return true;
   }
 
-  public begin(draft: SpawnDraft & Pick<SpawnRecord, "requestId" | "startId" | "confirmation">): boolean {
+  public begin(draft: SpawnDraft & Pick<SpawnRecord, "requestId" | "startId" | "confirmation" | "givenName">): boolean {
     if (this.records.has(draft.requestId)) {
       this.onProtocolError(new Error(`Spawn request ${draft.requestId} was already recorded`));
       return false;
@@ -642,6 +674,7 @@ export class SpawnStateStore {
     } else if (message.type === "agent.spawn.delivered") {
       this.records.set(message.requestId, {
         ...currentRecord,
+        ...hostGivenName(currentRecord, message.name),
         targetNodeId: message.nodeId,
         stage: advanceActionStage(currentRecord.stage, "delivered"),
         deliveredPaneId: message.paneId,
@@ -649,6 +682,7 @@ export class SpawnStateStore {
     } else if (message.type === "agent.spawn.pending") {
       this.records.set(message.requestId, {
         ...currentRecord,
+        ...hostGivenName(currentRecord, message.name),
         targetNodeId: message.nodeId,
         status: "start-unconfirmed",
         stage: advanceActionStage(currentRecord.stage, "delivered"),
@@ -675,11 +709,13 @@ export class SpawnStateStore {
     const expectedNode = record.machine || undefined;
     if (status === "confirm" && result === undefined && nodeId === undefined && message.message === undefined
       && offer !== undefined && offer.startId === record.startId && offer.kind === record.kind
+      && offer.paidKey === (record.kind === "claude" ? record.paidKey : undefined)
       && (expectedNode === undefined || offer.nodeId === expectedNode)) return { ...record, status, offer };
     const replayNode = record.confirmation?.nodeId ?? expectedNode ?? record.targetNodeId;
     const automaticReplay = replayNode === undefined && record.startId !== undefined;
     if (status === "replay" && offer === undefined && result !== undefined && nodeId === result.nodeId
-      && (automaticReplay || replayNode === result.nodeId) && result.name === record.name
+      && (automaticReplay || replayNode === result.nodeId)
+      && (record.numberTakenName === true || result.name === record.name)
       && message.message === undefined) {
       return acknowledgedSpawn(record, { type: "agent.spawned", requestId: message.requestId, ...result });
     }
@@ -752,6 +788,11 @@ export class SpawnStateStore {
       listener();
     }
   }
+}
+
+/** Only a numbered start gets a name other than the one asked for. */
+function hostGivenName(record: SpawnRecord, name: string): Pick<SpawnRecord, "givenName"> {
+  return name === record.name ? {} : { givenName: name };
 }
 
 function acknowledgedSpawn(record: SpawnRecord, message: AgentSpawnedMessage): SpawnRecord {
