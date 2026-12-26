@@ -77,7 +77,7 @@ export function recordPaidSession(folder: string, sessionId: string, name: strin
 
 type PaneSessionOptions = Readonly<{
   folder: string;
-  route: (sessionId: string, signal: AbortSignal) => Promise<CodexSessionRoute>;
+  route: (sessionId: string, signal: AbortSignal, onDiagnostic: (message: string) => void) => Promise<CodexSessionRoute>;
   onDiagnostic: (message: string, error?: unknown) => void;
 }>;
 
@@ -87,6 +87,7 @@ type PaneSessionOptions = Readonly<{
  */
 export class PaidCodexPaneSessions {
   readonly #asking = new Set<string>();
+  readonly #said = new Set<string>();
   readonly #options: PaneSessionOptions;
 
   public constructor(options: PaneSessionOptions) {
@@ -101,7 +102,12 @@ export class PaidCodexPaneSessions {
   }
 
   async #record(sessionId: string, launchedOn: string): Promise<void> {
-    const file = await this.#options.route(sessionId, AbortSignal.timeout(SESSION_READ_LIMIT_MS));
+    const file = await this.#options.route(sessionId, AbortSignal.timeout(SESSION_READ_LIMIT_MS), (message) => {
+      // Every list asks, for hours where no turn is written: each line is logged once.
+      if (this.#said.has(message)) return;
+      this.#said.add(message);
+      this.#options.onDiagnostic(message);
+    });
     if (typeof file !== "object" || file.paidKey !== launchedOn) return;
     recordPaidSession(this.#options.folder, sessionId, paidStartAccount(this.#options.folder, sessionId, launchedOn, file)!);
   }

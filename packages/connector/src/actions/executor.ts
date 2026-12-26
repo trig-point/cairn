@@ -375,7 +375,8 @@ export type ActionExecutorOptions = Readonly<{
   launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
   paidConversationsPath?: string;
   /** Read for a Codex resume with no paid record, in the resumed agent's Codex home; undefined is the connector's own. */
-  codexSessionRoute?: (sessionId: string, signal: AbortSignal, codexHome: string | undefined) => Promise<CodexSessionRoute>;
+  codexSessionRoute?: (sessionId: string, signal: AbortSignal, codexHome: string | undefined,
+    onDiagnostic?: (message: string) => void) => Promise<CodexSessionRoute>;
   /** The canonical machine's publisher. Absent, corpus.write is neither offered nor run. */
   corpusPublisher?: CorpusPublisherPort;
   reviewRoundCheckpoint?: ReviewRoundCheckpointQuery | undefined;

@@ -862,12 +862,14 @@ void test("a session made inside a paid Codex pane is recorded and marked once i
       shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20,
         argv: ["codex", "-c", "model_provider='cairn-gateway-paid'", "-m", "paid-work/gpt-5.5"] }] }) });
     let asked = 0;
+    const said: string[] = [];
     let listener: FeedEventListener | undefined;
     const sockets = fakeSockets();
     const timer = new ManualTimer();
     const connector = shutdownFixture({
       socketFactory: sockets.factory, reconnectDelayTimer: timer, paidPanes: reader, paidConversationsPath: conversations,
-      codexSessionRoute: () => Promise.resolve(answers[Math.min(asked++, answers.length - 1)]!),
+      onDiagnostic: (message) => said.push(message),
+      codexSessionRoute: (_sessionId, _signal, _home, note) => { note!("no Codex session file"); return Promise.resolve(answers[Math.min(asked++, answers.length - 1)]!); },
       feedSource: { nodeId: "gateway", subscribe: (subscribed) => { listener = subscribed; return () => { listener = undefined; }; } },
       agentIdentities: createAgentIdentities({ path, herdrSession: "default", timer, onDiagnostic: () => undefined,
         startCodexThreadServer: () => assert.fail("unexpected Codex process"), startMuseSessionServer: () => assert.fail("unexpected Muse process") }),
@@ -884,6 +886,7 @@ void test("a session made inside a paid Codex pane is recorded and marked once i
       await new Promise((done) => setImmediate(done));
     }
     assert.equal(await readFile(join(conversations, CODEX_THREAD), "utf8").catch(() => undefined), recorded ? "work" : undefined, name);
+    assert.deepEqual(said.filter(line => line === "no Codex session file"), ["no Codex session file"], name);
     reader.apply(list);
     await new Promise((done) => setImmediate(done));
     const stamped = reader.apply(list);

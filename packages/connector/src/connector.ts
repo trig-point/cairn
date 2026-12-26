@@ -2335,7 +2335,7 @@ export class FleetConnector {
     const store = agentIdentities?.cache.current();
     if (event.event !== "agent.list" || paidConversationsPath === undefined || codexSessionRoute === undefined || store?.kind !== "ok") return;
     this.paidCodexPanes ??= new PaidCodexPaneSessions({ folder: paidConversationsPath, onDiagnostic: this.onDiagnostic,
-      route: (sessionId, signal) => codexSessionRoute(sessionId, signal, undefined) });
+      route: (sessionId, signal, note) => codexSessionRoute(sessionId, signal, undefined, note) });
     for (const { agent, agent_session: session, cairn_agent_id: id } of event.agents) {
       if (agent !== "codex" || session?.kind !== "id" || !id) continue;
       const launchedOn = store.records.find((record) => record.cairnAgentId === id)?.launchSettings?.paidKey;
