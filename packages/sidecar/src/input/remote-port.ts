@@ -49,7 +49,7 @@ type InputActionPayload<TAction extends InputActionName> = Extract<
   Readonly<{ action: TAction }>
 >["payload"];
 type InputAdmissionRefusal = Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>;
-type AttachmentCall = Readonly<{ deadlineMs: number; confirmed: (result: unknown) => boolean }>;
+type AttachmentCall = Readonly<{ deadlineMs: number; confirmed: (result: unknown) => boolean; imageAnswer: boolean }>;
 type InputAuthority = Pick<MachineAuthorityRegistry, "dispatch"> & Partial<
   Pick<MachineAuthorityRegistry, "controlReadiness" | "waitForCurrentFenceAcknowledgement" | "promptNotDispatched">
 >;
@@ -157,7 +157,7 @@ export class RemoteInputPort implements DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{
-      composerGuard?: boolean; requestId?: string;
+      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
     }>,
@@ -166,6 +166,7 @@ export class RemoteInputPort implements DaemonInputPort {
     if (idleEmpty?.sessionCommand === true) {
       return this.#submitSessionCommand(nodeId, paneId, prompt, admission, idleEmpty.claudeSessionId, options?.requestId);
     }
+    const requireImageSubmission = attachments !== undefined && options?.requireImageSubmission === true;
     // An older connector would drop the field and type over whatever the box holds.
     if (idleEmpty !== undefined && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
       throw new PromptAttachmentRefusal("Prompt not typed: update Cairn on that machine", "operator-session-required");
@@ -176,7 +177,10 @@ export class RemoteInputPort implements DaemonInputPort {
     const writesEveryImage = (result: unknown): boolean => (
       attachments === undefined || confirmsEveryImage(result, attachments.length)
     );
-    const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined;
+    const confirmationMissing = (result: unknown) => requireImageSubmission && submissionOf(result) !== "confirmed";
+    const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined
+      && !confirmationMissing(result);
+    const verify = requireImageSubmission || verifiesTextPrompt(attachments, options?.composerGuard, prompt);
     let result: unknown;
     try {
       result = await this.#dispatch(
@@ -193,14 +197,13 @@ export class RemoteInputPort implements DaemonInputPort {
           ...(attachments === undefined ? {} : { attachments: [...attachments] }),
           ...(options?.composerGuard === true ? { composerGuard: true as const } : {}),
           ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
-          ...(attachments === undefined && options?.composerGuard === false && !isSlashPrompt(prompt)
-            ? { verifySubmission: true as const } : {}),
+          ...(verify ? { verifySubmission: true as const } : {}),
         },
         admission,
         onLateAccepted,
         attachments === undefined
           ? undefined
-          : { deadlineMs: ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS, confirmed: submitsEveryImage },
+          : { deadlineMs: ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS, confirmed: submitsEveryImage, imageAnswer: requireImageSubmission },
         options?.requestId,
       );
     } catch (failure: unknown) {
@@ -211,7 +214,8 @@ export class RemoteInputPort implements DaemonInputPort {
     }
     const mark = (result as PromptActionResult | undefined)?.transcriptMark;
     if (typeof mark === "number") idleEmpty?.onMark?.(mark);
-    const unsubmitted = unsubmittedText(result, attachments !== undefined);
+    const unsubmitted = unsubmittedText(result, attachments !== undefined)
+      ?? (confirmationMissing(result) ? ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT : undefined);
     if (unsubmitted !== undefined) {
       throw new PromptAttachmentRefusal(unsubmitted, "delivery-unconfirmed");
     }
@@ -287,6 +291,7 @@ export class RemoteInputPort implements DaemonInputPort {
           : settlement.settlement.reason,
         admission,
         "requireIdleEmpty" in payload && payload.requireIdleEmpty?.sessionCommand === true,
+        attachmentCall?.imageAnswer,
       );
     }
     if (attachmentCall === undefined && !settlement.settlement.result.accepted) {
@@ -398,12 +403,9 @@ export class RemoteInputPort implements DaemonInputPort {
         ...(onLateAccepted === undefined
           ? {}
           : {
-              onLateOk: (lateSettlement: Readonly<{ outcome: string; result?: { accepted?: boolean } }>) => {
-                if (
-                  confirmsReceipt(lateSettlement, attachmentCall)
-                ) {
-                  onLateAccepted();
-                }
+              onLateOk: (lateSettlement) => {
+                if (confirmsReceipt(lateSettlement, attachmentCall)) onLateAccepted();
+                else if (provesNoWrite(lateSettlement)) admission.onLateNotTyped?.();
               },
             }),
       },
@@ -469,11 +471,13 @@ export class RemoteInputPort implements DaemonInputPort {
     reason: unknown,
     admission: InputAdmissionValidator,
     sessionCommand: boolean,
-  ): RemoteInputPortError {
+    imageAnswer: boolean | undefined,
+  ): RemoteInputPortError | PromptAttachmentRefusal {
     const reasonText = describeReason(reason);
     if (sessionCommand) return sessionCommandError(outcome, reasonText);
     const guardRefusal = outcome === "refused" && action === "agent.prompt" ? PROMPT_GUARD_REFUSALS.get(reasonText) : undefined;
     if (guardRefusal !== undefined) {
+      if (imageAnswer === true) return new PromptAttachmentRefusal(guardRefusal, "operator-session-required");
       return new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${guardRefusal}`, "operator-session-required", undefined, true,
         reasonText === "prompt-composer-unconfirmed");
     }
@@ -505,6 +509,10 @@ function confirmsReceipt(receipt: InputReceipt, attachmentCall: AttachmentCall |
     && unsubmittedText(receipt.result) === undefined && (attachmentCall?.confirmed(receipt.result) ?? true);
 }
 
+function provesNoWrite({ outcome, result }: InputReceipt): boolean {
+  return outcome === "refused" || outcome === "unsupported" || (outcome === "ok" && result?.accepted === false);
+}
+
 async function waitForInputReceipt<TReply extends { settlement: InputReceipt }>(
   reply: Promise<TReply>,
   { dispatchSignal: signal, onLateNotTyped }: InputAdmissionValidator,
@@ -521,11 +529,8 @@ async function waitForInputReceipt<TReply extends { settlement: InputReceipt }>(
     if (result !== undefined) return result;
     // Once a write is in flight, its receipt can still correct an unconfirmed answer.
     void reply.then(late => {
-      const { outcome, result } = late.settlement;
       if (confirmsReceipt(late.settlement, attachmentCall)) onLateAccepted?.();
-      else if (outcome === "refused" || outcome === "unsupported" || (outcome === "ok" && result?.accepted === false)) {
-        onLateNotTyped?.();
-      }
+      else if (provesNoWrite(late.settlement)) onLateNotTyped?.();
     }, () => undefined);
     throw new RemoteInputPortError("The write receipt did not arrive before the deadline", "delivery-unconfirmed");
   } finally {
@@ -551,8 +556,16 @@ function confirmsEveryImage(result: unknown, imageCount: number): boolean {
     && paths.every((path: unknown) => typeof path === "string" && (posix.isAbsolute(path) || win32.isAbsolute(path)));
 }
 
+function submissionOf(result: unknown): unknown {
+  return typeof result === "object" && result !== null && "submission" in result ? result.submission : undefined;
+}
+
+function verifiesTextPrompt(attachments: readonly EncodedPromptAttachment[] | undefined, guard: boolean | undefined, text: string): boolean {
+  return attachments === undefined && guard === false && !isSlashPrompt(text);
+}
+
 function unsubmittedText(result: unknown, withImages = true): string | undefined {
-  const submission = typeof result === "object" && result !== null && "submission" in result ? result.submission : undefined;
+  const submission = submissionOf(result);
   if (submission === "held") {
     return withImages ? PROMPT_HELD_TEXT : "Prompt not submitted";
   }
@@ -619,6 +632,7 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["prompt-menu-open", MENU_OPEN_TEXT],
   ["prompt-composer-unconfirmed", NO_CLAUDE_COMPOSER_TEXT],
   ["prompt-pane-unread", PANE_UNREAD_TEXT],
+  ["prompt-image-proof-unavailable", "Image submission proof unavailable"],
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
 

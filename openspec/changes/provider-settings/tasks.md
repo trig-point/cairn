@@ -528,7 +528,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 7.59 A Gemini start on Windows tries its check again when it ran out of time (CAI-7129)
 
-- [ ] 7.60 The connector's saved-port test no longer fails when the system hands out the same free port again (CAI-7130)
+- [x] 7.60 The connector's saved-port test no longer fails when the system hands out the same free port again (CAI-7130)
 
 - [x] 7.43 Cairn remembers which Claude conversation uses a paid key, and every start and resume follows it or is refused (CAI-6943)
 

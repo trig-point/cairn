@@ -1546,10 +1546,15 @@ void test("only a plain port number in a regular file is taken back", posixOnly,
       symlinkSync(target, claudePortFile(paths));
     }
     const diagnostics: string[] = [];
+    // A refused row holds the saved port, so the system cannot hand it out by chance, and taking it back says so.
+    const holder = row.reused ? undefined : createServer().listen(saved, "127.0.0.1");
+    context.after(() => holder?.close());
+    if (holder !== undefined) await once(holder, "listening");
     const gateway = claudeGateway(paths, 18456, diagnostics);
     context.after(() => gateway.stop());
     await gateway.start();
     assert.deepEqual([claudePort(paths) === saved, diagnostics], [row.reused, []], row.name);
+    holder?.close();
     await gateway.stop();
   }
 });
