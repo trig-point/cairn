@@ -320,7 +320,7 @@ export function readBoardCommits(database: Database): Readonly<{ commits: readon
       return error instanceof Error ? error : new Error(String(error));
     }
   });
-  return { commits: read.filter((commit) => !(commit instanceof Error)), isDamaged: read.some((commit) => commit instanceof Error) };
+  return { commits: read.filter((commit): commit is ShownCommit => !(commit instanceof Error)), isDamaged: read.some((commit) => commit instanceof Error) };
 }
 
 /** The next steps first seen after `sinceMs`, ended ones too, oldest first, and when each damaged entry was first seen on which ticket. */

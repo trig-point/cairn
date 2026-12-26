@@ -32,7 +32,10 @@ function board(context: TestContext) {
     const read = decodeBoardListTolerant(sent[0]?.slice ?? assert.fail(JSON.stringify(sent)));
     return read.ok ? read.value : assert.fail(read.detail);
   };
-  const linesAt = (minute: number) => { const lines = boardListLines(answer(minute), (stamp) => stamp.slice(11, 16)); return lines.slice(lines.findIndex((line) => line.startsWith("What happened")) + 2); };
+  const linesAt = (minute: number) => { const lines = boardListLines(answer(minute), (stamp) => stamp.slice(11, 16)); 
+    const start = lines.findIndex((line) => line.startsWith("What happened"));
+    assert.equal(lines[start + 1], "  Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing.");
+    return lines.slice(start + 2); };
   return { run, on, pass, step, status, reviews, answer, linesAt };
 }
 type Board = ReturnType<typeof board>;
@@ -101,11 +104,13 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     const repositoryRef = { connectionId: "github", externalId: "o/r" };
     const merge = (minute: number, number: number, snapshot: object) => {
       on(minute - 1, () => run.merged("CAI-2", number, "open"));
-      on(minute, () => run.commit(pull(number), run.store.listObservations("merge", pull(number))[0]!.scope, { sourceChangedAt: time(minute - 1), snapshot: { repositoryRef, ...snapshot } }));
+      on(minute, () => run.commit(pull(number), run.store.listObservations("merge", pull(number))[0]!.scope, { readAt: time(minute + 3), sourceChangedAt: time(minute - 1), snapshot: { repositoryRef, ...snapshot } }));
     };
     merge(20, 9, { state: "closed-unmerged" });
     status(20, 8, "closed");
     merge(30, 8, { state: "merged", deliveredRevision: "c".repeat(40), headOid: NEXT });
+    // Begun after the merge's reading, but read before it.
+    status(32, 8, "open");
     status(35, 9, "merged", { mergedAt: time(34) });
     on(36, () => run.links("CAI-2", 8, 9));
   }, [
@@ -126,13 +131,15 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     "    Approach checks not read",
     "    Review rounds of o/r#7 not read",
   ]],
-  ["a ticket that moved to another team keeps the lanes under the key its plan still names", ({ run, on, pass, step }) => {
+  ["a ticket that moved to another team keeps its lane under the key its plan still names, once for all sessions of the lane", ({ run, on, pass, step }) => {
     pass(5, { answers: [{ ...step(5, "CAI-1", "start-build"), ticketKey: "NEW-1" }] });
     on(10, () => { run.outside("CAI-1", "started"); run.see(fleetOf([laneOn("box", "CAI-1", "running", "builder")])); });
+    const lane = laneOn("box", "CAI-1", "running", "builder");
+    on(20, () => run.see(fleetOf([{ ...lane, message: { ...lane.message, sessionId: "session-later" } }])));
   }, [
     "  NEW-1  Start the build, first seen 12:05, until now",
     "    12:10  Lane first seen: box/builder",
-    "    12:10  Lane last seen: box/builder",
+    "    12:20  Lane last seen: box/builder",
     "    Pull requests not read",
     "    Approach checks not read",
   ]],
@@ -176,4 +183,15 @@ void test("a table that cannot be read costs this part only", (context) => {
   const list = answer(6);
   assert.equal(list.projects[0]?.named && list.projects[0].entries.length, 1);
   assert.equal(boardListLines(list, String).at(-1), "Could not read what happened");
+});
+
+void test("it reads only the commits of the record, and nothing beyond the steps when there is none", (context) => {
+  const { run, pass, step, linesAt } = board(context);
+  pass(0);
+  run.openRows().exec("ALTER TABLE board_commits RENAME TO kept");
+  assert.deepEqual(linesAt(1), ["  No step recorded"]);
+  run.openRows().exec("ALTER TABLE kept RENAME TO board_commits");
+  pass(5, { answers: [step(5, "CAI-1", "start-build")] });
+  run.openRows().exec("DROP TABLE board_orders");
+  assert.equal(linesAt(6)[0], "  CAI-1  Start the build, first seen 12:05, until now");
 });
