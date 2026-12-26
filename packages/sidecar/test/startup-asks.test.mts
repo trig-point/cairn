@@ -233,10 +233,18 @@ void test("an idle ready Codex keeps its sign-in ask across a feed read that can
   assert.equal((await live.detail(ask.id)).body, "Asking to sign in");
 
   live.feedShows("A screen the feed does not recognize");
+  live.show("A screen the feed does not recognize");
   live.list({ ...ready, state_change_seq: 2 });
   await live.pass(0);
   assert.equal(live.state(), "waiting");
   assert.deepEqual(live.open().map(entry => entry.id), [ask.id]);
+
+  live.briefLost("started-not-delivered");
+  live.list({ ...ready, state_change_seq: 2 });
+  live.listParent();
+  await live.pass(0);
+  assert.deepEqual(live.open().map(entry => entry.id), [ask.id]);
+  assert.deepEqual(live.notices, []);
 
   live.feedShows(CODEX_EMPTY_PROMPT_SCREEN);
   live.list({ ...ready, state_change_seq: 3 });

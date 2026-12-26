@@ -988,6 +988,28 @@ void test("unmatched startup diagnostics emit one bounded shape without pane tex
   }
 });
 
+void test("a fleet-only waiting reading does not send the first brief or hide the startup diagnosis", async () => {
+  const { options, calls, state } = harness();
+  const timeout = new AbortController();
+  const diagnostics: Error[] = [];
+  options.timeoutSignal = () => timeout.signal;
+  options.observer = { readRecent: () => Promise.resolve("Unrecognized startup screen") };
+  options.onDiagnostic = error => diagnostics.push(error);
+  options.feed.subscribe = (listener, view) => {
+    const waiting = state("new", "waiting");
+    listener({ nodeId: "target", message: view?.screenOnly === true
+      ? { ...waiting, state: "unknown", unknownReason: "prompt-unrecognized" } : waiting });
+    timeout.abort();
+    return () => undefined;
+  };
+  const result = await new SpawnRelay(options).relay("source", frame, new AbortController().signal);
+  assert.partialDeepStrictEqual(result, { outcome: "started-not-delivered", reasonCode: "startup-unrecognized" });
+  assert.deepEqual(calls.map(({ message }) => message.type), ["agent.spawn"]);
+  assert.partialDeepStrictEqual(JSON.parse(diagnostics[0]!.message), {
+    reasonCode: "startup-unrecognized", startupShape: { lineCount: 1 },
+  });
+});
+
 void test("startup diagnosis stays bounded and source revocation never reads the pane", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   for (const revoked of [false, true]) {
     const { options, calls } = harness();

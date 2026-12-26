@@ -24,7 +24,7 @@ group rows, and [Pane stream](pane-stream.md) covers the terminal on the agent p
 | `running` | The agent has run a turn, but herdr never reported its session, so Cairn can't tell busy from idle. | Open it to see. |
 | `checking the screen` | Cairn is reading the screen to see whether the agent is waiting. | Wait a moment. |
 | `input unknown, screen not read` | Cairn didn't read this agent's screen, because its machine's feed has no screen reader for it. | Open it to see. |
-| `input unknown` | Cairn read the screen and couldn't tell what the agent wants. The read failed, the screen made no sense for an agent herdr calls blocked, or the prompt layout isn't one Cairn knows. The Needs you strip shows that last case as `input unknown: prompt layout not recognized`. | Open it. Hover the word for the reason. |
+| `input unknown` | The screen read failed, Cairn couldn't identify what a blocked agent wants, or neither the prompt layout nor Herdr's ready signal settled the reading. The Needs you strip shows an unfamiliar layout as `input unknown: prompt layout not recognized`. | Open it. Hover the word for the reason. |
 | `activity unknown` | A Claude Code agent looks idle, but Cairn couldn't read its session file to check for background work. | Open it to see. |
 | `unknown` | The agent's machine isn't reporting, so Cairn has nothing current. You mostly see this on a spawn that was still pending when its machine went unreachable. | See [The feed and the transport](#the-feed-and-the-transport). |
 
@@ -88,8 +88,8 @@ Which agents get read depends on the kind:
   for a prompt it knows and never reads the last thing Claude wrote as a question.
 - Codex: `idle` and `done` both get a full read.
 - Muse Code: `blocked` gets a full read, like any blocked agent. `idle` and `done` get the same
-  check Claude Code gets on `done`: a Muse Code prompt Cairn knows makes it `waiting`, shown as
-  `idle`, and anything else is `input unknown`. A question is never read from an idle Muse Code
+  check Claude Code gets on `done`: a known prompt or an unfamiliar layout with Herdr's ready signal
+  can show as `idle`. A question is never read from an idle Muse Code
   screen.
 - Gemini (`agy`): `idle` and `done` get the prompt check too. A Gemini prompt Cairn knows makes it
   `waiting`, a turn still in progress on screen makes it `running`, and anything else is

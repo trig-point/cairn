@@ -7,6 +7,7 @@ import {
   type DaemonAgentStatus,
   type DaemonFeedSource,
   type FeedEventListener,
+  type FeedConsumerOptions,
   type FeedSourceLifecycle,
   type FeedUnsubscribe,
   type QuestionObserver,
@@ -371,6 +372,8 @@ export function createQuestionHarness(
     observer?: RecordingQuestionObserver;
     reader?: ScriptedPaneReader;
     extraSources?: readonly ScriptedFeedSource[];
+    readsClaudeSessionStatusFor?: FeedConsumerOptions["readsClaudeSessionStatusFor"];
+    onDiagnostic?: FeedConsumerOptions["onDiagnostic"];
   }> = {},
 ): QuestionHarness {
   const source = new ScriptedFeedSource(options.nodeId ?? "machine-a");
@@ -379,6 +382,8 @@ export function createQuestionHarness(
   const messages: AgentFeedMessage[] = [];
   const consumer = new FeedConsumer([source, ...(options.extraSources ?? [])], {
     heartbeatSilenceMs: 60_000,
+    ...(options.readsClaudeSessionStatusFor === undefined ? {} : { readsClaudeSessionStatusFor: options.readsClaudeSessionStatusFor }),
+    ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     ...(options.now === undefined ? {} : { now: options.now }),
     question: {
       observer,

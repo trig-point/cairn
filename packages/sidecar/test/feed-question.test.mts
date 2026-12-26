@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   QUESTION_DISCOVERY_SCHEDULE_MS,
   QUESTION_TRACKING_INTERVAL_MS,
+  type FeedDiagnostic,
 } from "../src/feed/index.ts";
 import {
   agentList,
@@ -161,6 +162,78 @@ void test("Herdr readiness fills in only an unrecognized prompt on a resting non
       }
     });
   }
+});
+
+void test("a status event without readiness cannot use the previous list's ready signal", async () => {
+  await withFakeClock(async clock => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, PLAIN_SHELL_SCREEN);
+      harness.source.emit(agentList([waitingAgent("working", { interactive_ready: true })]));
+      harness.source.emit({ event: "pane.agent_status_changed", data: {
+        pane_id: PANE_ID, workspace_id: "workspace-a", agent_status: "idle",
+      } });
+      await clock.flush();
+      assert.partialDeepStrictEqual(lastAgentState(harness.messages, AGENT_ID), {
+        state: "unknown", unknownReason: "prompt-unrecognized",
+      });
+      harness.source.emit(agentList([waitingAgent("idle", { interactive_ready: true })]));
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "waiting");
+      assert.equal(harness.consumer.inputStateForAgent("machine-a", AGENT_ID), "unknown");
+      assert.equal(harness.consumer.inputStateForSession("machine-a", "session-a"), "unknown");
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("an unread Claude session file keeps the original reading despite Herdr readiness", async () => {
+  await withFakeClock(async clock => {
+    const harness = createQuestionHarness({ readsClaudeSessionStatusFor: () => true });
+    try {
+      harness.source.open(1);
+      await clock.flush();
+      harness.reader.screens.set(PANE_ID, PLAIN_SHELL_SCREEN);
+      harness.source.emit(agentList([waitingAgent("idle", { interactive_ready: true, claude_session_status: "unread" })]));
+      await clock.flush();
+      assert.partialDeepStrictEqual(lastAgentState(harness.messages, AGENT_ID), {
+        state: "unknown", unknownReason: "prompt-unrecognized",
+      });
+      harness.reader.screens.set(PANE_ID, CLAUDE_EMPTY_PROMPT_SCREEN);
+      harness.source.emit(agentList([waitingAgent("idle", { interactive_ready: true, claude_session_status: "unread", state_change_seq: 2 })]));
+      await clock.flush();
+      assert.partialDeepStrictEqual(lastAgentState(harness.messages, AGENT_ID), {
+        state: "unknown", unknownReason: "background-unread",
+      });
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("the feed logs one readiness fallback per entry and names only the agent kind and IDs", async () => {
+  await withFakeClock(async clock => {
+    const diagnostics: FeedDiagnostic[] = [];
+    const harness = createQuestionHarness({ onDiagnostic: event => diagnostics.push(event) });
+    const ready = waitingAgent("idle", { interactive_ready: true });
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, PLAIN_SHELL_SCREEN);
+      harness.source.emit(agentList([ready]));
+      await clock.flush();
+      harness.source.emit(agentList([ready]));
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+      const entry = { kind: "waiting-from-herdr", nodeId: "machine-a", agentId: AGENT_ID, agentKind: "claude" };
+      assert.deepEqual(diagnostics, [entry]);
+      harness.source.emit(agentList([waitingAgent("idle", { interactive_ready: false })]));
+      harness.source.emit(agentList([ready]));
+      await clock.flush();
+      assert.deepEqual(diagnostics, [entry, entry]);
+    } finally {
+      harness.close();
+    }
+  });
 });
 
 // Test contract corrected because: ruling D (decision-937) and the remote-agent-control requirement

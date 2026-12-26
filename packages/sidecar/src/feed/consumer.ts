@@ -819,12 +819,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return roster;
   }
 
-  /** One machine's retained agents by ID, each with its row where its roster is complete. */
+  /** Startup asks read the screen-only rows of a complete roster. */
   public agentsOn(nodeId: string): ReadonlyMap<string, AgentStateMessage | undefined> {
     const machine = this.machines.get(nodeId);
     const complete = machine?.available === true && machine.rosterComplete;
     return new Map(Array.from(machine?.agents ?? [], ([agentId, record]) =>
-      [agentId, complete && !record.absenceObserved ? record.message : undefined]));
+      [agentId, complete && !record.absenceObserved ? record.screenMessage ?? record.message : undefined]));
   }
 
   private readonly managedOccupancy = new ManagedOccupancy();
@@ -920,7 +920,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       status: record.snapshot.agent_status,
       agentKind: agentKindForSnapshot(record.snapshot),
       // What the browser was last shown, which is what an automatic write must not contradict.
-      inputState: record.message?.state,
+      inputState: (record.screenMessage ?? record.message)?.state,
     };
   }
 
@@ -936,7 +936,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (record?.snapshot.agent_status === "blocked" && (kind === "muse" || kind === "gemini")) {
       return "unknown";
     }
-    return record?.message?.state;
+    return (record?.screenMessage ?? record?.message)?.state;
   }
 
   /** The input state used for admission when the caller only knows the session. */
@@ -1616,10 +1616,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   ): void {
     for (const [agentId, record] of machine.agents) {
       if (record.snapshot.pane_id === paneId) {
-        this.applyAgentSnapshot(machine, agentId, {
-          ...withoutSessionStamp(record.snapshot),
-          agent_status: agentStatus,
-        }, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)));
+        const snapshot = { ...withoutSessionStamp(record.snapshot), agent_status: agentStatus };
+        if (record.sessionId !== undefined) delete snapshot.interactive_ready;
+        this.applyAgentSnapshot(machine, agentId, snapshot, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)));
         return;
       }
     }
