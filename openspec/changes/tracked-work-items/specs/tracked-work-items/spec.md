@@ -1126,61 +1126,33 @@ The host SHALL answer one read of the next-step record, which `cairn tracked-wor
 - **WHEN** an entry holds a type this version no longer knows
 - **THEN** it is shown under its own name
 
-### Requirement: Each recorded step is compared with what then happened
+### Requirement: The board list shows what happened after each step
 
-The answer of the board list SHALL compare each step that was first seen in the last seven days with the first act that followed it on its ticket, and SHALL give one of four results: the same, another step, can't tell, or nothing yet. The comparison SHALL be worked out anew at each read from the record and the stored reads, SHALL give the same for the same input, and SHALL write, start, send and merge nothing. A doubt SHALL read as can't tell with its reason, never as the same.
+For the projects the board setting names, the answer of the board list SHALL give each step first seen in the last seven days with its ticket and time, and beside it what the host saw on that ticket from then until the ticket's next step: lanes first and last seen, review rounds and approach checks with their stored result, commits first seen, and merges with their commit. Each SHALL stand at its own time, in the order of time. One that the host only saw SHALL say so, and no time SHALL be given as a beginning that is not stored as one. The answer SHALL NOT say whether a step and a thing belong together, and SHALL leave nothing out because it stands elsewhere.
 
-A step SHALL be the same only when, for every kind of act that could decide it, everything between the time it was first seen and the act is known. An act without a known start SHALL count as possible at any time up to its end, and SHALL never be left out or placed at the time of its record. This holds for a round without a start, for the rounds before the last one of an open pull request, for a pull request whose opening, closing or merge has no known time, and for a check. A pull request that several of the compared tickets link SHALL prove nothing for any of them.
+A source that was not read up to the end of a step's time SHALL be named in that step, with the time of its last good reading when that is known. The time and state of a merge SHALL come from the newest good reading of the pull request. The answer SHALL use what the host already stores, and SHALL ask GitHub and Linear nothing.
 
-A step SHALL NOT settle because its entry ended. It SHALL settle only when each source that its result rests on was read after the act, and SHALL read as can't tell when that has not happened a day after the act. It SHALL read as can't tell when the act has no known start, when two times of different clocks lie closer than 30 seconds, when there is a gap in the record between the step and the act, when the entry ended after a gap or its end was not kept, when a row it needs is damaged, or when more than one session of the ticket matches.
+When the answer is too large, steps of this part SHALL go before any open step or stop, and their number SHALL be given. When this part cannot be read, the answer SHALL say so and give the rest whole.
 
-These acts SHALL count as proof. A build is a pull request of the ticket, opened while exactly one session of the ticket was there, and it began when that session did; a session or a lane start alone proves nothing. A review round counts for its pull request and commit, by its start. An approach check has no stored start, so it is the same only when no session of the ticket was there when the step was first seen, exactly one began after that, and the check ended after that session began. Requirements count as copied when the board later named the build with that run. A merge counts for the step's commit. A clean-up is the end of the named lane, on whatever ticket its session was last; one that is only disconnected has not ended, and where another session went on under its name nobody can tell. A ticket whose class gets no approach check needs no read of one. A message to a session and a new commit on the pull request after it are as far as the proof for findings sent back goes. The host does not keep what a message said or whether a commit only merges main, so such a step SHALL read as can't tell. Nothing to do is the same when none of these acts came while the entry was open.
+#### Scenario: A source was not read
 
-An act that was already under way or done when the step was first seen, and a build out of the board's order, SHALL be another step. The order SHALL be the whole one in force when the build began. Where it was not judged or has no place for the ticket, the answer SHALL say that the order was not compared. One act SHALL settle at most one step, and a pull request's step SHALL count once for each commit.
+- **WHEN** nothing was seen after a step and the pull requests were last read before the step's time ended
+- **THEN** the step says that nothing was seen and since when the pull requests were not read
 
-For each kind of step the answer SHALL give the four counts. It SHALL give the share of the same only from 10 cases on, with those nobody can tell among the cases, and SHALL say in words when a kind cannot be proven at all. It SHALL count the reasons, list each step that did not match or that nobody can tell with what happened instead, when, and what the step never looked at, and give the steps not settled yet, those open for more than 24 hours, and the gaps in the record. It SHALL say that a person has to judge whether a wrong step would have done harm. The list SHALL be cut to the answer's size limit with the number left out. The answer SHALL say how many review rounds name no pull request in the repositories of these steps; such a round decides no step.
+#### Scenario: Two tickets link one pull request
 
-A damaged row SHALL cost only the steps that need it, and SHALL be counted and named. When the comparison cannot be made, the board list SHALL be given without it and SHALL say so.
+- **WHEN** the pull request merges
+- **THEN** the merge stands under the steps of both tickets
 
-#### Scenario: A review lane carries the ticket
+#### Scenario: A pull request was closed, reopened and merged
 
-- **WHEN** the board named the build and only a lane that reviews has the ticket
-- **THEN** the step has nothing yet
+- **WHEN** its newest good reading says merged
+- **THEN** the merge stands at the time of that reading's merge, and the closing is not shown
 
-#### Scenario: A round is read late
+#### Scenario: The part cannot be read
 
-- **WHEN** a pull request merged and its rounds were last read before the merge
-- **THEN** the step has nothing yet, and a round that a later read shows before the merge makes it another step
-
-#### Scenario: A pull request was open a minute before the step
-
-- **WHEN** the pull request was opened a minute before the build was first named
-- **THEN** it is another step, already under way
-
-#### Scenario: The order was not judged
-
-- **WHEN** a build began while the order in force was stored as not judged
-- **THEN** the build is the same, and the answer counts it as not compared with the order
-
-#### Scenario: A round has no known start
-
-- **WHEN** a merge of the step's commit followed, and a round of the pull request was recorded after the step without a start
-- **THEN** nobody can tell, because the round may have come first
-
-#### Scenario: The lane goes on with another ticket
-
-- **WHEN** the lane that a clean-up names continues under the same name with a new session
-- **THEN** nobody can tell whether it ended
-
-#### Scenario: The comparison cannot be made
-
-- **WHEN** a table that the comparison needs cannot be read
-- **THEN** the board list still shows the open steps and stops, and says "Could not compare with what happened"
-
-#### Scenario: Nine cases
-
-- **WHEN** a kind of step has nine cases
-- **THEN** the answer says how many there are and gives no share
+- **WHEN** a table that it needs is damaged
+- **THEN** the open steps and stops are all given, with "Could not read what happened"
 
 ### Requirement: Agent delivery uses the store-first channel
 

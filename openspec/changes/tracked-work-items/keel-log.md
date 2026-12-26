@@ -64,3 +64,4 @@
 - 2026-12-25 | 9.36 | added | other | The operator asked for one label instead of two on a waiting box.
 - 2026-12-25 | 9.37 | added | split | Split from 9.30: the store that records the rounds is changed on its own.
 - 2026-12-25 | 9.38 | added | other | The operator reported that a click takes three seconds; the host's own answer was measured at about 1.3 seconds.
+- 2026-12-25 | 9.30 | changed | other | The approach check found that the stored facts cannot prove that a step was followed, so the list shows both sides and gives no verdict.

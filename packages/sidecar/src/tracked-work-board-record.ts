@@ -72,7 +72,7 @@ export type BoardPass = Readonly<{
   cleared: readonly string[];
 }>;
 /** `firstEntryId` names the first entry of a stop that came back without having been cleared; that one may be deleted by now. */
-type BoardEntry = BoardFinding & Readonly<{ entryId: number; rulesVersion: number; setting: number; endedMs: number | null; clearedMs: number | null; firstEntryId: number | null }>;
+export type BoardEntry = BoardFinding & Readonly<{ entryId: number; rulesVersion: number; setting: number; endedMs: number | null; clearedMs: number | null; firstEntryId: number | null }>;
 /** The columns as stored, so a damaged entry can still be found and ended. */
 type UnreadableEntry = Readonly<{ entryId: number; kind: string; ref: ExternalRef; ticketKey: string | null; ended: boolean; reason: string }>;
 /** `uncleared` are the stops that ended and were not cleared. A cause can be in both, when its stop came back after it was cleared. */
@@ -311,42 +311,10 @@ export function readBoardEvidence(database: Database): BoardEvidence {
   };
 }
 
-/** `endedAfterGap` is null when nobody kept it, and false while the entry is open. */
-export type RecordedStep = Readonly<{ entryId: number; ticket: ExternalRef; key: string; projects: readonly ExternalRef[]; step: string; target: AnswerFields; notJudged: readonly string[]; firstSeenMs: number; endedMs: number | null; endedAfterGap: boolean | null }>;
-/** `recorded` are the times in which passes looked at each project. A damaged entry names its projects by their keys, and none when they cannot be read. */
-export type BoardSteps = Readonly<{ steps: readonly RecordedStep[]; damaged: readonly Readonly<{ entryId: number; key: string | null; projects: readonly string[]; reason: string }>[];
-  recorded: readonly Readonly<{ project: ExternalRef; fromMs: number; untilMs: number }>[] }>;
-
-function damagedStep(row: Row, error: unknown): BoardSteps["damaged"][number] {
-  const held = storedProjects(row);
-  return { entryId: Number(row.entry_id), key: typeof row.ticket_key === "string" ? row.ticket_key : null, projects: held instanceof Error ? [] : held, reason: error instanceof Error ? error.message : String(error) };
-}
-
-/** The steps first seen after `sinceMs`, ended ones too, oldest first. */
-export function readBoardSteps(database: Database, sinceMs: number): BoardSteps {
-  const steps: RecordedStep[] = [];
-  const damaged: BoardSteps["damaged"][number][] = [];
-  for (const row of database.prepare(`SELECT * FROM board_entries WHERE first_seen_ms > ? AND cause IS NULL
-    AND CASE WHEN json_valid(answer) THEN json_extract(answer, '$.kind') END IS NOT 'stop' ORDER BY entry_id`).all(sinceMs)) {
-    try {
-      const { answer, subject, ticketKey, entryId, projects, firstSeenMs, endedMs } = readEntry(row);
-      if (row.end_reason !== null) checkedReason(row.end_reason);
-      if (answer.kind !== "step" || ticketKey === null) return refuse("step");
-      steps.push({ entryId, ticket: subject.ref, key: ticketKey, projects, step: answer.step, target: answer.target, notJudged: answer.notJudged, firstSeenMs, endedMs,
-        endedAfterGap: endedMs === null ? false : row.ended_after_gap === null ? null : row.ended_after_gap !== 0 });
-    } catch (error) {
-      damaged.push(damagedStep(row, error));
-    }
-  }
-  const recorded: BoardSteps["recorded"][number][] = [];
-  for (const row of database.prepare("SELECT rowid AS entry_id, * FROM board_recorded WHERE until_ms > ? ORDER BY from_ms").all(sinceMs)) {
-    try {
-      recorded.push({ project: checkedRef({ connectionId: row.connection_id, externalId: row.external_id }, "project"), fromMs: whole(row.from_ms, "time"), untilMs: whole(row.until_ms, "time") });
-    } catch (error) {
-      damaged.push({ ...damagedStep(row, error), key: "Recorded time" });
-    }
-  }
-  return { steps, damaged, recorded };
+/** The next steps first seen after `sinceMs`, ended ones too, oldest first, and how many entries could not be read. */
+export function readBoardSteps(database: Database, sinceMs: number): Readonly<{ steps: readonly BoardEntry[]; damaged: number }> {
+  const read = database.prepare("SELECT * FROM board_entries WHERE first_seen_ms > ? AND cause IS NULL ORDER BY first_seen_ms, entry_id").all(sinceMs).map(entryOrDamage);
+  return { steps: read.filter(isRead).filter(({ answer, ticketKey }) => answer.kind === "step" && ticketKey !== null), damaged: read.filter((entry) => !isRead(entry)).length };
 }
 
 const BOARD_DAMAGED_MAX = 50;

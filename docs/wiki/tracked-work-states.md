@@ -175,23 +175,16 @@ A keel task whose ticket has no known status is **Not read** or **Not found** in
 - **Under "Blocked by".** Such a task stays in the waiting list there while a direct prerequisite is not done or an outside event holds it (`BlockedBy`, `IssuesBottom.tsx`).
 - **On the command line.** `cairn tracked-work show` prints one line for each such task and for each task after one. `--json` gives them as `state`, `notRead` and `afterUnread`.
 
-## Recorded next steps against what happened
+## What happened after each recorded step
 
-For each project the board setting names, `cairn tracked-work show <item id>` compares the next steps of the last seven days with what then happened. The director's tool `tracked_work_ready_read` gives the same under `comparison` when `list` is `board`.
+For each project the board setting names, `cairn tracked-work show <item id>` lists the next steps of the last seven days, newest first. Under each step stands what Cairn saw on that ticket until its next step. The director's tool `tracked_work_ready_read` gives the same under `after` when `list` is `board`. Cairn does not say whether the two belong together. You read both and decide.
 
-| Result | Meaning |
-| --- | --- |
-| the same | The first act that followed is the step. |
-| another | Something else came first, or the act was already under way when the step was first seen. A build out of the board's order counts here too. |
-| can't tell | The stored times or reads do not settle it. The reason is recorded with the step and counted. |
-| nothing yet | No act has followed, or a read after it is still missing. |
-
-- **The share.** At 10 or more cases, each kind of step shows how many were the same. A case nobody can tell counts against it.
-- **Findings sent back.** Cairn cannot prove this step, because it does not keep what a message said or whether a commit only merges main.
-- **Acts with no known time.** A step is the same only when no other act that could decide it may have come first. A review round without a stored start, a closed pull request, or a pull request that two tickets link leaves the step at "can't tell".
-- **Review rounds without a pull request.** They count for no step. The answer says how many there are, because one of them could belong to a step shown as the same.
-- **"Could not compare with what happened".** The comparison failed. The rest of the list is still right.
-- **Harm.** Whether a wrong step would have done harm is not judged. Read the list of steps that did not match and decide.
+- **Times.** Lanes, review rounds, approach checks, commits and merges stand in the order of time. "First seen", "last seen" and "Seen merged" give the time Cairn saw it, not when it began or ended.
+- **Two tickets.** Something that belongs to two tickets stands on both.
+- **"Not read since".** Cairn has not read that source up to the end of the step's time, so something may be missing. Without a time, nothing says when it was last read in full.
+- **Earlier rounds and checks.** Of an open pull request Cairn has only the last review round, and of a ticket only the last approach check.
+- **Not shown.** A review round that names no pull request, and a lane that was there for less than a minute.
+- **"Could not read what happened".** The rest of the list is still complete.
 
 ## Blocking links the plan does not have
 

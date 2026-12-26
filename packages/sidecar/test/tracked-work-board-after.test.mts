@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { REVIEW_TOKENS_SUBJECT, REVIEWS_SUBJECT } from "@cairn/contract/tracked-work";
+import { boardListLines, decodeBoardListTolerant } from "@cairn/contract/tracked-work-page";
+import type { BoardFinding, BoardPass } from "../src/tracked-work-board-record.ts";
+import { createTrackedWorkDispositions, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
+import { at, fleetOf, host, issue, laneOn, MINUTE, PROJECT, pull, START } from "./support/tracked-work-board-host.mts";
+
+const [HEAD, NEXT] = ["a".repeat(40), "b".repeat(40)];
+const atMinute = (minute: number) => START + minute * MINUTE;
+const time = (minute: number) => at(atMinute(minute));
+
+/** One host with real stores. Times are minutes after noon, and the answer is read as the command prints it. */
+function board(context: TestContext) {
+  const run = host(context, { "CAI-1": "started", "CAI-2": "completed" });
+  assert.equal(run.store.changeBoardSetting({ projects: [run.store.listItems()[0]!.itemId] }, { kind: "host-command" }).kind, "saved");
+  const on = (minute: number, act: () => void) => { run.now = atMinute(minute); act(); };
+  const pass = (minute: number, change: Partial<BoardPass> = {}, commits: readonly { pullRequest: string; head: string; readMs: number }[] = []) => on(minute, () => assert.deepEqual(run.store.saveBoardPass({ atMs: run.now, rulesVersion: 1, setting: 1,
+    answers: [], ended: [], cleared: [], recorded: { project: PROJECT, continues: minute > 0, order: "not-judged", commits }, ...change }), { kind: "saved" }));
+  const step = (minute: number, key: string, name: string, target: object = {}): BoardFinding => ({ subject: { kind: "ticket", ref: issue(key) }, ticketKey: key, projects: [PROJECT], firstSeenMs: atMinute(minute),
+    answer: { kind: "step", step: name, target: { ticket: key, ...target }, notJudged: [], oldestReadMs: null } });
+  const status = (minute: number, number: number, state: string, more: object = {}) => on(minute, () => run.commit(pull(number), { role: "pr-status" },
+    { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state, draft: false, checks: "passed", headOid: HEAD, ...more } }));
+  const reviews = (minute: number, snapshot: object) => on(minute, () => run.commit(REVIEWS_SUBJECT, { role: "reviews" }, { snapshot: { tickets: [], pullRequests: [], ...snapshot } }));
+  const access = { store: () => run.store, connections: [{ connectionId: "linear" }] } as unknown as TrackedWorkAccess;
+  const route = createTrackedWorkDispositions(access, { now: () => run.now, board: { sessions: run.sessions, fleet: () => run.fleet! } })["tracked-work.slice.get"];
+  const answer = (minute: number) => {
+    run.now = atMinute(minute);
+    const sent: { slice?: string }[] = [];
+    assert.ok(route.kind === "handler");
+    void (route.handle as (message: unknown, context: unknown) => void)({ type: "tracked-work.slice.get", requestId: "r1", version: "1", request: JSON.stringify({ list: "board" }) }, { operatorAuthenticated: true, send: (message: object) => sent.push(message) });
+    const read = decodeBoardListTolerant(sent[0]?.slice ?? assert.fail(JSON.stringify(sent)));
+    return read.ok ? read.value : assert.fail(read.detail);
+  };
+  const linesAt = (minute: number) => { const lines = boardListLines(answer(minute), (stamp) => stamp.slice(11, 16)); return lines.slice(lines.findIndex((line) => line.startsWith("What happened")) + 1); };
+  return { run, on, pass, step, status, reviews, answer, linesAt };
+}
+type Board = ReturnType<typeof board>;
+
+const CASES: readonly (readonly [name: string, act: (board: Board) => void, lines: readonly string[]])[] = [
+  ["each thing stands at its own time under the step in force then, and one that was only seen says so", ({ run, on, pass, step, status, reviews }) => {
+    pass(5, { answers: [step(5, "CAI-1", "start-build")] });
+    on(10, () => run.see(fleetOf([laneOn("box", "CAI-1", "running", "builder")])));
+    on(12, () => run.links("CAI-1", 7));
+    pass(15, {}, [{ pullRequest: "o/r#7", head: HEAD, readMs: atMinute(14) }]);
+    pass(20, { answers: [step(20, "CAI-1", "clear-to-merge", { pullRequest: "o/r#7", commit: HEAD })] }, [{ pullRequest: "o/r#7", head: NEXT, readMs: atMinute(20) }]);
+    on(30, () => run.see(fleetOf([laneOn("box", "CAI-1", "running", "builder")])));
+    on(31, () => run.see(fleetOf()));
+    status(40, 7, "merged", { mergedAt: time(35) });
+    on(40, () => run.links("CAI-1", 7));
+    reviews(41, { tickets: [{ ticket: "CAI-1", check: { runId: "run-1", result: "approved", approved: 2, asked: 2, at: time(8) } }] });
+    on(41, () => run.commit(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, { snapshot: { unnamedRounds: [], pullRequests: [{ repository: "o/r", number: 7, rounds: 2, counted: 0, uncounted: 2, withoutPool: 0, newInput: null, cachedInput: null, output: null,
+      recorded: [{ recordedAt: time(18), startedAt: time(16), commit: HEAD, judged: true }, { recordedAt: time(25), commit: NEXT, judged: true }] }] } }));
+  }, [
+    "  CAI-1  Clear to merge (o/r#7, commit aaaaaaaaa), from 12:20 to now",
+    "    12:20  Commit first seen: o/r#7, commit bbbbbbbbb",
+    "    12:25  Review round recorded: o/r#7, commit bbbbbbbbb",
+    "    12:30  Lane last seen: box/builder",
+    "    12:35  Merged: o/r#7, commit not known",
+    "    Pull requests not read since 12:40",
+    "    Review rounds of o/r#7 not read since 12:41",
+    "    Approach checks not read since 12:41",
+    "  CAI-1  Start the build, from 12:05 to 12:20",
+    "    12:08  Approach check ended: run-1, approved, 2 of 2",
+    "    12:10  Lane first seen: box/builder",
+    "    12:14  Commit first seen: o/r#7, commit aaaaaaaaa",
+    "    12:16  Review round started: o/r#7, commit aaaaaaaaa",
+    "    12:18  Review round recorded: o/r#7, commit aaaaaaaaa",
+    "    Earlier approach checks not read",
+  ]],
+  ["an empty time names each source that was not read up to its end", ({ run, on, pass, step, status, reviews }) => {
+    on(1, () => run.see(fleetOf([laneOn("laptop", "CAI-9")], {}, ["laptop"])));
+    on(2, () => run.links("CAI-1", 7));
+    status(3, 7, "open");
+    reviews(4, { pullRequests: [{ repository: "o/r", number: 7, round: { number: 3, result: "HOLD", commit: HEAD, at: time(50), worst: "low", touches: [] } }] });
+    pass(5, { answers: [step(5, "CAI-1", "start-review-round")] });
+    pass(20, { answers: [step(20, "CAI-1", "nothing-to-do")] });
+    run.fleet = fleetOf([], { laptop: "offline" });
+  }, [
+    "  CAI-1  Nothing to do, from 12:20 to now",
+    "    12:50  Last review round, started or recorded: o/r#7 round 3, HOLD, commit aaaaaaaaa",
+    "    Lanes of laptop machine not read since 12:01",
+    "    Pull requests not read since 12:02",
+    "    Review rounds of o/r#7 not read since 12:04",
+    "    Earlier review rounds of o/r#7 not read",
+    "    Approach checks not read",
+    "  CAI-1  Start a review round, from 12:05 to 12:20",
+    "    Nothing seen",
+    "    Lanes of laptop machine not read since 12:01",
+    "    Pull requests not read since 12:02",
+    "    Review rounds of o/r#7 not read since 12:04",
+    "    Earlier review rounds of o/r#7 not read",
+    "    Approach checks not read",
+  ]],
+  ["a merge that two tickets link stands on both", ({ run, on, pass, step, status, reviews }) => {
+    pass(5, { answers: [step(5, "CAI-1", "clear-to-merge"), step(5, "CAI-2", "clear-to-merge")] });
+    on(10, () => { run.links("CAI-1", 7); run.links("CAI-2", 7); });
+    status(10, 7, "merged", { mergedAt: time(9) });
+    reviews(10, { tickets: ["CAI-1", "CAI-2"].map((ticket) => ({ ticket, check: null })), pullRequests: [{ repository: "o/r", number: 7, round: null }] });
+  }, ["CAI-1", "CAI-2"].flatMap((key) => [
+    `  ${key}  Clear to merge, from 12:05 to now`,
+    "    12:09  Merged: o/r#7, commit not known",
+    "    Pull requests not read since 12:10",
+    "    Review rounds of o/r#7 not read since 12:10",
+    "    Approach checks not read since 12:10",
+  ])],
+  ["a pull request that was closed, reopened and merged has the merge of its last reading, whichever read gave it", ({ run, on, pass, step, status }) => {
+    pass(5, { answers: [step(5, "CAI-2", "clear-to-merge")] });
+    const repositoryRef = { connectionId: "github", externalId: "o/r" };
+    const merge = (minute: number, number: number, snapshot: object) => {
+      on(minute - 1, () => run.merged("CAI-2", number, "open"));
+      on(minute, () => run.commit(pull(number), run.store.listObservations("merge", pull(number))[0]!.scope, { sourceChangedAt: time(minute - 1), snapshot: { repositoryRef, ...snapshot } }));
+    };
+    merge(20, 9, { state: "closed-unmerged" });
+    status(20, 8, "closed");
+    merge(30, 8, { state: "merged", deliveredRevision: HEAD, headOid: NEXT });
+    status(35, 9, "merged", { mergedAt: time(34) });
+    on(36, () => run.links("CAI-2", 8, 9));
+  }, [
+    "  CAI-2  Clear to merge, from 12:05 to now",
+    "    12:29  Merged: o/r#8, commit bbbbbbbbb",
+    "    12:34  Merged: o/r#9, commit not known",
+    "    Pull requests not read since 12:36",
+    "    Review rounds of o/r#8 not read",
+    "    Review rounds of o/r#9 not read",
+    "    Approach checks not read",
+  ]],
+  ["a merge without its time stands at the reading that saw it", ({ run, on, pass, step, status }) => {
+    pass(5, { answers: [step(5, "CAI-1", "clear-to-merge")] });
+    on(10, () => run.links("CAI-1", 7));
+    status(30, 7, "merged");
+  }, [
+    "  CAI-1  Clear to merge, from 12:05 to now",
+    "    12:30  Seen merged: o/r#7, commit not known",
+    "    Pull requests not read since 12:10",
+    "    Review rounds of o/r#7 not read",
+    "    Approach checks not read",
+  ]],
+  ["a ticket that moved to another team keeps the lanes under the key its plan still names", ({ run, on, pass, step }) => {
+    pass(5, { answers: [{ ...step(5, "CAI-1", "start-build"), ticketKey: "NEW-1" }] });
+    on(10, () => { run.outside("CAI-1", "started"); run.see(fleetOf([laneOn("box", "CAI-1", "running", "builder")])); });
+  }, [
+    "  NEW-1  Start the build, from 12:05 to now",
+    "    12:10  Lane first seen: box/builder",
+    "    Pull requests not read",
+    "    Approach checks not read",
+  ]],
+];
+for (const [name, act, lines] of CASES) void test(name, (context) => {
+  const own = board(context);
+  own.run.see(fleetOf());
+  own.pass(0);
+  act(own);
+  assert.deepEqual(own.linesAt(60), lines);
+});
+
+void test("a reply that gets too large loses rows of this part first, and says how many", (context) => {
+  const { pass, step, answer } = board(context);
+  pass(0);
+  pass(1, { answers: Array.from({ length: 600 }, (_, index) => step(1, `BIG-${index}`, "start-build")) });
+  const { after, projects } = answer(2);
+  assert.ok(after !== undefined && after !== "not-read" && after.steps.length > 0 && after.leftOut > 0);
+  assert.equal(after.steps.length + after.leftOut, 600);
+  const [project] = projects;
+  assert.ok(project?.named);
+  assert.deepEqual([project.entries.length, project.leftOut], [600, 0]);
+});
+
+void test("a table that cannot be read costs this part only", (context) => {
+  const { run, pass, step, answer } = board(context);
+  pass(0);
+  pass(5, { answers: [step(5, "CAI-1", "start-build")] });
+  run.openRows().exec("DROP TABLE board_commits");
+  const list = answer(6);
+  assert.equal(list.projects[0]?.named && list.projects[0].entries.length, 1);
+  assert.equal(boardListLines(list, String).at(-1), "Could not read what happened");
+});

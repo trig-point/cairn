@@ -41,7 +41,7 @@ import {
   type TrackedState,
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
-import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord, type BoardSteps } from "./tracked-work-board-record.ts";
+import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
@@ -560,7 +560,7 @@ export class TrackedWorkStore {
     return readBoardEvidence(this.#database);
   }
 
-  public boardSteps(sinceMs: number): BoardSteps {
+  public boardSteps(sinceMs: number): ReturnType<typeof readBoardSteps> {
     return readBoardSteps(this.#database, sinceMs);
   }
 

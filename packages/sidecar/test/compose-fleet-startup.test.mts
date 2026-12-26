@@ -752,7 +752,7 @@ void test("a commit that cannot confirm itself stops admission rather than servi
   });
 });
 
-void test("a composed host compares the board's recorded steps with its own sessions and deliveries", async (context) => {
+void test("a composed host shows the board's recorded steps beside what its own stores say", async (context) => {
   await withFleetWorld(async (world) => {
     context.mock.property(process, "env", { ...process.env, XDG_STATE_HOME: join(world.statePath, "..", "..", "state-home") });
     await mkdir(join(world.statePath, ".."), { recursive: true });
@@ -780,9 +780,9 @@ void test("a composed host compares the board's recorded steps with its own sess
       socket.send(JSON.stringify({ type: "tracked-work.slice.get", requestId: "board", version: "1", request: JSON.stringify({ list: "board" }) }));
       const answer = await answered;
       const list = decodeBoardListTolerant(answer.slice ?? assert.fail(JSON.stringify(answer)));
-      const comparison = list.ok ? list.value.comparison : assert.fail(list.detail);
-      assert.ok(comparison !== undefined && comparison !== "not-read", JSON.stringify(comparison));
-      assert.equal(comparison.kinds.find(({ step }) => step === "clean-up")?.nothingYet, 1);
+      const after = list.ok ? list.value.after : assert.fail(list.detail);
+      assert.ok(after !== undefined && after !== "not-read", JSON.stringify(after));
+      assert.deepEqual(after.steps.map(({ ticket, step }) => [ticket, step]), [["CAI-1", "clean-up"]]);
     } finally {
       socket.terminate();
       await composed.close();
