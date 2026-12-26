@@ -44,10 +44,9 @@ const account = (displayLabel: string, accountState: "active" | "refused") => ({
 
 function settingsMarkup(reading: UsageReading, codexList?: ProviderAccountsResult, client = new QueryClient(), accessSession = true): string {
   if (codexList !== undefined) client.setQueryData(["settings", "provider-accounts", "codex"], codexList);
-  client.setQueryData(["settings", "providers"], { claude: "cli", codex: "cli", muse: "cli", antigravity: "cli" });
   const usage = { read: () => reading, subscribe: () => () => undefined, activate: () => () => undefined, refresh: () => undefined };
   return renderToStaticMarkup(createElement(QueryClientProvider, { client },
-    createElement(Section, { accessToken: undefined, accessSession, usage, fleetLive: true })));
+    createElement(Section, { accessSession, usage, fleetLive: true })));
 }
 const providerRows = (markup: string): string[] => markup.split("<li class=\"grid gap-2 border-t").slice(1);
 
@@ -57,7 +56,6 @@ void test("the Claude row in Settings lists its accounts with their states", () 
     codex: { status: "unconfigured" },
   } }));
   assert.match(rows[0] ?? "", /aria-label="Claude accounts".*>Work<\/h3><\/div>.*>Home<\/h3><p[^>]*>Access refused</su);
-  assert.doesNotMatch(rows.slice(2).join(""), /accounts|Usage not configured/u, "Muse and Antigravity have no list");
 });
 
 void test("a Settings row for an unread provider shows its reason and not an empty list", () => {
@@ -70,14 +68,15 @@ void test("a Settings row for an unread provider shows its reason and not an emp
   assert.doesNotMatch(rows.join(""), /No accounts|<ul/u);
 });
 
-void test("Settings keeps the CLI and API choice and says once that usage is missing", () => {
+void test("Settings offers no CLI or API choice and says once that usage is missing", () => {
   for (const [kind, line] of [
     ["loading", "Loading usage"], ["disconnected", "Loading usage"],
     ["denied", "Usage access denied"], ["unavailable", "Usage unavailable"],
   ] as const) {
     const markup = settingsMarkup({ kind });
     assert.equal(markup.split(`>${line}<`).length - 1, 1, kind);
-    assert.equal(markup.match(/<select/gu)?.length, 4, kind);
+    assert.equal(providerRows(markup).length, 2, kind);
+    assert.doesNotMatch(markup, />(?:CLI|API)<\/option>/u, kind);
   }
 });
 

@@ -648,7 +648,7 @@ function routeFact(route: StartedAgent["route"]): Pick<StartedAgent, "route"> {
   return route === undefined ? {} : { route };
 }
 
-/** A caller that names no route leaves a gateway machine to apply the saved mode itself. */
+/** A caller that names no route leaves a gateway machine to use its gateway itself. */
 function needsOwnGeminiKey(route: LaunchRoute | undefined, expected: SpawnRequester["expectedRoute"]): boolean {
   if (route?.route !== "configured") return false;
   if (expected === undefined) return route.label !== "Gemini gateway";
