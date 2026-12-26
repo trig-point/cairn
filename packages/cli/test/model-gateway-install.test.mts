@@ -1549,7 +1549,8 @@ void test("fresh install uses pinned images, loopback ports, named volumes and r
     assert.equal(adapter.calls.some((call) => call.argumentsList.includes("--mitm")), false);
     const teamClaudeRun = adapter.calls.find((call) => call.argumentsList[0] === "run" && call.argumentsList.includes("server"));
     assert.deepEqual(teamClaudeRun?.argumentsList.slice(-3), [TEAMCLAUDE_IMAGE, "server", "--headless"]);
-    assert.equal(adapter.calls.some((call) => call.argumentsList.includes("--env")), false);
+    assert.equal(adapter.calls.some(({ argumentsList }) => argumentsList.includes("--env")
+      && !(argumentsList[0] === "run" && argumentsList.includes(CODEX_LB_IMAGE))), false);
   });
 });
 void test("a refused CA export leaves no final or temporary host file", async () => {
@@ -3983,6 +3984,40 @@ function codexGateway(directory: string, adapter = new FakeDockerAdapter()) {
   };
   return { adapter, record, environment, paths, clock, output, passwords, held, run };
 }
+
+void test("CAI-7099 a new gateway sets the Codex connection default", async () => withTemporaryDirectory(async directory => {
+  const gateway = codexGateway(directory);
+  const { adapter } = gateway;
+  assert.equal(await gateway.run(), undefined);
+  const codexRun = adapter.calls.find(({ argumentsList }) => argumentsList[0] === "run" && argumentsList.includes(CODEX_LB_IMAGE));
+  assert.deepEqual(codexRun?.argumentsList.flatMap((argument, index, args) => argument === "--env" ? [args[index + 1]] : []),
+    ["CODEX_LB_PROXY_ACCOUNT_STREAM_LIMIT=16"]);
+}));
+
+void test("CAI-7099 a repeat install leaves the Codex dashboard's connection limit alone", async () => withTemporaryDirectory(async directory => {
+  const gateway = codexGateway(directory);
+  const { adapter } = gateway;
+  adapter.codexLoginAnswers.push({ admin: "ok", failed: "settings 500" });
+  assert.equal(await gateway.run(), "codex-lb login incomplete.");
+  adapter.calls.length = 0;
+  assert.equal(await gateway.run(), undefined);
+  assert.equal(adapter.codexLoginSetups, 2);
+  assert.equal(adapter.calls.some(({ argumentsList }) => argumentsList.some(argument => /proxyAccountStreamLimit|CODEX_LB_PROXY_ACCOUNT_STREAM_LIMIT/u.test(argument))), false);
+}));
+
+void test("CAI-7099 a recorded Codex container without the new environment setting stays owned", async () => withTemporaryDirectory(async directory => {
+  const gateway = codexGateway(directory);
+  const { adapter, record } = gateway;
+  assert.equal(await gateway.run(), undefined);
+  const original = codexContainer();
+  adapter.containers.set("codex-lb", original);
+  adapter.calls.length = 0;
+  assert.equal(await gateway.run(), undefined);
+  assert.equal(adapter.containers.get("codex-lb"), original);
+  assert.equal(adapter.calls.some(({ argumentsList }) => argumentsList[0] === "run" && argumentsList.includes(CODEX_LB_IMAGE)), false);
+  await removeGateway(record.modelGateway, adapter, () => undefined, []);
+  assert.equal(adapter.containers.has("codex-lb"), false);
+}));
 
 void test("a new codex-lb gets Cairn's logins in private, recorded files, and no password is shown", async () => withTemporaryDirectory(async (directory) => {
   const gateway = codexGateway(directory);

@@ -47,6 +47,7 @@ type ContainerPlan = Readonly<{
   ports: readonly PortMapping[];
   command: readonly string[];
   restartPolicy: "no" | "always";
+  environment?: Readonly<Record<string, string>>;
   entrypoint?: string;
   readOnlyVolume?: boolean;
   /** One that Docker is removing or could not remove is still read, so that the run can remove it. */
@@ -2226,6 +2227,8 @@ export function buildPlan(stateDirectory: string, override: ModelGatewayPlanOver
     ],
     command: [],
     restartPolicy: "always",
+    // Long-lived Codex connections can fill the default on a shared gateway.
+    environment: { CODEX_LB_PROXY_ACCOUNT_STREAM_LIMIT: "16" },
   };
   const cliproxy: ContainerPlan = {
     kind: "cliproxyapi",
@@ -2635,6 +2638,7 @@ export function createContainerArguments(plan: ContainerPlan, autoRemove: boolea
     "--name", plan.name, "--label", CAIRN_CREATED_LABEL, "--restart", plan.restartPolicy, "--network", "bridge",
     ...(plan.kind === "cliproxyapi" ? ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none"] : []),
     ...(plan.entrypoint === undefined ? [] : ["--entrypoint", plan.entrypoint]),
+    ...(plan.environment === undefined ? [] : Object.entries(plan.environment).flatMap(([name, value]) => ["--env", `${name}=${value}`])),
     ...plan.ports.flatMap((port) => ["--publish", `127.0.0.1:${port.hostPort}:${port.containerPort}`]),
     "--volume", `${plan.volume}:${plan.mountPath}${plan.readOnlyVolume === true ? ":ro" : ""}`,
     ...(plan.tmpfs === undefined ? [] : ["--tmpfs", `${plan.tmpfs.path}:${plan.tmpfs.options}`]),
