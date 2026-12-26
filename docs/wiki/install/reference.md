@@ -277,6 +277,17 @@ To add it, rerun setup on the host and name it at [the gateway question](setup-q
 or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then add a Google API key on the gateway machine with
 `cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
 
+To see quotas and settings on the balancer's own page, run this on the gateway machine:
+
+```sh
+cairn model-gateway open gemini
+```
+
+It copies the management key and prints the address, `http://127.0.0.1:8317/management.html`. Open it and
+paste the key. The page opens only on the gateway machine. Five wrong keys lock it for 30 minutes.
+Cairn needs request logging and quota switching left off, and usage statistics left on. To turn the page off, run
+`cairn model-gateway close gemini`.
+
 To stop using it, leave it out at setup's question. Its container, keys and Google account stay on the
 gateway machine, so naming it again brings it back.
 
@@ -342,7 +353,8 @@ cairn model-gateway endpoint list
 
 Call an endpoint's model as `name/model` on the gateway's API. The model `auto` gets an error:
 it reaches no endpoint and no paid key. A new or renamed endpoint may not be named `auto` or start
-with `paid-`. Every machine's gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
+with `paid-`. Every machine's gateway key reaches every endpoint.
+Other machines reach the gateway's API at `/v1/chat/completions`, `/v1/responses` and `/v1/models`. `/v1/messages` is refused. `--model` replaces the whole model list, and a new base URL
 asks for the key again. Settings, Providers lists the endpoints and renames, turns off, turns on
 and removes them; adding one and setting a key stay with the commands above. The base URL must work from inside the gateway's container, where
 `127.0.0.1` is the container itself. Never put a key into `--base-url`, because the shell history

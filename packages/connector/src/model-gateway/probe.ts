@@ -3,9 +3,10 @@ import { connect } from "node:net";
 import { debuglog } from "node:util";
 import type { ModelBalancerId } from "@cairn/contract/config";
 import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
-import { MODEL_RELAY_BALANCER_PARAMETER, MODEL_RELAY_REFUSALS, MODEL_RELAY_REGISTRY_V2_HEADER, MODEL_RELAY_STREAM_PATH, refusalOf, type ModelRelayRefusal, type RelayClock } from "@cairn/model-relay";
+import { MODEL_RELAY_BALANCER_PARAMETER, MODEL_RELAY_REFUSALS, MODEL_RELAY_REGISTRY_V2_HEADER, MODEL_RELAY_STREAM_PATH, refusalOf, systemClock, type ModelRelayRefusal, type RelayClock } from "@cairn/model-relay";
 import { GEMINI_CATALOG_PATH, keylessBalancerHead } from "./acceptance.ts";
 import { relayWebSocket, RELAY_HANDSHAKE_MILLISECONDS } from "./bridge.ts";
+import { RELAY_REFUSAL_HEADER } from "./gemini-relay.ts";
 
 /** The hop a probe found down, and the relay's reason word or the socket error behind it. */
 export type GatewayReach =
@@ -86,6 +87,35 @@ export async function probeRelayStream(options: RelayProbeOptions): Promise<Rela
     socket.once("close", () => settle({ reachable: false, hop: "relay", detail }));
     if (options.signal?.aborted) abort();
   });
+}
+
+/** Whether the gateway's end refuses management on a relay stream itself. A balancer's own refusal reads as "unfiltered". */
+export async function probeGeminiFilter({ relayUrl, secret, waitMs, signal, clock = systemClock }: Omit<RelayProbeOptions, "balancer" | "clock"> & Readonly<{ clock?: RelayClock }>):
+  Promise<"filtered" | "unfiltered" | "unanswered"> {
+  const url = new URL(MODEL_RELAY_STREAM_PATH, relayUrl);
+  url.searchParams.set(MODEL_RELAY_BALANCER_PARAMETER, "gemini");
+  const socket = relayWebSocket(url, secret, clock);
+  const deadline = clock.setTimeout(() => { socket.terminate(); }, waitMs);
+  const abort = (): void => { socket.terminate(); };
+  signal?.addEventListener("abort", abort, { once: true });
+  let head = "";
+  try {
+    return await new Promise((resolve) => {
+      socket.once("open", () => { socket.send(Buffer.from("GET /v8/management/config HTTP/1.1\r\nHost: cairn\r\nConnection: close\r\n\r\n")); });
+      socket.on("message", (data: Buffer, isBinary: boolean) => {
+        if (!isBinary) return;
+        head += data.toString("latin1");
+        if (head.includes("\r\n\r\n")) resolve(head.split("\r\n\r\n", 1)[0]!.toLowerCase().includes(`\r\n${RELAY_REFUSAL_HEADER}:`) ? "filtered" : "unfiltered");
+      });
+      socket.once("unexpected-response", (_request, response: IncomingMessage) => { response.resume(); socket.terminate(); });
+      socket.on("error", () => undefined);
+      socket.once("close", () => { resolve("unanswered"); });
+    });
+  } finally {
+    clock.clearTimeout(deadline);
+    signal?.removeEventListener("abort", abort);
+    socket.terminate();
+  }
 }
 
 /** On the gateway machine its agents reach the balancer on loopback directly, so that is the one hop. */

@@ -3,16 +3,34 @@ import { compare } from "bcryptjs";
 import { parse } from "yaml";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
-import { CliproxyReadError, assertCliproxyDebugSafe, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
+import { CLIPROXY_PANEL_PATH, CliproxyReadError, assertCliproxyDebugSafe, cliproxyHttpReadFailure, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
 import { inspectInstalledGemini } from "./cliproxy-record.ts";
 import { createCliproxyClientKeys } from "./cliproxy-client-keys.ts";
 
 export { resolveInstalledGemini } from "./cliproxy-record.ts";
 
 export const SECRET_PROBLEM = "CLIProxyAPI management secret is missing or mismatched. See docs/gemini-gateway-recovery.md.";
+/** Names the setting, never its value. */
+const driftOf = (setting: string): CliproxyReadError => new CliproxyReadError(
+  `CLIProxyAPI config differs from the managed settings: ${setting}. No machine key can be added or revoked until it is put back. See docs/gemini-gateway-recovery.md.`, "malformed-response");
+export const CONFIG_DRIFT = /^CLIProxyAPI config differs from the managed settings: [a-z. -]+\. No machine key can be added or revoked until it is put back\. See docs\/gemini-gateway-recovery\.md\.$/u;
 export const CONFIG_PROBLEM = "CLIProxyAPI config differs from the managed settings. See docs/gemini-gateway-recovery.md.";
 export const VOLUME_FAILURE = "CLIProxyAPI volume could not be verified.";
 export const STOPPED = "CLIProxyAPI container is stopped.";
+
+const PAGE_SETTINGS = "management page";
+export const PANEL_UNCONFIRMED = "CLIProxyAPI did not confirm the management page setting.";
+/** The page is served, any address may sign in with the key, and the balancer fetches no page of its own. */
+export const PANEL_ON = { "allow-remote": true, "disable-control-panel": false, "disable-auto-update-panel": true };
+export const PANEL_OFF = { "allow-remote": false, "disable-control-panel": true, "disable-auto-update-panel": false };
+
+/** Which of the two states Cairn writes these settings are in; undefined for any other. Before the page, Cairn left the third one out. */
+function panelState(management: Record<string, unknown>): "on" | "off" | undefined {
+  const updatesOff = management["disable-auto-update-panel"] ?? false;
+  const matches = (state: typeof PANEL_ON): boolean => management["allow-remote"] === state["allow-remote"]
+    && management["disable-control-panel"] === state["disable-control-panel"] && updatesOff === state["disable-auto-update-panel"];
+  return matches(PANEL_ON) ? "on" : matches(PANEL_OFF) ? "off" : undefined;
+}
 
 type VolumeTarget = Readonly<{ name: string; volume: string; image: string }>;
 
@@ -65,7 +83,8 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export async function verifyConfig(secret: string, text: string): Promise<unknown> {
+/** The parsed config, once the management key is known to fit it. Its other settings are not looked at. */
+async function configOfKey(secret: string, text: string) {
   if (!validCliproxyManagementSecret(secret)) throw new CliproxyReadError(SECRET_PROBLEM, "management-secret-unavailable");
   let config: Record<string, unknown>;
   try { config = object(parse(text, { maxAliasCount: 0 }) as unknown); }
@@ -74,41 +93,83 @@ export async function verifyConfig(secret: string, text: string): Promise<unknow
   const stored = management["secret-key"];
   const isHash = typeof stored === "string" && /^\$2[aby]\$(?:0[4-9]|1[0-4])\$[./A-Za-z0-9]{53}$/u.test(stored);
   if (stored !== secret && !(isHash && await compare(secret, stored).catch(() => false))) throw new CliproxyReadError(SECRET_PROBLEM, "management-secret-unavailable");
+  return { config, management };
+}
+
+export async function verifyConfig(secret: string, text: string): Promise<unknown> {
+  const { config, management } = await configOfKey(secret, text);
   const server = object(config.server);
   const logs = object(object(config.observability).logs);
   const usage = object(object(config.observability).usage);
   const keys: unknown = object(config.access)["api-keys"];
   const quota = object(config["quota-exceeded"]);
-  if (management["allow-remote"] !== false || management["disable-control-panel"] !== true
-    || server.host !== "" || server.port !== CLIPROXYAPI_HOST_PORT
-    || object(config.oauth)["auth-dir"] !== CLIPROXY_AUTH_DIR || logs["request-log"] !== false
-    || usage["usage-statistics-enabled"] !== true || quota["switch-project"] !== false || quota["switch-preview-model"] !== false
-    || !Array.isArray(keys) || !keys.every(key => typeof key === "string" && key.length > 0)
-    || !keys.some(key => typeof key === "string" && key.startsWith(GATEWAY_KEY_PLACEHOLDER_PREFIX)
-      && /^[A-Za-z0-9_-]{43}$/u.test(key.slice(GATEWAY_KEY_PLACEHOLDER_PREFIX.length)))) throw new CliproxyReadError(CONFIG_PROBLEM, "malformed-response");
+  const kept: readonly (readonly [string, boolean])[] = [
+    [PAGE_SETTINGS, panelState(management) !== undefined],
+    ["server host", server.host === ""],
+    ["server port", server.port === CLIPROXYAPI_HOST_PORT],
+    ["oauth.auth-dir", object(config.oauth)["auth-dir"] === CLIPROXY_AUTH_DIR],
+    ["observability.logs.request-log", logs["request-log"] === false],
+    ["observability.usage.usage-statistics-enabled", usage["usage-statistics-enabled"] === true],
+    ["quota-exceeded.switch-project", quota["switch-project"] === false],
+    ["quota-exceeded.switch-preview-model", quota["switch-preview-model"] === false],
+    ["access.api-keys", Array.isArray(keys) && keys.every(key => typeof key === "string" && key.length > 0)
+      && keys.some(key => typeof key === "string" && key.startsWith(GATEWAY_KEY_PLACEHOLDER_PREFIX)
+        && /^[A-Za-z0-9_-]{43}$/u.test(key.slice(GATEWAY_KEY_PLACEHOLDER_PREFIX.length)))],
+  ];
+  const drifted = kept.find(([, asManaged]) => !asManaged)?.[0];
+  if (drifted !== undefined) throw driftOf(drifted);
   return object(config["api-keys"]).gemini;
 }
 
-async function openManagement(adapter: CliproxyDocker, record: Parameters<typeof inspectInstalledGemini>[0],
-  signal?: AbortSignal, name?: string, validatePool?: (entries: unknown) => void): Promise<CliproxyManagement> {
+/** Sets the three page settings and nothing else, without a restart. `beforeChange` runs only when there is something to change, and may still stop it. */
+export async function setPanel(manage: CliproxyManagement, wanted: "on" | "off", deadline: () => AbortSignal, beforeChange?: () => Promise<void>): Promise<void> {
+  let unanswered: unknown;
+  for (let attempt = 1; ; attempt += 1) {
+    const read = await manage({ method: "GET", path: CLIPROXY_PANEL_PATH }, deadline());
+    if (read.status !== 200) throw new CliproxyReadError(PANEL_UNCONFIRMED, cliproxyHttpReadFailure(read.status));
+    const state = panelState(object(parse(read.body) as unknown));
+    if (state === wanted) return;
+    if (state === undefined) throw driftOf(PAGE_SETTINGS);
+    if (read.etag === undefined) throw new CliproxyReadError(CONFIG_PROBLEM, "malformed-response");
+    if (attempt > 2) throw new Error(PANEL_UNCONFIRMED, { cause: unanswered });
+    if (attempt === 1) await beforeChange?.();
+    const signal = deadline();
+    let status: number | undefined;
+    try {
+      ({ status } = await manage({ method: "PATCH", path: CLIPROXY_PANEL_PATH, ifMatch: read.etag, body: wanted === "on" ? PANEL_ON : PANEL_OFF }, signal));
+    } catch (error) {
+      // A lost reply may follow a write that is in, so the settings are read again.
+      unanswered = error;
+      signal.throwIfAborted();
+    }
+    if (status !== undefined && status !== 200 && status !== 409 && status !== 412) throw new CliproxyReadError(PANEL_UNCONFIRMED, cliproxyHttpReadFailure(status));
+  }
+}
+
+/** For the page, which must open to put another setting back: only the key has to fit. */
+export async function verifyKeyOnly(secret: string, text: string): Promise<void> { await configOfKey(secret, text); }
+
+/** The running balancer, its management key and its management. The key is only for this machine's own user. */
+export async function openInstalledGemini(adapter: CliproxyDocker, record: Parameters<typeof inspectInstalledGemini>[0],
+  signal?: AbortSignal, name?: string, validatePool?: (entries: unknown) => void, check = verifyConfig) {
   assertCliproxyDebugSafe();
   const inspection = await inspectInstalledGemini(record, adapter, cliproxyDeadline(signal), name);
   if (inspection.status !== "verified") throw new CliproxyReadError("CLIProxyAPI install record or container identity is unavailable.", inspection.status);
   const { target } = inspection;
   if (!target.running) throw new CliproxyReadError(STOPPED, "container-stopped");
   const { secret, config } = await readVolume(adapter, target, signal);
-  const pool = await verifyConfig(secret, config);
+  const pool = await check(secret, config);
   validatePool?.(pool);
-  return createCliproxyManagement(adapter, target.id, secret, target.name, undefined, target.image);
+  return { target, secret, manage: createCliproxyManagement(adapter, target.id, secret, target.name, undefined, target.image) };
 }
 
-export async function openInstalledCliproxyManagement(...args: Parameters<typeof openManagement>): Promise<CliproxyManagement> {
-  const manage = await openManagement(...args);
+export async function openInstalledCliproxyManagement(...args: Parameters<typeof openInstalledGemini>): Promise<CliproxyManagement> {
+  const { manage } = await openInstalledGemini(...args);
   const signal = args[2];
   return (request, caller) => manage(request, cliproxyDeadline(
     caller === undefined ? signal : signal === undefined ? caller : AbortSignal.any([caller, signal])));
 }
 
 export async function openInstalledCliproxyClientKeys(...args: Parameters<typeof openInstalledCliproxyManagement>) {
-  return createCliproxyClientKeys(await openManagement(...args));
+  return createCliproxyClientKeys((await openInstalledGemini(...args)).manage);
 }

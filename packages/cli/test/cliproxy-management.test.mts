@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
+import { verifyConfig } from "@cairn/host-service/cliproxy-install";
 import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
 import { applyGoogleModelNames, GOOGLE_MODEL_NAMES } from "@cairn/host-service/cliproxy-google";
 import { CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
@@ -185,6 +186,22 @@ void test("CLIProxyAPI first-start config contains one unissued client key and t
   }
   await assert.rejects(writeInitialCliproxyConfig(managementSecret, contents => Promise.reject(new Error(contents))),
     (error: unknown) => error instanceof Error && error.message === "CLIProxyAPI initial config could not be written.");
+});
+
+void test("the managed config is accepted with the page on or off, and with no other mix of the three settings", async () => {
+  const managementSecret = secret();
+  let published = "";
+  await writeInitialCliproxyConfig(managementSecret, contents => { published = contents; return Promise.resolve(); });
+  const config = JSON.parse(published) as { management: Record<string, unknown> };
+  const accepted: unknown[][] = [];
+  for (const remote of [true, false, undefined]) for (const off of [true, false, undefined]) for (const still of [true, false, undefined]) {
+    const management = { "secret-key": managementSecret, "allow-remote": remote, "disable-control-panel": off, "disable-auto-update-panel": still };
+    await verifyConfig(managementSecret, JSON.stringify({ ...config, management })).then(() => accepted.push([remote, off, still]),
+      (error: unknown) => { assert.match(String(error), /differs from the managed settings: management page\./u); });
+  }
+  const logging = { ...config, observability: { logs: { "request-log": true }, usage: { "usage-statistics-enabled": true } } };
+  await assert.rejects(verifyConfig(managementSecret, JSON.stringify(logging)), /managed settings: observability\.logs\.request-log\. No/u);
+  assert.deepEqual(accepted, [[true, false, true], [false, true, false], [false, true, undefined]]);
 });
 
 void test("Gemini pool adds, lists, rotates and removes by fingerprint with every wire model", async () => {

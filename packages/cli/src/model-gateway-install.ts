@@ -16,6 +16,7 @@ import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { ADD_ACCOUNTS_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import type { FilterProof } from "./cliproxy-page.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
@@ -514,6 +515,22 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
   if (removalProblem === undefined) (inputs.askForSignIn ? printSignInOutcome : printGatewaysRunning)(inputs, plan, preflight);
   return removalProblem;
+}
+
+/** The last step of every install and login, once this machine's connector is up. It prints a problem and never fails the run that called it. */
+export async function addGeminiPage(inputs: Readonly<{ adapter: ModelGatewayDockerAdapter; record: InstallRecord; environment: NodeJS.ProcessEnv;
+  print: ((line: string) => void) | undefined; progress: ModelGatewayResourceInputs["progress"] | undefined; signal: AbortSignal | undefined;
+  name?: string | undefined; prove?: FilterProof | undefined }>): Promise<void> {
+  const { adapter, record: { modelGateway }, progress, signal, name } = inputs;
+  if (!modelGateway?.balancers?.includes("gemini") || openGatewayMove(modelGateway)) return;
+  try {
+    const { relayFilterProof, turnOnGeminiPage } = await import("./cliproxy-page.ts");
+    await installWait({ progress, ...(signal === undefined ? {} : { signal }) }, "checking the Gemini page", admissionClock,
+      () => turnOnGeminiPage(adapter, modelGateway, inputs.prove ?? relayFilterProof(inputs.environment), signal, name));
+  } catch (error) {
+    const { cliproxyDiagnostic } = await import("./cliproxy-install.ts");
+    inputs.print?.(`Gemini page is not on: ${cliproxyDiagnostic(error, "CLIProxyAPI did not answer.")} Retry: cairn model-gateway open gemini`);
+  }
 }
 
 /** The sign-in runs inside codex-lb, and no command starts a stopped one on an earlier pin. */

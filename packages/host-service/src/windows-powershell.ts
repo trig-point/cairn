@@ -924,3 +924,25 @@ $result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'Curre
   }));
   return operation === "protect" ? output : Buffer.from(output, "base64").toString("utf8");
 }
+
+/** Whether the clipboard now holds the text, read back from it, marked to stay out of clipboard history and cloud sync. */
+export async function copyPrivateText(value: string): Promise<boolean> {
+  const script = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$text = [Console]::In.ReadToEnd()
+$marks = 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard'
+$data = New-Object Windows.Forms.DataObject
+$data.SetText($text)
+foreach ($mark in $marks) { $data.SetData($mark, $false, (New-Object IO.MemoryStream (,[byte[]](0, 0, 0, 0)))) }
+[Windows.Forms.Clipboard]::SetDataObject($data, $true, 10, 100)
+$held = [Windows.Forms.Clipboard]::GetDataObject()
+if ($held.GetData([Windows.Forms.DataFormats]::UnicodeText) -cne $text) { exit 1 }
+foreach ($mark in $marks) { if (-not $held.GetDataPresent($mark)) { exit 1 } }`;
+  return await withPowerShellScript(script, args => new Promise<boolean>((resolve) => {
+    const child = execFile(windowsScriptExecutable(POWERSHELL), ["-STA", ...args], {
+      timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, windowsHide: true,
+    }, (error) => { resolve(error === null); });
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(value);
+  }));
+}

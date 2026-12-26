@@ -58,7 +58,7 @@ import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { cancelGeminiRemoval } from "./model-gateway-record.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { NO_AGENT_CLI, recordInstalledAgentKinds } from "./installed-agent-commands.ts";
-import { earlierGatewayPinLines, installModelGateway } from "./model-gateway-install.ts";
+import { addGeminiPage, earlierGatewayPinLines, installModelGateway } from "./model-gateway-install.ts";
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
@@ -764,6 +764,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     const clock = context.clock ?? admissionClock;
     const lines = await installWait({ progress: context.progress }, "checking gateway versions", clock, () => earlierGatewayPinLines(context.docker, record, clock));
     for (const line of lines) context.print?.(line);
+    await addHostGeminiPage(context, record);
     return readiness;
   }
   // Flag validation pairs --model-gateway with --model-gateway-machine, which needs --relay-hostname.
@@ -796,9 +797,15 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     ...(context.modelGatewayRuntime?.plan === undefined ? {} : { planOverride: context.modelGatewayRuntime.plan }),
     ...(context.modelGatewayRuntime?.createPrivateDirectories === undefined ? {} : { createPrivateDirectories: context.modelGatewayRuntime.createPrivateDirectories }),
   });
-  return gatewayProblem === undefined
-    ? readiness
-    : { status: "refused", reason: gatewayProblem, ...notificationRetryOutcome(record, paths.recordPath) };
+  if (gatewayProblem !== undefined) return { status: "refused", reason: gatewayProblem, ...notificationRetryOutcome(record, paths.recordPath) };
+  await addHostGeminiPage(context, record);
+  return readiness;
+}
+
+function addHostGeminiPage(context: HostInstallContext, record: InstallRecord): Promise<void> {
+  const { signal, plan, proveGeminiFilter } = context.modelGatewayRuntime ?? {};
+  return addGeminiPage({ adapter: context.docker, record, environment: context.environment, print: context.print, progress: context.progress, signal,
+    name: plan?.cliproxyName, prove: proveGeminiFilter });
 }
 
 async function applyHostServices(manager: ServiceManager, plans: readonly ServicePlan[], record: import("./host-install-record.ts").InstallRecord,
