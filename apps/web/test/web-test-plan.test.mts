@@ -30,8 +30,8 @@ void test("explicit test files build Storybook only when one is a story test", (
 
 void test("the shards together hold every planned file once, with browser files spread evenly", () => {
   const isBrowserFile = (testFile: string): boolean => testFile.includes("browser");
-  const lengths: Record<string, number> = { "test/browser-long-a.test.mts": 900, "test/browser-long-c.test.mts": 800 };
-  const lengthOf = (testFile: string): number => lengths[testFile] ?? 10;
+  const lengths = new Map([["test/browser-long-a.test.mts", 900], ["test/browser-long-c.test.mts", 800]]);
+  const lengthOf = (testFile: string): number => lengths.get(testFile) ?? 10;
   // Dealt alternately in plan order, both long files would land in the first shard.
   const longInOneShard = ["test/browser-long-a.test.mts", "test/browser-b.test.mts", "test/browser-long-c.test.mts", "test/browser-d.test.mts"];
   const plans: ReadonlyArray<readonly string[]> = [
@@ -55,12 +55,12 @@ void test("the shards together hold every planned file once, with browser files 
       for (const shard of shards) assert.deepEqual(shard, testFiles.filter((testFile) => shard.includes(testFile)), "shard keeps plan order");
     }
   }
-  const longPerShard = splitWebTestFiles(longInOneShard, isBrowserFile, lengthOf, 2).map((shard) => shard.filter((testFile) => testFile in lengths).length);
+  const longPerShard = splitWebTestFiles(longInOneShard, isBrowserFile, lengthOf, 2).map((shard) => shard.filter((testFile) => lengths.has(testFile)).length);
   assert.deepEqual(longPerShard, [1, 1], "the long files are spread over the shards");
   // Dealt by name, or without looking at the shard loads, these pair up as 900 with 400.
-  const unequal: Record<string, number> = { "test/browser-a.test.mts": 900, "test/browser-b.test.mts": 500, "test/browser-c.test.mts": 400, "test/browser-d.test.mts": 100 };
+  const unequal = new Map([["test/browser-a.test.mts", 900], ["test/browser-b.test.mts", 500], ["test/browser-c.test.mts", 400], ["test/browser-d.test.mts", 100]]);
   assert.deepEqual(
-    splitWebTestFiles(Object.keys(unequal), isBrowserFile, (testFile) => unequal[testFile]!, 2),
+    splitWebTestFiles([...unequal.keys()], isBrowserFile, (testFile) => unequal.get(testFile)!, 2),
     [["test/browser-a.test.mts", "test/browser-d.test.mts"], ["test/browser-b.test.mts", "test/browser-c.test.mts"]],
     "the longest of each group goes to the shortest shard",
   );
