@@ -3507,7 +3507,7 @@ void test("a saved switch's resume carries its own paid key and route, and asks 
     [{ paidKey: "work" }, /paid/iu, 0],
     [{}, /./u, 0],
     [{ paidKey: null, expectedRoute: route }, /./u, 0],
-    [{ paidKey: null, stillFree: () => Promise.resolve(false) }, /./u, 0],
+    [{ paidKey: null, readyLine: () => Promise.resolve("refused" as const) }, /./u, 0],
   ] as const) {
     const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
     harness.daemon.cwd = harness.directory;
@@ -3524,7 +3524,11 @@ void test("a switch's resume drops whatever stood in the input line before its f
   const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
   harness.daemon.cwd = harness.directory;
   await recordLaunch(harness.path, "claude", undefined);
-  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true }, 0);
+  context.mock.method(harness.executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => Promise.resolve());
+  // Busy at the first look, as a shell is while a prompt hook runs: it is asked again, then typed into.
+  const states = ["busy" as const];
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true,
+    readyLine: () => Promise.resolve(states.shift() ?? "ready") }, 0);
   assert.deepEqual(harness.daemon.keys, [["pane.send_text", "\u001b[201~"], ["pane.send_keys", ["ctrl+c"]], ["pane.send_keys", ["ctrl+c"]]]);
   // Cleared as the start is written, not where the pane is first checked, seconds of other work before it.
   assert.ok(harness.log.indexOf("pane.send_text") > harness.log.indexOf("agent.start"), harness.log.join());
@@ -3541,6 +3545,34 @@ void test("a Codex restore is asked about its pane only as a line is typed, so i
   context.mock.method(reads, "resolvePaneExecutable", () => Promise.resolve(target));
   context.mock.method(reads, "paneReadingTarget", () => Promise.resolve(target));
   let asked = 0;
-  await harness.resume({ ...restoreTarget(harness.directory), unasked: true, stillFree: () => Promise.resolve((asked += 1) > 0) }, 0);
-  assert.equal(asked, harness.log.filter((method) => method === "pane.send_input" || method === "agent.start").length);
+  await harness.resume({ ...restoreTarget(harness.directory), unasked: true,
+    readyLine: () => Promise.resolve((asked += 1) > 0 ? "ready" : "busy") }, 0);
+  // Before the clearing and again after it, for each line.
+  assert.equal(asked, 2 * harness.log.filter((method) => method === "pane.send_input" || method === "agent.start").length);
+});
+
+void test("an ordinary Claude, Codex or Gemini restore sends the requests main sends, and nothing to clear a line", async (context) => {
+  const claude = ["pane.get", "find", "agent.list", "pane.get", "relaunch", "trust", "agent.start", "pane.get", "pane.report_agent_session", "pane.get"];
+  const codex = ["pane.get", "find", "agent.list", "pane.get", "record", "trust", "pane.get", "agent.start", "pane.get", "pane.report_agent_session",
+    "pane.get"];
+  const gemini = ["pane.get", "find", "agent.list", "pane.get", "record", "trust", "agent.start", "pane.get", "pane.report_agent_session", "pane.get"];
+  // With the lane's GitHub setup line, which the shell is read for before and after.
+  const setUp = ["pane.get", "find", "agent.list", "pane.get", "record", "trust", "pane.process_info", "pane.send_input", "pane.get", "pane.get",
+    "pane.process_info", "pane.process_info", "pane.get", "agent.start", "pane.get", "pane.report_agent_session", "pane.get"];
+  for (const [kind, setup, expected] of [["claude", false, claude], ["codex", false, codex], ["gemini", false, gemini], ["codex", true, setUp]] as const) {
+    const harness = await world(context, { gatewayMember: kind === "gemini" ? "missing" : "configured", trustWorkspace: true,
+      ...(kind === "gemini" ? { geminiGateway: true } : {}), ...(setup ? { githubLane: true } : {}),
+      codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+    harness.daemon.cwd = harness.directory;
+    if (kind === "claude") await recordLaunch(harness.path, "claude", undefined);
+    const reads = harness.executor as unknown as Record<"checkCodexVersion" | "resolvePaneExecutable" | "paneReadingTarget", () => Promise<unknown>>;
+    const read = { executable: "codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } };
+    context.mock.method(reads, "checkCodexVersion", () => Promise.resolve(undefined));
+    context.mock.method(reads, "resolvePaneExecutable", () => Promise.resolve(read));
+    context.mock.method(reads, "paneReadingTarget", () => Promise.resolve(read));
+    await harness.resume({ ...restoreTarget(harness.directory), kind, ...(kind === "codex" ? {} : { sessionId: SESSION }), unasked: true,
+      ...(kind === "gemini" ? { stillFree: () => Promise.resolve(true) } : {}) }, 0);
+    assert.deepEqual(harness.log, expected, kind);
+    assert.deepEqual(harness.daemon.keys, [], kind);
+  }
 });

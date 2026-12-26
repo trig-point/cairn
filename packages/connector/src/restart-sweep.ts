@@ -717,9 +717,8 @@ export class RestartSweep {
         }
         await this.options.resume({ type: "session.resume", kind: resumableKind(record.agentKind) ?? "claude", unasked: true, name: record.lastName!, paneId, terminalId,
           cwd: record.attached!.cwd, sessionId: record.tuple.value, ...(startFolder === undefined ? {} : { startFolder }),
-          // Asked before each line is typed: an agy conversation is still unopened, and last, the shell is still empty.
-          stillFree: async () => (record.agentKind !== "gemini" || await this.options.geminiHeld(record.tuple.value) === false)
-            && await this.shellState(paneId) === "empty" });
+          // The probes before the launch take seconds, in which the conversation can be opened by hand.
+          ...(record.agentKind === "gemini" ? { stillFree: async () => await this.options.geminiHeld(record.tuple.value) === false } : {}) });
         next = { terminalId, phase: "started" };
       }
     } catch (error) {

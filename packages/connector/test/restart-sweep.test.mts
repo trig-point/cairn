@@ -31,6 +31,7 @@ import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { fakeSource } from "./fake-claude-session-source.mts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
+import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
 import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
@@ -115,6 +116,8 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     wallClock: FIRST_SEEN,
     /** What `pane.get` answers right before a switch's first key. */
     fresh: (paneId: string): ListedPane | undefined => ({ paneId, terminalId: paneId.replace("w1:p", "new-"), cwd: FOLDER }),
+    prompt: (): Promise<PromptState> => Promise.resolve("prompt"),
+    mode: undefined as (() => Promise<string | undefined>) | undefined,
   };
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun(() => new Date(state.wallClock));
@@ -159,6 +162,10 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
         return store.kind === "ok" ? store.records.find((entry) => entry.switch?.id === switchId)?.switch : undefined;
       },
       readPane: (paneId) => Promise.resolve(state.fresh(paneId)),
+      shellPrompt: () => state.prompt(),
+      // Unless a case says otherwise, the session runs in what the arguments of the process in a pane ask for.
+      readMode: () => state.mode?.() ?? Promise.resolve([...state.processes.values()].some((info) =>
+        /skip-permissions|bypassPermissions/u.test(JSON.stringify(info))) ? "bypass" : "default"),
     },
     ...changes,
   });
@@ -316,16 +323,10 @@ void test("a folder without the search right cannot be entered", { skip: process
 void test("a lost agent is started once in its pane and is back only when its process names the session", async (context) => {
   const made = await rig(context, [record(1)]);
   await made.list([pane(1)]);
-  assert.deepEqual(made.state.started.map((target) => Object.fromEntries(Object.entries(target).filter(([key]) => key !== "stillFree"))), [{
+  assert.deepEqual(made.state.started, [{
     type: "session.resume", unasked: true, kind: "claude", name: "lane-1", paneId: "w1:p1", terminalId: "new-1", cwd: FOLDER, sessionId: sessionOf(1),
   }]);
   assert.equal(await made.tried(1), "new-1");
-  // The shell is read again right before the typing, which begins by dropping the input line.
-  const { stillFree } = made.state.started[0]!;
-  assert.equal(await stillFree!(), true);
-  made.state.processes.set("w1:p1", resumed(sessionOf(9)));
-  assert.equal(await stillFree!(), false);
-  made.state.processes.delete("w1:p1");
   await made.list([pane(1)], [agent(1)]);
   assert.deepEqual(made.reasons(), ["started but not seen"]);
   made.state.processes.set("w1:p1", resumed(sessionOf(1)));
@@ -1572,7 +1573,7 @@ void test("a proved-gone switch is started once with its own mode and route, and
   await made.list([shellPane()]);
   await made.list([shellPane()]);
   const [first, ...more] = made.state.started as [LocalResume, ...LocalResume[]];
-  const target = Object.fromEntries(Object.entries(first).filter(([key]) => key !== "stillFree"));
+  const target = Object.fromEntries(Object.entries(first).filter(([key]) => key !== "readyLine"));
   assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "claude", unasked: true, name: "lane-1", paneId: "w1:p1",
     terminalId: "new-1", cwd: FOLDER, sessionId: sessionOf(1), permissionMode: "bypass", paidKey: "work", expectedRoute: route }, 0]);
   assert.deepEqual([(atCall as SavedSwitch).state, (atCall as SavedSwitch).written], ["starting", true]);
@@ -1599,7 +1600,7 @@ void test("the reading right before the first key decides, whatever the list sho
   ] as const) {
     let free: boolean | undefined;
     const made = await switchRig(context, goneSwitch(), { resume: async (target) => {
-      free = await target.stillFree!();
+      free = await target.readyLine!() === "ready";
       if (!free) throw new LocalResumeRefusal("refused", "source-held", true);
     } });
     made.state.fresh = fresh;
@@ -1737,6 +1738,7 @@ void test("a switch whose record does not take the mark is not started", async (
   const made = await switchRig(context, goneSwitch(), { switches: {
     update: () => Promise.resolve(), complete: () => Promise.resolve(), readBirth: () => Promise.resolve(undefined),
     read: () => Promise.resolve(goneSwitch()), readPane: () => Promise.resolve(shellPane()),
+    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve("default"),
   } });
   await made.list([shellPane()]);
   assert.deepEqual(made.state.started, []);
@@ -1795,19 +1797,17 @@ void test("a switch ended by End is started once and keeps nothing of the end", 
 });
 
 void test("a program that begins while the conversation is looked up gets no Ctrl+C", async (context) => {
-  for (const kind of ["switch", "gemini"] as const) {
-    let typing = false;
-    let free: boolean | undefined;
-    const begins = () => { if (typing) made.state.processes.set("w1:p1", inPane("default", sessionOf(9))); };
-    const changes: Partial<RestartSweepOptions> = {
-      liveClaudeSessions: () => { begins(); return Promise.resolve(new Set()); },
-      geminiHeld: () => { begins(); return Promise.resolve(false); },
-      resume: async (target) => { typing = true; free = await target.stillFree!(); },
-    };
-    const made = kind === "switch" ? await switchRig(context, goneSwitch(), changes) : await rig(context, [gemini()], changes);
-    await made.list([kind === "switch" ? shellPane() : geminiPane()]);
-    assert.equal(free, false, kind);
-  }
+  let typing = false;
+  let asked: string | undefined;
+  const made = await switchRig(context, goneSwitch(), {
+    liveClaudeSessions: () => {
+      if (typing) made.state.processes.set("w1:p1", inPane("default", sessionOf(9)));
+      return Promise.resolve(new Set());
+    },
+    resume: async (target) => { typing = true; asked = await target.readyLine!(); },
+  });
+  await made.list([shellPane()]);
+  assert.equal(asked, "busy");
 });
 
 void test("a starting switch whose conversations cannot be read still ends after its budget", async (context) => {
@@ -1817,4 +1817,76 @@ void test("a starting switch whose conversations cannot be read still ends after
   made.state.now += LOCAL_RESUME_BUDGET_MS;
   await made.list([shellPane()]);
   assert.deepEqual(await made.standing(), ["stopped", "start-unconfirmed", undefined]);
+});
+
+void test("a switch's shell must be proved at its prompt before its first line", async (context) => {
+  for (const [prompt, started, standing] of [
+    ["prompt", 1, ["starting", undefined, undefined]],
+    ["busy", 0, ["stopped", "start-refused", "Pane busy"]],
+    ["unknown", 0, ["stopped", "start-refused", "Prompt not proved"]],
+  ] as const) {
+    const made = await switchRig(context);
+    made.state.prompt = () => Promise.resolve(prompt);
+    await made.list([shellPane()]);
+    // A shell that is busy has one start's time to come to its prompt.
+    if (prompt === "busy") assert.deepEqual(await made.standing(), ["waiting", undefined, undefined]);
+    made.state.now += LOCAL_RESUME_BUDGET_MS - 1;
+    await made.list([shellPane()]);
+    if (prompt === "busy") made.state.now += 1;
+    await made.list([shellPane()]);
+    assert.deepEqual([made.state.started.length, await made.standing()], [started, standing], prompt);
+  }
+});
+
+void test("a shell that is busy between two lines ends the switch with nothing more typed", async (context) => {
+  const asked: string[] = [];
+  const made = await switchRig(context, goneSwitch(), { resume: async (target) => {
+    asked.push(await target.readyLine!());
+    made.state.prompt = () => Promise.resolve("busy");
+    asked.push(await target.readyLine!());
+    // As the executor answers once a line of its own has gone out.
+    throw new LocalResumeRefusal("refused", "source-held", false);
+  } });
+  await made.list([shellPane()]);
+  assert.deepEqual([asked, await made.standing()], [["ready", "busy"], ["stopped", "start-refused", "Pane busy"]]);
+});
+
+void test("a switch is done only where the session itself runs in the wanted mode", async (context) => {
+  for (const [live, standing] of [["bypass", ["closed", "other-mode", undefined]], [undefined, ["stopped", "mode-unread", undefined]]] as const) {
+    // No flag asks for the default mode, so Claude's own settings can start it in bypass.
+    const made = await switchRig(context, goneSwitch({ state: "starting", written: true, permissionMode: "default" }),
+      { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+    made.state.mode = () => Promise.resolve(live);
+    made.state.processes.set("w1:p1", inPane("default", sessionOf(1)));
+    await made.list([shellPane()], [agent(1)]);
+    made.state.now += LOCAL_RESUME_BUDGET_MS;
+    await made.list([shellPane()], [agent(1)]);
+    assert.deepEqual(await made.standing(), standing, String(live));
+  }
+});
+
+void test("a starting switch whose reading throws still ends after its budget", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "starting", written: true }),
+    { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+  made.state.mode = () => Promise.reject(new Error("unread"));
+  made.state.processes.set("w1:p1", inPane("bypass", sessionOf(1)));
+  await made.list([shellPane()], [agent(1)]);
+  made.state.now += LOCAL_RESUME_BUDGET_MS;
+  await made.list([shellPane()], [agent(1)]);
+  assert.deepEqual(await made.standing(), ["stopped", "start-unconfirmed", undefined]);
+});
+
+void test("a shell is at its prompt only in front of its terminal with canonical input and echo off", async () => {
+  const front = { shell_pid: 10, foreground_process_group_id: 10 };
+  const tty = (flags: string) => (file: string) => Promise.resolve(file === "/bin/ps" ? "pts/3\n" : flags);
+  for (const [info, platform, ask, expected] of [
+    [front, "linux", tty("speed 38400 baud; -icanon isig -echo echoe"), "prompt"],
+    [front, "darwin", tty("lflags: icanon isig echo"), "busy"],
+    [front, "linux", tty("-icanon echo"), "busy"],
+    [{ ...front, foreground_process_group_id: 11 }, "linux", tty("-icanon -echo"), "busy"],
+    [front, "linux", tty(""), "unknown"],
+    [front, "linux", () => Promise.reject(new Error("no such process")), "unknown"],
+    [{}, "linux", tty("-icanon -echo"), "unknown"],
+    [front, "win32", tty("-icanon -echo"), "unknown"],
+  ] as const) assert.equal(await shellPrompt(info, platform, ask), expected, `${platform} ${expected}`);
 });

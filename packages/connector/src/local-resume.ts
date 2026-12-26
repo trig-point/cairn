@@ -25,6 +25,8 @@ export type LocalResume = Readonly<{
   unasked?: true;
   /** Asked right before the start is typed; false refuses it. */
   stillFree?: () => Promise<boolean>;
+  /** A saved switch's alone, asked before each line is typed: only "ready" types, "busy" is asked again. Set in process only. */
+  readyLine?: () => Promise<"ready" | "busy" | "refused">;
   /** Overrides the mode the session was launched with; the machine still decides whether bypass is allowed. */
   permissionMode?: AgentPermissionMode;
   /** The route a saved switch was accepted on. Set in process only. */

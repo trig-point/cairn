@@ -121,6 +121,7 @@ import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { HerdrRun } from "./herdr-run.ts";
 import { canEnterFolder, RestartSweep } from "./restart-sweep.ts";
+import { shellPrompt } from "./shell-prompt.ts";
 import { geminiIsBack } from "./gemini-restart.ts";
 import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
@@ -1124,6 +1125,8 @@ export class FleetConnector {
       },
       readPane: async (paneId: string) => parseHerdrListedPanes({ result: { panes: [
         (await daemonClient.request(nodeId, "pane.get", { pane_id: paneId }, "pane_info")).pane] } })?.[0],
+      shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform),
+      readMode: async (sessionId: string) => await this.options.livePermissionMode?.claude(sessionId),
     };
     if (binding === undefined && switches === undefined) return undefined;
     return new RestartSweep({

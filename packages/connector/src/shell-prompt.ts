@@ -1,0 +1,30 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+export type PromptState = "prompt" | "busy" | "unknown";
+type Run = (file: string, args: readonly string[]) => Promise<string>;
+
+const execute = promisify(execFile);
+const run: Run = async (file, args) => (await execute(file, [...args], { timeout: 2_000, windowsHide: true })).stdout;
+
+/**
+ * Whether the pane's shell stands at its own prompt: it is in front of its terminal, and its line editor has
+ * turned canonical input and echo off. A builtin, a sourced script, a prompt hook and `read` leave canonical on.
+ */
+export async function shellPrompt(processInfo: unknown, platform: NodeJS.Platform, ask: Run = run): Promise<PromptState> {
+  // Windows has no such reading yet.
+  if (platform !== "darwin" && platform !== "linux") return "unknown";
+  const info = (typeof processInfo === "object" && processInfo !== null ? processInfo : {}) as Record<string, unknown>;
+  const pid = info.shell_pid;
+  if (typeof pid !== "number" || typeof info.foreground_process_group_id !== "number") return "unknown";
+  if (info.foreground_process_group_id !== pid) return "busy";
+  try {
+    const tty = (await ask("/bin/ps", ["-o", "tty=", "-p", String(pid)])).trim();
+    if (!/^(?:ttys?\d+|pts\/\d+)$/u.test(tty)) return "unknown";
+    const flags = (await ask("/bin/stty", ["-a", platform === "darwin" ? "-f" : "-F", `/dev/${tty}`])).split(/[\s;]+/u);
+    if (!flags.includes("icanon") && !flags.includes("-icanon")) return "unknown";
+    return flags.includes("-icanon") && flags.includes("-echo") ? "prompt" : "busy";
+  } catch {
+    return "unknown";
+  }
+}

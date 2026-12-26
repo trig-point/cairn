@@ -5112,21 +5112,26 @@ export class ActionExecutor {
   }
 
   /**
-   * Runs right before each line of a resume is typed: our own earlier line settles, the pane is looked at, and
-   * for a start Cairn makes by itself the input line is dropped.
+   * A saved switch types only into a shell proved to stand at its prompt, looked at right before each line. What
+   * stands in the input line is dropped, and the prompt the shell draws for that is waited for. Any other resume
+   * is left as it was.
    */
   private async readyPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
-    if (local.stillFree === undefined && local.unasked !== true) return;
-    // Never a Ctrl+C into a line of ours that still runs.
-    await this.settleTypedShell(entry, local.paneId);
-    if (local.stillFree !== undefined && !await local.stillFree()) {
-      throw new ActionRefusalError("source-held", "The conversation is open elsewhere.");
-    }
-    if (local.unasked !== true) return;
+    if (local.readyLine === undefined) return;
+    await this.awaitReadyLine(entry, local.readyLine);
     await this.clearPaneLine(entry, local);
-    // A shell draws a new prompt after Ctrl+C, and Herdr starts nothing while a prompt hook is in front.
-    entry.shellTyped = true;
-    await this.settleTypedShell(entry, local.paneId);
+    await this.awaitReadyLine(entry, local.readyLine);
+  }
+
+  private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<void> {
+    const spare = Math.max(0, entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS);
+    const deadline = Deadline.after(Math.min(TYPED_SHELL_SETTLE_CEILING_MS, spare), this.clock);
+    let state = await readyLine();
+    while (state === "busy" && !deadline.expired()) {
+      await this.waitForLaunchPoll(deadline);
+      state = await readyLine();
+    }
+    if (state !== "ready") throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
   }
 
   /**
@@ -6485,6 +6490,9 @@ export class ActionExecutor {
     return { beforeWrite: async () => {
       await this.checkLocalResumePane(entry, local);
       await verifyRoute?.();
+      if (local.stillFree !== undefined && !await local.stillFree()) {
+        throw new ActionRefusalError("source-held", "The conversation is open in another agy.");
+      }
       await this.readyPaneLine(entry, local);
     } };
   }
