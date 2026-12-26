@@ -216,7 +216,7 @@ function ComposerDraftsPage(): React.JSX.Element {
           <button onClick={() => setAsked(true)} type="button">Ask A a question</button>
           <button onClick={() => waitingFromA().forEach((requestId) => sendStore.receive({ type: "error", requestId, code: "operator-session-required",
             message: "Failed to deliver session prompt to pane p1: Prompt not typed on machine orbit: Input line has text",
-            inputLine: { rows: ["half a draft"] } }))} type="button">Refuse A's send for text in the line</button>
+            inputLine: { rows: ["half a draft"] } }))} type="button">Hold back A's send over line text</button>
         </nav>
         <output className="p-2" data-story-sends>{sends.join("|")}</output>
         <output className="p-2" data-story-clears>{cleared.map((rows) => rows.join("/")).join("|")}</output>
@@ -237,7 +237,7 @@ function ComposerDraftsPage(): React.JSX.Element {
             // The first press finds other rows, the second fails, the third empties the line.
             onClearLine={(rows) => {
               setCleared((previous) => [...previous, rows]);
-              return Promise.resolve(cleared.length === 0 ? { rows: ["typed since"] } : cleared.length === 1 ? { failed: "Clear unconfirmed" } : { rows: [] });
+              return cleared.length === 1 ? Promise.reject(new Error("socket gone")) : Promise.resolve(cleared.length === 0 ? { rows: ["typed since"] } : { rows: [] });
             }}
             question={asked && openAgent.id === agentA.id ? { id: "fixture-question", acceptsText: true } : null}
             onAnswer={(_questionId, answer) => setSends((previous) => [...previous, `answer:${answer}`])}

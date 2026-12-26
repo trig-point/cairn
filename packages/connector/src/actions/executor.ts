@@ -3260,6 +3260,7 @@ export class ActionExecutor {
     const idle = status === "idle" || status === "done";
     if (!idle && terminalId === undefined) refuse("busy", "the agent is not idle");
     const mark = terminalId === undefined ? await this.commandProof!.mark(sessionId) : undefined;
+    const startedAt = this.clock();
     const screen = await this.requestDaemon(entry, "pane.read",
       { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
     const shown = requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read");
@@ -3267,6 +3268,7 @@ export class ActionExecutor {
     if (entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true) {
       // Asked before busy and menu: text in the box is what the operator can clear.
       const line = readInputLine(shown);
+      this.logInputLineCheck(entry.request.requestId, line.state, this.clock() - startedAt);
       if (line.state === "text") {
         entry.composerReading = "draft";
         throw new InputLineRefusalError(line.rows);

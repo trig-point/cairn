@@ -132,7 +132,8 @@ function AskInputLine({ machine, pane, agentName, inputLine: saved }: {
   const agent = fleet === undefined ? undefined : applyFeeds(fleet).agents.find(row => row.machine === machine && row.paneId === pane);
   const onClear = agent === undefined || agent.sessionId === null ? undefined : clearLineForAgent(agent,
     fleet?.feeds.find(feed => feed.machine === machine), store.get({ nodeId: machine, sessionId: agent.sessionId }), sendTransport);
-  return <InputLineNotice inputLine={inputLine} agentName={agentName} onClear={onClear} onChange={setInputLine} />;
+  // Other rows may be a later conversation's, so they are never cleared from this ask; Retry delivery looks again.
+  return <InputLineNotice inputLine={inputLine} agentName={agentName} onClear={onClear} onChange={() => setInputLine(undefined)} />;
 }
 
 /** How an ask that is no longer open was answered and delivered. */

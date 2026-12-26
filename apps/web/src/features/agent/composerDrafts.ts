@@ -17,7 +17,10 @@ import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
 import { useFleetSource } from "../../shared/fleet/source.js";
 
 /** A sent message, kept until the machine says whether it refused it. */
-export type HeldDraft = Readonly<{ requestId: string; text: string; route: string; drafts: readonly DraftAttachment[] }>;
+export type HeldDraft = Readonly<{ requestId: string; text: string; route: string; drafts: readonly DraftAttachment[] }> & {
+  /** Set once the notice has shown its rows, so a cleared notice does not come back with them. */
+  rowsShown?: true;
+};
 
 /** The unsent composer state of one pane: its text, the route it was written for, and its images. */
 export interface ComposerDraft {

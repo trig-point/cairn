@@ -31,7 +31,7 @@ interface PromptAttachmentsControl extends InputLineControl {
 type RefusedSend = Readonly<{ requestId: string; text: string; notice: string }>;
 
 /** Every send of the page by its request ID, whatever session or launch it went to. */
-export type HeldSendStore = Pick<SendStateStore, "get" | "subscribe">;
+export type HeldSendStore = Pick<SendStateStore, "get" | "subscribe"> & Partial<Pick<SendStateStore, "forgetInputLine">>;
 
 /**
  * Holds sent messages until the machine replies; a refused one returns to an empty composer, in the
@@ -67,14 +67,18 @@ function useHeldSendRestore(
       const outcome = draftOutcome(sent, sendStore);
       if (outcome.kind === "unlisted") continue;
       // The line's text shows at once, even while the message waits for an empty box.
-      if (outcome.kind === "refused" && outcome.inputLine !== undefined && sent === draft.held.at(-1)) setInputLine(outcome.inputLine);
+      if (outcome.kind === "refused" && outcome.inputLine !== undefined && sent === draft.held.at(-1) && sent.rowsShown !== true) {
+        sent.rowsShown = true;
+        setInputLine(outcome.inputLine);
+      }
       if (outcome.kind === "waiting" || (outcome.kind === "refused" && (!boxFree || earlierPending))) {
         earlierPending = true;
         continue;
       }
       setHeld(draft.held.filter((other) => other !== sent));
       if (outcome.kind === "refused") {
-        if (outcome.inputLine !== undefined) setInputLine(outcome.inputLine);
+        if (outcome.inputLine !== undefined && sent.rowsShown !== true) setInputLine(outcome.inputLine);
+        sendStore?.forgetInputLine?.(sent.requestId);
         boxFree = false;
         draft.route = sent.route;
         list.restore(sent.drafts);

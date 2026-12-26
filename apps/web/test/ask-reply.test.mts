@@ -704,3 +704,17 @@ void test("an answer held back for text in the input line shows the rows and the
     assert.equal(await page.getByRole("button", { name: "Clear line" }).count(), 0);
     await page.getByText("Wait for CI").waitFor();
   }, { width: 390, height: 844 }));
+
+void test("a press on an old ask that finds other rows clears nothing and offers no second press", () => {
+  const snapshot = storyFleet((rows) => rows.map((row, index) => index === 0
+    ? { ...row, machine: "mac", paneId: "w1:p1", sessionId: "session-poster", occurrenceId: "occurrence-poster" } : row));
+  return withPage({ route: "/operator-asks/ask_HOVER", snapshot, clearLineFinds: ["a later draft"], askDetails: [{ ...storedAsk, status: "answered",
+    answer: "Wait for CI", delivery: "not-delivered", deliveryReason: "Input line has text", deliveryPane: "w1:p1",
+    deliveryInputLine: { rows: ["half a draft"] } }] }, async page => {
+    await page.getByRole("button", { name: "Clear line" }).click();
+    await page.locator("[data-input-line]").waitFor({ state: "detached" });
+    assert.equal(await page.locator("body").getAttribute("data-cleared"), "half a draft");
+    assert.equal(await page.getByRole("button", { name: "Clear line" }).count(), 0);
+    await page.getByRole("button", { name: "Retry delivery" }).waitFor();
+  });
+});

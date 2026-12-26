@@ -257,6 +257,16 @@ export class SendStateStore {
     return true;
   }
 
+  /** Drops a refused send's rows once the composer has taken them over. */
+  public forgetInputLine(requestId: string): void {
+    const record = this.records.get(requestId);
+    if (record?.inputLine === undefined) return;
+    const { inputLine, ...rest } = record;
+    void inputLine;
+    this.records.set(requestId, rest);
+    this.publish();
+  }
+
   public markConnectionLost(reason = "connection lost while pending"): void {
     let changed = false;
     for (const [requestId, record] of this.records) {

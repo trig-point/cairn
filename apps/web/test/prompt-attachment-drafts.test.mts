@@ -377,7 +377,7 @@ for (const text of ["Look.", "/model opus"]) {
       const clears = () => page.locator("[data-story-clears]").textContent();
       await box.send(text);
       await box.holds("");
-      await box.press("Refuse A's send for text in the line");
+      await box.press("Hold back A's send over line text");
       await box.holds(text);
       const notice = page.locator("[data-input-line]");
       await notice.getByText("Input line has text", { exact: true }).waitFor();
@@ -393,3 +393,22 @@ for (const text of ["Look.", "/model opus"]) {
     });
   });
 }
+
+void test("a cleared notice stays gone while its message waits for an empty box", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("Look.");
+    await box.holds("");
+    await box.input.fill("typed next");
+    await box.press("Hold back A's send over line text");
+    const notice = page.locator("[data-input-line]");
+    await box.press("Clear line");
+    await notice.getByText("typed since", { exact: true }).waitFor();
+    await box.press("Clear line");
+    await notice.getByText("Clear unconfirmed", { exact: true }).waitFor();
+    await box.press("Clear line");
+    await notice.waitFor({ state: "detached" });
+    await box.input.fill("");
+    await box.holds("Look.");
+    assert.equal(await notice.count(), 0);
+  });
+});

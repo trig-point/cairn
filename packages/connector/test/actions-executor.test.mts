@@ -6773,18 +6773,23 @@ const lineCases: readonly Readonly<{
   { title: "an unmarked prompt is typed unread", screens: [], unmarked: true, reads: 0 },
 ];
 
+function lineClient(lineCase: (typeof lineCases)[number], kind: string, clock: FakeClock): FakeDaemonClient {
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: { agent: kind, agent_session: { agent: kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+  for (const text of lineCase.screens) {
+    client.enqueue("pane.read", { result: { read: { text } }, afterAdmission: () => clock.advance(lineCase.lateMs ?? 0) });
+  }
+  if (lineCase.failed === true) client.enqueue("pane.read", { error: new Error("SECRET read failed") });
+  client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
+  return client;
+}
+
 for (const lineCase of lineCases) {
   void test(lineCase.title, async () => {
-    const client = new FakeDaemonClient();
     const clock = new FakeClock();
     const diagnostics: string[] = [];
     const kind = lineCase.kind ?? "claude";
-    client.enqueue("agent.get", { result: { agent: { agent: kind, agent_session: { agent: kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
-    for (const text of lineCase.screens) {
-      client.enqueue("pane.read", { result: { read: { text } }, afterAdmission: () => clock.advance(lineCase.lateMs ?? 0) });
-    }
-    if (lineCase.failed === true) client.enqueue("pane.read", { error: new Error("SECRET read failed") });
-    client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
+    const client = lineClient(lineCase, kind, clock);
     const world = actionWorld(client, { clock, diagnostics, timer: (callback, delayMs) => {
       const cancel = clock.timer(callback, delayMs);
       if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
@@ -6813,7 +6818,8 @@ void test("a marked session command shows the rows ahead of a busy agent", async
     agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
   client.enqueue("pane.read", { result: { read: { text: boxScreen(["half a draft"]) } } });
   client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
-  const world = actionWorld(client, { commandProof: { mark: () => Promise.resolve(0), read: () => Promise.resolve(undefined) } });
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { diagnostics, commandProof: { mark: () => Promise.resolve(0), read: () => Promise.resolve(undefined) } });
 
   world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "/model", inputLineCheck: true,
     expectedAgent: { sessionId: "session-a", terminalId: "term-a" },
@@ -6822,4 +6828,7 @@ void test("a marked session command shows the rows ahead of a busy agent", async
 
   assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: ["half a draft"] } });
   assert.equal(client.calls.filter((call) => call.method === "agent.prompt" && call.written).length, 0);
+  const checks = diagnostics.filter((line) => line.includes("input-line request="));
+  assert.equal(checks.length, 1);
+  assert.doesNotMatch(checks.join(), /draft/u);
 });

@@ -243,6 +243,10 @@ export class RemoteInputPort implements DaemonInputPort {
   }
 
   /** Only the operator's own messages, and only to a machine whose Clear line can then empty the box. */
+  public clearLineOffered(nodeId: string): boolean {
+    return this.#clearLineFor(nodeId);
+  }
+
   #inputLineCheck(nodeId: string, admission: InputAdmissionValidator): { inputLineCheck?: true } {
     return admission.inputAdmission.origin === "operator" && this.#clearLineFor(nodeId) ? { inputLineCheck: true } : {};
   }
@@ -516,13 +520,8 @@ export class RemoteInputPort implements DaemonInputPort {
       const notice = CLEAR_LINE_REFUSAL_NOTICES.get(reasonText) ?? "Not sent";
       return new RemoteInputPortError(notice, routerCodeForRefusal(reasonText), admissionVerdictForRefusal(admission, reasonText), true);
     }
-    const inputLine = outcome === "refused" && typeof reason === "object" && reason !== null && "inputLine" in reason
-      ? reason.inputLine as InputLineRows : undefined;
-    if (inputLine !== undefined) {
-      const refused = sessionCommand ? sessionCommandError(outcome, reasonText)
-        : new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${INPUT_LINE_HAS_TEXT}`, "operator-session-required", undefined, true);
-      return Object.assign(refused, { inputLine });
-    }
+    const held = outcome === "refused" ? inputLineRefusal(nodeId, reason, sessionCommand) : undefined;
+    if (held !== undefined) return held;
     if (sessionCommand) return sessionCommandError(outcome, reasonText);
     const guardRefusal = outcome === "refused" && action === "agent.prompt" ? PROMPT_GUARD_REFUSALS.get(reasonText) : undefined;
     if (guardRefusal !== undefined) {
@@ -548,6 +547,14 @@ export class RemoteInputPort implements DaemonInputPort {
       outcome !== "unknown",
     );
   }
+}
+
+/** The refusal for text in the input line, with its rows; undefined for any other reason. */
+function inputLineRefusal(nodeId: string, reason: unknown, sessionCommand: boolean): RemoteInputPortError | undefined {
+  if (typeof reason !== "object" || reason === null || !("inputLine" in reason)) return undefined;
+  const refused = sessionCommand ? sessionCommandError("refused", describeReason(reason))
+    : new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${INPUT_LINE_HAS_TEXT}`, "operator-session-required", undefined, true);
+  return Object.assign(refused, { inputLine: reason.inputLine as InputLineRows });
 }
 
 const CLEAR_LINE_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([

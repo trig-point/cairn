@@ -588,7 +588,10 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   function askDetail(database: DatabaseSync, ask: StoredAsk, operator: boolean): OperatorAsk {
     const run = askRunFor(latestRun(database, ask.id), operator);
     const refs = operator ? images.refs(database, ask.id) : [];
-    const detail = askSchema.parse({ ...ask, run, answerImages: refs.length > 0 ? refs : undefined, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
+    // The rows come from an agent's input line, so only the operator reads them.
+    const shown = operator ? ask : { ...ask, deliveryInputLine: undefined,
+      directorDelivery: ask.directorDelivery && { ...ask.directorDelivery, deliveryInputLine: undefined } };
+    const detail = askSchema.parse({ ...shown, run, answerImages: refs.length > 0 ? refs : undefined, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
     if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
       detail.directorDelivery.retryableDelivery = false;
     }

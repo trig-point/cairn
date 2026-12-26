@@ -735,6 +735,9 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       const { ask } = await detail(operator, { action: "get", id });
       assert.deepEqual([ask.delivery, ask.deliveryReason, ask.deliveryInputLine, ask.deliveryAgent, ask.answer],
         ["not-delivered", "Input line has text", inputLine, "agent-poster", "Wait for CI"]);
+      const asLane = (await detail(member, { action: "get", id })).ask;
+      assert.deepEqual([asLane.deliveryReason, asLane.deliveryInputLine, asLane.directorDelivery?.deliveryInputLine],
+        ["Input line has text", undefined, undefined]);
       submitPrompt = recordWrite;
       await detail(operator, { action: "retry", id });
       await sends.at(-1);

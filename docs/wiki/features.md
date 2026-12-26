@@ -61,6 +61,7 @@ names the agent, and **Retry delivery** sends the saved answer once the line is 
 
 Cairn lets the message go when it cannot read the screen in time, when the machine does not offer
 Clear line yet, and for agents other than Claude Code.
+A starting agent's page shows the rows without **Clear line**.
 
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
 the oldest message go first. To keep none from a machine, list its node ID in the host's machine config

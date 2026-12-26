@@ -81,6 +81,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
     port: {
       sendText: (...callArguments) => remote.sendText(...callArguments),
       sendKeys: (...callArguments) => remote.sendKeys(...callArguments),
+      clearLineOffered: () => pane?.kind === "claude",
       submitPrompt: async (...callArguments) => {
         await remote.submitPrompt(...callArguments);
         if (report === undefined) for (const listener of workingListeners) listener(true);
@@ -320,6 +321,15 @@ void test("a report or slash report to a pane showing the model picker is refuse
     assert.match(reply.type === "error" ? reply.message : "", /a menu is open on screen/u, prompt);
     assert.deepEqual([reads, payloads.length], [1, 0], prompt);
   }
+});
+
+void test("an ask's answer to a slash list is refused for the text in the line, ahead of the menu", hang, async () => {
+  const { remote, payloads } = remotePort({ outcome: "ok" });
+  const screen = readFileSync(new URL("../../connector/test/fixtures/claude-input/input-line-wrapped-ansi.txt", import.meta.url), "utf8");
+  const reply = await handlerOver(remote, undefined, MODEL_PICKER, undefined, undefined, undefined, { kind: "claude", status: "idle", screen, recent: MODEL_PICKER, clock: new SteppedClock() })
+    .handleClientMessage({ ...promptMessage("occurrence-a"), prompt: "/model" }, OWNER_ID, undefined, undefined, undefined, "operator", undefined, undefined, undefined, { sender: { kind: "operator", via: "ask" } });
+  assert.equal(reply.type === "error" && reply.inputLine?.rows?.at(-1), "tools.");
+  assert.equal(payloads.length, 0);
 });
 
 void test("an automation session.prompt with no named occurrence asks the machine to guard the composer; the operator's does not", hang, async () => {
