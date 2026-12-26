@@ -279,7 +279,8 @@ export function usePaneHeightHold(
       // The answer field only: a button that moved as it took the focus would miss its tap.
       if (target instanceof Element && target.closest("[data-question-box] textarea") !== null) {
         page?.removeAttribute("data-keys-kept");
-      } else if (target instanceof Element && target.closest("[data-agent-frame-slot], [data-composer-slot]") !== null) {
+      } else if (target instanceof Element && target.closest("[data-terminal-back-to-live]") === null
+        && target.closest("[data-agent-frame-slot], [data-composer-slot]") !== null) {
         page?.setAttribute("data-keys-kept", "");
       }
       showLineInUse();
